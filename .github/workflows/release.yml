@@ -18,6 +18,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   resolve-meta:
     runs-on: ubuntu-latest
@@ -127,10 +131,8 @@ jobs:
 
           # REAL end-to-end Windows Installer & Start Menu Shortcut smoke test (guarantees ZERO 0x80070003 / shortcut errors!)
           $testDir = Join-Path $env:RUNNER_TEMP "af_install_smoke"
-          $p = Start-Process -FilePath $exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$testDir" -Wait -PassThru
+          $p = Start-Process -FilePath $exe -ArgumentList "/CURRENTUSER", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOAUTOSTART", "/DIR=$testDir" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Real installer smoke test failed with ExitCode=$($p.ExitCode)" }
-          Start-Sleep -Seconds 2
-          Get-Process -Name "AutoForgeStudio" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           if (-not (Test-Path (Join-Path $testDir "AutoForgeStudio.exe"))) { throw "Installed AutoForgeStudio.exe missing!" }
           $smDir = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\AutoForge Studio"
           if (-not (Test-Path (Join-Path $smDir "AutoForge Studio.lnk"))) { throw "Start Menu shortcut missing!" }
