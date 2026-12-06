@@ -59,6 +59,8 @@ hiddenimports = [
     "starlette.responses",
     "starlette.staticfiles",
     "starlette.middleware.cors",
+    "starlette.testclient",
+    "fastapi.testclient",
     "multipart",
     "python_multipart",
     "psutil",

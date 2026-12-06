@@ -1,5 +1,6 @@
 import {
   APP_VERSION,
+  EDGE_UPDATE_API,
   GITHUB_RELEASES_API,
   LATEST_MANIFEST_URL,
   RELEASES_PAGE_URL,
@@ -70,7 +71,32 @@ export async function checkMobileAppUpdate(): Promise<MobileUpdateInfo> {
     status: 'no_release',
   }
 
-  // 1. Try GitHub Releases REST API (CORS-enabled natively by api.github.com!)
+  // 1. Primary: Vercel Edge cached /api/latest (fast in China, CORS-ready, zero GitHub 60/hr rate limit!)
+  try {
+    const res = await fetch(EDGE_UPDATE_API)
+    if (res.ok) {
+      const m = await res.json()
+      const ver = String(m?.version || '').replace(/^[vV]/, '')
+      if (ver && m?.ready !== false) {
+        return {
+          ...base,
+          latestVersion: ver,
+          hasUpdate: isNewerVersion(ver, APP_VERSION),
+          notes: String(m?.notes || ''),
+          releasedAt: String(m?.released_at || ''),
+          apkUrl: String(m?.android?.url || ''),
+          apkFilename: String(m?.android?.filename || `AutoForge-Companion-${ver}.apk`),
+          apkSizeBytes: Number(m?.android?.size_bytes || 0),
+          releasePage: String(m?.release_page || RELEASES_PAGE_URL),
+          status: 'ok',
+        }
+      }
+    }
+  } catch {
+    // Fallback below
+  }
+
+  // 2. Fallback: GitHub Releases REST API (CORS-enabled natively by api.github.com)
   try {
     const res = await fetch(GITHUB_RELEASES_API, {
       headers: { Accept: 'application/vnd.github+json' },

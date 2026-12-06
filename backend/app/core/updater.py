@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 import httpx
-from app.config import APP_VERSION, DATA_DIR, IS_FROZEN, RELEASE_REPO, UPDATE_MANIFEST_URL
+from app.config import APP_VERSION, DATA_DIR, IS_FROZEN, RELEASE_REPO, UPDATE_MANIFEST_URL, WEBSITE_UPDATE_API
 
 _shutdown_hook: Optional[Callable[[], None]] = None
 
@@ -64,33 +64,36 @@ class DesktopUpdater:
             self._progress.update(kwargs)
 
     def _fetch_from_manifest(self, client: httpx.Client) -> Optional[dict[str, Any]]:
-        if not UPDATE_MANIFEST_URL:
-            return None
-        try:
-            r = client.get(UPDATE_MANIFEST_URL, follow_redirects=True)
-            if r.status_code != 200:
-                return None
-            data = r.json()
-            if not isinstance(data, dict) or not data.get("version"):
-                return None
-            win = data.get("windows") or {}
-            and_info = data.get("android") or {}
-            return {
-                "latest_version": str(data.get("version", "")).lstrip("vV"),
-                "released_at": str(data.get("released_at") or ""),
-                "release_notes": str(data.get("notes") or ""),
-                "mandatory": bool(data.get("mandatory", False)),
-                "download_url": str(win.get("url") or ""),
-                "filename": str(win.get("filename") or ""),
-                "sha256": str(win.get("sha256") or ""),
-                "size_bytes": int(win.get("size_bytes") or 0),
-                "android_url": str(and_info.get("url") or ""),
-                "android_filename": str(and_info.get("filename") or ""),
-                "release_page": f"https://github.com/{RELEASE_REPO}/releases/latest",
-                "source": "latest.json",
-            }
-        except Exception:
-            return None
+        urls = [u for u in (WEBSITE_UPDATE_API, UPDATE_MANIFEST_URL) if u]
+        for url in urls:
+            try:
+                r = client.get(url, follow_redirects=True)
+                if r.status_code != 200:
+                    continue
+                data = r.json()
+                if not isinstance(data, dict) or not data.get("version"):
+                    continue
+                if data.get("ready") is False:
+                    continue
+                win = data.get("windows") or {}
+                and_info = data.get("android") or {}
+                return {
+                    "latest_version": str(data.get("version", "")).lstrip("vV"),
+                    "released_at": str(data.get("released_at") or ""),
+                    "release_notes": str(data.get("notes") or ""),
+                    "mandatory": bool(data.get("mandatory", False)),
+                    "download_url": str(win.get("url") or ""),
+                    "filename": str(win.get("filename") or ""),
+                    "sha256": str(win.get("sha256") or ""),
+                    "size_bytes": int(win.get("size_bytes") or 0),
+                    "android_url": str(and_info.get("url") or ""),
+                    "android_filename": str(and_info.get("filename") or ""),
+                    "release_page": str(data.get("release_page") or f"https://github.com/{RELEASE_REPO}/releases/latest"),
+                    "source": "edge_api" if "vercel.app" in url else "latest.json",
+                }
+            except Exception:
+                continue
+        return None
 
     def _fetch_from_github_api(self, client: httpx.Client) -> Optional[dict[str, Any]]:
         if not RELEASE_REPO:

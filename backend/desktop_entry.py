@@ -18,6 +18,12 @@ import time
 import webbrowser
 from pathlib import Path
 
+# Guarantee sys.stdout/stderr exist in PyInstaller console=False windowed builds (BEFORE any print!)
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
 # 0. FAST-PATH OVERLAY SUBPROCESS DISPATCHER (before importing FastAPI/Uvicorn!)
 if len(sys.argv) >= 3 and sys.argv[1] == "--overlay":
     if not getattr(sys, "frozen", False):
@@ -27,15 +33,48 @@ if len(sys.argv) >= 3 and sys.argv[1] == "--overlay":
     run_overlay_cli(sys.argv[2:])
     sys.exit(0)
 
+# 0b. PACKAGING SELF-TEST (--self-test verifies frozen bundle integrity in CI!)
+if "--self-test" in sys.argv:
+    out_file = ""
+    if "--self-test-out" in sys.argv:
+        idx = sys.argv.index("--self-test-out")
+        if idx + 1 < len(sys.argv):
+            out_file = sys.argv[idx + 1]
+    try:
+        if not getattr(sys, "frozen", False):
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from app.config import APP_VERSION, DATA_DIR, FRONTEND_DIST_DIR, IS_FROZEN
+        from app.core.vision_engine import _get_ocr
+        import main as server_main
+        from fastapi.testclient import TestClient
+
+        assert (FRONTEND_DIST_DIR / "index.html").is_file(), f"Missing bundled frontend at {FRONTEND_DIST_DIR}"
+        assert DATA_DIR.is_dir(), f"Data dir not created: {DATA_DIR}"
+        ocr = _get_ocr()
+        assert ocr is not None, "RapidOCR failed to initialize in frozen bundle"
+        client = TestClient(server_main.app)
+        r_health = client.get("/api/health")
+        assert r_health.status_code == 200 and r_health.json().get("version") == APP_VERSION, r_health.text
+        r_spa = client.get("/")
+        assert r_spa.status_code == 200 and "AutoForge" in r_spa.text, f"SPA failed: {r_spa.status_code}"
+        r_upd = client.get("/api/updates/info")
+        assert r_upd.status_code == 200, r_upd.text
+        msg = f"AUTOFORGE_EXE_SELF_TEST_PASSED v{APP_VERSION} frozen={IS_FROZEN} data={DATA_DIR}"
+        if out_file:
+            Path(out_file).write_text(msg, encoding="utf-8")
+        print(msg)
+        sys.exit(0)
+    except Exception:
+        import traceback
+        tb = traceback.format_exc()
+        if out_file:
+            Path(out_file).write_text(tb, encoding="utf-8")
+        print(tb)
+        sys.exit(1)
+
 # Ensure backend directory is on sys.path in source mode
 if not getattr(sys, "frozen", False):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-# Guarantee sys.stdout/stderr exist in PyInstaller console=False windowed builds
-if sys.stdout is None:
-    sys.stdout = open(os.devnull, "w", encoding="utf-8")
-if sys.stderr is None:
-    sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
 import httpx
 import uvicorn
