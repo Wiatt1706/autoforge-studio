@@ -1,0 +1,920 @@
+from __future__ import annotations
+import ctypes
+import math
+import queue
+import threading
+import time
+from typing import Any, Optional
+
+from pynput import keyboard, mouse
+
+from app.config import THUMBNAILS_DIR
+from app.core.window_engine import get_window_at_point
+from app.models import WorkflowStep, new_id
+
+
+SPECIAL_KEY_NAMES = {
+    keyboard.Key.enter: "enter",
+    keyboard.Key.tab: "tab",
+    keyboard.Key.space: "space",
+    keyboard.Key.backspace: "backspace",
+    keyboard.Key.delete: "delete",
+    keyboard.Key.esc: "esc",
+    keyboard.Key.up: "up",
+    keyboard.Key.down: "down",
+    keyboard.Key.left: "left",
+    keyboard.Key.right: "right",
+    keyboard.Key.home: "home",
+    keyboard.Key.end: "end",
+    keyboard.Key.page_up: "pgup",
+    keyboard.Key.page_down: "pgdn",
+    keyboard.Key.insert: "insert",
+    keyboard.Key.f1: "f1",
+    keyboard.Key.f2: "f2",
+    keyboard.Key.f3: "f3",
+    keyboard.Key.f4: "f4",
+    keyboard.Key.f5: "f5",
+    keyboard.Key.f6: "f6",
+    keyboard.Key.f7: "f7",
+    keyboard.Key.f8: "f8",
+    keyboard.Key.f9: "f9",
+    keyboard.Key.f10: "f10",
+    keyboard.Key.f11: "f11",
+    keyboard.Key.f12: "f12",
+}
+
+MODIFIER_KEYS = {
+    keyboard.Key.ctrl: "ctrl",
+    keyboard.Key.ctrl_l: "ctrl",
+    keyboard.Key.ctrl_r: "ctrl",
+    keyboard.Key.alt: "alt",
+    keyboard.Key.alt_l: "alt",
+    keyboard.Key.alt_r: "alt",
+    keyboard.Key.alt_gr: "alt",
+    keyboard.Key.shift: "shift",
+    keyboard.Key.shift_l: "shift",
+    keyboard.Key.shift_r: "shift",
+    keyboard.Key.cmd: "win",
+    keyboard.Key.cmd_l: "win",
+    keyboard.Key.cmd_r: "win",
+}
+
+IGNORED_WINDOW_MARKERS = (
+    "AutoForge Studio",
+    "AutoForge 悬浮工具箱",
+    "AutoForge 录制控制条",
+    "AutoForge 插入",
+    "AutoForge 区域框选",
+    "AutoForge 屏幕拾取",
+)
+
+EPHEMERAL_SHELL_PROCESSES = {
+    "searchhost.exe",
+    "searchapp.exe",
+    "startmenuexperiencehost.exe",
+    "shellexperiencehost.exe",
+    "textinputhost.exe",
+}
+EPHEMERAL_SHELL_CLASSES = {
+    "shell_traywnd",
+    "shell_secondarytraywnd",
+    "progman",
+    "workerw",
+    "windows.ui.core.corewindow",
+    "#32768",
+}
+
+
+def _has_cjk(text: str) -> bool:
+    return any("\u4e00" <= ch <= "\u9fff" or "\u3000" <= ch <= "\u303f" or "\uff00" <= ch <= "\uffef" for ch in text)
+
+
+def _read_focused_uia_text() -> Optional[str]:
+    """
+    Read committed text from the currently focused Windows input control (UIA ValuePattern ->
+    TextPattern -> LegacyIAccessiblePattern -> Win32 WM_GETTEXT fallback).
+    Works across Chrome/Edge inputs, Windows Search, Notepad, WeChat, Qt/Electron/Win32 apps!
+    """
+    try:
+        import uiautomation as auto
+
+        with auto.UIAutomationInitializerInThread():
+            ctrl = auto.GetFocusedControl()
+            if not ctrl:
+                return None
+            # 1) ValuePattern (HTML <input>, Windows Search, Win32 Edit, ComboBox, WPF TextBox)
+            try:
+                vp = ctrl.GetValuePattern()
+                if vp and vp.Value is not None:
+                    val = str(vp.Value)
+                    if len(val) <= 3000:
+                        return val
+            except Exception:
+                pass
+            # 2) TextPattern (Notepad, Word, RichEdit, Chrome textarea/contenteditable, WeChat)
+            try:
+                tp = ctrl.GetTextPattern()
+                if tp:
+                    val = str(tp.DocumentRange.GetText(3000))
+                    if val is not None:
+                        return val.rstrip("\r\n")
+            except Exception:
+                pass
+            # 3) LegacyIAccessiblePattern (Chromium / Electron / older Win32)
+            try:
+                lp = ctrl.GetLegacyIAccessiblePattern()
+                if lp and lp.Value is not None:
+                    val = str(lp.Value)
+                    if len(val) <= 3000:
+                        return val
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return None
+
+
+def _compute_committed_delta(before: Optional[str], after: Optional[str]) -> Optional[str]:
+    if after is None:
+        return None
+    b = before or ""
+    a = after
+    if not a:
+        return None
+    if not b:
+        return a
+    if a == b:
+        return None
+    if a.startswith(b):
+        return a[len(b) :]
+    # Common prefix + suffix diff for inserting in the middle of an existing input box
+    pre = 0
+    max_pre = min(len(b), len(a))
+    while pre < max_pre and b[pre] == a[pre]:
+        pre += 1
+    suf = 0
+    while suf < (min(len(b), len(a)) - pre) and b[len(b) - 1 - suf] == a[len(a) - 1 - suf]:
+        suf += 1
+    delta = a[pre : len(a) - suf if suf > 0 else len(a)]
+    return delta if delta else a
+
+
+def _capture_click_visuals(x: int, y: int) -> tuple[Optional[str], Optional[str]]:
+    """
+    Captures TWO assets around (x, y) right BEFORE a recorded click:
+    1. thumb_*.png: 150x90 annotated preview with red/cyan anchor ring (for Studio UI)
+    2. patch_*.png: clean 56x40 un-annotated template patch (used by Smart Adaptive Wait to fire the instant this button/input renders!)
+    """
+    try:
+        import mss
+        from PIL import Image, ImageDraw
+
+        w, h = 150, 90
+        left = int(x - w // 2)
+        top = int(y - h // 2)
+        with mss.mss() as sct:
+            raw = sct.grab({"left": left, "top": top, "width": w, "height": h})
+            clean_img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
+
+        # Save clean un-annotated 56x40 patch for Smart Adaptive Wait visual readiness!
+        pw, ph = 56, 40
+        pl = (w - pw) // 2
+        pt = (h - ph) // 2
+        patch_img = clean_img.crop((pl, pt, pl + pw, pt + ph))
+        uid = f"{int(time.time() * 1000)}_{new_id()[:6]}"
+        patch_name = f"patch_{uid}.png"
+        patch_img.save(str(THUMBNAILS_DIR / patch_name), format="PNG")
+
+        # Save annotated thumbnail for Studio step preview
+        thumb_img = clean_img.copy()
+        draw = ImageDraw.Draw(thumb_img)
+        cx, cy = w // 2, h // 2
+        draw.ellipse((cx - 8, cy - 8, cx + 8, cy + 8), outline=(244, 63, 94), width=2)
+        draw.ellipse((cx - 2, cy - 2, cx + 2, cy + 2), fill=(34, 211, 238))
+        thumb_name = f"thumb_{uid}.png"
+        thumb_img.save(str(THUMBNAILS_DIR / thumb_name), format="PNG")
+        return thumb_name, patch_name
+    except Exception:
+        return None, None
+
+
+class ActionRecorder:
+    """
+    Director-grade non-blocking Windows desktop recorder:
+    - Live Chinese IME capture: snapshots focused UIA Value/TextPattern on Space/Digit candidate commit
+      AND on 220ms typing idle pauses WHILE focus is still inside the input box (never loses focus before reading!).
+    - Mid-recording live step injection (`insert_steps`): inject Approval/Captcha, Data Pool pop+input,
+      Variable/Secret input, OpenCV Image Click, or OCR Click directly at the exact point in the recording!
+    - Live Undo (`undo_last_step`) right from the floating bar!
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._recording = False
+        self._paused = False
+        self._steps: list[dict[str, Any]] = []
+        self._mouse_listener: Optional[mouse.Listener] = None
+        self._key_listener: Optional[keyboard.Listener] = None
+        self._event_queue: queue.Queue = queue.Queue()
+        self._worker_thread: Optional[threading.Thread] = None
+
+        self._pressed_mods: set[str] = set()
+        self._win_alone_pending: bool = False
+        self._win_down_ts: float = 0.0
+
+        # Typing & live Chinese IME tracking
+        self._text_buffer: list[str] = []
+        self._text_start_time: float = 0.0
+        self._last_key_ts: float = 0.0
+        self._text_before_uia: Optional[str] = None
+        self._ime_committed_text: Optional[str] = None
+        self._ime_dirty: bool = False
+
+        self._down_pos: Optional[tuple[int, int, str, float, Optional[str], Optional[str], Optional[dict[str, Any]]]] = None
+        self._last_click: Optional[tuple[int, int, str, float]] = None
+        self._last_target_click_xy: Optional[tuple[int, int]] = None  # Exact pixel of last user click (for multi-segment inputs!)
+        self._last_event_time: float = 0.0
+        self._last_window_hwnd: Optional[int] = None
+
+        self._record_delays: bool = True
+        self._min_delay_ms: int = 400
+        self._delay_mode: str = "wait_step"
+        self._auto_window_activate: bool = True
+        self._use_relative_coords: bool = False
+        self._capture_thumbnails: bool = True
+        self._ignore_studio: bool = True
+
+        self._target_workflow_id: Optional[str] = None
+        self._insert_after_step_id: Optional[str] = None
+        self._on_change_cb: Optional[Any] = None
+        self._on_finish_cb: Optional[Any] = None
+
+    @property
+    def is_recording(self) -> bool:
+        return self._recording
+
+    def set_callbacks(self, on_change: Any = None, on_finish: Any = None) -> None:
+        self._on_change_cb = on_change
+        self._on_finish_cb = on_finish
+
+    def status(self) -> dict[str, Any]:
+        with self._lock:
+            last_name = self._steps[-1]["name"] if self._steps else ""
+            if self._text_buffer:
+                preview = self._ime_committed_text or "".join(self._text_buffer)
+                last_name = f"正在输入: {preview[-16:]}"
+            return {
+                "recording": self._recording,
+                "paused": self._paused,
+                "step_count": len(self._steps) + (1 if self._text_buffer else 0),
+                "last_step": last_name,
+                "last_click_xy": list(self._last_target_click_xy) if self._last_target_click_xy else None,
+                "recent_steps": [{"id": s["id"], "type": s["type"], "name": s["name"]} for s in self._steps[-6:]],
+                "steps": list(self._steps),
+                "target_workflow_id": self._target_workflow_id,
+                "insert_after_step_id": self._insert_after_step_id,
+                "options": {
+                    "record_delays": self._record_delays,
+                    "min_delay_ms": self._min_delay_ms,
+                    "delay_mode": self._delay_mode,
+                    "auto_window_activate": self._auto_window_activate,
+                    "use_relative_coords": self._use_relative_coords,
+                    "capture_thumbnails": self._capture_thumbnails,
+                },
+            }
+
+    def _notify_change(self) -> None:
+        if self._on_change_cb:
+            try:
+                self._on_change_cb(self.status())
+            except Exception:
+                pass
+
+    def start(
+        self,
+        record_delays: bool = True,
+        min_delay_ms: int = 400,
+        delay_mode: str = "wait_step",
+        auto_window_activate: bool = True,
+        use_relative_coords: bool = False,
+        capture_thumbnails: bool = True,
+        ignore_studio: bool = True,
+        target_workflow_id: Optional[str] = None,
+        insert_after_step_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            if self._recording:
+                return self.status()
+            self._steps = []
+            self._text_buffer = []
+            self._text_before_uia = None
+            self._ime_committed_text = None
+            self._ime_dirty = False
+            self._pressed_mods = set()
+            self._win_alone_pending = False
+            self._down_pos = None
+            self._last_click = None
+            self._last_target_click_xy = None
+            self._last_window_hwnd = None
+            self._last_event_time = time.time()
+            self._paused = False
+            self._event_queue = queue.Queue()
+
+            self._record_delays = bool(record_delays)
+            self._min_delay_ms = max(150, int(min_delay_ms))
+            self._delay_mode = delay_mode if delay_mode in ("wait_step", "inline") else "wait_step"
+            self._auto_window_activate = bool(auto_window_activate)
+            self._use_relative_coords = bool(use_relative_coords)
+            self._capture_thumbnails = bool(capture_thumbnails)
+            self._ignore_studio = bool(ignore_studio)
+            self._target_workflow_id = target_workflow_id
+            self._insert_after_step_id = insert_after_step_id
+            self._recording = True
+
+            self._worker_thread = threading.Thread(target=self._process_loop, daemon=True, name="AutoForgeRecorderWorker")
+            self._worker_thread.start()
+
+            try:
+                from app.core.hotkey_manager import hotkey_manager
+                hotkey_manager.stop()
+            except Exception:
+                pass
+
+            self._mouse_listener = mouse.Listener(on_click=self._hook_click, on_scroll=self._hook_scroll)
+            self._key_listener = keyboard.Listener(on_press=self._hook_key_press, on_release=self._hook_key_release)
+            self._mouse_listener.start()
+            self._key_listener.start()
+            st = self.status()
+        self._notify_change()
+        return st
+
+    def pause(self) -> dict[str, Any]:
+        with self._lock:
+            if self._recording:
+                self._flush_text_buffer()
+                self._paused = True
+            st = self.status()
+        self._notify_change()
+        return st
+
+    def resume(self) -> dict[str, Any]:
+        with self._lock:
+            if self._recording:
+                self._paused = False
+                self._last_event_time = time.time()
+            st = self.status()
+        self._notify_change()
+        return st
+
+    def insert_steps(self, raw_steps: list[dict[str, Any]]) -> dict[str, Any]:
+        """Inject rich smart steps (Approval/Captcha, Data Pool pop+input, Image Click, Secret) mid-recording!"""
+        with self._lock:
+            self._flush_text_buffer()
+            for raw in raw_steps:
+                s = WorkflowStep(**raw) if not isinstance(raw, WorkflowStep) else raw
+                self._steps.append(s.model_dump())
+            self._last_event_time = time.time()
+            st = self.status()
+        self._notify_change()
+        return st
+
+    def undo_last_step(self) -> dict[str, Any]:
+        """Undo the most recently captured step right while recording."""
+        with self._lock:
+            if self._text_buffer:
+                self._text_buffer.clear()
+                self._ime_committed_text = None
+                self._ime_dirty = False
+            elif self._steps:
+                self._steps.pop()
+                # Also drop an orphaned wait step right before it
+                if self._steps and self._steps[-1]["type"] == "wait":
+                    self._steps.pop()
+            st = self.status()
+        self._notify_change()
+        return st
+
+    def stop(self, discard: bool = False) -> dict[str, Any]:
+        with self._lock:
+            if not self._recording:
+                return {
+                    "recording": False,
+                    "discarded": discard,
+                    "steps": [] if discard else list(self._steps),
+                    "step_count": 0 if discard else len(self._steps),
+                    "target_workflow_id": self._target_workflow_id,
+                    "insert_after_step_id": self._insert_after_step_id,
+                }
+            self._recording = False
+            self._paused = False
+            if self._mouse_listener:
+                try:
+                    self._mouse_listener.stop()
+                except Exception:
+                    pass
+                self._mouse_listener = None
+            if self._key_listener:
+                try:
+                    self._key_listener.stop()
+                except Exception:
+                    pass
+                self._key_listener = None
+            self._event_queue.put(("__STOP__", time.time()))
+            worker = self._worker_thread
+            self._worker_thread = None
+
+        if worker and worker.is_alive() and worker is not threading.current_thread():
+            worker.join(timeout=1.5)
+
+        with self._lock:
+            self._flush_text_buffer()
+            final_steps = [] if discard else list(self._steps)
+            payload = {
+                "recording": False,
+                "discarded": discard,
+                "steps": final_steps,
+                "step_count": len(final_steps),
+                "target_workflow_id": self._target_workflow_id,
+                "insert_after_step_id": self._insert_after_step_id,
+            }
+        self._notify_change()
+        try:
+            from app.core.hotkey_manager import hotkey_manager
+            hotkey_manager.reload()
+        except Exception:
+            pass
+        if self._on_finish_cb:
+            try:
+                self._on_finish_cb(payload)
+            except Exception:
+                pass
+        return payload
+
+    # ---- Hook callbacks (< 0.05ms) ----
+    def _hook_click(self, x: int, y: int, button: mouse.Button, pressed: bool) -> None:
+        if not self._recording:
+            return
+        self._event_queue.put(("click", time.time(), int(x), int(y), button, bool(pressed)))
+
+    def _hook_scroll(self, x: int, y: int, dx: int, dy: int) -> None:
+        if not self._recording:
+            return
+        self._event_queue.put(("scroll", time.time(), int(x), int(y), int(dx), int(dy)))
+
+    def _hook_key_press(self, key: Any) -> None:
+        if not self._recording:
+            return
+        self._event_queue.put(("key_press", time.time(), key))
+
+    def _hook_key_release(self, key: Any) -> None:
+        if not self._recording:
+            return
+        self._event_queue.put(("key_release", time.time(), key))
+
+    # ---- Worker Thread with Live Chinese IME Idle Snapshot ----
+    def _process_loop(self) -> None:
+        user32 = ctypes.windll.user32
+        while True:
+            # Backup ESC detection (only when NOT paused inside an insertion dialog!)
+            if self._recording and not self._paused and (user32.GetAsyncKeyState(0x1B) & 0x8000):
+                threading.Thread(target=self.stop, daemon=True).start()
+                break
+            try:
+                ev = self._event_queue.get(timeout=0.06)
+            except queue.Empty:
+                if not self._recording:
+                    break
+                # ★ Live Chinese IME Snapshot: 180ms after typing/Space/Digit while input STILL has focus!
+                # IMPORTANT: Read UIA OUTSIDE self._lock so status() polling never blocks/stutters!
+                should_snap = False
+                before_uia = None
+                raw_buf = ""
+                with self._lock:
+                    if self._ime_dirty and self._text_buffer and (time.time() - self._last_key_ts) >= 0.18:
+                        self._ime_dirty = False
+                        should_snap = True
+                        before_uia = self._text_before_uia
+                        raw_buf = "".join(self._text_buffer)
+                if should_snap:
+                    self._snapshot_live_ime_text_unlocked(before_uia, raw_buf)
+                continue
+            kind = ev[0]
+            if kind == "__STOP__":
+                break
+            try:
+                if kind == "click":
+                    self._handle_click(ev[1], ev[2], ev[3], ev[4], ev[5])
+                elif kind == "scroll":
+                    self._handle_scroll(ev[1], ev[2], ev[3], ev[4], ev[5])
+                elif kind == "key_press":
+                    self._handle_key_press(ev[1], ev[2])
+                elif kind == "key_release":
+                    self._handle_key_release(ev[1], ev[2])
+            except Exception as e:
+                print(f"[RecorderWorker] event error: {e}")
+
+    def _snapshot_live_ime_text_unlocked(self, before_uia: Optional[str], raw_buf: str) -> None:
+        """Read focused UIA input OUTSIDE self._lock so HTTP status polling responds in <1ms with zero lag!"""
+        after_val = _read_focused_uia_text()
+        delta = _compute_committed_delta(before_uia, after_val)
+        if delta and _has_cjk(delta):
+            with self._lock:
+                if self._text_buffer:
+                    self._ime_committed_text = delta
+            self._notify_change()
+
+    def _schedule_async_ime_snapshot(self) -> None:
+        """Fire a non-blocking 45ms delayed UIA snapshot after Space/1-9 so we never sleep inside self._lock!"""
+        before_uia = self._text_before_uia
+        raw_buf = "".join(self._text_buffer)
+
+        def _snap():
+            time.sleep(0.045)
+            if self._recording and not self._paused:
+                self._snapshot_live_ime_text_unlocked(before_uia, raw_buf)
+
+        threading.Thread(target=_snap, daemon=True).start()
+
+    def _is_ignored_window(self, win: Optional[dict[str, Any]]) -> bool:
+        if not self._ignore_studio or not win:
+            return False
+        title = win.get("title") or ""
+        return any(m in title for m in IGNORED_WINDOW_MARKERS)
+
+    def _is_ephemeral_shell_window(self, win: Optional[dict[str, Any]]) -> bool:
+        if not win:
+            return True
+        proc = (win.get("process") or "").lower()
+        cls = (win.get("class_name") or "").lower()
+        return proc in EPHEMERAL_SHELL_PROCESSES or cls in EPHEMERAL_SHELL_CLASSES
+
+    def _consume_gap_ms(self, ts: float) -> int:
+        gap_ms = int((ts - self._last_event_time) * 1000)
+        self._last_event_time = ts
+        if not self._record_delays or not self._steps:
+            return 0
+        if gap_ms < self._min_delay_ms:
+            return 0
+        return min(gap_ms, 30000)
+
+    def _make_wait_step(self, gap_ms: int) -> dict[str, Any]:
+        sec_lbl = f"{gap_ms / 1000.0:.1f}s" if gap_ms >= 1000 else f"{gap_ms}ms"
+        if gap_ms >= 900:
+            return WorkflowStep(
+                id=new_id("step"),
+                name=f"⚡ 智能等待（原录 {sec_lbl} · 就绪即走）",
+                type="wait",
+                comment="自动去除发呆冗余时长；若目标页面/窗口仍在加载则耐心等到就绪",
+                params={
+                    "ms": gap_ms,
+                    "smart_wait": True,
+                    "min_ms": 240,
+                    "idle_cap_ms": 1400,
+                    "max_wait_ms": max(gap_ms, 10000),
+                },
+            ).model_dump()
+        return WorkflowStep(
+            id=new_id("step"),
+            name=f"停顿等待 {sec_lbl}",
+            type="wait",
+            params={"ms": gap_ms, "smart_wait": False},
+        ).model_dump()
+
+    def _append_step(self, step: WorkflowStep, gap_ms: int = 0) -> None:
+        if gap_ms >= self._min_delay_ms:
+            if self._delay_mode == "inline":
+                step.delay_before_ms = min(gap_ms, 1500)
+            else:
+                self._steps.append(self._make_wait_step(gap_ms))
+        self._steps.append(step.model_dump())
+
+    def _maybe_record_window_switch(self, win: Optional[dict[str, Any]], gap_ms: int) -> int:
+        if not self._auto_window_activate or not win:
+            return gap_ms
+        if self._is_ephemeral_shell_window(win):
+            return gap_ms
+        hwnd = win.get("hwnd")
+        title = (win.get("title") or "").strip()
+        proc = (win.get("process") or "").strip()
+        if not hwnd or hwnd == self._last_window_hwnd or not title:
+            return gap_ms
+        self._last_window_hwnd = hwnd
+
+        # Smart handling for Remote Desktop session windows (Sunlogin/AweSun/ToDesk) whose title is a dynamic machine ID!
+        from app.core.input_engine import REMOTE_DESKTOP_PROCESSES
+        import re as _re
+
+        is_remote_proc = proc.lower() in REMOTE_DESKTOP_PROCESSES
+        title_pat = title[:40]
+        timeout_s = 5
+        step_comment = ""
+        if is_remote_proc and _re.fullmatch(r"[\d\s\-]{6,24}", title):
+            title_pat = r"^\d[\d\s\-]{5,}$"
+            timeout_s = 20
+            step_comment = f"检测到远程桌面动态会话窗口（原标题：{title}），已自动泛化匹配并延长等待超时"
+
+        step = WorkflowStep(
+            id=new_id("step"),
+            name=f"切换窗口「{title[:18]}」",
+            type="window_activate",
+            comment=step_comment,
+            params={"title_pattern": title_pat, "process_pattern": proc, "timeout_sec": timeout_s, "maximize": False},
+        )
+        self._append_step(step, gap_ms=gap_ms)
+        return 0
+
+    def _flush_text_buffer(self, press_enter: bool = False, check_ime: bool = True) -> None:
+        if not self._text_buffer:
+            self._text_before_uia = None
+            self._ime_committed_text = None
+            self._ime_dirty = False
+            return
+        raw_text = "".join(self._text_buffer)
+        self._text_buffer.clear()
+        self._ime_dirty = False
+
+        # Priority 1: Fresh UIA read right now if input still holds focus
+        committed = self._ime_committed_text
+        if check_ime:
+            after_val = _read_focused_uia_text()
+            delta = _compute_committed_delta(self._text_before_uia, after_val)
+            if delta and _has_cjk(delta):
+                committed = delta
+
+        final_text = (committed or raw_text)
+        self._text_before_uia = None
+        self._ime_committed_text = None
+
+        if not final_text:
+            return
+
+        elapsed = max(0.05, time.time() - self._text_start_time)
+        avg_char_ms = int(min(90, max(15, (elapsed * 1000) / max(1, len(final_text)))))
+        step = WorkflowStep(
+            id=new_id("step"),
+            name=f"输入「{final_text[:16]}{'...' if len(final_text) > 16 else ''}」" + (" ↵" if press_enter else ""),
+            type="text_input",
+            params={
+                "text": final_text,
+                "mode": "auto",
+                "clear_before": False,
+                "press_enter": press_enter,
+                "char_delay_ms": avg_char_ms,
+            },
+        )
+        self._steps.append(step.model_dump())
+        self._last_event_time = time.time()
+
+    def _handle_click(self, ts: float, x: int, y: int, button: mouse.Button, pressed: bool) -> None:
+        if self._paused:
+            return
+        btn_name = "left" if button == mouse.Button.left else ("right" if button == mouse.Button.right else "middle")
+        with self._lock:
+            self._win_alone_pending = False
+            if pressed:
+                # Flush typing using the already-captured live Chinese IME snapshot BEFORE click shifts focus!
+                self._flush_text_buffer(press_enter=False, check_ime=True)
+
+                win = get_window_at_point(x, y)
+                if self._is_ignored_window(win):
+                    self._down_pos = None
+                    return
+                thumb, patch = _capture_click_visuals(x, y) if self._capture_thumbnails else (None, None)
+                self._down_pos = (x, y, btn_name, ts, thumb, patch, win)
+                return
+
+            if not self._down_pos:
+                return
+            sx, sy, sbtn, t0, thumb, patch, down_win = self._down_pos
+            self._down_pos = None
+
+            win = down_win or get_window_at_point(x, y)
+            dist = math.hypot(x - sx, y - sy)
+            gap_ms = self._consume_gap_ms(ts)
+            gap_ms = self._maybe_record_window_switch(win, gap_ms)
+
+            if dist > 14:
+                step = WorkflowStep(
+                    id=new_id("step"),
+                    name=f"拖拽 ({sx},{sy}) → ({x},{y})",
+                    type="mouse_drag",
+                    thumbnail=thumb,
+                    params={
+                        "x1": sx, "y1": sy, "x2": x, "y2": y, "button": sbtn,
+                        "duration_sec": round(max(0.25, min(3.0, ts - t0)), 2),
+                    },
+                )
+                self._append_step(step, gap_ms=gap_ms)
+                self._last_click = None
+                self._notify_change()
+                return
+
+            if (
+                self._last_click
+                and self._steps
+                and self._steps[-1]["type"] == "mouse_click"
+                and self._last_click[2] == btn_name
+                and (ts - self._last_click[3]) < 0.42
+                and math.hypot(x - self._last_click[0], y - self._last_click[1]) < 10
+            ):
+                self._steps[-1]["params"]["clicks"] = int(self._steps[-1]["params"].get("clicks", 1)) + 1
+                if self._steps[-1]["params"]["clicks"] == 2:
+                    self._steps[-1]["name"] = self._steps[-1]["name"].replace("点击", "双击", 1)
+                self._last_click = None
+                self._notify_change()
+                return
+
+            win_title = (win["title"] if win else "") or ""
+            rel_x = x - win["rect"]["left"] if win else 0
+            rel_y = y - win["rect"]["top"] if win else 0
+            short_title = win_title[:16] if win_title else "桌面"
+            label = {"left": "左键点击", "right": "右键点击", "middle": "中键点击"}[btn_name]
+
+            step = WorkflowStep(
+                id=new_id("step"),
+                name=f"{label}「{short_title}」({x}, {y})",
+                type="mouse_click",
+                thumbnail=thumb,
+                params={
+                    "x": x, "y": y, "button": btn_name, "clicks": 1,
+                    "relative_to_window": self._use_relative_coords and bool(win_title) and not self._is_ephemeral_shell_window(win),
+                    "window_title": "" if self._is_ephemeral_shell_window(win) else win_title,
+                    "rel_x": rel_x, "rel_y": rel_y,
+                    "hold_ms": int((ts - t0) * 1000) if (ts - t0) >= 0.35 else 0,
+                    **({"ready_patch": patch} if patch else {}),
+                },
+            )
+            self._append_step(step, gap_ms=gap_ms)
+            self._last_click = (x, y, btn_name, ts)
+            if btn_name == "left":
+                self._last_target_click_xy = (x, y)
+            self._notify_change()
+
+    def _handle_scroll(self, ts: float, x: int, y: int, dx: int, dy: int) -> None:
+        if self._paused:
+            return
+        with self._lock:
+            win = get_window_at_point(x, y)
+            if self._is_ignored_window(win):
+                return
+            self._flush_text_buffer()
+            clicks = dy * 3 if dy else dx * 3
+            if self._steps and self._steps[-1]["type"] == "mouse_scroll" and (ts - self._last_event_time) < 0.8:
+                self._steps[-1]["params"]["clicks"] += clicks
+                self._steps[-1]["name"] = f"滚轮滚动 ({self._steps[-1]['params']['clicks']})"
+                self._last_event_time = ts
+                return
+            gap_ms = self._consume_gap_ms(ts)
+            step = WorkflowStep(
+                id=new_id("step"),
+                name=f"滚轮滚动 ({clicks})",
+                type="mouse_scroll",
+                params={"clicks": clicks, "x": x, "y": y, "horizontal": dy == 0},
+            )
+            self._append_step(step, gap_ms=gap_ms)
+            self._notify_change()
+
+    def _handle_key_press(self, ts: float, key: Any) -> None:
+        with self._lock:
+            is_esc = (key == keyboard.Key.esc) or (getattr(key, "vk", None) == 0x1B)
+            if is_esc and not self._pressed_mods and not self._paused:
+                threading.Thread(target=self.stop, daemon=True).start()
+                return
+            if self._paused:
+                return
+            if key in MODIFIER_KEYS:
+                mod_name = MODIFIER_KEYS[key]
+                if mod_name == "win" and not self._pressed_mods:
+                    self._win_alone_pending = True
+                    self._win_down_ts = ts
+                else:
+                    self._win_alone_pending = False
+                self._pressed_mods.add(mod_name)
+                return
+
+            self._win_alone_pending = False
+
+            active_non_shift = [m for m in ("ctrl", "alt", "win") if m in self._pressed_mods]
+            if active_non_shift:
+                self._flush_text_buffer()
+                kname = self._key_to_name(key)
+                if kname:
+                    mods = list(active_non_shift)
+                    if "shift" in self._pressed_mods:
+                        mods.append("shift")
+                    combo = "+".join(mods + [kname])
+                    gap_ms = self._consume_gap_ms(ts)
+                    if combo == "ctrl+v":
+                        from app.core.input_engine import get_clipboard_text
+                        pasted = get_clipboard_text()
+                        if pasted and len(pasted) <= 4000:
+                            step = WorkflowStep(
+                                id=new_id("step"),
+                                name=f"粘贴输入「{pasted[:16]}{'...' if len(pasted) > 16 else ''}」",
+                                type="text_input",
+                                params={
+                                    "text": pasted,
+                                    "mode": "clipboard",
+                                    "clear_before": False,
+                                    "press_enter": False,
+                                    "restore_clipboard": True,
+                                },
+                            )
+                            self._append_step(step, gap_ms=gap_ms)
+                            self._notify_change()
+                            return
+                    step = WorkflowStep(
+                        id=new_id("step"),
+                        name=f"组合键 {combo.upper()}",
+                        type="hotkey",
+                        params={"keys": combo},
+                    )
+                    self._append_step(step, gap_ms=gap_ms)
+                    self._notify_change()
+                return
+
+            if key == keyboard.Key.backspace and self._text_buffer:
+                self._text_buffer.pop()
+                self._last_key_ts = ts
+                self._ime_dirty = True
+                self._notify_change()
+                return
+
+            if key == keyboard.Key.enter and self._text_buffer:
+                self._flush_text_buffer(press_enter=True, check_ime=True)
+                self._notify_change()
+                return
+
+            if key == keyboard.Key.space and self._text_buffer:
+                self._text_buffer.append(" ")
+                self._last_key_ts = ts
+                self._ime_dirty = True
+                self._schedule_async_ime_snapshot()
+                self._notify_change()
+                return
+
+            if hasattr(key, "char") and key.char and ord(key.char) >= 32:
+                if not self._text_buffer:
+                    gap_ms = self._consume_gap_ms(ts)
+                    if gap_ms >= self._min_delay_ms and self._delay_mode == "wait_step":
+                        self._steps.append(self._make_wait_step(gap_ms))
+                    self._text_start_time = ts
+                    self._text_before_uia = _read_focused_uia_text()
+                    self._ime_committed_text = None
+                self._text_buffer.append(key.char)
+                self._last_event_time = ts
+                self._last_key_ts = ts
+                self._ime_dirty = True
+                if key.char in "123456789" and len(self._text_buffer) >= 2:
+                    self._schedule_async_ime_snapshot()
+                self._notify_change()
+                return
+
+            if key in SPECIAL_KEY_NAMES:
+                self._flush_text_buffer()
+                kname = SPECIAL_KEY_NAMES[key]
+                gap_ms = self._consume_gap_ms(ts)
+                step = WorkflowStep(
+                    id=new_id("step"),
+                    name=f"按键 {kname.upper()}",
+                    type="key_press",
+                    params={"key": kname, "count": 1},
+                )
+                self._append_step(step, gap_ms=gap_ms)
+                self._notify_change()
+
+    def _handle_key_release(self, ts: float, key: Any) -> None:
+        with self._lock:
+            if key in MODIFIER_KEYS:
+                mod_name = MODIFIER_KEYS[key]
+                self._pressed_mods.discard(mod_name)
+                if mod_name == "win" and self._win_alone_pending and (ts - self._win_down_ts) < 1.2:
+                    self._win_alone_pending = False
+                    if not self._paused:
+                        self._flush_text_buffer()
+                        gap_ms = self._consume_gap_ms(ts)
+                        step = WorkflowStep(
+                            id=new_id("step"),
+                            name="按下 WIN 键（打开开始菜单）",
+                            type="key_press",
+                            delay_after_ms=450,
+                            params={"key": "win", "count": 1},
+                        )
+                        self._append_step(step, gap_ms=gap_ms)
+                        self._notify_change()
+
+    def _key_to_name(self, key: Any) -> str:
+        if key in SPECIAL_KEY_NAMES:
+            return SPECIAL_KEY_NAMES[key]
+        if hasattr(key, "vk") and key.vk is not None:
+            vk = key.vk
+            if 65 <= vk <= 90:
+                return chr(vk).lower()
+            if 48 <= vk <= 57:
+                return chr(vk)
+        if hasattr(key, "char") and key.char:
+            return key.char.lower()
+        return ""
+
+
+recorder = ActionRecorder()

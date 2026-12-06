@@ -1,0 +1,1077 @@
+import React, { useEffect, useState } from 'react'
+import Editor from '@monaco-editor/react'
+import {
+  Crosshair,
+  Crop,
+  Globe,
+  Play,
+  RefreshCw,
+  CheckCircle2,
+  XCircle,
+  Loader2,
+  Sliders,
+  FastForward,
+  StepForward,
+  CircleDot,
+  Smartphone,
+  Database,
+} from 'lucide-react'
+import { ACTION_MAP } from '../../constants/actions'
+import { api } from '../../api/client'
+import type { DataPool, StepExecState, TemplateAsset, WindowInfo, Workflow, WorkflowSettings, WorkflowStep } from '../../types'
+
+interface Props {
+  step: WorkflowStep | null
+  stepState?: StepExecState
+  workflow: Workflow
+  allWorkflows: Workflow[]
+  onChange: (updated: WorkflowStep) => void
+  onRunFromHere: (stepId: string) => void
+  onRunToHere: (stepId: string) => void
+  onReplayThenRecordAfter: (stepId: string) => void
+  onInsertBefore?: (stepId: string, stepType: string, customParams?: Record<string, any>) => void
+  onNotify: (msg: string, level?: 'info' | 'success' | 'warn' | 'error') => void
+}
+
+export const StepInspector: React.FC<Props> = ({
+  step,
+  stepState,
+  workflow,
+  allWorkflows,
+  onChange,
+  onRunFromHere,
+  onRunToHere,
+  onReplayThenRecordAfter,
+  onInsertBefore,
+  onNotify,
+}) => {
+  const [windows, setWindows] = useState<WindowInfo[]>([])
+  const [templates, setTemplates] = useState<TemplateAsset[]>([])
+  const [pools, setPools] = useState<DataPool[]>([])
+  const [ctxData, setCtxData] = useState<{ pools: any[]; variables: any[] }>({ pools: [], variables: [] })
+  const [busyTool, setBusyTool] = useState<string>('')
+  const [testResult, setTestResult] = useState<{ ok: boolean; duration_ms: number; result?: any; error?: string } | null>(null)
+  const [showAdvanced, setShowAdvanced] = useState(false)
+
+  useEffect(() => {
+    setTestResult(null)
+  }, [step?.id])
+
+  const loadAuxData = async () => {
+    try {
+      const [wins, tpls, pls, cdata] = await Promise.all([
+        api.listWindows(),
+        api.listTemplates(),
+        api.listPools(),
+        fetch('/api/tools/recorder/context-data').then((r) => (r.ok ? r.json() : { pools: [], variables: [] })).catch(() => ({ pools: [], variables: [] })),
+      ])
+      setWindows(wins)
+      setTemplates(tpls)
+      setPools(pls)
+      setCtxData(cdata)
+    } catch {
+      // ignore
+    }
+  }
+
+  useEffect(() => {
+    loadAuxData()
+  }, [])
+
+  if (!step) {
+    return (
+      <div className="h-full flex flex-col items-center justify-center text-slate-500 p-6 text-center">
+        <Sliders className="w-10 h-10 mb-3 opacity-30" />
+        <p className="text-sm font-medium text-slate-400">选择左侧步骤以编辑属性</p>
+        <p className="text-xs mt-1 text-slate-500">支持断点调试、从此处运行、跑完此处接着录制、手机审批与消费数据池</p>
+      </div>
+    )
+  }
+
+  const def = ACTION_MAP[step.type]
+  const p = step.params || {}
+
+  const updateParam = (key: string, value: any) => {
+    onChange({ ...step, params: { ...p, [key]: value } })
+  }
+
+  const updateParams = (patch: Record<string, any>) => {
+    onChange({ ...step, params: { ...p, ...patch } })
+  }
+
+  const handlePickPoint = async (mode: 'coord' | 'drag_start' | 'drag_end' | 'uia' | 'approval_target') => {
+    setBusyTool(mode)
+    onNotify('屏幕取点器已开启：左键点击目标位置，右键或 ESC 取消', 'info')
+    try {
+      const res = await api.pickPoint()
+      if (res.cancelled) {
+        onNotify('已取消取点', 'info')
+        return
+      }
+      if (mode === 'drag_start') {
+        updateParams({ x1: res.x, y1: res.y })
+      } else if (mode === 'drag_end') {
+        updateParams({ x2: res.x, y2: res.y })
+      } else if (mode === 'approval_target') {
+        updateParams({ target_x: res.x, target_y: res.y, auto_type_desktop: true })
+      } else if (mode === 'uia') {
+        const uia = res.uia || {}
+        updateParams({
+          window_title: res.window?.title || uia.window_title || p.window_title || '',
+          control_name: uia.name || '',
+          automation_id: uia.automation_id || '',
+          control_type: uia.control_type || '',
+        })
+      } else {
+        updateParams({
+          x: res.x,
+          y: res.y,
+          window_title: res.window?.title || p.window_title || '',
+          rel_x: res.rel_x ?? 0,
+          rel_y: res.rel_y ?? 0,
+          ...(step.type === 'text_input' ? { click_first: true } : {}),
+        })
+      }
+      onNotify(`已拾取坐标 (${res.x}, ${res.y})${res.window?.title ? ` · 窗口「${res.window.title.slice(0, 18)}」` : ''}`, 'success')
+    } catch (e: any) {
+      onNotify(`取点失败: ${e.message}`, 'error')
+    } finally {
+      setBusyTool('')
+    }
+  }
+
+  const handleCropTemplate = async (saveAsTemplate = true) => {
+    setBusyTool('crop')
+    onNotify('区域框选已开启：拖拽框选目标区域，ESC 取消', 'info')
+    try {
+      const res = await api.cropRegion(saveAsTemplate, saveAsTemplate ? step.name || '' : '')
+      if (res.cancelled) {
+        onNotify('已取消框选', 'info')
+        return
+      }
+      if (saveAsTemplate && res.filename) {
+        updateParam('template', res.filename)
+        await loadAuxData()
+        onNotify(`模板已保存：${res.filename} (${res.width}×${res.height})`, 'success')
+      } else if (!saveAsTemplate && res.region) {
+        if (step.type === 'human_approval') {
+          updateParams({ capture_mode: 'region', region: res.region })
+        } else {
+          updateParam('region', res.region)
+        }
+        onNotify(`已设定框选区域 (${res.region.left},${res.region.top}) ${res.width}×${res.height}`, 'success')
+      }
+    } catch (e: any) {
+      onNotify(`框选失败: ${e.message}`, 'error')
+    } finally {
+      setBusyTool('')
+    }
+  }
+
+  const handlePickWebElement = async (targetField = 'selector') => {
+    setBusyTool('webpick')
+    onNotify('请在已连接的 Chrome/Edge 页面中点击目标网页元素（ESC 取消）', 'info')
+    try {
+      const res = await api.pickWebElement(workflow.settings.cdp_url || 'http://127.0.0.1:9222')
+      if (res.cancelled) {
+        onNotify('已取消网页拾取', 'info')
+        return
+      }
+      updateParam(targetField, res.selector)
+      onNotify(`已拾取网页选择器：${res.selector}`, 'success')
+    } catch (e: any) {
+      onNotify(`网页拾取失败: ${e.message}`, 'error')
+    } finally {
+      setBusyTool('')
+    }
+  }
+
+  const handleTestStep = async () => {
+    setBusyTool('test')
+    setTestResult(null)
+    try {
+      const res = await api.testSingleStep(step, workflow.variables || {}, workflow.settings as WorkflowSettings)
+      setTestResult(res)
+      if (res.ok) onNotify(`单步调试成功 (${res.duration_ms}ms)`, 'success')
+      else onNotify(`单步调试失败: ${res.error}`, 'error')
+    } catch (e: any) {
+      setTestResult({ ok: false, duration_ms: 0, error: e.message })
+    } finally {
+      setBusyTool('')
+    }
+  }
+
+  const renderDynamicDataBar = (field = 'text') => {
+    const approvalVars = workflow.steps
+      .filter((s) => s.type === 'human_approval')
+      .map((s) => s.params?.save_to || 'client_feedback')
+    const poolChips: { label: string; expr: string; poolName: string }[] = []
+    for (const pl of ctxData.pools || []) {
+      if (pl.fields?.length) {
+        for (const f of pl.fields) {
+          poolChips.push({ label: `📦 ${pl.name}.${f}`, expr: `{{pool_item.${f}}}`, poolName: pl.name })
+        }
+      } else {
+        poolChips.push({ label: `📦 ${pl.name}`, expr: '{{pool_item}}', poolName: pl.name })
+      }
+    }
+    const varChips = [
+      ...Object.keys(workflow.variables || {}).map((k) => ({ label: `🔹 ${k}`, expr: `{{${k}}}` })),
+      ...(ctxData.variables || []).map((v: any) => ({
+        label: v.is_secret ? `🔒 secret.${v.key}` : `🔹 ${v.key}`,
+        expr: v.is_secret ? `{{secret.${v.key}}}` : `{{${v.key}}}`,
+      })),
+    ]
+
+    return (
+      <div className="p-2.5 rounded-lg bg-obsidian-950/80 border border-slate-800 space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="text-[11px] font-semibold text-cyan-300">⚡ 一键绑定动态数据 / 手机反馈 / 凭据</span>
+          {onInsertBefore && (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => onInsertBefore(step.id, 'human_approval')}
+                className="px-1.5 py-0.5 rounded bg-fuchsia-500/20 hover:bg-fuchsia-500/35 text-[10px] text-fuchsia-300"
+                title="在此输入框步骤之前插入一个「远程人工协助 / 区域截图反馈」步骤"
+              >
+                +前插远程协助
+              </button>
+              <button
+                type="button"
+                onClick={() => onInsertBefore(step.id, 'pool_pop', { pool_name: pools[0]?.name || '示例_待处理任务队列' })}
+                className="px-1.5 py-0.5 rounded bg-cyan-500/20 hover:bg-cyan-500/35 text-[10px] text-cyan-300"
+                title="在此输入框步骤之前插入一个「数据池取下一条」步骤"
+              >
+                +前插数据池取值
+              </button>
+            </div>
+          )}
+        </div>
+        <div className="flex flex-wrap gap-1">
+          {poolChips.slice(0, 6).map((c) => (
+            <button
+              key={c.label}
+              type="button"
+              onClick={() => updateParam(field, c.expr)}
+              className="px-2 py-0.5 rounded bg-cyan-950/80 hover:bg-cyan-800/60 border border-cyan-500/30 text-[10px] font-mono text-cyan-200 transition"
+              title={`点击将输入框内容替换为 ${c.expr}`}
+            >
+              {c.label}
+            </button>
+          ))}
+          {(approvalVars.length ? approvalVars : ['client_feedback']).map((v) => (
+            <button
+              key={v}
+              type="button"
+              onClick={() => updateParam(field, `{{${v}}}`)}
+              className="px-2 py-0.5 rounded bg-fuchsia-950/80 hover:bg-fuchsia-800/60 border border-fuchsia-500/30 text-[10px] font-mono text-fuchsia-200 transition"
+            >
+              📱 {`{{${v}}}`}
+            </button>
+          ))}
+          {varChips.slice(0, 5).map((c) => (
+            <button
+              key={c.expr}
+              type="button"
+              onClick={() => updateParam(field, c.expr)}
+              className="px-2 py-0.5 rounded bg-emerald-950/80 hover:bg-emerald-800/60 border border-emerald-500/30 text-[10px] font-mono text-emerald-200 transition"
+            >
+              {c.label}
+            </button>
+          ))}
+        </div>
+      </div>
+    )
+  }
+
+  const renderWindowPicker = (field = 'window_title', label = '目标窗口标题（支持正则，留空表示全局）') => (
+    <div>
+      <div className="flex items-center justify-between mb-1">
+        <label className="text-xs font-medium text-slate-400">{label}</label>
+        <button type="button" onClick={loadAuxData} className="text-[11px] text-cyan-400 hover:text-cyan-300 flex items-center gap-0.5">
+          <RefreshCw className="w-3 h-3" /> 刷新
+        </button>
+      </div>
+      <input
+        className="af-input font-mono text-xs"
+        value={p[field] ?? ''}
+        onChange={(e) => updateParam(field, e.target.value)}
+        placeholder="例如：微信|记事本|Chrome"
+        list="af-windows-datalist"
+      />
+      <datalist id="af-windows-datalist">
+        {windows.map((w) => (
+          <option key={w.hwnd} value={w.title}>
+            [{w.process}] {w.title}
+          </option>
+        ))}
+      </datalist>
+    </div>
+  )
+
+  return (
+    <div className="h-full flex flex-col bg-[#0c111b]/60 backdrop-blur-xl">
+      {/* Header */}
+      <div className="px-4 py-3 border-b border-white/[0.06] space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-[10.5px] font-mono text-sky-400 uppercase tracking-wider">{step.type}</div>
+            <div className="text-[13.5px] font-semibold text-slate-100 truncate">{def?.label || step.type}</div>
+          </div>
+          <button
+            onClick={handleTestStep}
+            disabled={!!busyTool}
+            className="af-btn-secondary text-xs py-1 px-2.5"
+            title="单独执行当前步骤"
+          >
+            {busyTool === 'test' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5 text-emerald-400" />}
+            单步试跑
+          </button>
+        </div>
+
+        {/* Context-Aware Debug Actions */}
+        <div className="grid grid-cols-3 gap-1.5">
+          <button
+            onClick={() => onRunToHere(step.id)}
+            className="af-btn-secondary py-1.5 px-2 text-[11px]"
+            title="从头运行并在本步骤执行完后停下"
+          >
+            <StepForward className="w-3 h-3 text-sky-400" /> 跑至此处
+          </button>
+          <button
+            onClick={() => onRunFromHere(step.id)}
+            className="af-btn-secondary py-1.5 px-2 text-[11px]"
+            title="跳过前面步骤，直接从本步骤往后运行"
+          >
+            <FastForward className="w-3 h-3 text-blue-400" /> 从此运行
+          </button>
+          <button
+            onClick={() => onReplayThenRecordAfter(step.id)}
+            className="af-btn-secondary py-1.5 px-2 text-[11px]"
+            title="先自动复现到这一步，完成后自动进入衔接录制并插在此步后面"
+          >
+            <CircleDot className="w-3 h-3 text-rose-400" /> 跑完接录
+          </button>
+        </div>
+      </div>
+
+      {/* Scrollable Body */}
+      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        {/* Live Step Error / Status Banner */}
+        {stepState?.error && (
+          <div className="p-2.5 rounded-lg bg-rose-950/60 border border-rose-500/50 text-xs text-rose-200">
+            <div className="font-semibold text-rose-300 mb-0.5">本步最近报错：</div>
+            <div className="font-mono text-[11px] break-all">{stepState.error}</div>
+          </div>
+        )}
+
+        {/* Click Visual Thumbnail Preview */}
+        {step.thumbnail && (
+          <div className="p-2 rounded-lg bg-obsidian-950/90 border border-slate-800 flex items-center gap-3">
+            <img
+              src={`/media/thumbnails/${step.thumbnail}`}
+              alt="click anchor"
+              className="w-24 h-14 object-cover rounded border border-slate-700 shrink-0"
+            />
+            <div className="text-[11px] text-slate-400">
+              <div className="font-semibold text-slate-200">录制点击现场锚点</div>
+              <div className="mt-0.5">红圈即为录制时实际点击的界面位置</div>
+            </div>
+          </div>
+        )}
+
+        {def?.desc && <p className="text-[11.5px] text-slate-400 af-subcard px-3 py-2 leading-relaxed">{def.desc}</p>}
+
+        {/* Step Name & Ergonomic Comment */}
+        <div className="space-y-2.5">
+          <div>
+            <label className="af-label">步骤名称</label>
+            <input className="af-input" value={step.name} onChange={(e) => onChange({ ...step, name: e.target.value })} />
+          </div>
+          <div>
+            <label className="af-label">步骤注释（选填，便于团队或后续维护理解意图）</label>
+            <input
+              className="af-input text-xs text-slate-300"
+              value={step.comment || ''}
+              onChange={(e) => onChange({ ...step, comment: e.target.value })}
+              placeholder="例如：填入复合框第二段，勿全选清空"
+            />
+          </div>
+        </div>
+
+        {/* ---- Remote Human Assistance / Screenshot Feedback Inspector ---- */}
+        {step.type === 'human_approval' && (
+          <div className="space-y-3 p-3.5 rounded-xl bg-white/[0.03] border border-white/[0.08]">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-violet-300">
+              <Smartphone className="w-4 h-4" /> 远程人工协助 / 区域截图反馈
+            </div>
+            <div>
+              <label className="af-label">任务标题（显示在手机通知卡片）</label>
+              <input className="af-input" value={p.title ?? ''} onChange={(e) => updateParam('title', e.target.value)} placeholder="如：请查看截图并回复核对值 / 验证码 / 审批意见" />
+            </div>
+            <div>
+              <label className="af-label">给手机客户端的提示说明</label>
+              <textarea rows={2} className="af-input text-xs" value={p.prompt ?? ''} onChange={(e) => updateParam('prompt', e.target.value)} />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="af-label">客户端反馈形式</label>
+                <select className="af-input text-xs" value={p.approval_type || 'text_input'} onChange={(e) => updateParam('approval_type', e.target.value)}>
+                  <option value="text_input">文本回复并反写输入框</option>
+                  <option value="click_point">手机直接点图回传坐标</option>
+                  <option value="confirm">确认批准 / 拒绝</option>
+                  <option value="choice">自定义按钮多选</option>
+                </select>
+              </div>
+              <div>
+                <label className="af-label">反馈存入变量名</label>
+                <input className="af-input font-mono text-xs" value={p.save_to ?? 'client_feedback'} onChange={(e) => updateParam('save_to', e.target.value)} />
+              </div>
+            </div>
+            {p.approval_type === 'choice' && (
+              <div>
+                <label className="af-label">可选按钮（逗号分隔）</label>
+                <input className="af-input text-xs" value={Array.isArray(p.options) ? p.options.join(', ') : p.options || ''} onChange={(e) => updateParam('options', e.target.value)} placeholder="继续提交, 跳过此单, 重新处理" />
+              </div>
+            )}
+            <div>
+              <label className="af-label">发给手机端的截图范围</label>
+              <select className="af-input text-xs" value={p.capture_mode || 'region'} onChange={(e) => updateParam('capture_mode', e.target.value)}>
+                <option value="region">自定义屏幕框选区域（推荐，清晰精准）</option>
+                <option value="full_screen">整个桌面屏幕</option>
+                <option value="web_selector">网页元素选择器（CDP 浏览器专用）</option>
+                <option value="window">指定桌面窗口</option>
+                <option value="none">不附带截图</option>
+              </select>
+            </div>
+            {p.capture_mode === 'web_selector' && (
+              <div className="space-y-1.5">
+                <button onClick={() => handlePickWebElement('web_selector')} disabled={!!busyTool} className="af-btn-secondary w-full text-xs">
+                  <Globe className="w-3.5 h-3.5 text-indigo-400" /> 从浏览器拾取目标截图元素
+                </button>
+                <input className="af-input font-mono text-xs" value={p.web_selector ?? ''} onChange={(e) => updateParam('web_selector', e.target.value)} placeholder="例如 img.captcha-img 或 .verify-box" />
+              </div>
+            )}
+            {p.capture_mode === 'region' && (
+              <div className="space-y-1.5">
+                <button onClick={() => handleCropTemplate(false)} disabled={!!busyTool} className="af-btn-secondary w-full text-xs">
+                  <Crop className="w-3.5 h-3.5 text-amber-400" /> ✂ 框选发给手机的屏幕区域
+                </button>
+                {p.region && (
+                  <div className="text-[11px] font-mono text-cyan-300">
+                    已框选：({p.region.left}, {p.region.top}) {p.region.width}×{p.region.height}
+                  </div>
+                )}
+              </div>
+            )}
+            {p.capture_mode === 'window' && renderWindowPicker('window_title', '截图窗口标题')}
+
+            {p.approval_type === 'text_input' && (
+              <div className="space-y-2.5 pt-2 border-t border-fuchsia-500/20">
+                <div className="text-[11px] text-slate-400">
+                  收到手机反馈后会自动存入 <code className="text-fuchsia-300">{`{{${p.save_to || 'client_feedback'}}}`}</code>，并可直接精准反写进目标输入框：
+                </div>
+                <div className="flex flex-wrap gap-3 text-xs text-slate-300">
+                  <label className="flex items-center gap-1.5">
+                    <input type="checkbox" checked={!!p.auto_type_desktop} onChange={(e) => updateParam('auto_type_desktop', e.target.checked)} />
+                    自动反写进桌面输入框
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    <input type="checkbox" checked={!!p.clear_before} onChange={(e) => updateParam('clear_before', e.target.checked)} />
+                    写入前清空(Ctrl+A)
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    <input type="checkbox" checked={!!p.press_enter} onChange={(e) => updateParam('press_enter', e.target.checked)} />
+                    写入后回车
+                  </label>
+                </div>
+                {p.auto_type_desktop && (
+                  <div className="p-2.5 rounded-lg bg-obsidian-950/75 border border-slate-800 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-cyan-300 font-medium">🎯 反写目标输入框精确坐标（支持多段输入框）</span>
+                      {p.target_x != null && p.target_y != null && (
+                        <button
+                          type="button"
+                          onClick={() => updateParams({ target_x: null, target_y: null })}
+                          className="text-[10px] text-slate-400 hover:text-rose-300"
+                        >
+                          清除定点
+                        </button>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handlePickPoint('approval_target')}
+                      disabled={!!busyTool}
+                      className="af-btn-secondary w-full text-xs"
+                    >
+                      <Crosshair className="w-3.5 h-3.5 text-cyan-400" />
+                      {p.target_x != null && p.target_y != null
+                        ? `重选目标输入分段 (${p.target_x}, ${p.target_y})`
+                        : '拾取目标输入框位置（留空则在当前焦点写入）'}
+                    </button>
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="number"
+                        className="af-input font-mono text-xs"
+                        placeholder="目标 X"
+                        value={p.target_x ?? ''}
+                        onChange={(e) => updateParam('target_x', e.target.value === '' ? null : Number(e.target.value))}
+                      />
+                      <input
+                        type="number"
+                        className="af-input font-mono text-xs"
+                        placeholder="目标 Y"
+                        value={p.target_y ?? ''}
+                        onChange={(e) => updateParam('target_y', e.target.value === '' ? null : Number(e.target.value))}
+                      />
+                    </div>
+                  </div>
+                )}
+                <input
+                  className="af-input font-mono text-xs"
+                  value={p.auto_input_selector ?? ''}
+                  onChange={(e) => updateParam('auto_input_selector', e.target.value)}
+                  placeholder="可选：若为网页也可填 CSS 选择器自动反写"
+                />
+              </div>
+            )}
+
+            {p.approval_type === 'click_point' && (
+              <label className="flex items-center gap-1.5 text-xs text-slate-300">
+                <input type="checkbox" checked={p.auto_click_point !== false} onChange={(e) => updateParam('auto_click_point', e.target.checked)} />
+                收到手机端标点后，自动在桌面对应物理像素位置拟真点击！
+              </label>
+            )}
+
+            <div className="grid grid-cols-2 gap-2">
+              <div><label className="af-label">等待超时(秒)</label><input type="number" className="af-input font-mono text-xs" value={p.timeout_sec ?? 300} onChange={(e) => updateParam('timeout_sec', Number(e.target.value))} /></div>
+              <div>
+                <label className="af-label">拒绝时策略</label>
+                <select className="af-input text-xs" value={p.on_reject || 'fail'} onChange={(e) => updateParam('on_reject', e.target.value)}>
+                  <option value="fail">终止报错</option>
+                  <option value="skip_remaining">结束本轮</option>
+                  <option value="continue">继续执行</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ---- Consumable Data Pool Inspector ---- */}
+        {(step.type === 'pool_pop' || step.type === 'pool_push') && (
+          <div className="space-y-3 p-3.5 rounded-xl bg-white/[0.03] border border-white/[0.08]">
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-1.5 text-xs font-semibold text-sky-300">
+                <Database className="w-4 h-4" /> 动态配置数据池（手机端实时同步）
+              </span>
+              <button type="button" onClick={loadAuxData} className="text-[11px] text-cyan-400">刷新</button>
+            </div>
+            <div>
+              <label className="af-label">选择数据池</label>
+              <select className="af-input text-xs" value={p.pool_name || ''} onChange={(e) => updateParam('pool_name', e.target.value)}>
+                <option value="">-- 请选择配置数据池 --</option>
+                {pools.map((pl) => (
+                  <option key={pl.id} value={pl.name}>
+                    {pl.name} [{pl.mode === 'consume_once' ? '用完即消' : pl.mode === 'cycle' ? '循环' : '随机'} · 余 {pl.available_count} 条]
+                  </option>
+                ))}
+              </select>
+            </div>
+            {step.type === 'pool_pop' ? (
+              <>
+                <div className="grid grid-cols-2 gap-2">
+                  <div><label className="af-label">取出存入变量名</label><input className="af-input font-mono text-xs" value={p.save_to ?? 'pool_item'} onChange={(e) => updateParam('save_to', e.target.value)} /></div>
+                  <div>
+                    <label className="af-label">池空时动作</label>
+                    <select className="af-input text-xs" value={p.on_empty || 'skip_remaining'} onChange={(e) => updateParam('on_empty', e.target.value)}>
+                      <option value="skip_remaining">优雅结束流程</option>
+                      <option value="continue">置空继续</option>
+                      <option value="fail">报错终止</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="text-[11px] text-slate-400 bg-obsidian-950/70 p-2 rounded border border-slate-800">
+                  后续输入框可直接填 <code className="text-cyan-300">{`{{${p.save_to || 'pool_item'}}}`}</code>；若条目是 JSON（如 <code>{`{"account":"..."}`}</code>），支持 <code className="text-cyan-300">{`{{${p.save_to || 'pool_item'}.account}}`}</code>！
+                </div>
+              </>
+            ) : (
+              <div>
+                <label className="af-label">要写入的值（文本或 JSON，支持 {'{{变量}}'}）</label>
+                <textarea rows={3} className="af-input font-mono text-xs" value={p.value ?? ''} onChange={(e) => updateParam('value', e.target.value)} />
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Mouse & Keyboard */}
+        {(step.type === 'mouse_click' || step.type === 'mouse_move') && (
+          <div className="space-y-3">
+            <button onClick={() => handlePickPoint('coord')} disabled={!!busyTool} className="w-full af-btn-primary py-2 text-xs">
+              {busyTool === 'coord' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Crosshair className="w-4 h-4" />}
+              屏幕十字准星取点（同时捕获窗口与相对坐标）
+            </button>
+            <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+              <input type="checkbox" checked={!!p.relative_to_window} onChange={(e) => updateParam('relative_to_window', e.target.checked)} />
+              使用相对窗口坐标（窗口被拖动也能精准点中！）
+            </label>
+            {p.relative_to_window ? (
+              <>
+                {renderWindowPicker('window_title', '基准窗口标题')}
+                <div className="grid grid-cols-2 gap-2">
+                  <div><label className="af-label">相对 X</label><input type="number" className="af-input font-mono" value={p.rel_x ?? 0} onChange={(e) => updateParam('rel_x', Number(e.target.value))} /></div>
+                  <div><label className="af-label">相对 Y</label><input type="number" className="af-input font-mono" value={p.rel_y ?? 0} onChange={(e) => updateParam('rel_y', Number(e.target.value))} /></div>
+                </div>
+              </>
+            ) : (
+              <div className="grid grid-cols-2 gap-2">
+                <div><label className="af-label">屏幕 X</label><input type="number" className="af-input font-mono" value={p.x ?? 0} onChange={(e) => updateParam('x', Number(e.target.value))} /></div>
+                <div><label className="af-label">屏幕 Y</label><input type="number" className="af-input font-mono" value={p.y ?? 0} onChange={(e) => updateParam('y', Number(e.target.value))} /></div>
+              </div>
+            )}
+            {step.type === 'mouse_click' && (
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="af-label">按键</label>
+                  <select className="af-input" value={p.button || 'left'} onChange={(e) => updateParam('button', e.target.value)}>
+                    <option value="left">左键</option><option value="right">右键</option><option value="middle">中键</option>
+                  </select>
+                </div>
+                <div><label className="af-label">次数</label><input type="number" min={1} max={5} className="af-input font-mono" value={p.clicks ?? 1} onChange={(e) => updateParam('clicks', Number(e.target.value))} /></div>
+                <div><label className="af-label">抖动(px)</label><input type="number" min={0} max={30} className="af-input font-mono" value={p.jitter_px ?? 0} onChange={(e) => updateParam('jitter_px', Number(e.target.value))} /></div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {step.type === 'mouse_drag' && (
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-2">
+              <button onClick={() => handlePickPoint('drag_start')} className="af-btn-secondary text-xs"><Crosshair className="w-3.5 h-3.5 text-cyan-400" /> 取起点 ({p.x1},{p.y1})</button>
+              <button onClick={() => handlePickPoint('drag_end')} className="af-btn-secondary text-xs"><Crosshair className="w-3.5 h-3.5 text-emerald-400" /> 取终点 ({p.x2},{p.y2})</button>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div><label className="af-label">起点 X1</label><input type="number" className="af-input font-mono" value={p.x1 ?? 0} onChange={(e) => updateParam('x1', Number(e.target.value))} /></div>
+              <div><label className="af-label">起点 Y1</label><input type="number" className="af-input font-mono" value={p.y1 ?? 0} onChange={(e) => updateParam('y1', Number(e.target.value))} /></div>
+              <div><label className="af-label">终点 X2</label><input type="number" className="af-input font-mono" value={p.x2 ?? 0} onChange={(e) => updateParam('x2', Number(e.target.value))} /></div>
+              <div><label className="af-label">终点 Y2</label><input type="number" className="af-input font-mono" value={p.y2 ?? 0} onChange={(e) => updateParam('y2', Number(e.target.value))} /></div>
+            </div>
+            <div><label className="af-label">拖拽耗时（秒）</label><input type="number" step="0.05" className="af-input font-mono" value={p.duration_sec ?? 0.45} onChange={(e) => updateParam('duration_sec', Number(e.target.value))} /></div>
+          </div>
+        )}
+
+        {step.type === 'mouse_scroll' && (
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-2">
+              <div><label className="af-label">滚动刻度（负向下）</label><input type="number" className="af-input font-mono" value={p.clicks ?? -5} onChange={(e) => updateParam('clicks', Number(e.target.value))} /></div>
+              <div className="flex items-end pb-1.5"><label className="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" checked={!!p.horizontal} onChange={(e) => updateParam('horizontal', e.target.checked)} /> 水平滚轮</label></div>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div><label className="af-label">目标 X（留空原地滚）</label><input className="af-input font-mono" value={p.x ?? ''} onChange={(e) => updateParam('x', e.target.value)} /></div>
+              <div><label className="af-label">目标 Y</label><input className="af-input font-mono" value={p.y ?? ''} onChange={(e) => updateParam('y', e.target.value)} /></div>
+            </div>
+          </div>
+        )}
+
+        {step.type === 'key_press' && (
+          <div className="grid grid-cols-2 gap-2">
+            <div><label className="af-label">按键名</label><input className="af-input font-mono" value={p.key ?? 'enter'} onChange={(e) => updateParam('key', e.target.value)} /></div>
+            <div><label className="af-label">次数</label><input type="number" min={1} className="af-input font-mono" value={p.count ?? 1} onChange={(e) => updateParam('count', Number(e.target.value))} /></div>
+          </div>
+        )}
+
+        {step.type === 'hotkey' && (
+          <div>
+            <label className="af-label">组合键</label>
+            <input className="af-input font-mono" value={p.keys ?? 'ctrl+c'} onChange={(e) => updateParam('keys', e.target.value)} />
+            <div className="flex flex-wrap gap-1.5 mt-2">
+              {['ctrl+a', 'ctrl+c', 'ctrl+v', 'ctrl+s', 'alt+tab', 'alt+f4', 'win+d'].map((hk) => (
+                <button key={hk} type="button" onClick={() => updateParam('keys', hk)} className="px-2 py-0.5 text-[11px] font-mono bg-slate-800 hover:bg-slate-700 text-cyan-300 rounded">{hk}</button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {step.type === 'text_input' && (
+          <div className="space-y-3">
+            {renderDynamicDataBar('text')}
+            <div>
+              <label className="af-label">输入文本（支持直接修改中文或点击上方一键绑定动态变量）</label>
+              <textarea rows={4} className="af-input font-mono text-xs" value={p.text ?? ''} onChange={(e) => updateParam('text', e.target.value)} />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="af-label">输入引擎模式（支持向日葵等远程桌面）</label>
+                <select className="af-input text-xs" value={p.mode || 'auto'} onChange={(e) => updateParam('mode', e.target.value)}>
+                  <option value="auto">智能自适应（推荐：远程桌面自动切硬件扫描码）</option>
+                  <option value="hardware_scancode">硬件扫描码直打（专治向日葵/ToDesk/远程锁屏）</option>
+                  <option value="remote_paste">远程同步粘贴（专治向日葵/ToDesk 远程中文）</option>
+                  <option value="human_unicode">拟真 Unicode（本地防输入法乱码）</option>
+                  <option value="unicode">极速 Unicode（本地防输入法乱码）</option>
+                  <option value="clipboard">剪贴板粘贴（大段秒输）</option>
+                </select>
+              </div>
+              <div><label className="af-label">字符间隔(ms)</label><input type="number" className="af-input font-mono" value={p.char_delay_ms ?? 22} onChange={(e) => updateParam('char_delay_ms', Number(e.target.value))} /></div>
+            </div>
+            <div className="flex flex-wrap gap-4 text-xs text-slate-300">
+              <label className="flex items-center gap-1.5"><input type="checkbox" checked={!!p.clear_before} onChange={(e) => updateParam('clear_before', e.target.checked)} /> 先清空</label>
+              <label className="flex items-center gap-1.5"><input type="checkbox" checked={!!p.press_enter} onChange={(e) => updateParam('press_enter', e.target.checked)} /> 回车</label>
+              <label className="flex items-center gap-1.5"><input type="checkbox" checked={!!p.click_first} onChange={(e) => updateParam('click_first', e.target.checked)} /> 先点击聚焦</label>
+            </div>
+            {p.click_first && (
+              <div className="p-2.5 rounded-lg bg-obsidian-950/70 border border-slate-800 space-y-2">
+                <button onClick={() => handlePickPoint('coord')} className="af-btn-secondary w-full text-xs"><Crosshair className="w-3.5 h-3.5 text-cyan-400" /> 取输入框坐标 ({p.x},{p.y})</button>
+                <div className="grid grid-cols-2 gap-2">
+                  <input type="number" className="af-input font-mono text-xs" value={p.x ?? 0} onChange={(e) => updateParam('x', Number(e.target.value))} />
+                  <input type="number" className="af-input font-mono text-xs" value={p.y ?? 0} onChange={(e) => updateParam('y', Number(e.target.value))} />
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {step.type === 'clipboard_set' && <div><label className="af-label">写入剪贴板内容</label><textarea rows={3} className="af-input font-mono text-xs" value={p.text ?? ''} onChange={(e) => updateParam('text', e.target.value)} /></div>}
+        {step.type === 'clipboard_get' && <div><label className="af-label">保存到变量名</label><input className="af-input font-mono" value={p.save_to ?? 'clip_text'} onChange={(e) => updateParam('save_to', e.target.value)} /></div>}
+
+        {step.type === 'app_launch' && (
+          <div className="space-y-3">
+            <div><label className="af-label">程序路径或命令</label><input className="af-input font-mono text-xs" value={p.target ?? ''} onChange={(e) => updateParam('target', e.target.value)} /></div>
+            <div><label className="af-label">启动参数</label><input className="af-input font-mono text-xs" value={p.args ?? ''} onChange={(e) => updateParam('args', e.target.value)} /></div>
+            <div><label className="af-label">启动后等待(ms)</label><input type="number" className="af-input font-mono" value={p.wait_ms ?? 800} onChange={(e) => updateParam('wait_ms', Number(e.target.value))} /></div>
+          </div>
+        )}
+
+        {(step.type === 'window_activate' || step.type === 'window_wait') && (
+          <div className="space-y-3">
+            {renderWindowPicker('title_pattern', '窗口标题正则')}
+            <div><label className="af-label">进程名正则（可选）</label><input className="af-input font-mono text-xs" value={p.process_pattern ?? ''} onChange={(e) => updateParam('process_pattern', e.target.value)} /></div>
+            <div className="grid grid-cols-2 gap-2">
+              <div><label className="af-label">超时（秒）</label><input type="number" className="af-input font-mono" value={p.timeout_sec ?? 5} onChange={(e) => updateParam('timeout_sec', Number(e.target.value))} /></div>
+              {step.type === 'window_activate' ? (
+                <div className="flex items-end pb-1.5"><label className="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" checked={!!p.maximize} onChange={(e) => updateParam('maximize', e.target.checked)} /> 最大化</label></div>
+              ) : (
+                <div>
+                  <label className="af-label">等待状态</label>
+                  <select className="af-input" value={p.state || 'appear'} onChange={(e) => updateParam('state', e.target.value)}><option value="appear">出现</option><option value="close">关闭</option></select>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {(step.type === 'uia_click' || step.type === 'uia_set_text' || step.type === 'uia_get_text') && (
+          <div className="space-y-3">
+            <button onClick={() => handlePickPoint('uia')} disabled={!!busyTool} className="w-full af-btn-primary py-2 text-xs"><Crosshair className="w-4 h-4" /> 点击桌面控件自动拾取 UIA 属性</button>
+            {renderWindowPicker('window_title', '所属窗口标题')}
+            <div className="grid grid-cols-2 gap-2">
+              <div><label className="af-label">控件名称 Name</label><input className="af-input font-mono text-xs" value={p.control_name ?? ''} onChange={(e) => updateParam('control_name', e.target.value)} /></div>
+              <div><label className="af-label">AutomationId</label><input className="af-input font-mono text-xs" value={p.automation_id ?? ''} onChange={(e) => updateParam('automation_id', e.target.value)} /></div>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div><label className="af-label">控件类型</label><input className="af-input font-mono text-xs" value={p.control_type ?? ''} onChange={(e) => updateParam('control_type', e.target.value)} /></div>
+              <div><label className="af-label">超时（秒）</label><input type="number" className="af-input font-mono" value={p.timeout_sec ?? 5} onChange={(e) => updateParam('timeout_sec', Number(e.target.value))} /></div>
+            </div>
+            {step.type === 'uia_set_text' && <div><label className="af-label">写入文本</label><textarea rows={3} className="af-input font-mono text-xs" value={p.text ?? ''} onChange={(e) => updateParam('text', e.target.value)} /></div>}
+            {step.type === 'uia_get_text' && <div><label className="af-label">保存到变量</label><input className="af-input font-mono" value={p.save_to ?? 'ctrl_text'} onChange={(e) => updateParam('save_to', e.target.value)} /></div>}
+          </div>
+        )}
+
+        {(step.type === 'image_click' || step.type === 'image_wait') && (
+          <div className="space-y-3">
+            <button onClick={() => handleCropTemplate(true)} disabled={!!busyTool} className="w-full af-btn-primary py-2 text-xs"><Crop className="w-4 h-4" /> 框选屏幕区域保存为找图模板</button>
+            <div>
+              <label className="af-label">选择模板图像</label>
+              <select className="af-input text-xs" value={p.template || ''} onChange={(e) => updateParam('template', e.target.value)}>
+                <option value="">-- 请选择或框选新建模板 --</option>
+                {templates.map((t) => <option key={t.id} value={t.filename}>{t.name} ({t.width}×{t.height})</option>)}
+              </select>
+              {p.template && <div className="mt-2 p-2 bg-obsidian-950 rounded-lg border border-slate-800 flex justify-center"><img src={`/media/templates/${p.template}`} alt="template" className="max-h-24 object-contain rounded" /></div>}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div><label className="af-label">相似度</label><input type="number" step="0.02" min={0.4} max={0.99} className="af-input font-mono" value={p.confidence ?? 0.82} onChange={(e) => updateParam('confidence', Number(e.target.value))} /></div>
+              <div><label className="af-label">超时（秒）</label><input type="number" className="af-input font-mono" value={p.timeout_sec ?? 8} onChange={(e) => updateParam('timeout_sec', Number(e.target.value))} /></div>
+            </div>
+            {renderWindowPicker('window_title', '限定窗口（留空全屏）')}
+          </div>
+        )}
+
+        {(step.type === 'ocr_click' || step.type === 'ocr_read') && (
+          <div className="space-y-3">
+            {step.type === 'ocr_click' && (
+              <>
+                <div><label className="af-label">查找并点击的屏幕文字</label><input className="af-input" value={p.query ?? ''} onChange={(e) => updateParam('query', e.target.value)} /></div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div><label className="af-label">超时（秒）</label><input type="number" className="af-input font-mono" value={p.timeout_sec ?? 8} onChange={(e) => updateParam('timeout_sec', Number(e.target.value))} /></div>
+                  <div className="flex items-end gap-3 pb-1.5 text-xs text-slate-300">
+                    <label className="flex items-center gap-1"><input type="checkbox" checked={!!p.exact} onChange={(e) => updateParam('exact', e.target.checked)} /> 精确</label>
+                    <label className="flex items-center gap-1"><input type="checkbox" checked={!!p.use_regex} onChange={(e) => updateParam('use_regex', e.target.checked)} /> 正则</label>
+                  </div>
+                </div>
+              </>
+            )}
+            {renderWindowPicker('window_title', '限定窗口（留空全屏）')}
+            {step.type === 'ocr_read' && (
+              <div className="space-y-2.5">
+                <div className="af-subcard p-2.5 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] text-slate-300 font-medium">巡检识别区域（可选，留空识别整个窗口/全屏）</span>
+                    {p.region && (
+                      <button type="button" onClick={() => updateParam('region', null)} className="text-[10.5px] text-slate-400 hover:text-rose-300">
+                        清除框选
+                      </button>
+                    )}
+                  </div>
+                  <button type="button" onClick={() => handleCropTemplate(false)} disabled={!!busyTool} className="af-btn-secondary w-full text-xs">
+                    <Crop className="w-3.5 h-3.5 text-amber-400" />
+                    {p.region ? `重选区域 (${p.region.left},${p.region.top} · ${p.region.width}×${p.region.height})` : '✂ 框选局部巡检区域'}
+                  </button>
+                </div>
+                <div><label className="af-label">识别文字存入变量</label><input className="af-input font-mono" value={p.save_to ?? 'screen_text'} onChange={(e) => updateParam('save_to', e.target.value)} /></div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {step.type === 'screenshot' && (
+          <div className="space-y-3">
+            {renderWindowPicker('window_title', '截取窗口（留空截全屏）')}
+            <div><label className="af-label">文件名（可选）</label><input className="af-input font-mono text-xs" value={p.filename ?? ''} onChange={(e) => updateParam('filename', e.target.value)} /></div>
+            <div><label className="af-label">路径存入变量</label><input className="af-input font-mono" value={p.save_to ?? 'shot_path'} onChange={(e) => updateParam('save_to', e.target.value)} /></div>
+          </div>
+        )}
+
+        {step.type === 'web_connect' && (
+          <div className="space-y-3">
+            <div>
+              <label className="af-label">浏览器控制模式</label>
+              <select className="af-input" value={p.mode || 'cdp'} onChange={(e) => updateParam('mode', e.target.value)}>
+                <option value="cdp">接管本机 Chrome/Edge (CDP，保留登录态)</option>
+                <option value="persistent">独立持久化浏览器 (Playwright)</option>
+              </select>
+            </div>
+            {p.mode === 'cdp' ? (
+              <div><label className="af-label">CDP 调试地址</label><input className="af-input font-mono text-xs" value={p.cdp_url ?? 'http://127.0.0.1:9222'} onChange={(e) => updateParam('cdp_url', e.target.value)} /></div>
+            ) : (
+              <div className="grid grid-cols-2 gap-2">
+                <div><label className="af-label">内核</label><select className="af-input" value={p.channel || 'chrome'} onChange={(e) => updateParam('channel', e.target.value)}><option value="chrome">Chrome</option><option value="msedge">Edge</option></select></div>
+                <div className="flex items-end pb-1.5"><label className="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" checked={!!p.headless} onChange={(e) => updateParam('headless', e.target.checked)} /> 无头模式</label></div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {step.type === 'web_goto' && (
+          <div className="space-y-3">
+            <div><label className="af-label">目标网址 URL</label><input className="af-input font-mono text-xs" value={p.url ?? ''} onChange={(e) => updateParam('url', e.target.value)} /></div>
+            <div><label className="af-label">等待条件</label><select className="af-input" value={p.wait_until || 'domcontentloaded'} onChange={(e) => updateParam('wait_until', e.target.value)}><option value="domcontentloaded">DOM 就绪</option><option value="load">完全加载</option><option value="networkidle">网络空闲</option></select></div>
+          </div>
+        )}
+
+        {(step.type === 'web_click' || step.type === 'web_input' || step.type === 'web_wait' || step.type === 'web_extract' || step.type === 'web_select') && (
+          <div className="space-y-3">
+            <button onClick={() => handlePickWebElement('selector')} disabled={!!busyTool} className="w-full af-btn-secondary border-indigo-500/40 text-indigo-300 hover:bg-indigo-500/15 py-2 text-xs">
+              {busyTool === 'webpick' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Globe className="w-4 h-4" />}
+              从实时浏览器画面拾取网页元素 (CDP)
+            </button>
+            <div><label className="af-label">元素选择器 (CSS / XPath / text=...)</label><input className="af-input font-mono text-xs" value={p.selector ?? ''} onChange={(e) => updateParam('selector', e.target.value)} /></div>
+            {step.type === 'web_input' && (
+              <>
+                {renderDynamicDataBar('text')}
+                <div><label className="af-label">填写文本（支持直接输入或点击上方绑定数据池/验证码）</label><textarea rows={3} className="af-input font-mono text-xs" value={p.text ?? ''} onChange={(e) => updateParam('text', e.target.value)} /></div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div><label className="af-label">方式</label><select className="af-input" value={p.input_mode || 'fill'} onChange={(e) => updateParam('input_mode', e.target.value)}><option value="fill">Fill 直接填值</option><option value="type">Type 拟真逐字</option><option value="paste">Paste 粘贴</option></select></div>
+                  <div><label className="af-label">间隔(ms)</label><input type="number" className="af-input font-mono" value={p.delay_ms ?? 35} onChange={(e) => updateParam('delay_ms', Number(e.target.value))} /></div>
+                </div>
+                <div className="flex gap-4 text-xs text-slate-300">
+                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={!!p.clear_before} onChange={(e) => updateParam('clear_before', e.target.checked)} /> 先清空</label>
+                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={!!p.press_enter} onChange={(e) => updateParam('press_enter', e.target.checked)} /> 回车</label>
+                </div>
+              </>
+            )}
+            {step.type === 'web_extract' && (
+              <div className="grid grid-cols-2 gap-2">
+                <div><label className="af-label">提取类型</label><select className="af-input" value={p.extract_type || 'inner_text'} onChange={(e) => updateParam('extract_type', e.target.value)}><option value="inner_text">innerText</option><option value="all_texts">全部列表</option><option value="value">value</option><option value="attr">属性</option><option value="html">HTML</option></select></div>
+                <div><label className="af-label">存入变量</label><input className="af-input font-mono" value={p.save_to ?? 'web_data'} onChange={(e) => updateParam('save_to', e.target.value)} /></div>
+              </div>
+            )}
+            {step.type === 'web_select' && (
+              <div className="grid grid-cols-2 gap-2">
+                <div><label className="af-label">Value</label><input className="af-input font-mono text-xs" value={p.value ?? ''} onChange={(e) => updateParam('value', e.target.value)} /></div>
+                <div><label className="af-label">或 Label</label><input className="af-input text-xs" value={p.label ?? ''} onChange={(e) => updateParam('label', e.target.value)} /></div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {step.type === 'web_eval_js' && (
+          <div className="space-y-3">
+            <div className="border border-slate-700/80 rounded-lg overflow-hidden h-44">
+              <Editor height="100%" defaultLanguage="javascript" theme="vs-dark" value={p.script ?? ''} onChange={(v) => updateParam('script', v || '')} options={{ minimap: { enabled: false }, fontSize: 12, lineNumbers: 'off', scrollBeyondLastLine: false }} />
+            </div>
+            <div><label className="af-label">返回值存入变量</label><input className="af-input font-mono" value={p.save_to ?? 'js_result'} onChange={(e) => updateParam('save_to', e.target.value)} /></div>
+          </div>
+        )}
+
+        {step.type === 'web_switch_tab' && (
+          <div className="space-y-3">
+            <div><label className="af-label">标题/URL关键词</label><input className="af-input" value={p.match ?? ''} onChange={(e) => updateParam('match', e.target.value)} /></div>
+            <div><label className="af-label">或打开新标签页 URL</label><input className="af-input font-mono text-xs" value={p.new_url ?? ''} onChange={(e) => updateParam('new_url', e.target.value)} /></div>
+          </div>
+        )}
+
+        {step.type === 'web_scroll' && (
+          <div className="space-y-3">
+            <div><label className="af-label">垂直滚动像素</label><input type="number" className="af-input font-mono" value={p.delta_y ?? 600} onChange={(e) => updateParam('delta_y', Number(e.target.value))} /></div>
+            <div><label className="af-label">或滚动到元素选择器</label><input className="af-input font-mono text-xs" value={p.selector ?? ''} onChange={(e) => updateParam('selector', e.target.value)} /></div>
+          </div>
+        )}
+
+        {step.type === 'wait' && (
+          <div className="space-y-3">
+            <label className="flex items-start gap-2 p-2.5 rounded-xl bg-sky-500/10 border border-sky-400/25 text-xs text-sky-100 cursor-pointer">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={!!p.smart_wait}
+                onChange={(e) => updateParam('smart_wait', e.target.checked)}
+              />
+              <div>
+                <div className="font-medium">⚡ 启用智能自适应等待（去除发呆冗余，加载慢则耐心等）</div>
+                <div className="text-[11px] text-slate-400 mt-0.5">
+                  自动监测下一步目标窗口、控件锚点或画面稳定：就绪立即执行，网页/远程卡顿时最长等到上限。
+                </div>
+              </div>
+            </label>
+            {p.smart_wait ? (
+              <div className="grid grid-cols-3 gap-2">
+                <div><label className="af-label">最短缓冲(ms)</label><input type="number" className="af-input font-mono text-xs" value={p.min_ms || 240} onChange={(e) => updateParam('min_ms', Number(e.target.value))} /></div>
+                <div><label className="af-label">发呆封顶(ms)</label><input type="number" className="af-input font-mono text-xs" value={p.idle_cap_ms ?? 1400} onChange={(e) => updateParam('idle_cap_ms', Number(e.target.value))} /></div>
+                <div><label className="af-label">加载上限(ms)</label><input type="number" className="af-input font-mono text-xs" value={p.max_wait_ms ?? 10000} onChange={(e) => updateParam('max_wait_ms', Number(e.target.value))} /></div>
+              </div>
+            ) : (
+              <>
+                <div><label className="af-label">固定等待毫秒 (ms)</label><input type="number" className="af-input font-mono" value={p.ms ?? 1000} onChange={(e) => updateParam('ms', Number(e.target.value))} /></div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div><label className="af-label">随机最小(ms)</label><input className="af-input font-mono" value={p.min_ms ?? ''} onChange={(e) => updateParam('min_ms', e.target.value)} /></div>
+                  <div><label className="af-label">随机最大(ms)</label><input className="af-input font-mono" value={p.max_ms ?? ''} onChange={(e) => updateParam('max_ms', e.target.value)} /></div>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {step.type === 'set_var' && (
+          <div className="space-y-3">
+            <div><label className="af-label">变量名</label><input className="af-input font-mono" value={p.key ?? ''} onChange={(e) => updateParam('key', e.target.value)} /></div>
+            <div><label className="af-label">变量值 / 表达式</label><input className="af-input font-mono text-xs" value={p.value ?? ''} onChange={(e) => updateParam('value', e.target.value)} /></div>
+            <label className="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" checked={!!p.is_expression} onChange={(e) => updateParam('is_expression', e.target.checked)} /> Python 表达式</label>
+          </div>
+        )}
+
+        {step.type === 'condition_if' && <div><label className="af-label">Python 条件表达式</label><input className="af-input font-mono text-xs" value={p.expression ?? ''} onChange={(e) => updateParam('expression', e.target.value)} /></div>}
+
+        {step.type === 'loop' && (
+          <div className="space-y-3">
+            <div><label className="af-label">循环模式</label><select className="af-input" value={p.loop_mode || 'times'} onChange={(e) => updateParam('loop_mode', e.target.value)}><option value="times">固定次数</option><option value="for_each">遍历列表</option><option value="while">While 条件</option></select></div>
+            {p.loop_mode === 'for_each' ? (
+              <div className="grid grid-cols-2 gap-2">
+                <div><label className="af-label">列表变量</label><input className="af-input font-mono" value={p.items ?? ''} onChange={(e) => updateParam('items', e.target.value)} /></div>
+                <div><label className="af-label">项变量名</label><input className="af-input font-mono" value={p.item_var ?? 'item'} onChange={(e) => updateParam('item_var', e.target.value)} /></div>
+              </div>
+            ) : p.loop_mode === 'while' ? (
+              <div><label className="af-label">While 表达式</label><input className="af-input font-mono text-xs" value={p.expression ?? ''} onChange={(e) => updateParam('expression', e.target.value)} /></div>
+            ) : (
+              <div><label className="af-label">重复次数</label><input type="number" min={1} className="af-input font-mono" value={p.times ?? 3} onChange={(e) => updateParam('times', Number(e.target.value))} /></div>
+            )}
+          </div>
+        )}
+
+        {step.type === 'http_request' && (
+          <div className="space-y-3">
+            <div className="grid grid-cols-3 gap-2">
+              <select className="af-input font-mono" value={p.method || 'GET'} onChange={(e) => updateParam('method', e.target.value)}><option>GET</option><option>POST</option><option>PUT</option><option>DELETE</option></select>
+              <input className="af-input col-span-2 font-mono text-xs" value={p.url ?? ''} onChange={(e) => updateParam('url', e.target.value)} />
+            </div>
+            <div><label className="af-label">Headers JSON</label><textarea rows={2} className="af-input font-mono text-xs" value={typeof p.headers === 'string' ? p.headers : JSON.stringify(p.headers || {})} onChange={(e) => updateParam('headers', e.target.value)} /></div>
+            <div><label className="af-label">Body JSON</label><textarea rows={3} className="af-input font-mono text-xs" value={typeof p.body === 'string' ? p.body : JSON.stringify(p.body || '')} onChange={(e) => updateParam('body', e.target.value)} /></div>
+            <div><label className="af-label">响应存入变量</label><input className="af-input font-mono" value={p.save_to ?? 'http_resp'} onChange={(e) => updateParam('save_to', e.target.value)} /></div>
+          </div>
+        )}
+
+        {step.type === 'call_workflow' && (
+          <div className="space-y-3">
+            <div><label className="af-label">子流程</label><select className="af-input" value={p.workflow_id || ''} onChange={(e) => updateParam('workflow_id', e.target.value)}><option value="">-- 选择 --</option>{allWorkflows.filter((w) => w.id !== workflow.id).map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}</select></div>
+            <div><label className="af-label">传参 JSON</label><textarea rows={2} className="af-input font-mono text-xs" value={typeof p.variables === 'string' ? p.variables : JSON.stringify(p.variables || {})} onChange={(e) => updateParam('variables', e.target.value)} /></div>
+          </div>
+        )}
+
+        {step.type === 'log_message' && (
+          <div className="space-y-2">
+            <div><label className="af-label">日志内容</label><input className="af-input" value={p.message ?? ''} onChange={(e) => updateParam('message', e.target.value)} /></div>
+            <div><label className="af-label">级别</label><select className="af-input" value={p.level || 'info'} onChange={(e) => updateParam('level', e.target.value)}><option value="info">Info</option><option value="success">Success</option><option value="warn">Warning</option></select></div>
+          </div>
+        )}
+
+        {step.type === 'python_script' && (
+          <div>
+            <label className="af-label">嵌入式 Python 代码</label>
+            <div className="border border-slate-700/80 rounded-lg overflow-hidden h-64">
+              <Editor height="100%" defaultLanguage="python" theme="vs-dark" value={p.code ?? ''} onChange={(v) => updateParam('code', v || '')} options={{ minimap: { enabled: false }, fontSize: 12, tabSize: 4, scrollBeyondLastLine: false, automaticLayout: true }} />
+            </div>
+          </div>
+        )}
+
+        {(step.type === 'ai_ask' || step.type === 'ai_vision') && (
+          <div className="space-y-3">
+            <div><label className="af-label">AI Prompt</label><textarea rows={4} className="af-input text-xs" value={p.prompt ?? ''} onChange={(e) => updateParam('prompt', e.target.value)} /></div>
+            {step.type === 'ai_ask' ? (
+              <label className="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" checked={!!p.expect_json} onChange={(e) => updateParam('expect_json', e.target.checked)} /> 结构化 JSON</label>
+            ) : (
+              <>
+                {renderWindowPicker('window_title', '截图范围窗口')}
+                <label className="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" checked={!!p.auto_click} onChange={(e) => updateParam('auto_click', e.target.checked)} /> 识别到坐标后自动点击</label>
+              </>
+            )}
+            <div><label className="af-label">存入变量</label><input className="af-input font-mono" value={p.save_to ?? (step.type === 'ai_ask' ? 'ai_reply' : 'ai_pos')} onChange={(e) => updateParam('save_to', e.target.value)} /></div>
+          </div>
+        )}
+
+        {/* Advanced Delay / Retry / Error Handling */}
+        <div className="pt-2 border-t border-slate-800/80">
+          <button type="button" onClick={() => setShowAdvanced(!showAdvanced)} className="text-xs text-slate-400 hover:text-cyan-300 flex items-center gap-1">
+            <Sliders className="w-3.5 h-3.5" /> {showAdvanced ? '收起容错、停顿与重试设置' : '展开步前停顿、重试与容错设置'}
+          </button>
+          {showAdvanced && (
+            <div className="mt-3 space-y-2.5 p-3 rounded-lg bg-obsidian-950/60 border border-slate-800">
+              <div className="grid grid-cols-2 gap-2">
+                <div><label className="af-label">执行前停顿(ms)</label><input type="number" className="af-input font-mono text-xs" value={step.delay_before_ms} onChange={(e) => onChange({ ...step, delay_before_ms: Number(e.target.value) })} /></div>
+                <div><label className="af-label">失败重试次数</label><input type="number" min={0} max={20} className="af-input font-mono text-xs" value={step.retry_count} onChange={(e) => onChange({ ...step, retry_count: Number(e.target.value) })} /></div>
+              </div>
+              <div>
+                <label className="af-label">出错时策略</label>
+                <select className="af-input text-xs" value={step.on_error} onChange={(e) => onChange({ ...step, on_error: e.target.value as any })}>
+                  <option value="fail">终止或调试暂停</option>
+                  <option value="continue">忽略错误继续</option>
+                  <option value="skip_remaining">优雅结束本轮</option>
+                </select>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {testResult && (
+          <div className={`p-3 rounded-lg border text-xs ${testResult.ok ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-200' : 'bg-rose-950/40 border-rose-500/40 text-rose-200'}`}>
+            <div className="flex items-center gap-1.5 font-semibold mb-1">
+              {testResult.ok ? <CheckCircle2 className="w-4 h-4 text-emerald-400" /> : <XCircle className="w-4 h-4 text-rose-400" />}
+              {testResult.ok ? `单步试跑通过 (${testResult.duration_ms}ms)` : `单步试跑失败 (${testResult.duration_ms}ms)`}
+            </div>
+            <pre className="font-mono text-[11px] whitespace-pre-wrap break-all max-h-36 overflow-y-auto opacity-90">
+              {testResult.ok ? JSON.stringify(testResult.result, null, 2) : testResult.error}
+            </pre>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}

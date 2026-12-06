@@ -1,0 +1,274 @@
+name: Release Desktop (.exe) & Android (.apk)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading v (e.g. 2.2.0)"
+        required: true
+        default: "2.2.0"
+      notes:
+        description: "Release changelog summary"
+        required: false
+        default: "AutoForge Studio 双端正式发行版（Windows 安装包 + Android 伴侣 APK）"
+
+permissions:
+  contents: write
+
+jobs:
+  resolve-meta:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - id: meta
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            VER="${{ github.event.inputs.version }}"
+            VER="${VER#v}"
+            TAG="v${VER}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            VER="${TAG#v}"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+  build-windows:
+    needs: resolve-meta
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js & pnpm
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Enable pnpm
+        run: corepack enable; corepack prepare pnpm@latest --activate
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build Frontend SPA
+        working-directory: frontend
+        run: |
+          pnpm install
+          pnpm run build
+
+      - name: Install Python Backend Dependencies & PyInstaller
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt "pyinstaller>=6.10.0"
+
+      - name: Generate Brand Icons
+        run: python packaging/generate_icon.py
+
+      - name: Bundle Windows Desktop App (PyInstaller)
+        run: pyinstaller --clean --noconfirm packaging/autoforge.spec
+
+      - name: Build Windows Setup Installer (Inno Setup 6)
+        shell: pwsh
+        run: |
+          $ver = "${{ needs.resolve-meta.outputs.version }}"
+          New-Item -ItemType Directory -Force -Path dist-release | Out-Null
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { $iscc = (Get-Command iscc).Source }
+          & $iscc "/DMyAppVersion=$ver" packaging\AutoForgeSetup.iss
+          $exe = "dist-release\AutoForge-Studio-Setup-$ver.exe"
+          if (-not (Test-Path $exe)) { throw "Expected installer not found: $exe" }
+          $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          $size = (Get-Item $exe).Length
+          Set-Content -Path "dist-release\windows.sha256" -Value $sha -NoNewline
+          Set-Content -Path "dist-release\windows.size" -Value "$size" -NoNewline
+          Write-Host "Built $exe ($size bytes, sha256=$sha)"
+
+      - name: Upload Windows Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: |
+            dist-release/AutoForge-Studio-Setup-*.exe
+            dist-release/windows.sha256
+            dist-release/windows.size
+
+  build-android:
+    needs: resolve-meta
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js & pnpm
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Enable pnpm
+        run: corepack enable && corepack prepare pnpm@latest --activate
+
+      - name: Setup JDK 17 (for Gradle & Capacitor 6)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Build Frontend SPA
+        working-directory: frontend
+        run: |
+          pnpm install
+          pnpm run build
+
+      - name: Install Capacitor & Prepare Hardened Android Project
+        working-directory: mobile-app
+        env:
+          APP_VERSION: ${{ needs.resolve-meta.outputs.version }}
+        run: |
+          npm install
+          npx cap add android
+          npx cap sync android
+          node scripts/prepare-android.mjs
+
+      - name: Configure Release Signing Keystore (optional secret)
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        shell: bash
+        run: |
+          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > "$GITHUB_WORKSPACE/mobile-app/release.keystore"
+          echo "ANDROID_KEYSTORE_PATH=$GITHUB_WORKSPACE/mobile-app/release.keystore" >> "$GITHUB_ENV"
+
+      - name: Build Signed Android APK
+        working-directory: mobile-app/android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Collect APK & Checksum
+        shell: bash
+        run: |
+          VER="${{ needs.resolve-meta.outputs.version }}"
+          mkdir -p dist-release
+          APK_SRC=$(find mobile-app/android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          if [[ -z "$APK_SRC" ]]; then
+            echo "ERROR: No release APK produced!"
+            exit 1
+          fi
+          APK_OUT="dist-release/AutoForge-Companion-${VER}.apk"
+          cp "$APK_SRC" "$APK_OUT"
+          sha256sum "$APK_OUT" | awk '{print $1}' | tr -d '\n' > dist-release/android.sha256
+          stat -c%s "$APK_OUT" | tr -d '\n' > dist-release/android.size
+          ls -lh "$APK_OUT"
+
+      - name: Upload Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: |
+            dist-release/AutoForge-Companion-*.apk
+            dist-release/android.sha256
+            dist-release/android.size
+
+  publish-release:
+    needs: [resolve-meta, build-windows, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Windows Installer
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-installer
+          path: release-assets
+
+      - name: Download Android APK
+        uses: actions/download-artifact@v4
+        with:
+          name: android-apk
+          path: release-assets
+
+      - name: Generate latest.json Update Manifest
+        shell: bash
+        env:
+          VER: ${{ needs.resolve-meta.outputs.version }}
+          TAG: ${{ needs.resolve-meta.outputs.tag }}
+          REPO: ${{ github.repository }}
+          INPUT_NOTES: ${{ github.event.inputs.notes }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          ver = os.environ["VER"]
+          tag = os.environ["TAG"]
+          repo = os.environ["REPO"]
+          assets_dir = Path("release-assets")
+
+          win_name = f"AutoForge-Studio-Setup-{ver}.exe"
+          apk_name = f"AutoForge-Companion-{ver}.apk"
+          win_sha = (assets_dir / "windows.sha256").read_text().strip()
+          win_size = int((assets_dir / "windows.size").read_text().strip() or "0")
+          apk_sha = (assets_dir / "android.sha256").read_text().strip()
+          apk_size = int((assets_dir / "android.size").read_text().strip() or "0")
+
+          notes = (os.environ.get("INPUT_NOTES") or "").strip()
+          if not notes:
+              try:
+                  notes = subprocess.check_output(
+                      ["git", "tag", "-l", "--format=%(contents)", tag], text=True
+                  ).strip()
+              except Exception:
+                  notes = ""
+          if not notes:
+              notes = f"AutoForge Studio v{ver} 双端正式发布（Windows 安装包 + Android 伴侣 APK）。"
+
+          manifest = {
+              "version": ver,
+              "tag": tag,
+              "released_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "notes": notes,
+              "mandatory": False,
+              "windows": {
+                  "filename": win_name,
+                  "url": f"https://github.com/{repo}/releases/download/{tag}/{win_name}",
+                  "sha256": win_sha,
+                  "size_bytes": win_size,
+              },
+              "android": {
+                  "filename": apk_name,
+                  "url": f"https://github.com/{repo}/releases/download/{tag}/{apk_name}",
+                  "sha256": apk_sha,
+                  "size_bytes": apk_size,
+              },
+          }
+          (assets_dir / "latest.json").write_text(
+              json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+          )
+          (assets_dir / "RELEASE_NOTES.md").write_text(notes, encoding="utf-8")
+          print(json.dumps(manifest, ensure_ascii=False, indent=2))
+          PY
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.resolve-meta.outputs.tag }}
+          name: AutoForge Studio ${{ needs.resolve-meta.outputs.tag }}
+          body_path: release-assets/RELEASE_NOTES.md
+          files: |
+            release-assets/AutoForge-Studio-Setup-*.exe
+            release-assets/AutoForge-Companion-*.apk
+            release-assets/latest.json

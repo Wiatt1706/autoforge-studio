@@ -1,0 +1,721 @@
+from __future__ import annotations
+import ctypes
+from ctypes import wintypes
+import math
+import random
+import time
+from typing import Callable, Optional
+
+
+# ---- Enable Per-Monitor DPI Awareness V2 ----
+def ensure_dpi_aware() -> None:
+    try:
+        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    except Exception:
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:
+            try:
+                ctypes.windll.user32.SetProcessDPIAware()
+            except Exception:
+                pass
+
+
+ensure_dpi_aware()
+
+user32 = ctypes.windll.user32
+kernel32 = ctypes.windll.kernel32
+user32.VkKeyScanW.argtypes = [wintypes.WCHAR]
+user32.VkKeyScanW.restype = ctypes.c_short
+
+# Win32 SendInput Structures
+ULONG_PTR = ctypes.POINTER(ctypes.c_ulong)
+INPUT_MOUSE = 0
+INPUT_KEYBOARD = 1
+
+MOUSEEVENTF_MOVE = 0x0001
+MOUSEEVENTF_LEFTDOWN = 0x0002
+MOUSEEVENTF_LEFTUP = 0x0004
+MOUSEEVENTF_RIGHTDOWN = 0x0008
+MOUSEEVENTF_RIGHTUP = 0x0010
+MOUSEEVENTF_MIDDLEDOWN = 0x0020
+MOUSEEVENTF_MIDDLEUP = 0x0040
+MOUSEEVENTF_WHEEL = 0x0800
+MOUSEEVENTF_HWHEEL = 0x1000
+MOUSEEVENTF_VIRTUALDESK = 0x4000
+MOUSEEVENTF_ABSOLUTE = 0x8000
+
+KEYEVENTF_EXTENDEDKEY = 0x0001
+KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_UNICODE = 0x0004
+KEYEVENTF_SCANCODE = 0x0008
+
+SM_XVIRTUALSCREEN = 76
+SM_YVIRTUALSCREEN = 77
+SM_CXVIRTUALSCREEN = 78
+SM_CYVIRTUALSCREEN = 79
+
+CF_UNICODETEXT = 13
+GMEM_MOVEABLE = 0x0002
+
+# Remote desktop / VM viewers that ignore KEYEVENTF_UNICODE and require hardware VK+SCANCODE / clipboard sync!
+REMOTE_DESKTOP_PROCESSES = {
+    "awesun.exe",
+    "sunloginclient.exe",
+    "sunloginremote.exe",
+    "oray.exe",
+    "todesk.exe",
+    "todeskd.exe",
+    "mstsc.exe",
+    "teamviewer.exe",
+    "anydesk.exe",
+    "rustdesk.exe",
+    "vmware.exe",
+    "vmware-vmx.exe",
+    "virtualboxvm.exe",
+    "parsec.exe",
+    "parsecd.exe",
+    "moonlight.exe",
+    "vncviewer.exe",
+}
+
+
+def is_running_as_admin() -> bool:
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def get_foreground_process_name() -> str:
+    try:
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return ""
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if not pid.value:
+            return ""
+        import psutil
+        return (psutil.Process(pid.value).name() or "").lower()
+    except Exception:
+        return ""
+
+
+def is_remote_desktop_foreground() -> bool:
+    proc = get_foreground_process_name()
+    return proc in REMOTE_DESKTOP_PROCESSES
+
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", wintypes.LONG),
+        ("dy", wintypes.LONG),
+        ("mouseData", wintypes.DWORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", wintypes.WORD),
+        ("wScan", wintypes.WORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [
+        ("uMsg", wintypes.DWORD),
+        ("wParamL", wintypes.WORD),
+        ("wParamH", wintypes.WORD),
+    ]
+
+
+class _INPUT_UNION(ctypes.Union):
+    _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("hi", HARDWAREINPUT)]
+
+
+class INPUT(ctypes.Structure):
+    _fields_ = [("type", wintypes.DWORD), ("union", _INPUT_UNION)]
+
+
+class POINT(ctypes.Structure):
+    _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
+
+
+user32.SendInput.argtypes = (wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
+user32.SendInput.restype = wintypes.UINT
+kernel32.GlobalAlloc.argtypes = (wintypes.UINT, ctypes.c_size_t)
+kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+kernel32.GlobalLock.argtypes = (wintypes.HGLOBAL,)
+kernel32.GlobalLock.restype = ctypes.c_void_p
+kernel32.GlobalUnlock.argtypes = (wintypes.HGLOBAL,)
+kernel32.GlobalUnlock.restype = wintypes.BOOL
+user32.SetClipboardData.argtypes = (wintypes.UINT, wintypes.HANDLE)
+user32.SetClipboardData.restype = wintypes.HANDLE
+user32.GetClipboardData.argtypes = (wintypes.UINT,)
+user32.GetClipboardData.restype = wintypes.HANDLE
+
+
+VK_MAP: dict[str, int] = {
+    "backspace": 0x08, "bs": 0x08, "back": 0x08,
+    "tab": 0x09,
+    "enter": 0x0D, "return": 0x0D,
+    "shift": 0x10, "lshift": 0xA0, "rshift": 0xA1,
+    "ctrl": 0x11, "control": 0x11, "lctrl": 0xA2, "rctrl": 0xA3,
+    "alt": 0x12, "menu": 0x12, "lalt": 0xA4, "ralt": 0xA5,
+    "pause": 0x13, "capslock": 0x14, "caps": 0x14,
+    "esc": 0x1B, "escape": 0x1B,
+    "space": 0x20, " ": 0x20,
+    "pageup": 0x21, "pgup": 0x21,
+    "pagedown": 0x22, "pgdn": 0x22,
+    "end": 0x23, "home": 0x24,
+    "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28,
+    "printscreen": 0x2C, "prtsc": 0x2C,
+    "insert": 0x2D, "ins": 0x2D,
+    "delete": 0x2E, "del": 0x2E,
+    "win": 0x5B, "lwin": 0x5B, "meta": 0x5B, "cmd": 0x5B, "rwin": 0x5C,
+    "apps": 0x5D,
+    "num0": 0x60, "num1": 0x61, "num2": 0x62, "num3": 0x63, "num4": 0x64,
+    "num5": 0x65, "num6": 0x66, "num7": 0x67, "num8": 0x68, "num9": 0x69,
+    "multiply": 0x6A, "add": 0x6B, "subtract": 0x6D, "decimal": 0x6E, "divide": 0x6F,
+    "f1": 0x70, "f2": 0x71, "f3": 0x72, "f4": 0x73, "f5": 0x74, "f6": 0x75,
+    "f7": 0x76, "f8": 0x77, "f9": 0x78, "f10": 0x79, "f11": 0x7A, "f12": 0x7B,
+    "numlock": 0x90, "scrolllock": 0x91,
+    ";": 0xBA, "semicolon": 0xBA,
+    "=": 0xBB, "equal": 0xBB, "plus": 0xBB,
+    ",": 0xBC, "comma": 0xBC,
+    "-": 0xBD, "minus": 0xBD,
+    ".": 0xBE, "period": 0xBE,
+    "/": 0xBF, "slash": 0xBF,
+    "`": 0xC0, "grave": 0xC0,
+    "[": 0xDB, "lbracket": 0xDB,
+    "\\": 0xDC, "backslash": 0xDC,
+    "]": 0xDD, "rbracket": 0xDD,
+    "'": 0xDE, "quote": 0xDE,
+}
+for _c in "abcdefghijklmnopqrstuvwxyz":
+    VK_MAP[_c] = ord(_c.upper())
+for _d in "0123456789":
+    VK_MAP[_d] = ord(_d)
+
+EXTENDED_VKS = {
+    0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28,
+    0x2C, 0x2D, 0x2E, 0x5B, 0x5C, 0x5D, 0xA3, 0xA5, 0x6F,
+}
+
+
+def get_cursor_pos() -> tuple[int, int]:
+    pt = POINT()
+    user32.GetCursorPos(ctypes.byref(pt))
+    return int(pt.x), int(pt.y)
+
+
+def get_virtual_screen_bounds() -> tuple[int, int, int, int]:
+    vx = user32.GetSystemMetrics(SM_XVIRTUALSCREEN)
+    vy = user32.GetSystemMetrics(SM_YVIRTUALSCREEN)
+    vw = user32.GetSystemMetrics(SM_CXVIRTUALSCREEN)
+    vh = user32.GetSystemMetrics(SM_CYVIRTUALSCREEN)
+    return int(vx), int(vy), int(vw), int(vh)
+
+
+def _send_inputs(*inputs: INPUT) -> None:
+    arr = (INPUT * len(inputs))(*inputs)
+    user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
+
+
+def _move_raw(x: int, y: int) -> None:
+    vx, vy, vw, vh = get_virtual_screen_bounds()
+    dx = int(round((x - vx) * 65535.0 / max(1, vw - 1)))
+    dy = int(round((y - vy) * 65535.0 / max(1, vh - 1)))
+    inp = INPUT(
+        type=INPUT_MOUSE,
+        union=_INPUT_UNION(
+            mi=MOUSEINPUT(
+                dx=dx,
+                dy=dy,
+                mouseData=0,
+                dwFlags=MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                time=0,
+                dwExtraInfo=0,
+            )
+        ),
+    )
+    _send_inputs(inp)
+
+
+def _ease_in_out_cubic(t: float) -> float:
+    if t < 0.5:
+        return 4 * t * t * t
+    return 1 - pow(-2 * t + 2, 3) / 2
+
+
+def get_clipboard_text() -> str:
+    for _ in range(10):
+        if user32.OpenClipboard(0):
+            try:
+                handle = user32.GetClipboardData(CF_UNICODETEXT)
+                if not handle:
+                    return ""
+                ptr = kernel32.GlobalLock(handle)
+                if not ptr:
+                    return ""
+                try:
+                    return ctypes.wstring_at(ptr)
+                finally:
+                    kernel32.GlobalUnlock(handle)
+            finally:
+                user32.CloseClipboard()
+        time.sleep(0.02)
+    return ""
+
+
+def set_clipboard_text(text: str) -> bool:
+    encoded = (text + "\0").encode("utf-16-le")
+    for _ in range(10):
+        if user32.OpenClipboard(0):
+            try:
+                user32.EmptyClipboard()
+                hmem = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(encoded))
+                if not hmem:
+                    return False
+                ptr = kernel32.GlobalLock(hmem)
+                if not ptr:
+                    return False
+                try:
+                    ctypes.memmove(ptr, encoded, len(encoded))
+                finally:
+                    kernel32.GlobalUnlock(hmem)
+                user32.SetClipboardData(CF_UNICODETEXT, hmem)
+                return True
+            finally:
+                user32.CloseClipboard()
+        time.sleep(0.02)
+    return False
+
+
+class InputEngine:
+    """High-precision Win32 SendInput mouse, keyboard & IME-proof text engine."""
+
+    def __init__(
+        self,
+        human_like: bool = True,
+        mouse_speed: float = 1.0,
+        stop_checker: Optional[Callable[[], None]] = None,
+    ) -> None:
+        self.human_like = human_like
+        self.mouse_speed = mouse_speed
+        self.stop_checker = stop_checker
+
+    def _check_stop(self) -> None:
+        if self.stop_checker:
+            self.stop_checker()
+
+    def _sleep(self, seconds: float) -> None:
+        if seconds <= 0:
+            return
+        end = time.perf_counter() + seconds
+        while True:
+            self._check_stop()
+            rem = end - time.perf_counter()
+            if rem <= 0:
+                break
+            time.sleep(min(0.02, rem))
+
+    # ---- Mouse ----
+    def move_to(
+        self,
+        x: int,
+        y: int,
+        human_like: Optional[bool] = None,
+        speed: Optional[float] = None,
+        jitter_px: int = 0,
+    ) -> tuple[int, int]:
+        self._check_stop()
+        use_human = self.human_like if human_like is None else human_like
+        spd = self.mouse_speed if speed is None else speed
+
+        tx = int(round(x)) + (random.randint(-jitter_px, jitter_px) if jitter_px > 0 else 0)
+        ty = int(round(y)) + (random.randint(-jitter_px, jitter_px) if jitter_px > 0 else 0)
+
+        if not use_human or spd <= 0:
+            _move_raw(tx, ty)
+            return tx, ty
+
+        sx, sy = get_cursor_pos()
+        dist = math.hypot(tx - sx, ty - sy)
+        if dist < 3:
+            _move_raw(tx, ty)
+            return tx, ty
+
+        # Duration scales smoothly with distance (approx 0.14s ~ 0.65s at speed=1.0)
+        duration = max(0.08, min(0.75, (0.12 + dist / 2600.0) / max(0.2, spd)))
+        steps = max(12, min(90, int(duration * 110)))
+
+        # Generate organic cubic Bezier control points
+        dx, dy = tx - sx, ty - sy
+        perp_x, perp_y = -dy, dx
+        norm = max(1.0, math.hypot(perp_x, perp_y))
+        perp_x /= norm
+        perp_y /= norm
+
+        arc = min(90.0, dist * random.uniform(0.04, 0.16)) * random.choice([-1, 1])
+        c1x = sx + dx * random.uniform(0.22, 0.38) + perp_x * arc * random.uniform(0.5, 1.1)
+        c1y = sy + dy * random.uniform(0.22, 0.38) + perp_y * arc * random.uniform(0.5, 1.1)
+        c2x = sx + dx * random.uniform(0.62, 0.80) + perp_x * arc * random.uniform(0.2, 0.7)
+        c2y = sy + dy * random.uniform(0.62, 0.80) + perp_y * arc * random.uniform(0.2, 0.7)
+
+        step_dt = duration / steps
+        for i in range(1, steps + 1):
+            self._check_stop()
+            u = _ease_in_out_cubic(i / steps)
+            inv = 1.0 - u
+            px = (inv ** 3) * sx + 3 * (inv ** 2) * u * c1x + 3 * inv * (u ** 2) * c2x + (u ** 3) * tx
+            py = (inv ** 3) * sy + 3 * (inv ** 2) * u * c1y + 3 * inv * (u ** 2) * c2y + (u ** 3) * ty
+            _move_raw(int(round(px)), int(round(py)))
+            time.sleep(step_dt * random.uniform(0.8, 1.2))
+
+        _move_raw(tx, ty)
+        return tx, ty
+
+    def mouse_down(self, button: str = "left") -> None:
+        flag = {
+            "left": MOUSEEVENTF_LEFTDOWN,
+            "right": MOUSEEVENTF_RIGHTDOWN,
+            "middle": MOUSEEVENTF_MIDDLEDOWN,
+        }.get(button.lower(), MOUSEEVENTF_LEFTDOWN)
+        _send_inputs(INPUT(type=INPUT_MOUSE, union=_INPUT_UNION(mi=MOUSEINPUT(0, 0, 0, flag, 0, 0))))
+
+    def mouse_up(self, button: str = "left") -> None:
+        flag = {
+            "left": MOUSEEVENTF_LEFTUP,
+            "right": MOUSEEVENTF_RIGHTUP,
+            "middle": MOUSEEVENTF_MIDDLEUP,
+        }.get(button.lower(), MOUSEEVENTF_LEFTUP)
+        _send_inputs(INPUT(type=INPUT_MOUSE, union=_INPUT_UNION(mi=MOUSEINPUT(0, 0, 0, flag, 0, 0))))
+
+    def click(
+        self,
+        x: Optional[int] = None,
+        y: Optional[int] = None,
+        button: str = "left",
+        clicks: int = 1,
+        human_like: Optional[bool] = None,
+        speed: Optional[float] = None,
+        jitter_px: int = 0,
+        hold_ms: int = 0,
+    ) -> tuple[int, int]:
+        self._check_stop()
+        use_human = self.human_like if human_like is None else human_like
+        if x is not None and y is not None:
+            pos = self.move_to(x, y, human_like=use_human, speed=speed, jitter_px=jitter_px)
+        else:
+            pos = get_cursor_pos()
+
+        remote_fg = is_remote_desktop_foreground()
+        if remote_fg:
+            # Give remote desktop viewer (Sunlogin/ToDesk/RDP) time to sync cursor hover position before clicking!
+            self._sleep(0.055)
+
+        for i in range(max(1, clicks)):
+            self._check_stop()
+            self.mouse_down(button)
+            if hold_ms > 0:
+                self._sleep(hold_ms / 1000.0)
+            elif remote_fg:
+                self._sleep(0.048)
+            elif use_human:
+                self._sleep(random.uniform(0.025, 0.065))
+            else:
+                time.sleep(0.015)
+            self.mouse_up(button)
+            if i < clicks - 1:
+                self._sleep(0.08 if remote_fg else (random.uniform(0.055, 0.095) if use_human else 0.04))
+        if remote_fg:
+            self._sleep(0.05)
+        return pos
+
+    def drag(
+        self,
+        x1: int,
+        y1: int,
+        x2: int,
+        y2: int,
+        button: str = "left",
+        duration_sec: float = 0.45,
+        human_like: Optional[bool] = None,
+    ) -> None:
+        self._check_stop()
+        use_human = self.human_like if human_like is None else human_like
+        self.move_to(x1, y1, human_like=use_human)
+        self._sleep(0.05)
+        self.mouse_down(button)
+        self._sleep(0.06)
+        speed = max(0.25, 0.4 / max(0.1, duration_sec))
+        self.move_to(x2, y2, human_like=True, speed=speed)
+        self._sleep(0.05)
+        self.mouse_up(button)
+
+    def scroll(
+        self,
+        clicks: int = -3,
+        x: Optional[int] = None,
+        y: Optional[int] = None,
+        horizontal: bool = False,
+        smooth: bool = True,
+    ) -> None:
+        self._check_stop()
+        if x is not None and y is not None:
+            self.move_to(x, y)
+        flag = MOUSEEVENTF_HWHEEL if horizontal else MOUSEEVENTF_WHEEL
+        if not smooth or abs(clicks) <= 1:
+            data = ctypes.c_uint32(clicks * 120).value
+            _send_inputs(INPUT(type=INPUT_MOUSE, union=_INPUT_UNION(mi=MOUSEINPUT(0, 0, data, flag, 0, 0))))
+            return
+        step_dir = 1 if clicks > 0 else -1
+        for _ in range(abs(clicks)):
+            self._check_stop()
+            data = ctypes.c_uint32(step_dir * 120).value
+            _send_inputs(INPUT(type=INPUT_MOUSE, union=_INPUT_UNION(mi=MOUSEINPUT(0, 0, data, flag, 0, 0))))
+            self._sleep(random.uniform(0.025, 0.055))
+
+    # ---- Keyboard ----
+    def _resolve_vk(self, key: str) -> int:
+        k = key.strip().lower()
+        if k in VK_MAP:
+            return VK_MAP[k]
+        if len(k) == 1:
+            res = user32.VkKeyScanW(k)
+            if res != -1:
+                return res & 0xFF
+        raise ValueError(f"无法识别的按键名称: {key}")
+
+    def key_down(self, key: str) -> None:
+        vk = self._resolve_vk(key)
+        scan = user32.MapVirtualKeyW(vk, 0)
+        flags = KEYEVENTF_EXTENDEDKEY if vk in EXTENDED_VKS else 0
+        _send_inputs(INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=KEYBDINPUT(vk, scan, flags, 0, 0))))
+
+    def key_up(self, key: str) -> None:
+        vk = self._resolve_vk(key)
+        scan = user32.MapVirtualKeyW(vk, 0)
+        flags = KEYEVENTF_KEYUP | (KEYEVENTF_EXTENDEDKEY if vk in EXTENDED_VKS else 0)
+        _send_inputs(INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=KEYBDINPUT(vk, scan, flags, 0, 0))))
+
+    def key_press(self, key: str, count: int = 1, hold_ms: int = 0) -> None:
+        for i in range(max(1, count)):
+            self._check_stop()
+            self.key_down(key)
+            if hold_ms > 0:
+                self._sleep(hold_ms / 1000.0)
+            else:
+                self._sleep(random.uniform(0.02, 0.045) if self.human_like else 0.01)
+            self.key_up(key)
+            if i < count - 1:
+                self._sleep(0.04)
+
+    def hotkey(self, keys: str | list[str]) -> None:
+        self._check_stop()
+        if isinstance(keys, str):
+            parts = [p.strip() for p in keys.replace(" ", "").split("+") if p.strip()]
+        else:
+            parts = [p.strip() for p in keys if p.strip()]
+        if not parts:
+            return
+        pressed: list[str] = []
+        try:
+            for k in parts:
+                self.key_down(k)
+                pressed.append(k)
+                time.sleep(0.018)
+            time.sleep(0.03)
+        finally:
+            for k in reversed(pressed):
+                try:
+                    self.key_up(k)
+                    time.sleep(0.012)
+                except Exception:
+                    pass
+
+    # ---- Bulletproof IME-Proof Input Control ----
+    def _send_unicode_char(self, ch: str) -> None:
+        if ch == "\n":
+            self.key_press("enter")
+            return
+        if ch == "\r":
+            return
+        if ch == "\t":
+            self.key_press("tab")
+            return
+        # Handle BMP and surrogate pairs (emojis etc.) via UTF-16LE code units
+        utf16 = ch.encode("utf-16-le")
+        inputs = []
+        for i in range(0, len(utf16), 2):
+            code_unit = int.from_bytes(utf16[i : i + 2], "little")
+            inputs.append(
+                INPUT(
+                    type=INPUT_KEYBOARD,
+                    union=_INPUT_UNION(ki=KEYBDINPUT(0, code_unit, KEYEVENTF_UNICODE, 0, 0)),
+                )
+            )
+            inputs.append(
+                INPUT(
+                    type=INPUT_KEYBOARD,
+                    union=_INPUT_UNION(ki=KEYBDINPUT(0, code_unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, 0, 0)),
+                )
+            )
+        if inputs:
+            _send_inputs(*inputs)
+
+    def type_unicode(self, text: str, char_delay_ms: int = 0, human_like: bool = False) -> None:
+        for ch in text:
+            self._check_stop()
+            self._send_unicode_char(ch)
+            if human_like:
+                base = max(8, char_delay_ms) if char_delay_ms > 0 else 28
+                dt = random.uniform(base * 0.55, base * 1.45) / 1000.0
+                if ch in "，。！？,.!?\n":
+                    dt *= 1.8
+                self._sleep(dt)
+            elif char_delay_ms > 0:
+                self._sleep(char_delay_ms / 1000.0)
+
+    def paste_text(self, text: str, restore_clipboard: bool = True, remote_sync: bool = False) -> None:
+        self._check_stop()
+        previous = get_clipboard_text() if restore_clipboard else ""
+        if not set_clipboard_text(text):
+            # Clipboard locked by another session/elevated app: seamlessly fall back
+            if remote_sync:
+                self.type_hardware_scancode(text, char_delay_ms=35)
+            else:
+                self.type_unicode(text, char_delay_ms=0, human_like=False)
+            return
+        # Remote desktop tools (Sunlogin/ToDesk/RDP) need ~220ms to sync local clipboard over network before Ctrl+V!
+        self._sleep(0.22 if remote_sync else 0.045)
+        self.hotkey("ctrl+v")
+        self._sleep(0.28 if remote_sync else 0.09)
+        if restore_clipboard:
+            set_clipboard_text(previous)
+
+    def _send_vk_scancode(self, vk: int, key_up: bool = False) -> None:
+        scan = user32.MapVirtualKeyW(vk, 0)
+        flags = (KEYEVENTF_KEYUP if key_up else 0) | (KEYEVENTF_EXTENDEDKEY if vk in EXTENDED_VKS else 0)
+        if scan:
+            # Sending BOTH valid wVk and hardware wScan maximizes compatibility across Sunlogin, ToDesk, RDP, VMware & Win32!
+            _send_inputs(INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=KEYBDINPUT(vk, scan, flags, 0, 0))))
+        else:
+            _send_inputs(INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=KEYBDINPUT(vk, 0, flags, 0, 0))))
+
+    def type_hardware_scancode(self, text: str, char_delay_ms: int = 38) -> None:
+        """
+        True hardware VK + Scancode typing engine built specifically for Remote Desktop & VM viewers
+        (Sunlogin/AweSun, ToDesk, RDP, TeamViewer, VMware, Remote Lock Screens) where KEYEVENTF_UNICODE is ignored!
+        Automatically groups non-ASCII (Chinese) segments and delivers them via remote clipboard sync paste.
+        """
+        delay_sec = max(0.028, char_delay_ms / 1000.0)
+        cjk_buf: list[str] = []
+
+        def _flush_cjk():
+            if not cjk_buf:
+                return
+            chunk = "".join(cjk_buf)
+            cjk_buf.clear()
+            self.paste_text(chunk, restore_clipboard=True, remote_sync=True)
+
+        for ch in text:
+            self._check_stop()
+            if ch == "\r":
+                continue
+            if ch == "\n":
+                _flush_cjk()
+                self.key_press("enter")
+                self._sleep(delay_sec)
+                continue
+            if ch == "\t":
+                _flush_cjk()
+                self.key_press("tab")
+                self._sleep(delay_sec)
+                continue
+
+            if ord(ch) < 128:
+                _flush_cjk()
+                vk_scan = user32.VkKeyScanW(ch)
+                if vk_scan == -1:
+                    self._send_unicode_char(ch)
+                    self._sleep(delay_sec)
+                    continue
+                vk = vk_scan & 0xFF
+                shift_state = (vk_scan >> 8) & 0xFF
+                mods: list[int] = []
+                if shift_state & 1:
+                    mods.append(0xA0)  # VK_LSHIFT
+                if shift_state & 2:
+                    mods.append(0xA2)  # VK_LCONTROL
+                if shift_state & 4:
+                    mods.append(0xA4)  # VK_LMENU
+                try:
+                    for m in mods:
+                        self._send_vk_scancode(m, key_up=False)
+                        self._sleep(0.015)
+                    self._send_vk_scancode(vk, key_up=False)
+                    self._sleep(random.uniform(0.02, 0.032))
+                    self._send_vk_scancode(vk, key_up=True)
+                finally:
+                    for m in reversed(mods):
+                        self._sleep(0.012)
+                        self._send_vk_scancode(m, key_up=True)
+                self._sleep(delay_sec * random.uniform(0.85, 1.25))
+            else:
+                cjk_buf.append(ch)
+        _flush_cjk()
+
+    def smart_input(
+        self,
+        text: str,
+        mode: str = "auto",  # auto | unicode | human_unicode | clipboard | hardware_scancode | remote_paste
+        click_x: Optional[int] = None,
+        click_y: Optional[int] = None,
+        clear_before: bool = False,
+        press_enter: bool = False,
+        char_delay_ms: int = 20,
+        restore_clipboard: bool = True,
+    ) -> None:
+        self._check_stop()
+        if click_x is not None and click_y is not None:
+            self.click(click_x, click_y)
+            self._sleep(0.10)
+
+        remote_fg = is_remote_desktop_foreground()
+        if clear_before:
+            self.hotkey("ctrl+a")
+            self._sleep(0.08 if remote_fg else 0.05)
+            self.key_press("backspace")
+            self._sleep(0.08 if remote_fg else 0.05)
+
+        eff_mode = (mode or "auto").strip().lower()
+        # Automatic Remote Desktop Upgrade: Sunlogin(AweSun)/ToDesk/RDP drop KEYEVENTF_UNICODE!
+        if remote_fg and eff_mode in ("auto", "unicode", "human_unicode"):
+            eff_mode = "hardware_scancode"
+        elif eff_mode == "auto":
+            eff_mode = "human_unicode"
+
+        if eff_mode == "hardware_scancode":
+            self.type_hardware_scancode(text, char_delay_ms=max(32, char_delay_ms))
+        elif eff_mode == "remote_paste":
+            self.paste_text(text, restore_clipboard=restore_clipboard, remote_sync=True)
+        elif eff_mode == "clipboard":
+            self.paste_text(text, restore_clipboard=restore_clipboard, remote_sync=remote_fg)
+        elif eff_mode == "human_unicode":
+            self.type_unicode(text, char_delay_ms=char_delay_ms, human_like=True)
+        else:
+            self.type_unicode(text, char_delay_ms=0 if char_delay_ms <= 0 else min(char_delay_ms, 8), human_like=False)
+
+        if press_enter:
+            self._sleep(0.09 if remote_fg else 0.06)
+            self.key_press("enter")

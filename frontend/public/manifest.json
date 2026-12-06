@@ -1,0 +1,19 @@
+{
+  "name": "AutoForge 数字员工客户端",
+  "short_name": "AutoForge",
+  "description": "随时随地处理验证码审批、配置用完即消数据池与远程指挥你的数字员工",
+  "start_url": "/mobile",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#060911",
+  "theme_color": "#06b6d4",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

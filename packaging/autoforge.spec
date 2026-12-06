@@ -1,0 +1,150 @@
+# -*- mode: python ; coding: utf-8 -*-
+"""
+PyInstaller production spec for AutoForge Studio (Windows onedir distribution).
+Run from repository root:
+  pyinstaller --clean --noconfirm packaging/autoforge.spec
+"""
+from pathlib import Path
+from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules
+
+ROOT = Path(SPECPATH).resolve().parent
+BACKEND = ROOT / "backend"
+FRONTEND_DIST = ROOT / "frontend" / "dist"
+ICON_PATH = ROOT / "packaging" / "autoforge.ico"
+
+datas = []
+binaries = []
+hiddenimports = [
+    "main",
+    "uvicorn.logging",
+    "uvicorn.loops",
+    "uvicorn.loops.auto",
+    "uvicorn.protocols",
+    "uvicorn.protocols.http",
+    "uvicorn.protocols.http.auto",
+    "uvicorn.protocols.http.h11_impl",
+    "uvicorn.protocols.http.httptools_impl",
+    "uvicorn.protocols.websockets",
+    "uvicorn.protocols.websockets.auto",
+    "uvicorn.protocols.websockets.websockets_impl",
+    "uvicorn.protocols.websockets.wsproto_impl",
+    "uvicorn.lifespan",
+    "uvicorn.lifespan.on",
+    "uvicorn.lifespan.off",
+    "websockets",
+    "websockets.legacy",
+    "websockets.legacy.server",
+    "websockets.legacy.client",
+    "pynput.keyboard._win32",
+    "pynput.mouse._win32",
+    "uiautomation",
+    "comtypes",
+    "comtypes.stream",
+    "apscheduler.triggers.cron",
+    "apscheduler.triggers.interval",
+    "apscheduler.triggers.date",
+    "apscheduler.executors.pool",
+    "apscheduler.jobstores.memory",
+    "PIL._tkinter_finder",
+    "tkinter",
+    "tkinter.ttk",
+    "tkinter.filedialog",
+    "tkinter.messagebox",
+    "cryptography.fernet",
+    "httpx",
+    "httpcore",
+    "h11",
+    "anyio",
+    "anyio._backends._asyncio",
+    "starlette.responses",
+    "starlette.staticfiles",
+    "starlette.middleware.cors",
+    "multipart",
+    "python_multipart",
+    "psutil",
+    "mss",
+    "cv2",
+    "numpy",
+]
+
+# Collect all backend app submodules
+hiddenimports += collect_submodules("app")
+
+# Bundle built React SPA -> _internal/frontend_dist
+if FRONTEND_DIST.is_dir():
+    datas.append((str(FRONTEND_DIST), "frontend_dist"))
+
+# Bundle brand tray icon
+if ICON_PATH.is_file():
+    datas.append((str(ICON_PATH), "."))
+
+# Collect RapidOCR + ONNX Runtime models & binaries
+for pkg_name in ("rapidocr_onnxruntime", "onnxruntime"):
+    try:
+        d, b, h = collect_all(pkg_name)
+        datas += d
+        binaries += b
+        hiddenimports += h
+    except Exception:
+        pass
+
+# Collect Playwright driver (uses user's installed Chrome/Edge via channel/CDP)
+try:
+    datas += collect_data_files("playwright")
+    hiddenimports += collect_submodules("playwright")
+except Exception:
+    pass
+
+# Collect uiautomation DLLs/data if any
+try:
+    d, b, h = collect_all("uiautomation")
+    datas += d
+    binaries += b
+    hiddenimports += h
+except Exception:
+    pass
+
+a = Analysis(
+    [str(BACKEND / "desktop_entry.py")],
+    pathex=[str(BACKEND)],
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=list(dict.fromkeys(hiddenimports)),
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=["matplotlib", "scipy", "pandas", "pytest", "IPython", "notebook"],
+    noarchive=False,
+    optimize=0,
+)
+
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name="AutoForgeStudio",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=False,
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+    icon=str(ICON_PATH) if ICON_PATH.is_file() else None,
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    upx_exclude=[],
+    name="AutoForgeStudio",
+)

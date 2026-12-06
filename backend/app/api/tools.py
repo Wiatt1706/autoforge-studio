@@ -1,0 +1,567 @@
+from __future__ import annotations
+import time
+from typing import Any, Optional
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+
+from app.config import SERVER_PORT, get_lan_ips
+from app.core.overlay_tools import run_crop_region_subprocess, run_pick_point_subprocess, toolbox_manager
+from app.core.relay_client import relay_client
+from app.core.recorder import recorder
+from app.core.runner import runner
+from app.core.tunnel_engine import tunnel_manager
+from app.core.vision_engine import VisionEngine, capture_to_base64_jpeg
+from app.core.web_engine import check_cdp_status, launch_browser_with_cdp, pick_web_element_over_cdp
+from app.core.window_engine import UIAEngine, list_windows
+from app.database import db
+
+router = APIRouter(prefix="/api/tools", tags=["tools"])
+
+
+class CropRequest(BaseModel):
+    save_as_template: bool = True
+    name: str = ""
+
+
+class RecorderStartReq(BaseModel):
+    record_delays: bool = True
+    min_delay_ms: int = 400
+    delay_mode: str = "wait_step"  # wait_step | inline
+    auto_window_activate: bool = True
+    use_relative_coords: bool = False
+    capture_thumbnails: bool = True
+    ignore_studio: bool = True
+    show_pill: bool = True
+    target_workflow_id: Optional[str] = None
+    insert_after_step_id: Optional[str] = None
+
+
+class ToolboxOpenReq(BaseModel):
+    workflow_id: str = ""
+
+
+class ImageMatchTestReq(BaseModel):
+    template: str
+    confidence: float = 0.82
+    window_title: str = ""
+    grayscale: bool = False
+    multi_scale: bool = False
+
+
+class OCRScanReq(BaseModel):
+    window_title: str = ""
+    region: Optional[dict[str, int]] = None
+    min_confidence: float = 0.45
+
+
+class LaunchCDPReq(BaseModel):
+    channel: str = "chrome"
+    port: int = 9222
+    use_dedicated_profile: bool = True
+    start_url: str = "https://cn.bing.com"
+
+
+class WebPickReq(BaseModel):
+    cdp_url: str = "http://127.0.0.1:9222"
+    tab_index: Optional[int] = None
+
+
+@router.post("/pick-point")
+def pick_screen_point():
+    try:
+        return run_pick_point_subprocess()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/crop-region")
+def crop_screen_region(req: CropRequest = CropRequest()):
+    try:
+        save_name = (req.name.strip() or "template") if req.save_as_template else ""
+        if req.save_as_template and save_name == "template":
+            import time
+            save_name = f"tpl_{int(time.time())}"
+        res = run_crop_region_subprocess(save_name=save_name)
+        if not res.get("cancelled") and req.save_as_template and res.get("filename"):
+            tpl = db.create_template(
+                name=req.name.strip() or res["filename"].replace(".png", ""),
+                filename=res["filename"],
+                width=int(res["width"]),
+                height=int(res["height"]),
+                source_window=res.get("source_window", ""),
+            )
+            res["template"] = tpl
+        return res
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/recorder/status")
+def recorder_status():
+    return recorder.status()
+
+
+@router.post("/recorder/start")
+def recorder_start(req: RecorderStartReq = RecorderStartReq()):
+    if len(list_windows()) == 0:
+        raise HTTPException(
+            status_code=409,
+            detail="当前后端运行在受限/非交互桌面会话中，无法捕获本机键鼠！请双击项目目录下的「双击启动_AutoForge.bat」在真实桌面启动服务。",
+        )
+    st = recorder.start(
+        record_delays=req.record_delays,
+        min_delay_ms=req.min_delay_ms,
+        delay_mode=req.delay_mode,
+        auto_window_activate=req.auto_window_activate,
+        use_relative_coords=req.use_relative_coords,
+        capture_thumbnails=req.capture_thumbnails,
+        ignore_studio=req.ignore_studio,
+        target_workflow_id=req.target_workflow_id,
+        insert_after_step_id=req.insert_after_step_id,
+    )
+    if req.show_pill:
+        toolbox_manager.open_recorder_pill()
+    return st
+
+
+@router.post("/recorder/pause")
+def recorder_pause():
+    return recorder.pause()
+
+
+@router.post("/recorder/resume")
+def recorder_resume():
+    return recorder.resume()
+
+
+class RecorderInsertReq(BaseModel):
+    steps: list[dict[str, Any]]
+    live_type_text: str = ""
+    live_click_x: Optional[int] = None
+    live_click_y: Optional[int] = None
+    live_clear_before: bool = False
+    live_press_enter: bool = False
+
+
+class RecorderLiveApprovalReq(BaseModel):
+    title: str = "请查看截图并反馈"
+    prompt: str = "请查看截图后在手机客户端回复内容，服务端将自动填入目标位置并继续执行"
+    approval_type: str = "text_input"  # text_input | click_point | confirm
+    capture_mode: str = "region"  # region | full_screen | window
+    region: Optional[dict[str, int]] = None
+    window_title: str = ""
+    save_to: str = "client_feedback"
+    auto_type_desktop: bool = True
+    auto_click_point: bool = True
+    target_x: Optional[int] = None
+    target_y: Optional[int] = None
+    clear_before: bool = False
+    press_enter: bool = False
+    timeout_sec: int = 300
+    defer_apply: bool = False
+
+
+class RecorderApplyFeedbackReq(BaseModel):
+    approval_type: str = "text_input"
+    text: str = ""
+    point: Optional[dict[str, Any]] = None
+    auto_type_desktop: bool = True
+    auto_click_point: bool = True
+    target_x: Optional[int] = None
+    target_y: Optional[int] = None
+    clear_before: bool = False
+    press_enter: bool = False
+
+
+_live_apr_cancel_ev = None
+
+
+@router.post("/recorder/insert-step")
+def recorder_insert_step(req: RecorderInsertReq):
+    """Mid-recording director injection with exact click-segment targeting (fixes multi-segment inputs!)."""
+    st = recorder.insert_steps(req.steps)
+    if req.live_type_text:
+        was_paused = st.get("paused", False)
+        if not was_paused:
+            recorder.pause()
+        try:
+            from app.core.input_engine import InputEngine
+            time.sleep(0.14)
+            cx = req.live_click_x
+            cy = req.live_click_y
+            if cx is None or cy is None:
+                last_xy = st.get("last_click_xy")
+                if last_xy and len(last_xy) == 2:
+                    cx, cy = int(last_xy[0]), int(last_xy[1])
+            InputEngine(human_like=False).smart_input(
+                req.live_type_text,
+                mode="auto",
+                click_x=cx,
+                click_y=cy,
+                clear_before=req.live_clear_before,
+                press_enter=req.live_press_enter,
+            )
+        finally:
+            if not was_paused:
+                recorder.resume()
+    return recorder.status()
+
+
+@router.post("/recorder/live-approval")
+def recorder_live_approval(req: RecorderLiveApprovalReq):
+    """
+    Execute a REAL Mobile Client approval roundtrip mid-recording!
+    1. Captures cropped region/screen -> pushes to Mobile Companion App immediately
+    2. Waits until user submits feedback on phone (or cancels)
+    3. Writes feedback right into the exact target (target_x, target_y) input box (or clicks returned point!)
+    4. Inserts the reusable `human_approval` step into the active recording!
+    """
+    global _live_apr_cancel_ev
+    import threading
+    from app.core.approval_engine import approval_manager
+    from app.core.input_engine import InputEngine
+
+    cancel_ev = threading.Event()
+    _live_apr_cancel_ev = cancel_ev
+
+    def _check_cancel():
+        if cancel_ev.is_set():
+            raise RuntimeError("已取消本次实时手机协助")
+
+    st = recorder.status()
+    tx, ty = req.target_x, req.target_y
+    if (tx is None or ty is None) and st.get("last_click_xy"):
+        tx, ty = int(st["last_click_xy"][0]), int(st["last_click_xy"][1])
+
+    apr_res = approval_manager.request_approval(
+        run_id="live_record",
+        workflow_id=st.get("target_workflow_id") or "",
+        workflow_name="录制中实时手机协助",
+        title=req.title,
+        prompt=req.prompt,
+        approval_type=req.approval_type,
+        capture_mode=req.capture_mode,
+        region=req.region,
+        window_title=req.window_title,
+        timeout_sec=req.timeout_sec,
+        stop_checker=_check_cancel,
+    )
+
+    # Insert the reusable step into recording
+    step = {
+        "name": f"📱 {req.title}",
+        "type": "human_approval",
+        "params": {
+            "title": req.title,
+            "prompt": req.prompt,
+            "approval_type": req.approval_type,
+            "capture_mode": req.capture_mode,
+            "region": req.region,
+            "window_title": req.window_title,
+            "save_to": req.save_to or "client_feedback",
+            "auto_type_desktop": req.auto_type_desktop if req.approval_type == "text_input" else False,
+            "auto_click_point": req.auto_click_point if req.approval_type == "click_point" else False,
+            "target_x": tx,
+            "target_y": ty,
+            "clear_before": req.clear_before,
+            "press_enter": req.press_enter,
+            "timeout_sec": req.timeout_sec,
+            "on_reject": "fail",
+        },
+    }
+    recorder.insert_steps([step])
+
+    # Apply the phone's live feedback right onto the desktop (unless caller hides its modal first and calls /apply-feedback)
+    if apr_res.get("approved") and not req.defer_apply:
+        inp = InputEngine(human_like=False)
+        time.sleep(0.15)
+        if req.approval_type == "text_input" and req.auto_type_desktop and apr_res.get("text"):
+            inp.smart_input(
+                str(apr_res["text"]),
+                mode="auto",
+                click_x=tx,
+                click_y=ty,
+                clear_before=req.clear_before,
+                press_enter=req.press_enter,
+            )
+        elif req.approval_type == "click_point" and req.auto_click_point and apr_res.get("point"):
+            pt = apr_res["point"]
+            inp.click(int(pt["x"]), int(pt["y"]))
+
+    return {
+        "ok": True,
+        "approval": apr_res,
+        "target_x": tx,
+        "target_y": ty,
+        "recorder": recorder.status(),
+    }
+
+
+@router.post("/recorder/apply-feedback")
+def recorder_apply_feedback(req: RecorderApplyFeedbackReq):
+    """Apply live mobile feedback onto an unobstructed desktop window after the floating modal closes."""
+    from app.core.input_engine import InputEngine
+
+    st = recorder.status()
+    was_paused = st.get("paused", False)
+    if not was_paused:
+        recorder.pause()
+    try:
+        inp = InputEngine(human_like=False)
+        time.sleep(0.12)
+        tx, ty = req.target_x, req.target_y
+        if (tx is None or ty is None) and st.get("last_click_xy"):
+            tx, ty = int(st["last_click_xy"][0]), int(st["last_click_xy"][1])
+        if req.approval_type == "text_input" and req.auto_type_desktop and req.text:
+            inp.smart_input(
+                str(req.text),
+                mode="auto",
+                click_x=tx,
+                click_y=ty,
+                clear_before=req.clear_before,
+                press_enter=req.press_enter,
+            )
+        elif req.approval_type == "click_point" and req.auto_click_point and req.point:
+            inp.click(int(req.point["x"]), int(req.point["y"]))
+    finally:
+        if not was_paused:
+            recorder.resume()
+    return {"ok": True}
+
+
+@router.post("/recorder/cancel-live-approval")
+def recorder_cancel_live_approval():
+    global _live_apr_cancel_ev
+    if _live_apr_cancel_ev:
+        _live_apr_cancel_ev.set()
+    return {"ok": True}
+
+
+@router.post("/recorder/undo")
+def recorder_undo():
+    return recorder.undo_last_step()
+
+
+@router.get("/recorder/context-data")
+def recorder_context_data():
+    """Returns pools (with sample JSON field names) + variables/secrets for the Floating Recording Director Bar."""
+    pools_out = []
+    for pl in db.list_pools():
+        detail = db.get_pool(pl["id"], include_items=True) or pl
+        items = detail.get("items") or []
+        avail_items = [it for it in items if it.get("status") == "available"]
+        sample_item = avail_items[0] if avail_items else (items[0] if items else None)
+        sample_val = sample_item["value"] if sample_item else None
+        fields = list(sample_val.keys()) if isinstance(sample_val, dict) else []
+        pools_out.append(
+            {
+                "id": pl["id"],
+                "name": pl["name"],
+                "mode": pl["mode"],
+                "available_count": pl["available_count"],
+                "fields": fields,
+                "sample_value": sample_val,
+            }
+        )
+    vars_list = db.list_variables(reveal_secrets=False)
+    plain_vars, secret_vars = db.get_all_vars_and_secrets()
+    return {
+        "pools": pools_out,
+        "variables": vars_list,
+        "preview_values": {**plain_vars, **{f"secret.{k}": v for k, v in secret_vars.items()}},
+    }
+
+
+@router.post("/recorder/stop")
+def recorder_stop(discard: bool = False):
+    res = recorder.stop(discard=discard)
+    toolbox_manager.close_recorder_pill()
+    wf_id = res.get("target_workflow_id")
+    if wf_id:
+        wf = db.get_workflow(wf_id)
+        if wf:
+            res["workflow"] = wf.model_dump()
+    return res
+
+
+@router.get("/toolbox/status")
+def toolbox_status():
+    return {"open": toolbox_manager.is_toolbox_open()}
+
+
+@router.post("/toolbox/open")
+def toolbox_open(req: ToolboxOpenReq = ToolboxOpenReq()):
+    return toolbox_manager.open_toolbox(req.workflow_id)
+
+
+@router.post("/toolbox/close")
+def toolbox_close():
+    return toolbox_manager.close_toolbox()
+
+
+@router.get("/widget-state")
+def widget_state():
+    """Lightweight state feed polled by the Always-On-Top Native Floating Debug Toolbox."""
+    wfs = [{"id": w.id, "name": w.name, "mode": w.mode} for w in db.list_workflows()]
+    stats = db.get_stats()
+    return {
+        "workflows": wfs,
+        "active_runs": runner.active_runs_info(),
+        "recorder": recorder.status(),
+        "pending_approvals": stats.get("pending_approvals", 0),
+    }
+
+
+@router.get("/mobile-info")
+def mobile_info():
+    """Returns Cloud Relay + Public Tunnel + LAN URLs so Mobile App works on both Wi-Fi & 4G/5G cellular."""
+    ips = get_lan_ips()
+    cfg = db.get_global_config()
+    pin = (cfg.mobile_pin or "").strip()
+    primary_ip = ips[0]
+    lan_base = f"http://{primary_ip}:{SERVER_PORT}/mobile"
+    lan_url = f"{lan_base}?pin={pin}" if pin else lan_base
+    best_url, access_mode = tunnel_manager.get_best_mobile_url()
+    relay_st = relay_client.status()
+    if relay_st["connected"] and relay_st["mobile_url"]:
+        best_url = relay_st["mobile_url"]
+        access_mode = "cloud_relay"
+    t_status = tunnel_manager.status()
+    return {
+        "port": SERVER_PORT,
+        "lan_ips": ips,
+        "primary_ip": primary_ip,
+        "mobile_url": best_url,
+        "lan_url": lan_url,
+        "base_mobile_url": lan_base,
+        "all_urls": [f"http://{ip}:{SERVER_PORT}/mobile" + (f"?pin={pin}" if pin else "") for ip in ips],
+        "access_mode": access_mode,  # cloud_relay | tunnel | custom_public | lan
+        "public_base_url": cfg.public_base_url or "",
+        "pin_enabled": bool(pin),
+        "mobile_pin": pin,
+        "device_id": relay_st["device_id"],
+        "device_name": relay_st["device_name"],
+        "tunnel": t_status,
+        "relay": relay_st,
+        "pending_approvals": db.get_stats().get("pending_approvals", 0),
+    }
+
+
+class RelayConnectReq(BaseModel):
+    relay_url: Optional[str] = None
+    secret: Optional[str] = None
+
+
+@router.get("/relay/status")
+def relay_status():
+    return relay_client.status()
+
+
+@router.post("/relay/connect")
+def relay_connect(req: RelayConnectReq = RelayConnectReq()):
+    try:
+        st = relay_client.start(relay_url=req.relay_url, secret=req.secret)
+        return {**st, "mobile_info": mobile_info()}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/relay/disconnect")
+def relay_disconnect():
+    st = relay_client.stop()
+    return {**st, "mobile_info": mobile_info()}
+
+
+@router.get("/tunnel/status")
+def tunnel_status():
+    return tunnel_manager.status()
+
+
+@router.post("/tunnel/start")
+def tunnel_start():
+    try:
+        st = tunnel_manager.start(port=SERVER_PORT)
+        return {**st, "mobile_info": mobile_info()}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/tunnel/stop")
+def tunnel_stop():
+    st = tunnel_manager.stop()
+    return {**st, "mobile_info": mobile_info()}
+
+
+@router.get("/windows")
+def get_windows():
+    return list_windows()
+
+
+@router.get("/uia/tree/{hwnd}")
+def inspect_uia_tree(hwnd: int, max_depth: int = 4):
+    try:
+        return UIAEngine().inspect_window_tree(hwnd, max_depth=min(6, max(1, max_depth)))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/screen-preview")
+def screen_preview(window_title: str = ""):
+    try:
+        return capture_to_base64_jpeg(window_title=window_title, max_width=1440, quality=78)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/vision/match-test")
+def test_image_match(req: ImageMatchTestReq):
+    try:
+        eng = VisionEngine()
+        matches = eng.find_image(
+            template=req.template,
+            confidence=req.confidence,
+            window_title=req.window_title,
+            grayscale=req.grayscale,
+            multi_scale=req.multi_scale,
+            find_all=True,
+        )
+        return {"found": bool(matches), "matches": matches or []}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/vision/ocr-scan")
+def ocr_scan(req: OCRScanReq = OCRScanReq()):
+    try:
+        eng = VisionEngine()
+        items = eng.scan_ocr(region=req.region, window_title=req.window_title, min_confidence=req.min_confidence)
+        full_text = "\n".join(str(it.get("text", "")) for it in items if it.get("text"))
+        return {"count": len(items), "items": items, "full_text": full_text}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/browser/cdp-status")
+def browser_cdp_status(cdp_url: str = "http://127.0.0.1:9222"):
+    return check_cdp_status(cdp_url)
+
+
+@router.post("/browser/launch-cdp")
+def browser_launch_cdp(req: LaunchCDPReq = LaunchCDPReq()):
+    try:
+        return launch_browser_with_cdp(
+            channel=req.channel,
+            port=req.port,
+            use_dedicated_profile=req.use_dedicated_profile,
+            start_url=req.start_url,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/browser/pick-element")
+def browser_pick_element(req: WebPickReq = WebPickReq()):
+    try:
+        return pick_web_element_over_cdp(cdp_url=req.cdp_url, tab_index=req.tab_index)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))

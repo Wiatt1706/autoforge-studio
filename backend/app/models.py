@@ -1,0 +1,201 @@
+from __future__ import annotations
+from typing import Any, Literal, Optional
+from pydantic import BaseModel, Field
+import uuid
+
+
+def new_id(prefix: str = "") -> str:
+    uid = uuid.uuid4().hex[:12]
+    return f"{prefix}_{uid}" if prefix else uid
+
+
+class WorkflowSettings(BaseModel):
+    human_like: bool = True
+    mouse_speed: float = 1.0  # 0.3 slow -> 3.0 fast; <=0 means instant
+    default_delay_ms: int = 120
+    screenshot_on_error: bool = True
+    show_hud: bool = True
+    failsafe_corner: bool = False
+    timeout_sec: int = 0
+    browser_mode: Literal["cdp", "persistent"] = "cdp"
+    cdp_url: str = "http://127.0.0.1:9222"
+    browser_channel: Literal["chrome", "msedge"] = "chrome"
+    headless: bool = False
+    # Concurrency & Anti-Collision Queueing
+    concurrency_mode: Literal["auto", "exclusive_desktop", "parallel_background"] = "auto"
+    priority: int = 5  # 1 (highest) -> 9 (lowest)
+    on_conflict: Literal["queue", "skip"] = "queue"
+    # Smart Adaptive Pacing (auto-condense redundant human daydreaming while patiently waiting for slow loading!)
+    smart_pacing: bool = True
+
+
+class WorkflowStep(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("step"))
+    name: str = "未命名步骤"
+    type: str
+    enabled: bool = True
+    breakpoint: bool = False
+    thumbnail: Optional[str] = None
+    delay_before_ms: int = 0
+    delay_after_ms: Optional[int] = None
+    retry_count: int = 0
+    retry_interval_ms: int = 1000
+    on_error: Literal["fail", "continue", "skip_remaining"] = "fail"
+    comment: str = ""
+    params: dict[str, Any] = Field(default_factory=dict)
+    children: list["WorkflowStep"] = Field(default_factory=list)
+    else_children: list["WorkflowStep"] = Field(default_factory=list)
+
+
+WorkflowStep.model_rebuild()
+
+
+class WorkflowCreate(BaseModel):
+    name: str
+    description: str = ""
+    category: str = "自定义"
+    tags: list[str] = Field(default_factory=list)
+    mode: Literal["steps", "script"] = "steps"
+    steps: list[WorkflowStep] = Field(default_factory=list)
+    script_code: str = ""
+    variables: dict[str, Any] = Field(default_factory=dict)
+    settings: WorkflowSettings = Field(default_factory=WorkflowSettings)
+    hotkey: Optional[str] = None
+
+
+class WorkflowUpdate(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    category: Optional[str] = None
+    tags: Optional[list[str]] = None
+    mode: Optional[Literal["steps", "script"]] = None
+    steps: Optional[list[WorkflowStep]] = None
+    script_code: Optional[str] = None
+    variables: Optional[dict[str, Any]] = None
+    settings: Optional[WorkflowSettings] = None
+    hotkey: Optional[str] = None
+
+
+class Workflow(WorkflowCreate):
+    id: str
+    webhook_token: str
+    created_at: str
+    updated_at: str
+    last_run_at: Optional[str] = None
+    last_run_status: Optional[str] = None
+
+
+class RunRequest(BaseModel):
+    variables: dict[str, Any] = Field(default_factory=dict)
+    step_ids: Optional[list[str]] = None
+    trigger_type: str = "manual"
+    # Advanced debugging & replay-then-record controls
+    debug_mode: bool = False
+    pause_on_error: bool = False
+    start_from_step_id: Optional[str] = None
+    stop_after_step_id: Optional[str] = None
+    then_record: bool = False
+    record_options: dict[str, Any] = Field(default_factory=dict)
+    priority: Optional[int] = None
+    on_conflict: Optional[Literal["queue", "skip"]] = None
+
+
+class SingleStepTestRequest(BaseModel):
+    step: WorkflowStep
+    variables: dict[str, Any] = Field(default_factory=dict)
+    settings: WorkflowSettings = Field(default_factory=WorkflowSettings)
+
+
+class ScheduleCreate(BaseModel):
+    workflow_id: str
+    name: str
+    enabled: bool = True
+    trigger_type: Literal["cron", "interval", "once"] = "cron"
+    cron_expr: Optional[str] = "0 9 * * 1-5"
+    interval_seconds: Optional[int] = None
+    run_at: Optional[str] = None
+    variables: dict[str, Any] = Field(default_factory=dict)
+    prevent_overlap: bool = True
+    max_retries: int = 0
+
+
+class ScheduleUpdate(BaseModel):
+    name: Optional[str] = None
+    enabled: Optional[bool] = None
+    trigger_type: Optional[Literal["cron", "interval", "once"]] = None
+    cron_expr: Optional[str] = None
+    interval_seconds: Optional[int] = None
+    run_at: Optional[str] = None
+    variables: Optional[dict[str, Any]] = None
+    prevent_overlap: Optional[bool] = None
+    max_retries: Optional[int] = None
+
+
+class Schedule(ScheduleCreate):
+    id: str
+    workflow_name: str = ""
+    next_run_at: Optional[str] = None
+    last_run_at: Optional[str] = None
+    created_at: str
+    updated_at: str
+
+
+class VariableItem(BaseModel):
+    key: str
+    value: Any
+    description: str = ""
+    is_secret: bool = False
+
+
+class GlobalConfig(BaseModel):
+    emergency_stop_hotkey: str = "f12"
+    ai_base_url: str = "https://api.openai.com/v1"
+    ai_api_key: str = ""
+    ai_model: str = "gpt-4o"
+    ai_vision_model: str = "gpt-4o"
+    default_cdp_url: str = "http://127.0.0.1:9222"
+    default_human_like: bool = True
+    default_mouse_speed: float = 1.0
+    default_show_hud: bool = True
+    # Mobile Companion App, Public Tunnel & Push Notifications
+    mobile_pin: str = ""
+    public_base_url: str = ""  # Optional fixed public domain (FRP / Cloudflare named tunnel / Tailscale)
+    notify_webhook_url: str = ""
+    notify_webhook_type: Literal["generic", "bark", "feishu", "dingtalk", "wecom", "ntfy"] = "generic"
+    # Multi-task Concurrency & Multi-user Cloud Relay Hub
+    max_background_workers: int = 4
+    cloud_relay_url: str = ""  # e.g. wss://relay.autoforge.app/ws/device
+    cloud_relay_secret: str = ""
+    device_id: str = ""
+    device_name: str = ""
+
+
+# ---- Human-in-the-Loop Approval Models ----
+class ApprovalResolveRequest(BaseModel):
+    approved: bool = True
+    text: str = ""
+    choice: str = ""
+    # Normalized 0.0~1.0 click coordinates on screenshot (mapped back to real desktop pixels!)
+    click_norm_x: Optional[float] = None
+    click_norm_y: Optional[float] = None
+    extra_vars: dict[str, Any] = Field(default_factory=dict)
+
+
+# ---- Consumable Data Pool Models ----
+class DataPoolCreate(BaseModel):
+    name: str
+    description: str = ""
+    mode: Literal["consume_once", "cycle", "random"] = "consume_once"
+    initial_items: list[Any] = Field(default_factory=list)
+
+
+class DataPoolUpdate(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    mode: Optional[Literal["consume_once", "cycle", "random"]] = None
+
+
+class DataPoolPushRequest(BaseModel):
+    items: list[Any] = Field(default_factory=list)
+    bulk_text: str = ""  # Optional multiline text or JSON lines!
+    parse_json_lines: bool = True

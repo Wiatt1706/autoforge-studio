@@ -1,0 +1,406 @@
+export interface WorkflowSettings {
+  human_like: boolean
+  mouse_speed: number
+  default_delay_ms: number
+  screenshot_on_error: boolean
+  show_hud: boolean
+  failsafe_corner: boolean
+  timeout_sec: number
+  browser_mode: 'cdp' | 'persistent'
+  cdp_url: string
+  browser_channel: 'chrome' | 'msedge'
+  headless: boolean
+  concurrency_mode?: 'auto' | 'exclusive_desktop' | 'parallel_background'
+  priority?: number
+  on_conflict?: 'queue' | 'skip'
+  smart_pacing?: boolean
+}
+
+export interface WorkflowStep {
+  id: string
+  name: string
+  type: string
+  enabled: boolean
+  breakpoint?: boolean
+  thumbnail?: string | null
+  delay_before_ms: number
+  delay_after_ms?: number | null
+  retry_count: number
+  retry_interval_ms: number
+  on_error: 'fail' | 'continue' | 'skip_remaining'
+  comment: string
+  params: Record<string, any>
+  children: WorkflowStep[]
+  else_children: WorkflowStep[]
+}
+
+export interface Workflow {
+  id: string
+  name: string
+  description: string
+  category: string
+  tags: string[]
+  mode: 'steps' | 'script'
+  steps: WorkflowStep[]
+  script_code: string
+  variables: Record<string, any>
+  settings: WorkflowSettings
+  webhook_token: string
+  hotkey?: string | null
+  created_at: string
+  updated_at: string
+  last_run_at?: string | null
+  last_run_status?: string | null
+}
+
+export interface Schedule {
+  id: string
+  workflow_id: string
+  workflow_name: string
+  name: string
+  enabled: boolean
+  trigger_type: 'cron' | 'interval' | 'once'
+  cron_expr?: string | null
+  interval_seconds?: number | null
+  run_at?: string | null
+  variables: Record<string, any>
+  prevent_overlap: boolean
+  max_retries: number
+  next_run_at?: string | null
+  last_run_at?: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface RunLogEntry {
+  id?: number
+  run_id?: string
+  timestamp: string
+  level: 'info' | 'success' | 'warn' | 'error' | string
+  step_id?: string | null
+  step_name?: string | null
+  message: string
+  extra?: Record<string, any>
+}
+
+export interface RunRecord {
+  id: string
+  workflow_id: string
+  workflow_name: string
+  trigger_type: string
+  status: 'running' | 'completed' | 'failed' | 'stopped' | string
+  started_at: string
+  finished_at?: string | null
+  duration_ms: number
+  current_step: string
+  total_steps: number
+  completed_steps: number
+  error_message?: string | null
+  screenshot_path?: string | null
+  variables: Record<string, any>
+  result: Record<string, any>
+  logs?: RunLogEntry[]
+}
+
+export interface StepExecState {
+  status: 'pending' | 'running' | 'paused' | 'error_paused' | 'waiting_approval' | 'ok' | 'error' | 'skipped'
+  duration_ms?: number
+  error?: string
+  reason?: string
+}
+
+export interface QueuedJobInfo {
+  run_id: string
+  workflow_id: string
+  workflow_name: string
+  lane: 'exclusive_desktop' | 'parallel_background'
+  priority: number
+  trigger_type: string
+  wait_sec: number
+}
+
+export interface ExecutionQueueInfo {
+  desktop_busy: boolean
+  desktop_run_id?: string | null
+  desktop_workflow_name?: string
+  background_running: number
+  max_background_workers: number
+  queued_count: number
+  queued: QueuedJobInfo[]
+}
+
+export interface DiagnosticIssue {
+  severity: 'error' | 'warning' | 'info'
+  code: string
+  step_id: string
+  step_name: string
+  message: string
+  suggestion: string
+}
+
+export interface WorkflowDiagnosis {
+  concurrency_lane: 'exclusive_desktop' | 'parallel_background'
+  lane_label: string
+  ready: boolean
+  score: number
+  summary: { errors: number; warnings: number; infos: number }
+  issues: DiagnosticIssue[]
+}
+
+export interface ActiveRunInfo {
+  run_id: string
+  workflow_id: string
+  workflow_name: string
+  lane?: 'exclusive_desktop' | 'parallel_background'
+  paused: boolean
+  paused_reason?: string
+  current_step_id?: string
+  current_step_name?: string
+  last_error?: string
+  debug_mode?: boolean
+  step_states?: Record<string, StepExecState>
+  variables?: Record<string, any>
+  elapsed_sec: number
+}
+
+export interface DashboardStats {
+  total_workflows: number
+  active_schedules: number
+  today_runs: number
+  today_success: number
+  total_runs: number
+  success_rate: number
+  templates_count: number
+  pending_approvals: number
+  pools_count: number
+  active_runs: ActiveRunInfo[]
+  queue?: ExecutionQueueInfo
+}
+
+export interface ApprovalItem {
+  id: string
+  run_id: string
+  workflow_id: string
+  workflow_name: string
+  step_id: string
+  step_name: string
+  title: string
+  prompt: string
+  approval_type: 'text_input' | 'confirm' | 'choice' | 'click_point'
+  options: string[]
+  screenshot_filename?: string | null
+  image_meta: { orig_width?: number; orig_height?: number; offset_x?: number; offset_y?: number }
+  status: 'pending' | 'approved' | 'rejected' | 'timeout' | 'cancelled'
+  response_text: string
+  response_data: Record<string, any>
+  timeout_sec: number
+  created_at: string
+  resolved_at?: string | null
+}
+
+export interface DataPoolItem {
+  id: string
+  seq: number
+  value: any
+  raw_text: string
+  status: 'available' | 'consumed'
+  consumed_at?: string | null
+  consumed_by_run_id?: string | null
+  created_at: string
+}
+
+export interface DataPool {
+  id: string
+  name: string
+  description: string
+  mode: 'consume_once' | 'cycle' | 'random'
+  cycle_cursor: number
+  total_count: number
+  available_count: number
+  consumed_count: number
+  created_at: string
+  updated_at: string
+  items?: DataPoolItem[]
+}
+
+export interface MobileInfo {
+  port: number
+  lan_ips: string[]
+  primary_ip: string
+  mobile_url: string
+  lan_url?: string
+  base_mobile_url: string
+  all_urls: string[]
+  access_mode?: 'cloud_relay' | 'tunnel' | 'custom_public' | 'lan'
+  public_base_url?: string
+  pin_enabled: boolean
+  mobile_pin?: string
+  device_id?: string
+  device_name?: string
+  tunnel?: {
+    running: boolean
+    public_url: string
+    cloudflared_installed: boolean
+    error: string
+    uptime_sec: number
+  }
+  relay?: {
+    running: boolean
+    connected: boolean
+    device_id: string
+    device_name: string
+    relay_url: string
+    public_device_base: string
+    mobile_url: string
+    error: string
+    uptime_sec: number
+  }
+  pending_approvals: number
+}
+
+export interface WindowInfo {
+  hwnd: number
+  title: string
+  class_name: string
+  pid: number
+  process: string
+  rect: { left: number; top: number; right: number; bottom: number; width: number; height: number }
+  minimized: boolean
+  foreground: boolean
+}
+
+export interface UIANode {
+  name: string
+  control_type: string
+  automation_id: string
+  class_name: string
+  value: string
+  rect: { left: number; top: number; right: number; bottom: number; width: number; height: number }
+  cx: number
+  cy: number
+  is_enabled: boolean
+  children?: UIANode[]
+}
+
+export interface TemplateAsset {
+  id: string
+  name: string
+  filename: string
+  width: number
+  height: number
+  source_window: string
+  tags: string[]
+  created_at: string
+}
+
+export interface VariableItem {
+  key: string
+  value: any
+  description: string
+  is_secret: boolean
+  updated_at?: string
+}
+
+export interface GlobalConfig {
+  emergency_stop_hotkey: string
+  ai_base_url: string
+  ai_api_key: string
+  ai_model: string
+  ai_vision_model: string
+  default_cdp_url: string
+  default_human_like: boolean
+  default_mouse_speed: number
+  default_show_hud: boolean
+  mobile_pin: string
+  public_base_url?: string
+  notify_webhook_url: string
+  notify_webhook_type: 'generic' | 'bark' | 'feishu' | 'dingtalk' | 'wecom' | 'ntfy'
+  max_background_workers?: number
+  cloud_relay_url?: string
+  cloud_relay_secret?: string
+  device_id?: string
+  device_name?: string
+}
+
+export interface CDPStatus {
+  connected: boolean
+  cdp_url: string
+  browser?: string
+  error?: string
+  tabs: { id: string; title: string; url: string; type: string }[]
+}
+
+export interface PickPointResult {
+  cancelled: boolean
+  x?: number
+  y?: number
+  rgb?: [number, number, number]
+  hex?: string
+  window?: WindowInfo
+  rel_x?: number
+  rel_y?: number
+  uia?: Record<string, any>
+}
+
+export interface BlueprintCase {
+  id: string
+  name: string
+  category: string
+  difficulty: string
+  mode: 'steps' | 'script'
+  icon: string
+  summary: string
+  capabilities: string[]
+  highlights: string[]
+  usage_tips: string[]
+  companion_pool?: {
+    name: string
+    description: string
+    mode: string
+    items: any[]
+  } | null
+  workflow: {
+    name: string
+    description: string
+    category: string
+    tags: string[]
+    mode: 'steps' | 'script'
+    variables: Record<string, any>
+    settings: WorkflowSettings
+    steps: WorkflowStep[]
+    script_code?: string
+  }
+}
+
+export interface UpdateCheckResult {
+  current_version: string
+  latest_version: string
+  has_update: boolean
+  released_at: string
+  release_notes: string
+  mandatory: boolean
+  download_url: string
+  filename: string
+  sha256: string
+  size_bytes: number
+  android_url: string
+  android_filename: string
+  release_page: string
+  repo: string
+  is_frozen: boolean
+  data_dir: string
+  checked_at: number
+  status: 'ok' | 'no_release' | 'offline'
+  error: string
+}
+
+export interface UpdateDownloadProgress {
+  status: 'idle' | 'downloading' | 'verifying' | 'launching' | 'error'
+  percent: number
+  downloaded_bytes: number
+  total_bytes: number
+  filename: string
+  installer_path: string
+  message: string
+  error: string
+}

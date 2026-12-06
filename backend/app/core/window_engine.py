@@ -1,0 +1,535 @@
+from __future__ import annotations
+import ctypes
+from ctypes import wintypes
+import re
+import time
+from typing import Any, Optional
+import psutil
+
+from app.core.input_engine import InputEngine, ensure_dpi_aware
+
+ensure_dpi_aware()
+
+user32 = ctypes.windll.user32
+dwmapi = ctypes.windll.dwmapi
+kernel32 = ctypes.windll.kernel32
+
+SW_RESTORE = 9
+SW_SHOW = 5
+SW_MAXIMIZE = 3
+SW_MINIMIZE = 6
+DWMWA_EXTENDED_FRAME_BOUNDS = 9
+DWMWA_CLOAKED = 14
+
+
+class RECT(ctypes.Structure):
+    _fields_ = [("left", wintypes.LONG), ("top", wintypes.LONG), ("right", wintypes.LONG), ("bottom", wintypes.LONG)]
+
+
+WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+
+def _get_window_rect(hwnd: int) -> dict[str, int]:
+    rect = RECT()
+    hr = dwmapi.DwmGetWindowAttribute(
+        wintypes.HWND(hwnd),
+        wintypes.DWORD(DWMWA_EXTENDED_FRAME_BOUNDS),
+        ctypes.byref(rect),
+        ctypes.sizeof(rect),
+    )
+    if hr != 0:
+        user32.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(rect))
+    return {
+        "left": int(rect.left),
+        "top": int(rect.top),
+        "right": int(rect.right),
+        "bottom": int(rect.bottom),
+        "width": max(0, int(rect.right - rect.left)),
+        "height": max(0, int(rect.bottom - rect.top)),
+    }
+
+
+def _is_window_cloaked(hwnd: int) -> bool:
+    cloaked = wintypes.DWORD(0)
+    hr = dwmapi.DwmGetWindowAttribute(
+        wintypes.HWND(hwnd),
+        wintypes.DWORD(DWMWA_CLOAKED),
+        ctypes.byref(cloaked),
+        ctypes.sizeof(cloaked),
+    )
+    return hr == 0 and cloaked.value != 0
+
+
+def _get_window_title(hwnd: int) -> str:
+    length = user32.GetWindowTextLengthW(wintypes.HWND(hwnd))
+    if length <= 0:
+        return ""
+    buf = ctypes.create_unicode_buffer(length + 1)
+    user32.GetWindowTextW(wintypes.HWND(hwnd), buf, length + 1)
+    return buf.value
+
+
+def _get_window_class(hwnd: int) -> str:
+    buf = ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(wintypes.HWND(hwnd), buf, 256)
+    return buf.value
+
+
+def _get_window_pid_and_process(hwnd: int) -> tuple[int, str]:
+    pid = wintypes.DWORD(0)
+    user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+    pid_val = int(pid.value)
+    proc_name = ""
+    if pid_val > 0:
+        try:
+            proc_name = psutil.Process(pid_val).name()
+        except Exception:
+            proc_name = ""
+    return pid_val, proc_name
+
+
+def list_windows(include_empty_title: bool = False) -> list[dict[str, Any]]:
+    windows: list[dict[str, Any]] = []
+
+    def _callback(hwnd: int, _lparam: int) -> bool:
+        if not user32.IsWindowVisible(wintypes.HWND(hwnd)):
+            return True
+        if _is_window_cloaked(hwnd):
+            return True
+        title = _get_window_title(hwnd)
+        if not include_empty_title and not title.strip():
+            return True
+        rect = _get_window_rect(hwnd)
+        if rect["width"] < 20 or rect["height"] < 20:
+            if not user32.IsIconic(wintypes.HWND(hwnd)):
+                return True
+        pid, proc = _get_window_pid_and_process(hwnd)
+        windows.append(
+            {
+                "hwnd": int(hwnd),
+                "title": title,
+                "class_name": _get_window_class(hwnd),
+                "pid": pid,
+                "process": proc,
+                "rect": rect,
+                "minimized": bool(user32.IsIconic(wintypes.HWND(hwnd))),
+                "foreground": int(hwnd) == int(user32.GetForegroundWindow()),
+            }
+        )
+        return True
+
+    user32.EnumWindows(WNDENUMPROC(_callback), 0)
+    return windows
+
+
+def find_window(
+    title_pattern: str = "",
+    process_pattern: str = "",
+    hwnd: Optional[int] = None,
+) -> Optional[dict[str, Any]]:
+    all_wins = list_windows(include_empty_title=bool(process_pattern or hwnd))
+    if hwnd:
+        for w in all_wins:
+            if w["hwnd"] == int(hwnd):
+                return w
+        return None
+
+    for w in all_wins:
+        if title_pattern:
+            if not re.search(title_pattern, w["title"], re.IGNORECASE):
+                continue
+        if process_pattern:
+            if not re.search(process_pattern, w["process"], re.IGNORECASE):
+                continue
+        return w
+    return None
+
+
+class POINT(ctypes.Structure):
+    _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
+
+
+user32.WindowFromPoint.argtypes = (POINT,)
+user32.WindowFromPoint.restype = wintypes.HWND
+user32.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
+user32.GetAncestor.restype = wintypes.HWND
+user32.GetForegroundWindow.restype = wintypes.HWND
+
+
+def get_window_at_point(x: int, y: int) -> Optional[dict[str, Any]]:
+    hwnd = user32.WindowFromPoint(POINT(int(x), int(y)))
+    if not hwnd:
+        return None
+    # GA_ROOT = 2
+    root = user32.GetAncestor(hwnd, 2) or hwnd
+    title = _get_window_title(root)
+    rect = _get_window_rect(root)
+    pid, proc = _get_window_pid_and_process(root)
+    return {
+        "hwnd": int(root),
+        "title": title,
+        "class_name": _get_window_class(root),
+        "pid": pid,
+        "process": proc,
+        "rect": rect,
+    }
+
+
+def activate_window(
+    title_pattern: str = "",
+    process_pattern: str = "",
+    hwnd: Optional[int] = None,
+    timeout_sec: float = 5.0,
+    maximize: bool = False,
+    move_rect: Optional[tuple[int, int, int, int]] = None,
+) -> dict[str, Any]:
+    deadline = time.time() + max(0.2, timeout_sec)
+    target = None
+    while time.time() <= deadline:
+        target = find_window(title_pattern=title_pattern, process_pattern=process_pattern, hwnd=hwnd)
+        if target:
+            break
+        time.sleep(0.15)
+
+    if not target:
+        raise RuntimeError(f"未找到目标窗口 (title='{title_pattern}', process='{process_pattern}')")
+
+    h = target["hwnd"]
+    if user32.IsIconic(wintypes.HWND(h)):
+        user32.ShowWindow(wintypes.HWND(h), SW_RESTORE)
+        time.sleep(0.1)
+
+    # Reliable foreground activation using AttachThreadInput trick
+    fg = user32.GetForegroundWindow()
+    cur_tid = kernel32.GetCurrentThreadId()
+    fg_tid = user32.GetWindowThreadProcessId(wintypes.HWND(fg), None) if fg else 0
+    tgt_tid = user32.GetWindowThreadProcessId(wintypes.HWND(h), None)
+
+    attached_fg = False
+    attached_tgt = False
+    try:
+        if fg_tid and fg_tid != cur_tid:
+            attached_fg = bool(user32.AttachThreadInput(fg_tid, cur_tid, True))
+        if tgt_tid and tgt_tid != cur_tid:
+            attached_tgt = bool(user32.AttachThreadInput(tgt_tid, cur_tid, True))
+        user32.BringWindowToTop(wintypes.HWND(h))
+        user32.ShowWindow(wintypes.HWND(h), SW_MAXIMIZE if maximize else SW_SHOW)
+        if not user32.SetForegroundWindow(wintypes.HWND(h)):
+            # Brief Alt tap releases Windows foreground lock
+            user32.keybd_event(0x12, 0, 0, 0)
+            user32.keybd_event(0x12, 0, 2, 0)
+            user32.SetForegroundWindow(wintypes.HWND(h))
+    finally:
+        if attached_fg:
+            user32.AttachThreadInput(fg_tid, cur_tid, False)
+        if attached_tgt:
+            user32.AttachThreadInput(tgt_tid, cur_tid, False)
+
+    if move_rect:
+        x, y, w, ht = move_rect
+        user32.MoveWindow(wintypes.HWND(h), int(x), int(y), int(w), int(ht), True)
+
+    time.sleep(0.12)
+    target["rect"] = _get_window_rect(h)
+    target["foreground"] = True
+    return target
+
+
+def wait_window(
+    title_pattern: str = "",
+    process_pattern: str = "",
+    state: str = "appear",  # appear | close
+    timeout_sec: float = 15.0,
+) -> Optional[dict[str, Any]]:
+    deadline = time.time() + max(0.5, timeout_sec)
+    while time.time() <= deadline:
+        found = find_window(title_pattern=title_pattern, process_pattern=process_pattern)
+        if state == "appear" and found:
+            return found
+        if state == "close" and not found:
+            return None
+        time.sleep(0.2)
+    raise TimeoutError(f"等待窗口 {state} 超时: title='{title_pattern}', process='{process_pattern}'")
+
+
+def resolve_coords(
+    x: int,
+    y: int,
+    window_title: str = "",
+    process_name: str = "",
+    relative_to_window: bool = False,
+) -> tuple[int, int]:
+    if not relative_to_window or (not window_title and not process_name):
+        return int(x), int(y)
+    win = find_window(title_pattern=window_title, process_pattern=process_name)
+    if not win:
+        raise RuntimeError(f"计算相对坐标失败，未找到窗口: {window_title or process_name}")
+    r = win["rect"]
+    return int(r["left"] + x), int(r["top"] + y)
+
+
+# ---- Windows UI Automation (UIA) Engine ----
+class UIAEngine:
+    """Thread-safe Windows UI Automation engine for real desktop control inspection and interaction."""
+
+    def _serialize_control(self, ctrl: Any) -> dict[str, Any]:
+        rect = ctrl.BoundingRectangle
+        box = {
+            "left": int(rect.left) if rect else 0,
+            "top": int(rect.top) if rect else 0,
+            "right": int(rect.right) if rect else 0,
+            "bottom": int(rect.bottom) if rect else 0,
+            "width": int(rect.width()) if rect else 0,
+            "height": int(rect.height()) if rect else 0,
+        }
+        val = ""
+        try:
+            vp = ctrl.GetValuePattern()
+            if vp:
+                val = vp.Value or ""
+        except Exception:
+            pass
+        return {
+            "name": ctrl.Name or "",
+            "control_type": ctrl.ControlTypeName or "",
+            "automation_id": ctrl.AutomationId or "",
+            "class_name": ctrl.ClassName or "",
+            "value": val,
+            "rect": box,
+            "cx": box["left"] + box["width"] // 2,
+            "cy": box["top"] + box["height"] // 2,
+            "is_enabled": bool(getattr(ctrl, "IsEnabled", True)),
+        }
+
+    def control_from_point(self, x: int, y: int) -> dict[str, Any]:
+        import uiautomation as auto
+
+        with auto.UIAutomationInitializerInThread():
+            ctrl = auto.ControlFromPoint(int(x), int(y))
+            if not ctrl:
+                return {}
+            info = self._serialize_control(ctrl)
+            try:
+                top = ctrl.GetTopLevelControl()
+                if top:
+                    info["window_title"] = top.Name or ""
+                    info["window_hwnd"] = int(top.NativeWindowHandle or 0)
+            except Exception:
+                pass
+            return info
+
+    def inspect_window_tree(self, hwnd: int, max_depth: int = 5, max_nodes: int = 250) -> dict[str, Any]:
+        import uiautomation as auto
+
+        count = 0
+
+        def walk(node: Any, depth: int) -> dict[str, Any]:
+            nonlocal count
+            count += 1
+            data = self._serialize_control(node)
+            children_data = []
+            if depth < max_depth and count < max_nodes:
+                try:
+                    for ch in node.GetChildren():
+                        if count >= max_nodes:
+                            break
+                        children_data.append(walk(ch, depth + 1))
+                except Exception:
+                    pass
+            data["children"] = children_data
+            return data
+
+        with auto.UIAutomationInitializerInThread():
+            root = auto.ControlFromHandle(int(hwnd))
+            if not root:
+                raise RuntimeError(f"无法读取窗口句柄 {hwnd} 的 UIA 控件树")
+            return walk(root, 0)
+
+    def _find_control_in_thread(
+        self,
+        auto: Any,
+        window_title: str = "",
+        process_name: str = "",
+        control_name: str = "",
+        automation_id: str = "",
+        control_type: str = "",
+        class_name: str = "",
+        index: int = 0,
+        timeout_sec: float = 5.0,
+    ) -> Any:
+        deadline = time.time() + max(0.5, timeout_sec)
+        while time.time() <= deadline:
+            root = auto.GetRootControl()
+            if window_title or process_name:
+                win = find_window(title_pattern=window_title, process_pattern=process_name)
+                if win:
+                    root = auto.ControlFromHandle(win["hwnd"])
+                else:
+                    time.sleep(0.2)
+                    continue
+
+            matched = []
+            queue = [(root, 0)]
+            visited = 0
+            while queue and visited < 1200:
+                curr, depth = queue.pop(0)
+                visited += 1
+                if depth > 0:
+                    ok = True
+                    if control_name and not re.search(control_name, curr.Name or "", re.IGNORECASE):
+                        ok = False
+                    if ok and automation_id and (curr.AutomationId or "") != automation_id:
+                        ok = False
+                    if ok and control_type:
+                        ct = (curr.ControlTypeName or "").lower()
+                        want = control_type.lower()
+                        if want not in ct:
+                            ok = False
+                    if ok and class_name and not re.search(class_name, curr.ClassName or "", re.IGNORECASE):
+                        ok = False
+                    if ok:
+                        matched.append(curr)
+                        if len(matched) > index:
+                            return matched[index]
+                if depth < 8:
+                    try:
+                        for ch in curr.GetChildren():
+                            queue.append((ch, depth + 1))
+                    except Exception:
+                        pass
+            time.sleep(0.25)
+
+        raise RuntimeError(
+            f"未找到 UIA 控件 (window='{window_title}', name='{control_name}', id='{automation_id}', type='{control_type}')"
+        )
+
+    def click_control(
+        self,
+        window_title: str = "",
+        process_name: str = "",
+        control_name: str = "",
+        automation_id: str = "",
+        control_type: str = "",
+        class_name: str = "",
+        index: int = 0,
+        timeout_sec: float = 5.0,
+        use_invoke: bool = False,
+        button: str = "left",
+        clicks: int = 1,
+        input_engine: Optional[InputEngine] = None,
+    ) -> dict[str, Any]:
+        import uiautomation as auto
+
+        if window_title or process_name:
+            activate_window(title_pattern=window_title, process_pattern=process_name, timeout_sec=timeout_sec)
+
+        with auto.UIAutomationInitializerInThread():
+            ctrl = self._find_control_in_thread(
+                auto, window_title, process_name, control_name, automation_id, control_type, class_name, index, timeout_sec
+            )
+            info = self._serialize_control(ctrl)
+            if use_invoke and button == "left" and clicks == 1:
+                try:
+                    inv = ctrl.GetInvokePattern()
+                    if inv:
+                        inv.Invoke()
+                        return info
+                except Exception:
+                    pass
+            eng = input_engine or InputEngine()
+            eng.click(info["cx"], info["cy"], button=button, clicks=clicks)
+            return info
+
+    def set_text(
+        self,
+        text: str,
+        window_title: str = "",
+        process_name: str = "",
+        control_name: str = "",
+        automation_id: str = "",
+        control_type: str = "",
+        class_name: str = "",
+        index: int = 0,
+        timeout_sec: float = 5.0,
+        method: str = "auto",  # auto | value_pattern | unicode | clipboard
+        clear_before: bool = True,
+        press_enter: bool = False,
+        input_engine: Optional[InputEngine] = None,
+    ) -> dict[str, Any]:
+        import uiautomation as auto
+
+        if window_title or process_name:
+            activate_window(title_pattern=window_title, process_pattern=process_name, timeout_sec=timeout_sec)
+
+        with auto.UIAutomationInitializerInThread():
+            ctrl = self._find_control_in_thread(
+                auto, window_title, process_name, control_name, automation_id, control_type, class_name, index, timeout_sec
+            )
+            info = self._serialize_control(ctrl)
+            eng = input_engine or InputEngine()
+
+            if method in ("auto", "value_pattern"):
+                try:
+                    vp = ctrl.GetValuePattern()
+                    if vp and not getattr(vp, "IsReadOnly", False):
+                        ctrl.SetFocus()
+                        vp.SetValue(text)
+                        if press_enter:
+                            time.sleep(0.05)
+                            eng.key_press("enter")
+                        return info
+                except Exception:
+                    if method == "value_pattern":
+                        raise
+
+            # Fallback to realistic focus + IME-proof input
+            try:
+                ctrl.SetFocus()
+            except Exception:
+                pass
+            eng.smart_input(
+                text=text,
+                mode="clipboard" if method == "clipboard" else "unicode",
+                click_x=info["cx"],
+                click_y=info["cy"],
+                clear_before=clear_before,
+                press_enter=press_enter,
+            )
+            return info
+
+    def get_text(
+        self,
+        window_title: str = "",
+        process_name: str = "",
+        control_name: str = "",
+        automation_id: str = "",
+        control_type: str = "",
+        class_name: str = "",
+        index: int = 0,
+        timeout_sec: float = 5.0,
+    ) -> str:
+        import uiautomation as auto
+
+        with auto.UIAutomationInitializerInThread():
+            ctrl = self._find_control_in_thread(
+                auto, window_title, process_name, control_name, automation_id, control_type, class_name, index, timeout_sec
+            )
+            try:
+                vp = ctrl.GetValuePattern()
+                if vp and vp.Value is not None:
+                    return str(vp.Value)
+            except Exception:
+                pass
+            try:
+                tp = ctrl.GetTextPattern()
+                if tp:
+                    return str(tp.DocumentRange.GetText(-1))
+            except Exception:
+                pass
+            try:
+                lp = ctrl.GetLegacyIAccessiblePattern()
+                if lp and lp.Value:
+                    return str(lp.Value)
+            except Exception:
+                pass
+            return str(ctrl.Name or "")

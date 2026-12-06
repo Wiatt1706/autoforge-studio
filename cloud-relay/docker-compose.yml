@@ -1,0 +1,12 @@
+services:
+  autoforge-relay:
+    build: .
+    container_name: autoforge-cloud-relay
+    restart: unless-stopped
+    ports:
+      - "18800:18800"
+    environment:
+      - PORT=18800
+      # 可选：设置接入密钥，防止未授权主机接入你的私人中继集群
+      - AUTOFORGE_RELAY_SECRET=
+      - AUTOFORGE_PROXY_TIMEOUT=35

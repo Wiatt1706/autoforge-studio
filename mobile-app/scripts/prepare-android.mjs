@@ -1,0 +1,152 @@
+/**
+ * AutoForge Companion — Android Project Hardening & Release Preparation Script
+ * Runs right after `npx cap add android && npx cap sync android` (locally or in GitHub Actions):
+ *  1. Patches AndroidManifest.xml with cleartext LAN support, networkSecurityConfig, and Android 13+ notification permissions
+ *  2. Creates res/xml/network_security_config.xml
+ *  3. Creates crisp monochrome notification vector icon res/drawable/ic_stat_autoforge.xml
+ *  4. Copies brand launcher icon (assets/ic_launcher.png) across mipmap densities
+ *  5. Injects versionName / numeric versionCode and release signing config into android/app/build.gradle
+ */
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const mobileRoot = path.resolve(__dirname, '..')
+const androidRoot = path.join(mobileRoot, 'android')
+const appDir = path.join(androidRoot, 'app')
+const mainDir = path.join(appDir, 'src', 'main')
+const resDir = path.join(mainDir, 'res')
+
+if (!fs.existsSync(appDir)) {
+  console.error('ERROR: mobile-app/android directory not found. Run `npx cap add android` first.')
+  process.exit(1)
+}
+
+const pkg = JSON.parse(fs.readFileSync(path.join(mobileRoot, 'package.json'), 'utf8'))
+const version = (process.env.APP_VERSION || pkg.version || '2.2.0').replace(/^v/i, '')
+const [maj = 2, min = 2, pat = 0] = version.split('.').map((n) => parseInt(n, 10) || 0)
+const versionCode = maj * 10000 + min * 100 + pat
+
+console.log(`Preparing Android project for AutoForge Companion v${version} (versionCode=${versionCode})...`)
+
+// 1. Write res/xml/network_security_config.xml
+const xmlDir = path.join(resDir, 'xml')
+fs.mkdirSync(xmlDir, { recursive: true })
+fs.writeFileSync(
+  path.join(xmlDir, 'network_security_config.xml'),
+  `<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
+`,
+  'utf8'
+)
+
+// 2. Write crisp monochrome vector notification icon (res/drawable/ic_stat_autoforge.xml)
+const drawableDir = path.join(resDir, 'drawable')
+fs.mkdirSync(drawableDir, { recursive: true })
+fs.writeFileSync(
+  path.join(drawableDir, 'ic_stat_autoforge.xml'),
+  `<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M13.5,2L4.5,13.5H11.2L9.8,22L19.5,10.2H12.8L13.5,2Z" />
+</vector>
+`,
+  'utf8'
+)
+
+// 3. Copy brand launcher PNG icon into mipmap folders (if available)
+const srcLauncher = path.join(mobileRoot, 'assets', 'ic_launcher.png')
+if (fs.existsSync(srcLauncher)) {
+  const mipmaps = ['mipmap-mdpi', 'mipmap-hdpi', 'mipmap-xhdpi', 'mipmap-xxhdpi', 'mipmap-xxxhdpi']
+  for (const mm of mipmaps) {
+    const targetDir = path.join(resDir, mm)
+    if (fs.existsSync(targetDir)) {
+      fs.copyFileSync(srcLauncher, path.join(targetDir, 'ic_launcher.png'))
+      fs.copyFileSync(srcLauncher, path.join(targetDir, 'ic_launcher_round.png'))
+      fs.copyFileSync(srcLauncher, path.join(targetDir, 'ic_launcher_foreground.png'))
+    }
+  }
+  console.log('Applied brand launcher icons to Android mipmap folders.')
+}
+
+// 4. Patch AndroidManifest.xml
+const manifestPath = path.join(mainDir, 'AndroidManifest.xml')
+let manifest = fs.readFileSync(manifestPath, 'utf8')
+
+const requiredPerms = [
+  'android.permission.INTERNET',
+  'android.permission.ACCESS_NETWORK_STATE',
+  'android.permission.POST_NOTIFICATIONS',
+  'android.permission.VIBRATE',
+  'android.permission.WAKE_LOCK',
+  'android.permission.REQUEST_INSTALL_PACKAGES',
+]
+
+for (const perm of requiredPerms) {
+  if (!manifest.includes(perm)) {
+    manifest = manifest.replace(
+      '<application',
+      `    <uses-permission android:name="${perm}" />\n\n    <application`
+    )
+  }
+}
+
+if (!manifest.includes('android:usesCleartextTraffic')) {
+  manifest = manifest.replace(
+    '<application',
+    '<application\n        android:usesCleartextTraffic="true"'
+  )
+}
+if (!manifest.includes('android:networkSecurityConfig')) {
+  manifest = manifest.replace(
+    '<application',
+    '<application\n        android:networkSecurityConfig="@xml/network_security_config"'
+  )
+}
+
+fs.writeFileSync(manifestPath, manifest, 'utf8')
+console.log('Patched AndroidManifest.xml with cleartext LAN + notification permissions.')
+
+// 5. Patch android/app/build.gradle (versionCode, versionName, and release signing)
+const gradlePath = path.join(appDir, 'build.gradle')
+let gradle = fs.readFileSync(gradlePath, 'utf8')
+
+gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`)
+gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "${version}"`)
+
+if (!gradle.includes('AUTOFORGE_RELEASE_SIGNING')) {
+  const signingSnippet = `
+    // AUTOFORGE_RELEASE_SIGNING
+    signingConfigs {
+        if (System.getenv("ANDROID_KEYSTORE_PATH") && new File(System.getenv("ANDROID_KEYSTORE_PATH")).exists()) {
+            release {
+                storeFile file(System.getenv("ANDROID_KEYSTORE_PATH"))
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: "autoforge123"
+                keyAlias System.getenv("ANDROID_KEY_ALIAS") ?: "autoforge"
+                keyPassword System.getenv("ANDROID_KEY_PASSWORD") ?: "autoforge123"
+            }
+        }
+    }
+`
+  gradle = gradle.replace('buildTypes {', `${signingSnippet}\n    buildTypes {`)
+  gradle = gradle.replace(
+    /buildTypes\s*\{\s*release\s*\{/,
+    `buildTypes {\n        release {\n            signingConfig ((System.getenv("ANDROID_KEYSTORE_PATH") && new File(System.getenv("ANDROID_KEYSTORE_PATH")).exists()) ? signingConfigs.release : signingConfigs.debug)`
+  )
+}
+
+fs.writeFileSync(gradlePath, gradle, 'utf8')
+console.log('Patched android/app/build.gradle (versionName, versionCode, signingConfig).')
+console.log('Android preparation complete!')

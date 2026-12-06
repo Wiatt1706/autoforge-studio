@@ -1,0 +1,417 @@
+import { WorkflowStep } from '../types'
+
+export type ActionCategoryId =
+  | 'mouse_key'
+  | 'input'
+  | 'window_uia'
+  | 'vision_ocr'
+  | 'web'
+  | 'human_pool'
+  | 'control'
+  | 'code_ai'
+
+export interface ActionDef {
+  type: string
+  label: string
+  category: ActionCategoryId
+  desc: string
+  defaultParams: Record<string, any>
+  hasChildren?: boolean
+  hasElse?: boolean
+  advanced?: boolean
+}
+
+export const ACTION_CATEGORIES: {
+  id: ActionCategoryId
+  label: string
+  badgeClass: string
+  dotClass: string
+}[] = [
+  { id: 'mouse_key', label: '键鼠拟真操控', badgeClass: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30', dotClass: 'bg-cyan-400' },
+  { id: 'input', label: '智能输入框控制', badgeClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30', dotClass: 'bg-emerald-400' },
+  { id: 'window_uia', label: '窗口与桌面控件', badgeClass: 'bg-blue-500/15 text-blue-300 border-blue-500/30', dotClass: 'bg-blue-400' },
+  { id: 'vision_ocr', label: '图像匹配与 OCR', badgeClass: 'bg-amber-500/15 text-amber-300 border-amber-500/30', dotClass: 'bg-amber-400' },
+  { id: 'web', label: '真实网页自动化', badgeClass: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30', dotClass: 'bg-indigo-400' },
+  { id: 'human_pool', label: '手机审批与数据池', badgeClass: 'bg-fuchsia-500/15 text-fuchsia-300 border-fuchsia-500/30', dotClass: 'bg-fuchsia-400' },
+  { id: 'control', label: '逻辑流与数据', badgeClass: 'bg-slate-500/20 text-slate-300 border-slate-500/30', dotClass: 'bg-slate-400' },
+  { id: 'code_ai', label: '动态脚本与 AI', badgeClass: 'bg-violet-500/15 text-violet-300 border-violet-500/30', dotClass: 'bg-violet-400' },
+]
+
+export const ACTION_DEFS: ActionDef[] = [
+  // Mouse & Keyboard
+  {
+    type: 'mouse_click',
+    label: '鼠标点击',
+    category: 'mouse_key',
+    desc: '拟真贝塞尔移动并点击（支持绝对/相对窗口坐标、单双击/右键）',
+    defaultParams: { x: 500, y: 500, button: 'left', clicks: 1, relative_to_window: false, window_title: '', rel_x: 0, rel_y: 0, jitter_px: 0, activate_window: false },
+  },
+  {
+    type: 'mouse_move',
+    label: '移动鼠标',
+    category: 'mouse_key',
+    desc: '平滑移动鼠标到指定屏幕或窗口坐标',
+    defaultParams: { x: 500, y: 500, relative_to_window: false, window_title: '', rel_x: 0, rel_y: 0, jitter_px: 0 },
+    advanced: true,
+  },
+  {
+    type: 'mouse_drag',
+    label: '鼠标拖拽',
+    category: 'mouse_key',
+    desc: '从起点平滑拖拽到终点（滑块、框选、拖放文件）',
+    defaultParams: { x1: 300, y1: 300, x2: 700, y2: 300, button: 'left', duration_sec: 0.45 },
+  },
+  {
+    type: 'mouse_scroll',
+    label: '滚轮滚动',
+    category: 'mouse_key',
+    desc: '向上/向下或水平滚动鼠标滚轮',
+    defaultParams: { clicks: -5, x: '', y: '', horizontal: false },
+  },
+  {
+    type: 'key_press',
+    label: '按下按键',
+    category: 'mouse_key',
+    desc: '模拟硬件按键（Enter、Tab、Esc、F5、方向键等）',
+    defaultParams: { key: 'enter', count: 1, hold_ms: 0 },
+  },
+  {
+    type: 'hotkey',
+    label: '组合快捷键',
+    category: 'mouse_key',
+    desc: '发送组合键（如 ctrl+c、ctrl+v、alt+tab、win+d）',
+    defaultParams: { keys: 'ctrl+c' },
+  },
+
+  // Smart Input Control
+  {
+    type: 'text_input',
+    label: '智能文本输入',
+    category: 'input',
+    desc: '智能自适应：本地防输入法乱码 Unicode，向日葵/ToDesk/RDP 远程桌面自动切硬件扫描码与远程粘贴！',
+    defaultParams: { text: '', mode: 'auto', click_first: false, x: 0, y: 0, relative_to_window: false, window_title: '', rel_x: 0, rel_y: 0, clear_before: false, press_enter: false, char_delay_ms: 22, restore_clipboard: true },
+  },
+  {
+    type: 'clipboard_set',
+    label: '写入剪贴板',
+    category: 'input',
+    desc: '将文本或 {{变量}} 写入 Windows 系统剪贴板',
+    defaultParams: { text: '' },
+    advanced: true,
+  },
+  {
+    type: 'clipboard_get',
+    label: '读取剪贴板',
+    category: 'input',
+    desc: '读取当前系统剪贴板文本并存入变量',
+    defaultParams: { save_to: 'clip_text' },
+    advanced: true,
+  },
+
+  // Window & UIA
+  {
+    type: 'app_launch',
+    label: '启动程序 / 命令',
+    category: 'window_uia',
+    desc: '启动桌面软件、exe 路径、脚本或系统命令',
+    defaultParams: { target: 'notepad.exe', args: '', wait_ms: 800 },
+  },
+  {
+    type: 'window_activate',
+    label: '激活 / 置顶窗口',
+    category: 'window_uia',
+    desc: '按标题或进程名正则查找窗口并强力置顶聚焦',
+    defaultParams: { title_pattern: '', process_pattern: '', timeout_sec: 5, maximize: false },
+  },
+  {
+    type: 'window_wait',
+    label: '等待窗口出现/关闭',
+    category: 'window_uia',
+    desc: '阻塞等待目标窗口弹出或关闭',
+    defaultParams: { title_pattern: '', process_pattern: '', state: 'appear', timeout_sec: 15 },
+  },
+  {
+    type: 'uia_click',
+    label: '点击桌面控件 (UIA)',
+    category: 'window_uia',
+    desc: '通过 Windows UIA 精准定位按钮/菜单并点击，不受窗口位移影响',
+    defaultParams: { window_title: '', control_name: '', automation_id: '', control_type: '', index: 0, timeout_sec: 5, use_invoke: false, button: 'left', clicks: 1 },
+  },
+  {
+    type: 'uia_set_text',
+    label: '桌面输入框赋值 (UIA)',
+    category: 'window_uia',
+    desc: '直接写入桌面软件 Edit/ComboBox 控件的值（支持 ValuePattern 或 Unicode 回退）',
+    defaultParams: { window_title: '', control_name: '', automation_id: '', control_type: 'EditControl', text: '', method: 'auto', clear_before: true, press_enter: false, timeout_sec: 5 },
+  },
+  {
+    type: 'uia_get_text',
+    label: '读取桌面控件文本 (UIA)',
+    category: 'window_uia',
+    desc: '提取桌面软件控件内容存入变量',
+    defaultParams: { window_title: '', control_name: '', automation_id: '', control_type: '', save_to: 'ctrl_text', timeout_sec: 5 },
+    advanced: true,
+  },
+
+  // Vision & OCR
+  {
+    type: 'image_click',
+    label: '找图并点击 (OpenCV)',
+    category: 'vision_ocr',
+    desc: '在屏幕或指定窗口内匹配模板图标并拟真点击中心',
+    defaultParams: { template: '', confidence: 0.82, timeout_sec: 8, window_title: '', grayscale: false, multi_scale: false, offset_x: 0, offset_y: 0, button: 'left', clicks: 1, save_to: '' },
+  },
+  {
+    type: 'image_wait',
+    label: '等待图像出现 / 消失',
+    category: 'vision_ocr',
+    desc: '轮询等待目标界面图像出现或消失',
+    defaultParams: { template: '', state: 'appear', confidence: 0.82, timeout_sec: 10, window_title: '', fail_on_timeout: true, save_to: 'img_match' },
+    advanced: true,
+  },
+  {
+    type: 'ocr_click',
+    label: 'OCR 找字并点击',
+    category: 'vision_ocr',
+    desc: '离线 RapidOCR 识别中英文屏幕文字并精准点击文字中心',
+    defaultParams: { query: '', exact: false, use_regex: false, timeout_sec: 8, window_title: '', index: 0, offset_x: 0, offset_y: 0, button: 'left', clicks: 1, save_to: '' },
+  },
+  {
+    type: 'ocr_read',
+    label: 'OCR 读屏巡检',
+    category: 'vision_ocr',
+    desc: '离线 RapidOCR 识别指定区域或窗口全部文字并存入变量，配合条件分支实现视觉巡检',
+    defaultParams: { window_title: '', region: null, save_to: 'screen_text' },
+  },
+  {
+    type: 'screenshot',
+    label: '截取屏幕留档',
+    category: 'vision_ocr',
+    desc: '截取全屏或指定窗口保存为 PNG 图片',
+    defaultParams: { window_title: '', filename: '', save_to: 'shot_path' },
+  },
+
+  // Web Automation
+  {
+    type: 'web_connect',
+    label: '连接 / 启动浏览器',
+    category: 'web',
+    desc: '接管本机已登录 Chrome/Edge (CDP) 或启动独立持久化浏览器',
+    defaultParams: { mode: 'cdp', cdp_url: 'http://127.0.0.1:9222', channel: 'chrome', headless: false, profile_name: 'default' },
+  },
+  {
+    type: 'web_goto',
+    label: '网页跳转 URL',
+    category: 'web',
+    desc: '在当前浏览器标签页打开指定网址',
+    defaultParams: { url: 'https://', wait_until: 'domcontentloaded', timeout_ms: 30000 },
+  },
+  {
+    type: 'web_click',
+    label: '点击网页元素',
+    category: 'web',
+    desc: '支持 CSS / XPath / text=文本 选择器精准点击',
+    defaultParams: { selector: '', button: 'left', clicks: 1, force: false, timeout_ms: 10000 },
+  },
+  {
+    type: 'web_input',
+    label: '网页输入框填写',
+    category: 'web',
+    desc: '脚本化控制网页输入框（fill 瞬间填值 / type 拟真敲击 / paste 粘贴）',
+    defaultParams: { selector: '', text: '', input_mode: 'fill', clear_before: true, press_enter: false, delay_ms: 35, timeout_ms: 10000 },
+  },
+  {
+    type: 'web_wait',
+    label: '等待网页元素/加载',
+    category: 'web',
+    desc: '等待 DOM 元素出现/可见/隐藏，留空则等待网络空闲',
+    defaultParams: { selector: '', state: 'visible', timeout_ms: 15000 },
+  },
+  {
+    type: 'web_extract',
+    label: '提取网页内容',
+    category: 'web',
+    desc: '提取元素文本、表单值、HTML 或属性存入变量',
+    defaultParams: { selector: '', extract_type: 'inner_text', attr_name: '', save_to: 'web_data', timeout_ms: 10000 },
+  },
+  {
+    type: 'web_select',
+    label: '网页下拉框选择',
+    category: 'web',
+    desc: '按值或显示文本选择 <select> 选项',
+    defaultParams: { selector: '', value: '', label: '' },
+    advanced: true,
+  },
+  {
+    type: 'web_eval_js',
+    label: '执行网页 JS 脚本',
+    category: 'web',
+    desc: '在真实页面上下文注入运行 JavaScript 并获取返回值',
+    defaultParams: { script: 'document.title', save_to: 'js_result' },
+    advanced: true,
+  },
+  {
+    type: 'web_switch_tab',
+    label: '切换 / 新建标签页',
+    category: 'web',
+    desc: '按标题/URL关键词切换标签页，或打开新标签页',
+    defaultParams: { match: '', index: '', new_url: '' },
+    advanced: true,
+  },
+  {
+    type: 'web_scroll',
+    label: '网页滚动',
+    category: 'web',
+    desc: '滚动页面像素或滚动到指定元素可见',
+    defaultParams: { delta_y: 600, selector: '' },
+    advanced: true,
+  },
+
+  // Human Approval & Consumable Data Pools
+  {
+    type: 'human_approval',
+    label: '远程人工协助 / 截图反馈',
+    category: 'human_pool',
+    desc: '截取指定屏幕区域/窗口推送给手机客户端，人工回复内容后自动反写进目标输入框或点击回传坐标！',
+    defaultParams: {
+      title: '请查看截图并反馈内容',
+      prompt: '请查看截图并在手机端回复内容（验证码/核对值/审批意见），提交后服务端将自动填入并继续',
+      approval_type: 'text_input',
+      capture_mode: 'region',
+      window_title: '',
+      web_selector: '',
+      region: null,
+      options: '',
+      save_to: 'client_feedback',
+      auto_input_selector: '',
+      auto_type_desktop: true,
+      target_x: null,
+      target_y: null,
+      clear_before: false,
+      auto_click_point: true,
+      press_enter: false,
+      timeout_sec: 300,
+      on_reject: 'fail',
+      notify_webhook: '',
+    },
+  },
+  {
+    type: 'pool_pop',
+    label: '数据池取下一条配置',
+    category: 'human_pool',
+    desc: '从配置数据池取出下一条数据（支持用完即消 / 循环 / 随机，可在手机端随时补充）',
+    defaultParams: { pool_name: '示例_待处理任务队列', save_to: 'pool_item', on_empty: 'skip_remaining' },
+  },
+  {
+    type: 'pool_push',
+    label: '向数据池追加条目',
+    category: 'human_pool',
+    desc: '将脚本产出的数据动态写入指定数据池供其他任务消费',
+    defaultParams: { pool_name: '示例_待处理任务队列', value: '' },
+  },
+
+  // Control Flow & Data
+  {
+    type: 'wait',
+    label: '等待 / 智能浓缩',
+    category: 'control',
+    desc: '支持智能自适应等待（去除人类发呆冗余，加载慢则耐心等到就绪）或固定/随机毫秒延迟',
+    defaultParams: { ms: 1000, smart_wait: false, min_ms: '', max_ms: '', idle_cap_ms: 1400, max_wait_ms: 10000 },
+  },
+  {
+    type: 'set_var',
+    label: '设置变量',
+    category: 'control',
+    desc: '赋值或通过 Python 表达式计算流程变量',
+    defaultParams: { key: 'my_var', value: '', is_expression: false },
+  },
+  {
+    type: 'condition_if',
+    label: '条件分支 (IF)',
+    category: 'control',
+    desc: '根据 Python 条件表达式走「满足」或「否则」分支',
+    defaultParams: { expression: "vars.get('found') == True" },
+    hasChildren: true,
+    hasElse: true,
+  },
+  {
+    type: 'loop',
+    label: '循环控制 (LOOP)',
+    category: 'control',
+    desc: '支持固定次数、While 条件或遍历列表变量',
+    defaultParams: { loop_mode: 'times', times: 3, expression: '', items: '', item_var: 'item', max_iterations: 100 },
+    hasChildren: true,
+  },
+  {
+    type: 'http_request',
+    label: 'HTTP / Webhook 请求',
+    category: 'control',
+    desc: '调用外部接口、推送飞书/企微/钉钉通知或拉取任务数据',
+    defaultParams: { method: 'GET', url: 'https://', headers: '{}', body: '', save_to: 'http_resp' },
+  },
+  {
+    type: 'call_workflow',
+    label: '调用子流程',
+    category: 'control',
+    desc: '像函数一样复用其他已编排好的数字员工技能流程',
+    defaultParams: { workflow_id: '', variables: '{}' },
+    advanced: true,
+  },
+  {
+    type: 'log_message',
+    label: '输出日志',
+    category: 'control',
+    desc: '向运行控制台输出带变量插值的状态信息',
+    defaultParams: { message: '当前状态正常', level: 'info' },
+  },
+
+  // Dynamic Python & AI
+  {
+    type: 'python_script',
+    label: '嵌入 Python 动态脚本',
+    category: 'code_ai',
+    desc: '在步骤中自由编写 Python 代码，调用全套 ctx SDK（含审批、数据池、网页、OCR）',
+    defaultParams: { code: "# 可使用 ctx.mouse / ctx.input / ctx.web / ctx.approval / ctx.pool / ctx.vars\nctx.log('执行自定义 Python 逻辑')\n" },
+  },
+  {
+    type: 'ai_ask',
+    label: 'AI 大模型决策节点',
+    category: 'code_ai',
+    desc: '调用大模型分析数据、生成回复或输出结构化 JSON 供后续步骤使用',
+    defaultParams: { prompt: '请根据以下内容提取关键信息：\n{{ocr_text}}', system: '你是精准的数字员工决策助手。', model: '', expect_json: false, save_to: 'ai_reply' },
+  },
+  {
+    type: 'ai_vision',
+    label: 'AI 视觉识图定位',
+    category: 'code_ai',
+    desc: '截取当前屏幕交给视觉大模型理解界面并定位元素坐标（可自动点击！）',
+    defaultParams: { prompt: '请找到页面上的「提交」按钮位置', window_title: '', model: '', auto_click: true, save_to: 'ai_pos' },
+  },
+]
+
+export const ACTION_MAP: Record<string, ActionDef> = Object.fromEntries(ACTION_DEFS.map((a) => [a.type, a]))
+
+export function getCategoryMeta(catId: ActionCategoryId) {
+  return ACTION_CATEGORIES.find((c) => c.id === catId) || ACTION_CATEGORIES[0]
+}
+
+export function createNewStep(type: string): WorkflowStep {
+  const def = ACTION_MAP[type]
+  return {
+    id: `step_${Math.random().toString(36).slice(2, 10)}`,
+    name: def ? def.label : type,
+    type,
+    enabled: true,
+    breakpoint: false,
+    thumbnail: null,
+    delay_before_ms: 0,
+    delay_after_ms: null,
+    retry_count: 0,
+    retry_interval_ms: 1000,
+    on_error: 'fail',
+    comment: '',
+    params: def ? JSON.parse(JSON.stringify(def.defaultParams)) : {},
+    children: [],
+    else_children: [],
+  }
+}

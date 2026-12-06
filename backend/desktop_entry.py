@@ -1,0 +1,293 @@
+"""
+AutoForge Studio — Production Windows Desktop Launcher (Frozen .exe & Source Safe)
+================================================================================
+1. Fast-path CLI dispatcher: `--overlay <mode> [args...]` runs Tk DPI overlays
+   (Recording Bar, Point Picker, Region Cropper, HUD, Toolbox) without booting FastAPI!
+2. Single-instance guard: if port 18765 is already alive, simply opens Studio in browser.
+3. Windowed-mode safe Uvicorn logging (never crashes when sys.stdout is None in PyInstaller).
+4. Native Windows System Tray with Admin Relaunch (for Sunlogin/ToDesk), Data Folder, and graceful shutdown.
+"""
+from __future__ import annotations
+
+import ctypes
+from ctypes import wintypes
+import os
+import sys
+import threading
+import time
+import webbrowser
+from pathlib import Path
+
+# 0. FAST-PATH OVERLAY SUBPROCESS DISPATCHER (before importing FastAPI/Uvicorn!)
+if len(sys.argv) >= 3 and sys.argv[1] == "--overlay":
+    if not getattr(sys, "frozen", False):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from app.core.overlay_tools import run_overlay_cli
+
+    run_overlay_cli(sys.argv[2:])
+    sys.exit(0)
+
+# Ensure backend directory is on sys.path in source mode
+if not getattr(sys, "frozen", False):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+# Guarantee sys.stdout/stderr exist in PyInstaller console=False windowed builds
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
+import httpx
+import uvicorn
+from app.config import APP_VERSION, BUNDLE_DIR, DATA_DIR, IS_FROZEN, SERVER_HOST, SERVER_PORT
+from app.core.input_engine import is_running_as_admin
+
+user32 = ctypes.windll.user32
+shell32 = ctypes.windll.shell32
+kernel32 = ctypes.windll.kernel32
+
+WM_DESTROY = 0x0002
+WM_CLOSE = 0x0010
+WM_COMMAND = 0x0111
+WM_USER = 0x0400
+WM_TRAYICON = WM_USER + 20
+WM_LBUTTONDBLCLK = 0x0203
+WM_RBUTTONUP = 0x0205
+
+NIM_ADD = 0x00000000
+NIM_DELETE = 0x00000002
+NIF_MESSAGE = 0x00000001
+NIF_ICON = 0x00000002
+NIF_TIP = 0x00000004
+MF_STRING = 0x00000000
+MF_SEPARATOR = 0x00000800
+TPM_LEFTALIGN = 0x0000
+TPM_BOTTOMALIGN = 0x0020
+IDI_APPLICATION = 32512
+IMAGE_ICON = 1
+LR_LOADFROMFILE = 0x00000010
+LR_DEFAULTSIZE = 0x00000040
+
+ID_OPEN_STUDIO = 1001
+ID_OPEN_TOOLBOX = 1002
+ID_OPEN_MOBILE = 1003
+ID_OPEN_DATA = 1004
+ID_RELAUNCH_ADMIN = 1005
+ID_STOP_ALL = 1006
+ID_EXIT = 1007
+
+WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_longlong, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+
+
+class WNDCLASSW(ctypes.Structure):
+    _fields_ = [
+        ("style", wintypes.UINT),
+        ("lpfnWndProc", WNDPROC),
+        ("cbClsExtra", ctypes.c_int),
+        ("cbWndExtra", ctypes.c_int),
+        ("hInstance", wintypes.HINSTANCE),
+        ("hIcon", wintypes.HICON),
+        ("hCursor", wintypes.HANDLE),
+        ("hbrBackground", wintypes.HBRUSH),
+        ("lpszMenuName", wintypes.LPCWSTR),
+        ("lpszClassName", wintypes.LPCWSTR),
+    ]
+
+
+class NOTIFYICONDATAW(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("hWnd", wintypes.HWND),
+        ("uID", wintypes.UINT),
+        ("uFlags", wintypes.UINT),
+        ("uCallbackMessage", wintypes.UINT),
+        ("hIcon", wintypes.HICON),
+        ("szTip", wintypes.WCHAR * 128),
+    ]
+
+
+def _load_tray_icon() -> int:
+    candidates = [
+        BUNDLE_DIR / "autoforge.ico",
+        Path(__file__).resolve().parent.parent / "packaging" / "autoforge.ico",
+    ]
+    for p in candidates:
+        if p.is_file():
+            h = user32.LoadImageW(None, str(p), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE)
+            if h:
+                return h
+    return user32.LoadIconW(None, ctypes.c_wchar_p(IDI_APPLICATION))
+
+
+def _relaunch_as_admin() -> bool:
+    try:
+        if IS_FROZEN:
+            exe = sys.executable
+            params = " ".join(f'"{a}"' for a in sys.argv[1:])
+        else:
+            exe = sys.executable
+            params = f'"{Path(__file__).resolve()}" ' + " ".join(f'"{a}"' for a in sys.argv[1:])
+        ret = shell32.ShellExecuteW(None, "runas", exe, params, None, 1)
+        return int(ret) > 32
+    except Exception:
+        return False
+
+
+def main() -> None:
+    no_browser = "--no-browser" in sys.argv
+    url = f"http://127.0.0.1:{SERVER_PORT}"
+
+    # Single-instance check: if AutoForge backend is already running, just open Studio
+    try:
+        r = httpx.get(f"{url}/api/health", timeout=0.65)
+        if r.status_code == 200:
+            if not no_browser:
+                webbrowser.open(url)
+            return
+    except Exception:
+        pass
+
+    from main import app as fastapi_app
+
+    config = uvicorn.Config(
+        fastapi_app,
+        host=SERVER_HOST,
+        port=SERVER_PORT,
+        log_level="warning",
+        log_config=None,
+    )
+    server = uvicorn.Server(config)
+
+    # Register graceful exit hook so in-app auto-updater can cleanly exit before Inno Setup overwrites .exe
+    tray_hwnd_holder: dict[str, int] = {"hwnd": 0}
+
+    def _request_shutdown():
+        server.should_exit = True
+        hwnd = tray_hwnd_holder.get("hwnd")
+        if hwnd:
+            try:
+                user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+            except Exception:
+                pass
+
+    try:
+        from app.core.updater import register_shutdown_hook
+
+        register_shutdown_hook(_request_shutdown)
+    except Exception:
+        pass
+
+    srv_thread = threading.Thread(target=server.run, daemon=True, name="AutoForgeUvicorn")
+    srv_thread.start()
+
+    if not no_browser:
+        def _auto_open():
+            for _ in range(45):
+                try:
+                    if httpx.get(f"{url}/api/health", timeout=0.8).status_code == 200:
+                        webbrowser.open(url)
+                        return
+                except Exception:
+                    time.sleep(0.25)
+
+        threading.Thread(target=_auto_open, daemon=True).start()
+
+    hinst = kernel32.GetModuleHandleW(None)
+    cls_name = "AutoForgeStudioDesktopTrayClass"
+    admin_badge = " · 管理员" if is_running_as_admin() else ""
+
+    def _call_bg(path: str):
+        def _go():
+            try:
+                httpx.post(f"{url}{path}", json={}, timeout=5.0)
+            except Exception:
+                pass
+
+        threading.Thread(target=_go, daemon=True).start()
+
+    def wnd_proc(hwnd, msg, wparam, lparam):
+        if msg == WM_TRAYICON:
+            if lparam == WM_LBUTTONDBLCLK:
+                webbrowser.open(url)
+            elif lparam == WM_RBUTTONUP:
+                menu = user32.CreatePopupMenu()
+                user32.AppendMenuW(menu, MF_STRING, ID_OPEN_STUDIO, f"打开 AutoForge 工作台 (v{APP_VERSION})")
+                user32.AppendMenuW(menu, MF_STRING, ID_OPEN_TOOLBOX, "弹出桌面悬浮调试小工具")
+                user32.AppendMenuW(menu, MF_STRING, ID_OPEN_MOBILE, "预览手机伴侣端")
+                user32.AppendMenuW(menu, MF_STRING, ID_OPEN_DATA, "打开用户数据目录 (流程与数据池)")
+                user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
+                if not is_running_as_admin():
+                    user32.AppendMenuW(menu, MF_STRING, ID_RELAUNCH_ADMIN, "以管理员身份重启（支持向日葵/远程控制）")
+                user32.AppendMenuW(menu, MF_STRING, ID_STOP_ALL, "紧急停止全部任务 (F12)")
+                user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
+                user32.AppendMenuW(menu, MF_STRING, ID_EXIT, "退出 AutoForge 后台服务")
+                pt = wintypes.POINT()
+                user32.GetCursorPos(ctypes.byref(pt))
+                user32.SetForegroundWindow(hwnd)
+                user32.TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_BOTTOMALIGN, pt.x, pt.y, 0, hwnd, None)
+                user32.DestroyMenu(menu)
+            return 0
+        elif msg == WM_COMMAND:
+            cmd = wparam & 0xFFFF
+            if cmd == ID_OPEN_STUDIO:
+                webbrowser.open(url)
+            elif cmd == ID_OPEN_TOOLBOX:
+                _call_bg("/api/tools/toolbox/open")
+            elif cmd == ID_OPEN_MOBILE:
+                webbrowser.open(f"{url}/mobile")
+            elif cmd == ID_OPEN_DATA:
+                try:
+                    os.startfile(str(DATA_DIR))
+                except Exception:
+                    pass
+            elif cmd == ID_RELAUNCH_ADMIN:
+                server.should_exit = True
+                time.sleep(0.35)
+                if _relaunch_as_admin():
+                    user32.DestroyWindow(hwnd)
+            elif cmd == ID_STOP_ALL:
+                _call_bg("/api/runs/stop-all")
+            elif cmd == ID_EXIT:
+                server.should_exit = True
+                user32.DestroyWindow(hwnd)
+            return 0
+        elif msg == WM_CLOSE:
+            user32.DestroyWindow(hwnd)
+            return 0
+        elif msg == WM_DESTROY:
+            user32.PostQuitMessage(0)
+            return 0
+        return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    proc_ref = WNDPROC(wnd_proc)
+    wc = WNDCLASSW()
+    wc.lpfnWndProc = proc_ref
+    wc.hInstance = hinst
+    wc.lpszClassName = cls_name
+    user32.RegisterClassW(ctypes.byref(wc))
+
+    hwnd = user32.CreateWindowExW(0, cls_name, "AutoForge Studio", 0, 0, 0, 0, 0, None, None, hinst, None)
+    tray_hwnd_holder["hwnd"] = int(hwnd)
+
+    nid = NOTIFYICONDATAW()
+    nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
+    nid.hWnd = hwnd
+    nid.uID = 1
+    nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
+    nid.uCallbackMessage = WM_TRAYICON
+    nid.hIcon = _load_tray_icon()
+    nid.szTip = f"AutoForge Studio v{APP_VERSION}{admin_badge} (:{SERVER_PORT})"
+    shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid))
+
+    msg = wintypes.MSG()
+    try:
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
+    finally:
+        shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid))
+        server.should_exit = True
+
+
+if __name__ == "__main__":
+    main()

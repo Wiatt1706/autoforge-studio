@@ -1,0 +1,127 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: #080b11;
+    color: #e6edf7;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(148, 163, 184, 0.22) transparent;
+  }
+
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.2);
+    border-radius: 999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(148, 163, 184, 0.36);
+  }
+
+  input[type='checkbox'] {
+    accent-color: #38bdf8;
+    border-radius: 4px;
+  }
+}
+
+/* Subtle calm ambient glass mesh — refined optical depth without visual fatigue */
+.af-ambient-bg {
+  background-color: #080b11;
+  background-image:
+    radial-gradient(ellipse 65% 50% at 14% -8%, rgba(56, 189, 248, 0.085), transparent 62%),
+    radial-gradient(ellipse 55% 45% at 88% 104%, rgba(99, 102, 241, 0.075), transparent 60%),
+    radial-gradient(ellipse 40% 35% at 50% 45%, rgba(15, 23, 42, 0.35), transparent 70%);
+}
+
+/* Frosted glass structural chrome (IDEA sidebar / topbar / drawers) */
+.af-glass-chrome {
+  @apply bg-[#0c111b]/75 backdrop-blur-xl border-white/[0.07];
+}
+
+/* Primary frosted glass card island */
+.af-card {
+  @apply bg-[#111826]/65 backdrop-blur-xl border border-white/[0.08] rounded-2xl shadow-glass transition-colors duration-150;
+}
+
+.af-card-interactive {
+  @apply af-card hover:bg-[#141d2e]/75 hover:border-white/[0.14];
+}
+
+/* Quiet inset sub-surface (replaces noisy boxed nesting) */
+.af-subcard {
+  @apply bg-[#080c14]/60 border border-white/[0.06] rounded-xl;
+}
+
+/* Elevated modal glass sheet */
+.af-modal {
+  @apply bg-[#101624]/90 backdrop-blur-2xl border border-white/[0.12] rounded-2xl shadow-glass-lg;
+}
+
+/* Tactile Google Material 3 inspired input */
+.af-input {
+  @apply w-full bg-[#080c14]/80 border border-white/[0.09] hover:border-white/[0.16] rounded-xl px-3 py-1.5 text-[13px] text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-400/75 focus:ring-2 focus:ring-sky-400/20 transition duration-150;
+}
+
+/* Restrained high-craft primary CTA */
+.af-btn-primary {
+  @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-xl text-[13px] font-medium bg-gradient-to-b from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white shadow-btn-primary transition duration-150 active:scale-[0.98] disabled:opacity-45 disabled:pointer-events-none;
+}
+
+/* Frosted secondary action */
+.af-btn-secondary {
+  @apply inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-[13px] font-medium bg-white/[0.045] hover:bg-white/[0.09] text-slate-200 border border-white/[0.09] hover:border-white/[0.16] backdrop-blur-md transition duration-150 active:scale-[0.98] disabled:opacity-45 disabled:pointer-events-none;
+}
+
+/* IDEA-style subtle ghost button for dense toolbars */
+.af-btn-ghost {
+  @apply inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-slate-100 hover:bg-white/[0.06] transition duration-150 active:scale-[0.98] disabled:opacity-40;
+}
+
+/* Restrained danger button */
+.af-btn-danger {
+  @apply inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-[13px] font-medium bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-500/35 hover:border-rose-400/55 transition duration-150 active:scale-[0.98] disabled:opacity-45;
+}
+
+/* Google Material 3 segmented pill bar */
+.af-segmented {
+  @apply inline-flex items-center gap-1 p-1 rounded-xl bg-white/[0.035] border border-white/[0.07] backdrop-blur-md;
+}
+
+.af-segmented-item {
+  @apply inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-slate-100 transition duration-150;
+}
+
+.af-segmented-item-active {
+  @apply bg-white/[0.1] text-white shadow-[0_1px_3px_rgba(0,0,0,0.3),inset_0_1px_0_rgba(255,255,255,0.08)];
+}
+
+.af-label {
+  @apply block text-[11px] font-medium text-slate-400 mb-1.5 tracking-wide;
+}
+
+.af-kbd {
+  @apply inline-flex items-center px-1.5 py-0.5 rounded-md bg-white/[0.06] border border-white/[0.1] font-mono text-[10px] text-slate-300 leading-none;
+}
+
+.af-badge {
+  @apply inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border;
+}

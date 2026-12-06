@@ -1,0 +1,35 @@
+# Python & virtual environments
+backend/.venv/
+**/__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Node / Frontend / Capacitor build outputs
+**/node_modules/
+frontend/dist/
+mobile-app/android/
+mobile-app/ios/
+mobile-app/*.keystore
+
+# Packaging outputs
+build/
+dist/
+dist-release/
+
+# PRIVATE USER DATA (NEVER commit local workflows, pools, or vault encryption keys!)
+data/
+*.db
+*.db-journal
+*.db-wal
+.vault.key
+
+# Standalone Website Git Repository (pushed independently to autoforge-studio-website)
+website/
+
+# OS & Editor clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

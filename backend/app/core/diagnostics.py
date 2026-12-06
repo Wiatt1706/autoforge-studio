@@ -1,0 +1,237 @@
+from __future__ import annotations
+import ast
+import re
+from typing import Any
+
+from app.config import TEMPLATES_DIR
+from app.core.runner import classify_workflow_concurrency
+from app.database import db
+from app.models import Workflow, WorkflowCreate, WorkflowStep
+
+_TPL_RE = re.compile(r"\{\{\s*([^\{\}]+?)\s*\}\}")
+
+
+def _extract_refs(obj: Any) -> list[str]:
+    refs: list[str] = []
+    if isinstance(obj, str):
+        refs.extend(_TPL_RE.findall(obj))
+    elif isinstance(obj, dict):
+        for v in obj.values():
+            refs.extend(_extract_refs(v))
+    elif isinstance(obj, list):
+        for v in obj:
+            refs.extend(_extract_refs(v))
+    return refs
+
+
+def diagnose_workflow(wf: Workflow | WorkflowCreate, workflow_id: str = "") -> dict[str, Any]:
+    """
+    JetBrains IDEA-style Pre-Flight Static Analyzer for AutoForge workflows.
+    Detects broken selectors, missing templates/pools/secrets, Python syntax errors,
+    and classifies concurrency lane (exclusive_desktop vs parallel_background).
+    """
+    issues: list[dict[str, Any]] = []
+
+    def add(severity: str, code: str, message: str, suggestion: str = "", step_id: str = "", step_name: str = ""):
+        issues.append(
+            {
+                "severity": severity,  # error | warning | info
+                "code": code,
+                "step_id": step_id,
+                "step_name": step_name,
+                "message": message,
+                "suggestion": suggestion,
+            }
+        )
+
+    global_vars, secrets_map = db.get_all_vars_and_secrets()
+    pools_by_name = {p["name"]: p for p in db.list_pools()}
+    wf_ids = {w.id for w in db.list_workflows()}
+    cfg = db.get_global_config()
+
+    defined_vars: set[str] = set(global_vars.keys()) | set((wf.variables or {}).keys()) | {"loop_index"}
+
+    # Classify execution lane
+    temp_wf = (
+        wf
+        if isinstance(wf, Workflow)
+        else Workflow(
+            id=workflow_id or "draft",
+            webhook_token="",
+            created_at="",
+            updated_at="",
+            **wf.model_dump(),
+        )
+    )
+    lane = classify_workflow_concurrency(temp_wf)
+
+    if wf.mode == "script":
+        code = (wf.script_code or "").strip()
+        if not code:
+            add("error", "EMPTY_SCRIPT", "动态 Python 脚本为空", "请在代码编辑器中编写脚本或从标准案例库导入范本")
+        else:
+            try:
+                ast.parse(code)
+            except SyntaxError as e:
+                add(
+                    "error",
+                    "PY_SYNTAX",
+                    f"Python 语法错误（第 {e.lineno} 行）：{e.msg}",
+                    "请检查缩进、引号或括号配对后再运行",
+                )
+    else:
+        enabled_steps = [s for s in (wf.steps or []) if s.enabled]
+        if not enabled_steps:
+            add("warning", "EMPTY_STEPS", "流程中没有已启用的步骤", "点击「高保真录制」捕获操作，或从左侧动作栏添加步骤")
+
+        has_web_connect = False
+        has_pool_pop = False
+
+        def walk(steps: list[WorkflowStep]):
+            nonlocal has_web_connect, has_pool_pop
+            for s in steps:
+                if not s.enabled:
+                    continue
+                p = s.params or {}
+                t = s.type
+
+                # 1. Variable & secret reference linting
+                for ref in _extract_refs(p):
+                    if ref.startswith("secret."):
+                        skey = ref[7:]
+                        if skey not in secrets_map:
+                            add(
+                                "warning",
+                                "MISSING_SECRET",
+                                f"引用了未配置的加密凭据 {{{{{ref}}}}}",
+                                f"请前往「系统与凭据」添加加密键 {skey}",
+                                s.id,
+                                s.name,
+                            )
+                    elif ref.startswith("env."):
+                        pass
+                    else:
+                        root = ref.split(".")[0]
+                        if root == "pool_item" and not has_pool_pop and root not in defined_vars:
+                            add(
+                                "warning",
+                                "UNPOPPED_POOL_REF",
+                                f"引用了 {{{{{ref}}}}}，但前置步骤中未找到「数据池取下一条」",
+                                "请在此步之前插入一个 pool_pop 步骤取出数据",
+                                s.id,
+                                s.name,
+                            )
+
+                # 2. Action-specific checks
+                if t == "web_connect":
+                    has_web_connect = True
+                elif t == "web_goto":
+                    url = str(p.get("url") or "").strip()
+                    if not url or url in ("http://", "https://"):
+                        add("error", "EMPTY_URL", "网页跳转 URL 未填写", "请输入完整网址或 {{变量}}", s.id, s.name)
+                elif t in ("web_click", "web_input", "web_extract", "web_select"):
+                    if not str(p.get("selector") or "").strip():
+                        add("error", "EMPTY_SELECTOR", "缺少网页元素选择器", "点击右侧「从实时浏览器拾取网页元素」一键捕获", s.id, s.name)
+                    if not has_web_connect:
+                        add(
+                            "info",
+                            "IMPLICIT_WEB_CONNECT",
+                            "未显式前置「连接/启动浏览器」步骤，将按工作流默认设置自动连接",
+                            "推荐在首个网页动作前添加 web_connect 以明确接管模式",
+                            s.id,
+                            s.name,
+                        )
+                        has_web_connect = True
+                elif t in ("image_click", "image_wait"):
+                    tpl = str(p.get("template") or "").strip()
+                    if not tpl:
+                        add("error", "EMPTY_TEMPLATE", "未选择找图模板图像", "点击右侧「框选屏幕区域保存为找图模板」", s.id, s.name)
+                    elif not (TEMPLATES_DIR / tpl).is_file():
+                        add("error", "MISSING_TEMPLATE_FILE", f"模板文件不存在：{tpl}", "请重新框选截取该图像模板", s.id, s.name)
+                elif t == "ocr_click":
+                    if not str(p.get("query") or "").strip():
+                        add("error", "EMPTY_OCR_QUERY", "未填写要查找点击的屏幕文字", "输入按钮文字或关键字", s.id, s.name)
+                elif t in ("pool_pop", "pool_push"):
+                    pname = str(p.get("pool_name") or "").strip()
+                    if not pname:
+                        add("error", "EMPTY_POOL", "未选择目标配置数据池", "在下拉框中选择数据池", s.id, s.name)
+                    elif pname not in pools_by_name:
+                        add("error", "MISSING_POOL", f"数据池「{pname}」不存在", "请先在「协助与数据池」中创建该数据池", s.id, s.name)
+                    elif t == "pool_pop":
+                        has_pool_pop = True
+                        pl = pools_by_name[pname]
+                        if pl["mode"] == "consume_once" and pl["available_count"] == 0:
+                            add(
+                                "warning",
+                                "EMPTY_POOL_ITEMS",
+                                f"消费型数据池「{pname}」当前剩余 0 条可用数据",
+                                "运行前请在电脑端或手机端向该数据池补充新条目",
+                                s.id,
+                                s.name,
+                            )
+                elif t == "human_approval":
+                    cm = p.get("capture_mode", "full_screen")
+                    if cm == "region" and not p.get("region"):
+                        add("warning", "EMPTY_APPROVAL_REGION", "截图模式为「框选区域」但尚未框选范围", "点击右侧「框选发给手机的屏幕区域」", s.id, s.name)
+                    elif cm == "web_selector" and not str(p.get("web_selector") or "").strip():
+                        add("error", "EMPTY_APPROVAL_WEB_SEL", "截图模式为「网页元素」但未填写选择器", "请拾取网页元素选择器或改用屏幕框选区域", s.id, s.name)
+                    if p.get("approval_type") == "text_input" and p.get("auto_type_desktop") and (p.get("target_x") is None or p.get("target_y") is None):
+                        add(
+                            "info",
+                            "UNPINNED_APPROVAL_TARGET",
+                            "已开启桌面反写，但未固定目标输入框坐标",
+                            "若为复合多段输入框，建议在右侧「拾取目标输入框位置」防止焦点偏移",
+                            s.id,
+                            s.name,
+                        )
+                elif t == "python_script":
+                    sc = str(p.get("code") or "")
+                    try:
+                        ast.parse(sc)
+                    except SyntaxError as e:
+                        add("error", "STEP_PY_SYNTAX", f"内嵌 Python 语法错误（第 {e.lineno} 行）：{e.msg}", "请检查代码语法", s.id, s.name)
+                elif t == "call_workflow":
+                    sub_id = str(p.get("workflow_id") or "").strip()
+                    if not sub_id:
+                        add("error", "EMPTY_SUB_WF", "未指定要调用的子流程", "在右侧属性栏选择一个子流程", s.id, s.name)
+                    elif workflow_id and sub_id == workflow_id:
+                        add("error", "SELF_RECURSION", "子流程不能直接调用自身（会导致无限递归）", "请选择其他流程", s.id, s.name)
+                    elif sub_id not in wf_ids:
+                        add("error", "MISSING_SUB_WF", f"目标子流程不存在 ({sub_id})", "该子流程可能已被删除，请重新选择", s.id, s.name)
+                elif t in ("ai_ask", "ai_vision"):
+                    is_local = "127.0.0.1" in (cfg.ai_base_url or "") or "localhost" in (cfg.ai_base_url or "")
+                    if not (cfg.ai_api_key or "").strip() and not is_local:
+                        add(
+                            "warning",
+                            "MISSING_AI_KEY",
+                            "尚未配置大模型 API Key",
+                            "请前往「系统与凭据」填写 OpenAI / DeepSeek / Gemini API Key 或切换至本地 Ollama",
+                            s.id,
+                            s.name,
+                        )
+
+                # Track newly produced variables for downstream checks
+                for var_key_field in ("save_to", "key", "item_var"):
+                    if p.get(var_key_field):
+                        defined_vars.add(str(p[var_key_field]))
+
+                if s.children:
+                    walk(s.children)
+                if s.else_children:
+                    walk(s.else_children)
+
+        walk(wf.steps or [])
+
+    err_cnt = sum(1 for i in issues if i["severity"] == "error")
+    warn_cnt = sum(1 for i in issues if i["severity"] == "warning")
+    info_cnt = sum(1 for i in issues if i["severity"] == "info")
+    score = max(0, 100 - err_cnt * 25 - warn_cnt * 8 - info_cnt * 2)
+
+    return {
+        "concurrency_lane": lane,
+        "lane_label": "独占桌面键鼠（自动排队防撞车）" if lane == "exclusive_desktop" else "后台并发安全（支持多任务同时跑）",
+        "ready": err_cnt == 0,
+        "score": score,
+        "summary": {"errors": err_cnt, "warnings": warn_cnt, "infos": info_cnt},
+        "issues": issues,
+    }

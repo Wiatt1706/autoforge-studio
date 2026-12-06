@@ -1,0 +1,232 @@
+from __future__ import annotations
+import threading
+import time
+from typing import Any, Callable, Optional
+import httpx
+
+from app.config import APPROVALS_DIR, SERVER_PORT, get_lan_ips
+from app.core.vision_engine import capture_to_file
+from app.database import db
+from app.models import ApprovalResolveRequest
+
+
+class _WaitSlot:
+    def __init__(self) -> None:
+        self.event = threading.Event()
+        self.payload: Optional[dict[str, Any]] = None
+
+
+class ApprovalManager:
+    """Suspends live workflows awaiting remote Mobile/Desktop human intervention (captchas, 2FA, confirm, click-point)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._slots: dict[str, _WaitSlot] = {}
+        self._broadcaster: Any = None
+
+    def set_broadcaster(self, bc: Any) -> None:
+        self._broadcaster = bc
+
+    def _emit(self, evt: str, data: dict[str, Any]) -> None:
+        if self._broadcaster:
+            self._broadcaster.emit(evt, data)
+
+    def _send_push_notification(self, approval: dict[str, Any], override_url: str = "") -> None:
+        cfg = db.get_global_config()
+        url = (override_url or cfg.notify_webhook_url or "").strip()
+        if not url:
+            return
+        wtype = cfg.notify_webhook_type or "generic"
+        from app.core.tunnel_engine import tunnel_manager
+        mobile_link, _ = tunnel_manager.get_best_mobile_url()
+        title = f"AutoForge 待审批：{approval['title']}"
+        body = f"流程「{approval['workflow_name']}」需要你的处理：{approval.get('prompt') or approval['title']}\n客户端地址：{mobile_link}"
+
+        def _send():
+            try:
+                with httpx.Client(timeout=8.0) as client:
+                    if wtype == "bark":
+                        client.post(url, json={"title": title, "body": body, "url": mobile_link, "group": "AutoForge"})
+                    elif wtype == "feishu":
+                        client.post(url, json={"msg_type": "text", "content": {"text": f"{title}\n{body}"}})
+                    elif wtype == "dingtalk":
+                        client.post(url, json={"msgtype": "text", "text": {"content": f"{title}\n{body}"}})
+                    elif wtype == "wecom":
+                        client.post(url, json={"msgtype": "text", "text": {"content": f"{title}\n{body}"}})
+                    elif wtype == "ntfy":
+                        client.post(url, content=body.encode("utf-8"), headers={"Title": title.encode("utf-8"), "Click": mobile_link})
+                    else:
+                        client.post(
+                            url,
+                            json={
+                                "event": "approval_created",
+                                "title": title,
+                                "body": body,
+                                "mobile_url": mobile_link,
+                                "approval": approval,
+                            },
+                        )
+            except Exception:
+                pass
+
+        threading.Thread(target=_send, daemon=True).start()
+
+    def request_approval(
+        self,
+        run_id: str,
+        workflow_id: str,
+        workflow_name: str,
+        title: str,
+        prompt: str = "",
+        approval_type: str = "text_input",  # text_input | confirm | choice | click_point
+        options: Optional[list[str]] = None,
+        capture_mode: str = "full_screen",  # full_screen | window | region | web_selector | none
+        window_title: str = "",
+        region: Optional[dict[str, int]] = None,
+        web_selector: str = "",
+        web_session: Any = None,
+        step_id: str = "",
+        step_name: str = "",
+        timeout_sec: int = 300,
+        notify_webhook: str = "",
+        stop_checker: Optional[Callable[[], None]] = None,
+    ) -> dict[str, Any]:
+        shot_file: Optional[str] = None
+        image_meta: dict[str, Any] = {}
+
+        if capture_mode != "none":
+            fname = f"apr_{int(time.time() * 1000)}.png"
+            try:
+                if capture_mode == "web_selector" and web_selector and web_session:
+                    page = web_session._ensure_page()
+                    loc = web_session._locator(page, web_selector)
+                    loc.wait_for(state="visible", timeout=8000)
+                    out_path = APPROVALS_DIR / fname
+                    loc.screenshot(path=str(out_path))
+                    box = loc.bounding_box() or {}
+                    shot_file = fname
+                    image_meta = {
+                        "orig_width": int(box.get("width", 0)),
+                        "orig_height": int(box.get("height", 0)),
+                        "offset_x": int(box.get("x", 0)),
+                        "offset_y": int(box.get("y", 0)),
+                        "capture_mode": "web_selector",
+                        "is_web_viewport": True,
+                    }
+                else:
+                    cap = capture_to_file(
+                        filename=fname,
+                        region=region if capture_mode == "region" else None,
+                        window_title=window_title if capture_mode == "window" else "",
+                        save_dir=APPROVALS_DIR,
+                    )
+                    shot_file = cap["filename"]
+                    image_meta = {
+                        "orig_width": cap["width"],
+                        "orig_height": cap["height"],
+                        "offset_x": cap["left"],
+                        "offset_y": cap["top"],
+                        "capture_mode": capture_mode,
+                    }
+            except Exception as e:
+                image_meta = {"capture_error": str(e)}
+
+        record = db.create_approval(
+            run_id=run_id,
+            workflow_id=workflow_id,
+            workflow_name=workflow_name,
+            title=title or "等待人工处理",
+            prompt=prompt,
+            approval_type=approval_type,
+            options=options or [],
+            screenshot_filename=shot_file,
+            image_meta=image_meta,
+            step_id=step_id,
+            step_name=step_name,
+            timeout_sec=timeout_sec,
+        )
+        aid = record["id"]
+
+        slot = _WaitSlot()
+        with self._lock:
+            self._slots[aid] = slot
+
+        self._emit("approval_created", record)
+        self._send_push_notification(record, override_url=notify_webhook)
+
+        deadline = time.time() + max(5, int(timeout_sec))
+        try:
+            while time.time() <= deadline:
+                if stop_checker:
+                    stop_checker()
+                if slot.event.wait(timeout=0.18):
+                    return slot.payload or {"approved": False, "status": "cancelled", "text": ""}
+            # Timed out
+            db.resolve_approval_record(aid, status="timeout", response_text="")
+            self._emit("approval_resolved", {"id": aid, "status": "timeout"})
+            raise TimeoutError(f"人工审批「{title}」等待超过 {timeout_sec} 秒未响应")
+        except Exception as e:
+            if not slot.event.is_set():
+                cur = db.get_approval(aid)
+                if cur and cur["status"] == "pending":
+                    db.resolve_approval_record(aid, status="cancelled", response_text=str(e))
+                    self._emit("approval_resolved", {"id": aid, "status": "cancelled"})
+            raise
+        finally:
+            with self._lock:
+                self._slots.pop(aid, None)
+
+    def resolve_approval(self, approval_id: str, req: ApprovalResolveRequest) -> dict[str, Any]:
+        rec = db.get_approval(approval_id)
+        if not rec:
+            raise KeyError("审批任务不存在")
+        if rec["status"] != "pending":
+            return rec
+
+        meta = rec.get("image_meta") or {}
+        resp_data: dict[str, Any] = {
+            "approved": bool(req.approved),
+            "text": req.text,
+            "choice": req.choice,
+            "extra_vars": req.extra_vars or {},
+        }
+
+        # Map normalized mobile tap coordinates back to exact physical screen pixels!
+        if req.click_norm_x is not None and req.click_norm_y is not None:
+            ow = int(meta.get("orig_width") or 0)
+            oh = int(meta.get("orig_height") or 0)
+            ox = int(meta.get("offset_x") or 0)
+            oy = int(meta.get("offset_y") or 0)
+            abs_x = ox + int(round(req.click_norm_x * ow))
+            abs_y = oy + int(round(req.click_norm_y * oh))
+            resp_data["point"] = {
+                "x": abs_x,
+                "y": abs_y,
+                "norm_x": req.click_norm_x,
+                "norm_y": req.click_norm_y,
+                "is_web_viewport": bool(meta.get("is_web_viewport", False)),
+            }
+
+        status = "approved" if req.approved else "rejected"
+        text_val = req.text if req.text else (req.choice or "")
+        updated = db.resolve_approval_record(approval_id, status=status, response_text=text_val, response_data=resp_data)
+
+        with self._lock:
+            slot = self._slots.get(approval_id)
+            if slot:
+                slot.payload = {
+                    "id": approval_id,
+                    "status": status,
+                    "approved": bool(req.approved),
+                    "text": text_val,
+                    "choice": req.choice,
+                    "point": resp_data.get("point"),
+                    "extra_vars": req.extra_vars or {},
+                }
+                slot.event.set()
+
+        self._emit("approval_resolved", updated or {"id": approval_id, "status": status})
+        return updated or {"id": approval_id, "status": status}
+
+
+approval_manager = ApprovalManager()
