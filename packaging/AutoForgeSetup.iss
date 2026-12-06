@@ -1,14 +1,14 @@
-; AutoForge Studio — Inno Setup 6 Windows Installer Script
-; Installs cleanly into Program Files while keeping user data safe in %APPDATA%\AutoForgeStudio\data
-; Supports silent/interactive in-place upgrade without losing workflows, data pools, or vault secrets!
+﻿; AutoForge Studio — Commercial Inno Setup 6 Windows Installer Script
+; Safe shortcut filenames (zero path-separator slashes!), custom brand wizard graphics,
+; full PE version metadata, and %APPDATA%\AutoForgeStudio\data isolation across upgrades.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "2.2.0"
+  #define MyAppVersion "2.2.1"
 #endif
 
 #define MyAppName "AutoForge Studio"
 #define MyAppPublisher "AutoForge Studio"
-#define MyAppURL "https://github.com/Wiatt1706/autoforge-studio"
+#define MyAppURL "https://autoforge-studio-website.vercel.app"
 #define MyAppExeName "AutoForgeStudio.exe"
 
 [Setup]
@@ -19,7 +19,13 @@ AppVerName={#MyAppName} v{#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
-AppUpdatesURL={#MyAppURL}/releases
+AppUpdatesURL={#MyAppURL}
+AppCopyright=Copyright (c) 2026 AutoForge Studio. All rights reserved.
+VersionInfoVersion={#MyAppVersion}.0
+VersionInfoCompany={#MyAppPublisher}
+VersionInfoDescription={#MyAppName} Setup Installer
+VersionInfoProductName={#MyAppName}
+VersionInfoProductVersion={#MyAppVersion}
 DefaultDirName={autopf}\AutoForge Studio
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
@@ -30,7 +36,10 @@ PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=..\dist-release
 OutputBaseFilename=AutoForge-Studio-Setup-{#MyAppVersion}
 SetupIconFile=autoforge.ico
+WizardImageFile=wizard_banner.bmp
+WizardSmallImageFile=wizard_small.bmp
 UninstallDisplayIcon={app}\{#MyAppExeName}
+UninstallDisplayName={#MyAppName}
 Compression=lzma2/normal
 SolidCompression=yes
 WizardStyle=modern
@@ -42,21 +51,21 @@ RestartApplications=no
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "Create a desktop shortcut (创建桌面快捷方式)"; GroupDescription: "Shortcuts:"
-Name: "autostart"; Description: "Start silently in Windows system tray on login (开机托盘静默自启)"; GroupDescription: "Startup:"; Flags: unchecked
+Name: "desktopicon"; Description: "创建桌面快捷方式 (Create Desktop Shortcut)"; GroupDescription: "快捷方式选项:"
+Name: "autostart"; Description: "开机托盘静默自启 (Launch silently in System Tray at login)"; GroupDescription: "启动选项:"; Flags: unchecked
 
 [Files]
 Source: "..\dist\AutoForgeStudio\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
-Name: "{group}\{#MyAppName} (Admin / 向日葵远程支持)"; Filename: "{app}\{#MyAppExeName}"; Comment: "Right-click -> Run as administrator for Sunlogin/ToDesk control"
-Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Comment: "启动 AutoForge Studio 桌面数字员工平台"
+Name: "{group}\{#MyAppName} - 管理员模式"; Filename: "{app}\{#MyAppExeName}"; Comment: "右键以管理员身份运行，支持高权限桌面与远程窗口操控"
+Name: "{group}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "AutoForgeStudio"; ValueData: """{app}\{#MyAppExeName}"" --no-browser"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName} now (立即启动 AutoForge Studio)"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "立即启动 {#MyAppName}"; Flags: nowait postinstall skipifsilent
 Filename: "{app}\{#MyAppExeName}"; Flags: nowait skipifnotsilent

@@ -21,6 +21,9 @@ import {
   X,
   Download,
   Wifi,
+  QrCode,
+  ClipboardPaste,
+  ChevronDown,
 } from 'lucide-react'
 import {
   api,
@@ -47,6 +50,8 @@ import {
   getDismissedVersion,
   type MobileUpdateInfo,
 } from '../../utils/appUpdater'
+import { parsePairingString } from '../../utils/pairing'
+import { QrScannerModal } from './QrScannerModal'
 import type { ApprovalItem, DashboardStats, DataPool, RunLogEntry, Workflow } from '../../types'
 
 export const MobileApp: React.FC = () => {
@@ -86,6 +91,8 @@ export const MobileApp: React.FC = () => {
   const [mobileUpdate, setMobileUpdate] = useState<MobileUpdateInfo | null>(null)
   const [showUpdateModal, setShowUpdateModal] = useState(false)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
+  const [showQrScanner, setShowQrScanner] = useState(false)
+  const [showAdvancedPair, setShowAdvancedPair] = useState(false)
 
   const needsInitialHost = isCapacitorNative() && !activeHostId
 
@@ -284,47 +291,13 @@ export const MobileApp: React.FC = () => {
     )
   }
 
-  const resolvePairInput = (): { baseUrl: string; pin: string } | null => {
-    let rawInput = hostUrl.trim()
-    let parsedPin = hostPin.trim()
-
-    if (pairMode === 'relay_code') {
-      const dom = relayDomain.trim().replace(/\/+$/, '')
-      const dev = relayDevId.trim().replace(/^\/+|\/+$/g, '')
-      if (!dom || !dev) return null
-      const protoDom = dom.startsWith('http://') || dom.startsWith('https://') ? dom : `https://${dom}`
-      rawInput = `${protoDom}/d/${dev}`
+  const connectWithRawString = async (rawStr: string, verifyFirst = true, overrideName = '', overridePin = '') => {
+    const parsed = parsePairingString(rawStr, overrideName)
+    if (!parsed) {
+      setHostTestMsg({ ok: false, text: '未能识别配对内容，请扫描电脑端二维码或粘贴完整配对链接。' })
+      return
     }
-
-    if (!rawInput) return null
-
-    // Smart scheme detection: LAN IPs / localhost / :18765 default to http://, public domains default to https://
-    let normalized = rawInput
-    if (!/^https?:\/\//i.test(normalized)) {
-      const isPrivateLan =
-        /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|127\.|localhost)/i.test(normalized) ||
-        normalized.includes(':18765')
-      if (isPrivateLan && !normalized.includes(':') && !normalized.includes('/')) {
-        normalized = `http://${normalized}:18765`
-      } else {
-        normalized = `${isPrivateLan ? 'http://' : 'https://'}${normalized}`
-      }
-    }
-
-    try {
-      const u = new URL(normalized)
-      const qPin = u.searchParams.get('pin')
-      if (qPin && !parsedPin) parsedPin = qPin
-      normalized = `${u.origin}${u.pathname}`.replace(/\/+$/, '').replace(/\/mobile$/, '')
-    } catch {
-      normalized = normalized.replace(/\/+$/, '').replace(/\/mobile$/, '')
-    }
-    return { baseUrl: normalized, pin: parsedPin }
-  }
-
-  const addPCHost = async (verifyFirst = true) => {
-    const parsed = resolvePairInput()
-    if (!parsed) return
+    const finalPin = overridePin.trim() || parsed.pin
     setHostTestMsg(null)
 
     if (verifyFirst) {
@@ -335,16 +308,16 @@ export const MobileApp: React.FC = () => {
         const resp = await fetch(`${parsed.baseUrl}/api/health`, { signal: ctrl.signal })
         clearTimeout(t)
         if (!resp.ok) {
-          setHostTestMsg({ ok: false, text: `电脑端返回异常 (HTTP ${resp.status})，请检查地址是否正确` })
+          setHostTestMsg({ ok: false, text: `电脑端返回异常 (HTTP ${resp.status})，请确认地址是否正确` })
           setTestingHost(false)
           return
         }
         const h = await resp.json().catch(() => ({}))
-        setHostTestMsg({ ok: true, text: `已连通 ${h.engine || 'AutoForge'} v${h.version || ''}` })
+        setHostTestMsg({ ok: true, text: `连接成功！已识别 ${h.engine || 'AutoForge'} v${h.version || ''}` })
       } catch {
         setHostTestMsg({
           ok: false,
-          text: '无法连上该电脑：请确认电脑端 AutoForge 已启动；局域网连接请确保手机与电脑在同一 Wi-Fi 且未拦截 18765 端口',
+          text: '暂未连上电脑：请确认电脑端 AutoForge 已启动，且手机与电脑在同一 Wi-Fi（或已开启电脑端 4G/5G 穿透）',
         })
         setTestingHost(false)
         return
@@ -355,28 +328,57 @@ export const MobileApp: React.FC = () => {
 
     const item: SavedPCHost = {
       id: `pc_${Date.now().toString(36)}`,
-      name:
-        hostName.trim() ||
-        (pairMode === 'relay_code' ? relayDevId.trim() : parsed.baseUrl.replace(/^https?:\/\//, '').slice(0, 22)),
+      name: overrideName.trim() || parsed.name,
       baseUrl: parsed.baseUrl,
-      pin: parsed.pin,
+      pin: finalPin,
     }
-    const next = [...hosts, item]
+    const next = [...hosts.filter((x) => x.baseUrl !== item.baseUrl), item]
     setHosts(next)
     saveHostsList(next)
     setActiveHost(item.id)
     setActiveHostId(item.id)
-    if (parsed.pin) setStoredPin(parsed.pin)
+    if (finalPin) setStoredPin(finalPin)
     setHostName('')
     setHostUrl('')
     setHostPin('')
     setRelayDevId('')
     setShowHostDrawer(false)
-    showToast(`已绑定并切换至私有主机「${item.name}」`, true)
+    showToast(`已绑定并连接至「${item.name}」`, true)
     setTimeout(() => window.location.reload(), 200)
   }
 
-  // First-Run Onboarding Screen for freshly installed Android APK (before binding first PC)
+  const handleOneTapPasteConnect = async () => {
+    setHostTestMsg(null)
+    let raw = hostUrl.trim()
+    if (!raw && navigator.clipboard?.readText) {
+      try {
+        raw = (await navigator.clipboard.readText()).trim()
+        if (raw) setHostUrl(raw)
+      } catch {
+        setHostTestMsg({ ok: false, text: '请在上方输入框长按粘贴电脑端复制的配对链接，再点击连接。' })
+        return
+      }
+    }
+    if (!raw) {
+      setHostTestMsg({ ok: false, text: '剪贴板为空，请先在电脑端点击「一键复制配对链接」。' })
+      return
+    }
+    await connectWithRawString(raw, true, hostName, hostPin)
+  }
+
+  const addPCHost = async (verifyFirst = true) => {
+    if (pairMode === 'relay_code') {
+      const dom = relayDomain.trim().replace(/\/+$/, '')
+      const dev = relayDevId.trim().replace(/^\/+|\/+$/g, '')
+      if (!dom || !dev) return
+      const protoDom = dom.startsWith('http://') || dom.startsWith('https://') ? dom : `https://${dom}`
+      await connectWithRawString(`${protoDom}/d/${dev}`, verifyFirst, hostName || dev, hostPin)
+      return
+    }
+    await connectWithRawString(hostUrl, verifyFirst, hostName, hostPin)
+  }
+
+  // First-Run Onboarding Screen for freshly installed Android APK (1-Step QR Scan or 1-Tap Paste!)
   if (needsInitialHost) {
     return (
       <div className="min-h-[100dvh] w-screen af-ambient-bg text-slate-100 flex flex-col justify-center p-5">
@@ -386,104 +388,142 @@ export const MobileApp: React.FC = () => {
               <Sparkles className="w-5 h-5 text-white" />
             </div>
             <div>
-              <h1 className="text-base font-bold text-white">欢迎使用 AutoForge 伴侣</h1>
-              <p className="text-[11.5px] text-slate-400">v{APP_VERSION} · 绑定你的私有电脑后即可远程审批与控屏</p>
+              <h1 className="text-base font-bold text-white">连接你的 AutoForge 电脑</h1>
+              <p className="text-[11.5px] text-slate-400">扫一扫二维码或粘贴配对链接，1 步秒连</p>
             </div>
           </div>
 
-          <div className="af-segmented w-full grid grid-cols-2">
-            <button
-              type="button"
-              onClick={() => {
-                setPairMode('url')
-                setHostTestMsg(null)
-              }}
-              className={`af-segmented-item py-1.5 text-xs ${pairMode === 'url' ? 'af-segmented-item-active' : ''}`}
-            >
-              局域网 / 配对链接
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setPairMode('relay_code')
-                setHostTestMsg(null)
-              }}
-              className={`af-segmented-item py-1.5 text-xs ${pairMode === 'relay_code' ? 'af-segmented-item-active' : ''}`}
-            >
-              4G/5G 云中继设备码
-            </button>
+          {/* Primary 1-Step Action: Scan PC QR Code */}
+          <button
+            type="button"
+            disabled={testingHost}
+            onClick={() => {
+              setHostTestMsg(null)
+              setShowQrScanner(true)
+            }}
+            className="w-full py-3.5 px-4 rounded-xl bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white text-sm font-semibold shadow-[0_8px_24px_rgba(56,189,248,0.28)] flex items-center justify-center gap-2 transition active:scale-[0.99]"
+          >
+            <QrCode className="w-5 h-5" /> 扫一扫电脑二维码连接
+          </button>
+
+          <div className="flex items-center gap-3 text-[11px] text-slate-500">
+            <span className="h-px flex-1 bg-white/[0.08]" />
+            <span>或粘贴一串配对链接</span>
+            <span className="h-px flex-1 bg-white/[0.08]" />
           </div>
 
+          {/* Single-Line Smart Input + 1-Tap Paste & Connect */}
           <div className="space-y-2.5">
             <input
-              className="af-input text-xs"
-              placeholder="电脑备注名（如：公司主力机 / 家里电脑）"
-              value={hostName}
-              onChange={(e) => setHostName(e.target.value)}
+              className="af-input font-mono text-xs py-2.5"
+              placeholder="粘贴电脑端复制的配对链接（自动识别地址与 PIN）"
+              value={hostUrl}
+              onChange={(e) => {
+                setHostUrl(e.target.value)
+                setPairMode('url')
+              }}
             />
-            {pairMode === 'url' ? (
-              <input
-                className="af-input font-mono text-xs"
-                placeholder="粘贴电脑端配对链接 或 直接输入 192.168.1.x"
-                value={hostUrl}
-                onChange={(e) => setHostUrl(e.target.value)}
-              />
-            ) : (
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  className="af-input font-mono text-xs"
-                  placeholder="中继域名 relay.xxx.com"
-                  value={relayDomain}
-                  onChange={(e) => setRelayDomain(e.target.value)}
-                />
-                <input
-                  className="af-input font-mono text-xs"
-                  placeholder="设备码 pc_xxxx"
-                  value={relayDevId}
-                  onChange={(e) => setRelayDevId(e.target.value)}
-                />
-              </div>
-            )}
-            <input
-              className="af-input font-mono text-xs"
-              placeholder="6 位访问口令 PIN（粘贴带 pin 链接可留空）"
-              value={hostPin}
-              onChange={(e) => setHostPin(e.target.value)}
-            />
+            <button
+              type="button"
+              disabled={testingHost}
+              onClick={handleOneTapPasteConnect}
+              className="af-btn-secondary w-full py-2.5 text-xs font-medium justify-center border-sky-400/30 text-sky-200"
+            >
+              {testingHost ? (
+                <>
+                  <Wifi className="w-4 h-4 animate-pulse text-sky-400" /> 正在连接电脑...
+                </>
+              ) : hostUrl.trim() ? (
+                <>
+                  <Wifi className="w-4 h-4 text-sky-400" /> 立即验证并连接
+                </>
+              ) : (
+                <>
+                  <ClipboardPaste className="w-4 h-4 text-sky-400" /> 一键粘贴剪贴板并连接
+                </>
+              )}
+            </button>
           </div>
 
           {hostTestMsg && (
             <div
-              className={`rounded-xl px-3.5 py-2.5 text-xs border leading-relaxed ${
+              className={`rounded-xl px-3.5 py-2.5 text-xs border leading-relaxed space-y-1.5 ${
                 hostTestMsg.ok
                   ? 'bg-emerald-500/10 border-emerald-400/30 text-emerald-200'
                   : 'bg-rose-500/10 border-rose-400/30 text-rose-200'
               }`}
             >
-              {hostTestMsg.text}
+              <div>{hostTestMsg.text}</div>
+              {!hostTestMsg.ok && hostUrl.trim() && (
+                <button
+                  type="button"
+                  onClick={() => connectWithRawString(hostUrl, false, hostName, hostPin)}
+                  className="text-[11px] underline text-slate-300 hover:text-white"
+                >
+                  跳过检测，强制保存该地址 →
+                </button>
+              )}
             </div>
           )}
 
-          <div className="space-y-2">
-            <button
-              disabled={testingHost || (pairMode === 'url' ? !hostUrl.trim() : !relayDomain.trim() || !relayDevId.trim())}
-              onClick={() => addPCHost(true)}
-              className="af-btn-primary w-full py-2.5 text-xs font-semibold justify-center"
-            >
-              <Wifi className="w-3.5 h-3.5" /> {testingHost ? '正在探测电脑连通性...' : '测试连通并绑定电脑'}
-            </button>
+          {/* Collapsible Advanced Manual Setup (hidden by default!) */}
+          <div className="pt-1">
             <button
               type="button"
-              disabled={testingHost || (pairMode === 'url' ? !hostUrl.trim() : !relayDomain.trim() || !relayDevId.trim())}
-              onClick={() => addPCHost(false)}
-              className="af-btn-ghost w-full py-1.5 text-[11px] text-slate-400 justify-center"
+              onClick={() => setShowAdvancedPair((v) => !v)}
+              className="w-full flex items-center justify-center gap-1 text-[11px] text-slate-500 hover:text-slate-300 transition py-1"
             >
-              跳过检测，直接保存并连接
+              <span>高级：手动填写云中继或备注名</span>
+              <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showAdvancedPair ? 'rotate-180' : ''}`} />
             </button>
+            {showAdvancedPair && (
+              <div className="mt-2.5 p-3 rounded-xl bg-white/[0.03] border border-white/[0.08] space-y-2">
+                <input
+                  className="af-input text-xs"
+                  placeholder="电脑备注名（可选，如：公司电脑）"
+                  value={hostName}
+                  onChange={(e) => setHostName(e.target.value)}
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    className="af-input font-mono text-xs"
+                    placeholder="中继域名"
+                    value={relayDomain}
+                    onChange={(e) => {
+                      setRelayDomain(e.target.value)
+                      setPairMode('relay_code')
+                    }}
+                  />
+                  <input
+                    className="af-input font-mono text-xs"
+                    placeholder="设备码 pc_xxxx"
+                    value={relayDevId}
+                    onChange={(e) => {
+                      setRelayDevId(e.target.value)
+                      setPairMode('relay_code')
+                    }}
+                  />
+                </div>
+                <input
+                  className="af-input font-mono text-xs"
+                  placeholder="6 位口令 PIN（可选）"
+                  value={hostPin}
+                  onChange={(e) => setHostPin(e.target.value)}
+                />
+                <button
+                  type="button"
+                  disabled={testingHost || (!relayDomain.trim() && !hostUrl.trim())}
+                  onClick={() => addPCHost(true)}
+                  className="af-btn-secondary w-full py-2 text-xs justify-center"
+                >
+                  连接自定义主机
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="pt-3 border-t border-white/[0.07] flex items-center justify-between text-[11px] text-slate-500">
-            <span>在电脑端点击「手机伴侣」可复制配对链接</span>
+            <span>v{APP_VERSION} · 在电脑端右上角点「手机伴侣」取码</span>
             <button
               onClick={() => runMobileUpdateCheck(true)}
               disabled={checkingUpdate}
@@ -493,12 +533,24 @@ export const MobileApp: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {showQrScanner && (
+          <QrScannerModal
+            onClose={() => setShowQrScanner(false)}
+            onDecoded={(decoded) => {
+              setShowQrScanner(false)
+              setHostUrl(decoded)
+              connectWithRawString(decoded, true)
+            }}
+          />
+        )}
+
         {showUpdateModal && mobileUpdate && (
           <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4" onClick={() => setShowUpdateModal(false)}>
             <div className="w-full max-w-sm rounded-2xl border border-white/[0.14] bg-[#0f1626]/95 backdrop-blur-2xl shadow-glass p-5 space-y-3" onClick={(e) => e.stopPropagation()}>
               <div className="text-sm font-semibold text-white">发现新版伴侣 App v{mobileUpdate.latestVersion}</div>
               <pre className="text-xs text-slate-200 whitespace-pre-wrap font-sans leading-relaxed max-h-40 overflow-y-auto m-0">
-                {mobileUpdate.notes?.trim() || '包含连接稳定性提升、通知体验优化与问题修复。'}
+                {mobileUpdate.notes?.trim() || '包含连接体验升级、稳定性提升与问题修复。'}
               </pre>
               <div className="flex justify-end gap-2 pt-2">
                 <button onClick={() => setShowUpdateModal(false)} className="af-btn-ghost text-xs">稍后</button>
@@ -892,50 +944,27 @@ export const MobileApp: React.FC = () => {
             </div>
 
             <div className="af-subcard p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-sky-300">连接本地私有部署电脑</span>
-                <div className="af-segmented">
-                  <button
-                    type="button"
-                    onClick={() => setPairMode('url')}
-                    className={`af-segmented-item py-0.5 px-2 text-[10.5px] ${pairMode === 'url' ? 'af-segmented-item-active' : ''}`}
-                  >
-                    粘贴配对链接
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPairMode('relay_code')}
-                    className={`af-segmented-item py-0.5 px-2 text-[10.5px] ${pairMode === 'relay_code' ? 'af-segmented-item-active' : ''}`}
-                  >
-                    云中继设备码
-                  </button>
-                </div>
-              </div>
-              <input className="af-input text-xs" placeholder="电脑备注名（如：公司主力机 / 家里电脑）" value={hostName} onChange={(e) => setHostName(e.target.value)} />
-              {pairMode === 'url' ? (
-                <input
-                  className="af-input font-mono text-xs"
-                  placeholder="直接粘贴 PC 端复制的配对链接（自动识别地址与 PIN）"
-                  value={hostUrl}
-                  onChange={(e) => setHostUrl(e.target.value)}
-                />
-              ) : (
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    className="af-input font-mono text-xs"
-                    placeholder="中继域名 relay.xxx.com"
-                    value={relayDomain}
-                    onChange={(e) => setRelayDomain(e.target.value)}
-                  />
-                  <input
-                    className="af-input font-mono text-xs"
-                    placeholder="PC 设备码 pc_xxxx"
-                    value={relayDevId}
-                    onChange={(e) => setRelayDevId(e.target.value)}
-                  />
-                </div>
-              )}
-              <input className="af-input font-mono text-xs" placeholder="6 位访问口令 PIN（粘贴含 pin 链接可留空）" value={hostPin} onChange={(e) => setHostPin(e.target.value)} />
+              <div className="text-xs font-medium text-sky-300">添加新电脑（1 步扫码或粘贴即连）</div>
+              <button
+                type="button"
+                disabled={testingHost}
+                onClick={() => {
+                  setHostTestMsg(null)
+                  setShowQrScanner(true)
+                }}
+                className="af-btn-primary w-full py-2.5 text-xs justify-center font-semibold"
+              >
+                <QrCode className="w-4 h-4" /> 扫一扫电脑二维码
+              </button>
+              <input
+                className="af-input font-mono text-xs"
+                placeholder="或粘贴电脑端配对链接（自动识别地址与口令）"
+                value={hostUrl}
+                onChange={(e) => {
+                  setHostUrl(e.target.value)
+                  setPairMode('url')
+                }}
+              />
               {hostTestMsg && (
                 <div
                   className={`rounded-lg px-3 py-2 text-[11px] border ${
@@ -948,11 +977,13 @@ export const MobileApp: React.FC = () => {
                 </div>
               )}
               <button
-                onClick={() => addPCHost(true)}
-                disabled={testingHost || (pairMode === 'url' ? !hostUrl.trim() : !relayDomain.trim() || !relayDevId.trim())}
-                className="af-btn-primary w-full py-2 text-xs"
+                type="button"
+                onClick={handleOneTapPasteConnect}
+                disabled={testingHost}
+                className="af-btn-secondary w-full py-2 text-xs justify-center"
               >
-                {testingHost ? '正在探测连通性...' : '测试连通并绑定此私有电脑'}
+                <ClipboardPaste className="w-3.5 h-3.5 text-sky-400" />
+                {testingHost ? '正在探测连通性...' : hostUrl.trim() ? '验证并添加电脑' : '一键粘贴剪贴板并添加'}
               </button>
             </div>
 
@@ -971,6 +1002,18 @@ export const MobileApp: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {/* In-App QR Scanner Modal (works inside Host Drawer too!) */}
+      {showQrScanner && (
+        <QrScannerModal
+          onClose={() => setShowQrScanner(false)}
+          onDecoded={(decoded) => {
+            setShowQrScanner(false)
+            setHostUrl(decoded)
+            connectWithRawString(decoded, true)
+          }}
+        />
       )}
 
       {/* Mobile App Auto-Update Modal */}

@@ -11,6 +11,7 @@ ROOT = Path(SPECPATH).resolve().parent
 BACKEND = ROOT / "backend"
 FRONTEND_DIST = ROOT / "frontend" / "dist"
 ICON_PATH = ROOT / "packaging" / "autoforge.ico"
+VERSION_FILE = ROOT / "packaging" / "version_info.txt"
 
 datas = []
 binaries = []
@@ -139,6 +140,7 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=str(ICON_PATH) if ICON_PATH.is_file() else None,
+    version=str(VERSION_FILE) if VERSION_FILE.is_file() else None,
 )
 
 coll = COLLECT(

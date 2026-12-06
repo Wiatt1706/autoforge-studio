@@ -92,21 +92,59 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "AutoForgeStudio.exe --self-test failed with code $($p.ExitCode)" }
           Remove-Item $report -Force -ErrorAction SilentlyContinue
 
-      - name: Build Windows Setup Installer (Inno Setup 6)
+      - name: Build Windows Setup Installer (Inno Setup 6) & Optional Authenticode Sign
         shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
           $ver = "${{ needs.resolve-meta.outputs.version }}"
           New-Item -ItemType Directory -Force -Path dist-release | Out-Null
+
+          # Optional commercial Authenticode code signing (eliminates Windows SmartScreen when cert secret is configured)
+          $certPath = ""
+          $signtool = ""
+          if ($env:WINDOWS_CERT_PFX_BASE64) {
+            $certPath = Join-Path $env:RUNNER_TEMP "autoforge_codesign.pfx"
+            [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+            $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter "signtool.exe" -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "x64" } | Select-Object -Last 1 -ExpandProperty FullName
+            if ($signtool) {
+              & $signtool sign /f $certPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "dist\AutoForgeStudio\AutoForgeStudio.exe"
+              if ($LASTEXITCODE -ne 0) { throw "signtool failed on AutoForgeStudio.exe" }
+            }
+          }
+
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { $iscc = (Get-Command iscc).Source }
           & $iscc "/DMyAppVersion=$ver" packaging\AutoForgeSetup.iss
-          $exe = "dist-release\AutoForge-Studio-Setup-$ver.exe"
-          if (-not (Test-Path $exe)) { throw "Expected installer not found: $exe" }
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+
+          $exe = (Resolve-Path "dist-release\AutoForge-Studio-Setup-$ver.exe").Path
+          if ($certPath -and $signtool) {
+            & $signtool sign /f $certPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $exe
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed on Setup exe" }
+          }
+
+          # REAL end-to-end Windows Installer & Start Menu Shortcut smoke test (guarantees ZERO 0x80070003 / shortcut errors!)
+          $testDir = Join-Path $env:RUNNER_TEMP "af_install_smoke"
+          $p = Start-Process -FilePath $exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$testDir" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Real installer smoke test failed with ExitCode=$($p.ExitCode)" }
+          Start-Sleep -Seconds 2
+          Get-Process -Name "AutoForgeStudio" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          if (-not (Test-Path (Join-Path $testDir "AutoForgeStudio.exe"))) { throw "Installed AutoForgeStudio.exe missing!" }
+          $smDir = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\AutoForge Studio"
+          if (-not (Test-Path (Join-Path $smDir "AutoForge Studio.lnk"))) { throw "Start Menu shortcut missing!" }
+          Write-Host "Real Windows Installer & Start Menu Shortcuts smoke test PASSED 100%!"
+          $unins = Join-Path $testDir "unins000.exe"
+          if (Test-Path $unins) {
+            Start-Process -FilePath $unins -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait
+          }
+
           $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
           $size = (Get-Item $exe).Length
           Set-Content -Path "dist-release\windows.sha256" -Value $sha -NoNewline
           Set-Content -Path "dist-release\windows.size" -Value "$size" -NoNewline
-          Write-Host "Built $exe ($size bytes, sha256=$sha)"
+          Write-Host "Built & verified $exe ($size bytes, sha256=$sha)"
 
       - name: Upload Windows Installer Artifact
         uses: actions/upload-artifact@v4

@@ -55,6 +55,7 @@ import { UpdateModal } from './components/UpdateModal'
 import { APP_VERSION } from './constants/release'
 import { getDismissedVersion } from './utils/appUpdater'
 import { isCapacitorNative } from './utils/mobileNotify'
+import { buildUniversalPairingLink } from './utils/pairing'
 
 interface ToastItem {
   id: number
@@ -1029,29 +1030,38 @@ function DesktopStudioApp() {
 
             <div className="flex justify-center py-1">
               <div className="p-3.5 bg-white rounded-2xl shadow-xl">
-                <QRCodeSVG value={mobileInfo?.mobile_url || `${window.location.origin}/mobile`} size={184} level="M" />
+                <QRCodeSVG
+                  value={buildUniversalPairingLink(mobileInfo?.mobile_url || `${window.location.origin}/mobile`, mobileInfo?.device_name)}
+                  size={188}
+                  level="M"
+                />
               </div>
             </div>
 
-            <div className="space-y-2">
-              <div className="flex items-center gap-2">
-                <input readOnly className="af-input font-mono text-xs text-sky-300" value={mobileInfo?.mobile_url || `${window.location.origin}/mobile`} />
-                <button
-                  onClick={() => {
-                    navigator.clipboard.writeText(mobileInfo?.mobile_url || `${window.location.origin}/mobile`)
-                    setCopiedUrl(true)
-                    setTimeout(() => setCopiedUrl(false), 1800)
-                  }}
-                  className="af-btn-secondary text-xs shrink-0"
-                >
-                  {copiedUrl ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />} 复制
-                </button>
-              </div>
+            <div className="space-y-2.5">
+              <button
+                onClick={() => {
+                  const link = buildUniversalPairingLink(mobileInfo?.mobile_url || `${window.location.origin}/mobile`, mobileInfo?.device_name)
+                  navigator.clipboard.writeText(link)
+                  setCopiedUrl(true)
+                  notify('已复制配对口令，手机端一键粘贴即可秒连！', 'success')
+                  setTimeout(() => setCopiedUrl(false), 2200)
+                }}
+                className="af-btn-primary w-full py-2.5 text-xs justify-center font-semibold"
+              >
+                {copiedUrl ? <Check className="w-4 h-4 text-emerald-200" /> : <Copy className="w-4 h-4" />}
+                {copiedUrl ? '已复制配对链接（发到手机直接粘贴即可）' : '一键复制配对链接（含安全口令 · 手机粘贴即连）'}
+              </button>
+              <input
+                readOnly
+                className="af-input font-mono text-[11px] text-sky-300/85"
+                value={buildUniversalPairingLink(mobileInfo?.mobile_url || `${window.location.origin}/mobile`, mobileInfo?.device_name)}
+              />
               {mobileInfo?.lan_url && mobileInfo.access_mode !== 'lan' && (
                 <div className="text-[11px] text-slate-500 font-mono">局域网直连：{mobileInfo.lan_url}</div>
               )}
-              <div className="text-[11px] text-slate-500">
-                手机扫码后可点浏览器「添加到主屏幕」作为独立 App 使用；固定域名可在「系统与凭据」配置。
+              <div className="text-[11px] text-slate-400 leading-relaxed">
+                在手机打开 <strong className="text-slate-200">AutoForge 伴侣 App</strong>，点「扫一扫」扫上方二维码，或点「一键粘贴连接」即可自动绑定，无需手动填写参数。
               </div>
             </div>
 
