@@ -1,0 +1,21 @@
+{
+  "appId": "studio.autoforge.companion",
+  "appName": "AutoForge 伴侣",
+  "webDir": "../frontend/dist",
+  "server": {
+    "androidScheme": "http",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true
+  },
+  "plugins": {
+    "LocalNotifications": {
+      "smallIcon": "ic_stat_autoforge",
+      "iconColor": "#38BDF8"
+    },
+    "PushNotifications": {
+      "presentationOptions": ["badge", "sound", "alert"]
+    }
+  }
+}

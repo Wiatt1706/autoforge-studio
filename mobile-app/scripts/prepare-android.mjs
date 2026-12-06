@@ -81,6 +81,16 @@ if (fs.existsSync(srcLauncher)) {
   console.log('Applied brand launcher icons to Android mipmap folders.')
 }
 
+// 3b. Dark obsidian background for Android adaptive icon
+const bgColorPath = path.join(resDir, 'values', 'ic_launcher_background.xml')
+if (fs.existsSync(bgColorPath)) {
+  fs.writeFileSync(
+    bgColorPath,
+    `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#0A0F1C</color>\n</resources>\n`,
+    'utf8'
+  )
+}
+
 // 4. Patch AndroidManifest.xml
 const manifestPath = path.join(mainDir, 'AndroidManifest.xml')
 let manifest = fs.readFileSync(manifestPath, 'utf8')
