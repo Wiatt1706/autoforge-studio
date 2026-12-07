@@ -523,7 +523,8 @@ class ActionRecorder:
 
         with self._lock:
             self._flush_text_buffer()
-            final_steps = [] if discard else list(self._steps)
+            final_steps = [] if discard else self._simplify_steps(list(self._steps))
+            self._steps = list(final_steps)
             payload = {
                 "recording": False,
                 "discarded": discard,
@@ -684,6 +685,60 @@ class ActionRecorder:
                 target.append(self._make_wait_step(gap_ms))
         target.append(step.model_dump())
 
+    @classmethod
+    def _simplify_steps(cls, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """
+        Automatically clean & simplify recorded steps for higher accuracy and lower clutter:
+        1. Collapse consecutive duplicate `window_activate` targeting the same app/process.
+        2. Merge consecutive `wait` steps into one smart wait.
+        3. Drop trailing noise (`wait` or redundant `window_activate`) captured right before ESC/Done.
+        """
+        cleaned: list[dict[str, Any]] = []
+        for raw in steps:
+            s = dict(raw)
+            if isinstance(s.get("children"), list) and s["children"]:
+                s["children"] = cls._simplify_steps(s["children"])
+            if isinstance(s.get("else_children"), list) and s["else_children"]:
+                s["else_children"] = cls._simplify_steps(s["else_children"])
+
+            st = s.get("type")
+            # Merge back-to-back waits
+            if st == "wait" and cleaned and cleaned[-1].get("type") == "wait":
+                prev_p = dict(cleaned[-1].get("params") or {})
+                cur_p = dict(s.get("params") or {})
+                total_ms = min(30000, int(prev_p.get("ms", 0)) + int(cur_p.get("ms", 0)))
+                prev_p["ms"] = total_ms
+                if total_ms >= 900:
+                    prev_p["smart_wait"] = True
+                    prev_p.setdefault("min_ms", 240)
+                    prev_p.setdefault("idle_cap_ms", 1400)
+                    prev_p["max_wait_ms"] = max(total_ms, int(prev_p.get("max_wait_ms", 10000)))
+                    cleaned[-1]["name"] = f"智能等待（原 {total_ms / 1000.0:.1f}s · 就绪即走）"
+                else:
+                    cleaned[-1]["name"] = f"停顿等待 {total_ms}ms"
+                cleaned[-1]["params"] = prev_p
+                continue
+
+            # Deduplicate consecutive window_activate (even if separated only by a wait!)
+            if st == "window_activate":
+                if cleaned and cleaned[-1].get("type") == "window_activate":
+                    cleaned[-1] = s
+                    continue
+                if len(cleaned) >= 2 and cleaned[-1].get("type") == "wait" and cleaned[-2].get("type") == "window_activate":
+                    p_cur = (s.get("params") or {}).get("process_pattern", "").lower()
+                    p_old = (cleaned[-2].get("params") or {}).get("process_pattern", "").lower()
+                    if p_cur and p_cur == p_old:
+                        cleaned.pop()  # drop wait between duplicate switches
+                        cleaned[-1] = s
+                        continue
+
+            cleaned.append(s)
+
+        # Strip trailing wait / trailing window_activate right before stopping
+        while cleaned and cleaned[-1].get("type") in ("wait", "window_activate"):
+            cleaned.pop()
+        return cleaned
+
     def _maybe_record_window_switch(self, win: Optional[dict[str, Any]], gap_ms: int) -> int:
         if not self._auto_window_activate or not win:
             return gap_ms
@@ -692,29 +747,54 @@ class ActionRecorder:
         hwnd = win.get("hwnd")
         title = (win.get("title") or "").strip()
         proc = (win.get("process") or "").strip()
+        rect = win.get("rect") or {}
         if not hwnd or hwnd == self._last_window_hwnd or not title:
+            return gap_ms
+        # Skip tiny floating tooltips/menus/popups that won't exist during replay
+        if int(rect.get("width", 0)) < 160 or int(rect.get("height", 0)) < 90:
             return gap_ms
         self._last_window_hwnd = hwnd
 
-        # Smart handling for Remote Desktop session windows (Sunlogin/AweSun/ToDesk) whose title is a dynamic machine ID!
         from app.core.input_engine import REMOTE_DESKTOP_PROCESSES
+        from app.core.window_engine import _extract_app_suffix
         import re as _re
 
-        is_remote_proc = proc.lower() in REMOTE_DESKTOP_PROCESSES
-        title_pat = title[:40]
-        timeout_s = 5
+        proc_lower = proc.lower()
+        is_remote_proc = proc_lower in REMOTE_DESKTOP_PROCESSES
+        dynamic_title_procs = {
+            "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe",
+            "360chrome.exe", "360se.exe", "qqbrowser.exe", "opera.exe",
+            "code.exe", "notepad.exe", "wps.exe", "et.exe", "excel.exe", "winword.exe",
+        }
+        timeout_s = 6
         step_comment = ""
+        display_name = title[:18]
+
         if is_remote_proc and _re.fullmatch(r"[\d\s\-]{6,24}", title):
             title_pat = r"^\d[\d\s\-]{5,}$"
             timeout_s = 20
             step_comment = f"检测到远程桌面动态会话窗口（原标题：{title}），已自动泛化匹配并延长等待超时"
+        elif proc_lower in dynamic_title_procs:
+            # Browser / multi-doc app titles change constantly -> anchor on stable app suffix + process!
+            suffix = _extract_app_suffix(title)
+            title_pat = _re.escape(suffix) if suffix else ""
+            display_name = suffix or proc.replace(".exe", "")
+            step_comment = f"已自动泛化匹配进程「{proc}」，切换网页标签或文档标题也不会报错"
+        else:
+            # Escape regex special chars like (3), [v2], +, . so re.search NEVER fails!
+            title_pat = _re.escape(title[:36])
 
         step = WorkflowStep(
             id=new_id("step"),
-            name=f"切换窗口「{title[:18]}」",
+            name=f"切换窗口「{display_name}」",
             type="window_activate",
             comment=step_comment,
-            params={"title_pattern": title_pat, "process_pattern": proc, "timeout_sec": timeout_s, "maximize": False},
+            params={
+                "title_pattern": title_pat,
+                "process_pattern": _re.escape(proc) if proc else "",
+                "timeout_sec": timeout_s,
+                "maximize": False,
+            },
         )
         self._append_step(step, gap_ms=gap_ms)
         return 0

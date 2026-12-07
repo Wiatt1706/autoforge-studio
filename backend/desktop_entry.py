@@ -193,7 +193,8 @@ def main() -> None:
 
     # Single-instance check: if AutoForge backend is already running, just open Studio
     try:
-        r = httpx.get(f"{url}/api/health", timeout=0.65)
+        with httpx.Client(trust_env=False, timeout=0.65) as _hc:
+            r = _hc.get(f"{url}/api/health")
         if r.status_code == 200:
             if not no_browser:
                 webbrowser.open(url)
@@ -236,13 +237,14 @@ def main() -> None:
 
     if not no_browser:
         def _auto_open():
-            for _ in range(45):
-                try:
-                    if httpx.get(f"{url}/api/health", timeout=0.8).status_code == 200:
-                        webbrowser.open(url)
-                        return
-                except Exception:
-                    time.sleep(0.25)
+            with httpx.Client(trust_env=False, timeout=0.8) as _hc:
+                for _ in range(45):
+                    try:
+                        if _hc.get(f"{url}/api/health").status_code == 200:
+                            webbrowser.open(url)
+                            return
+                    except Exception:
+                        time.sleep(0.25)
 
         threading.Thread(target=_auto_open, daemon=True).start()
 
@@ -253,7 +255,8 @@ def main() -> None:
     def _call_bg(path: str):
         def _go():
             try:
-                httpx.post(f"{url}{path}", json={}, timeout=5.0)
+                with httpx.Client(trust_env=False, timeout=5.0) as _hc:
+                    _hc.post(f"{url}{path}", json={})
             except Exception:
                 pass
 

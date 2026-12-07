@@ -7,16 +7,14 @@ import {
   Clock,
   ScanEye,
   Terminal,
-  ShieldCheck,
+  Settings,
   OctagonX,
-  Cpu,
   ChevronUp,
   ChevronDown,
   Pause,
   Play,
   Trash2,
   Smartphone,
-  Wrench,
   Copy,
   Check,
   X,
@@ -32,6 +30,7 @@ import {
 import { api, createEventSocket } from './api/client'
 import { AutoForgeLogoMark } from './components/ui/BrandIcons'
 import { TooltipProvider } from './components/ui/tooltip'
+import { Button } from './components/ui/button'
 import type {
   ApprovalItem,
   BlueprintCase,
@@ -51,12 +50,10 @@ import { BlueprintsView } from './components/Blueprints/BlueprintsView'
 import { SchedulerView } from './components/Scheduler/SchedulerView'
 import { ScreenToolsView } from './components/ScreenTools/ScreenToolsView'
 import { RunsView } from './components/Runs/RunsView'
-import { VaultView } from './components/Vault/VaultView'
 import { ApprovalsPoolsView } from './components/ApprovalsPools/ApprovalsPoolsView'
 import { MobileApp } from './components/Mobile/MobileApp'
-import { UpdateModal } from './components/UpdateModal'
+import { SettingsModal, type SettingsSection } from './components/SettingsModal'
 import { APP_VERSION } from './constants/release'
-import { getDismissedVersion } from './utils/appUpdater'
 import { isCapacitorNative } from './utils/mobileNotify'
 import { buildUniversalPairingLink } from './utils/pairing'
 
@@ -66,7 +63,7 @@ interface ToastItem {
   level: 'info' | 'success' | 'warn' | 'error'
 }
 
-export type StudioTab = 'dashboard' | 'editor' | 'blueprints' | 'approvals' | 'scheduler' | 'lab' | 'runs' | 'vault'
+export type StudioTab = 'dashboard' | 'editor' | 'blueprints' | 'approvals' | 'scheduler' | 'lab' | 'runs'
 
 export default function App() {
   const isMobileRoute =
@@ -89,7 +86,6 @@ const TAB_TITLES: Record<StudioTab, { title: string; desc: string }> = {
   scheduler: { title: '定时任务', desc: '无人值守自动运行计划' },
   lab: { title: '拾取工具', desc: '高级取点、元素拾取与浏览器调试' },
   runs: { title: '运行记录', desc: '执行历史、防冲突队列与日志回溯' },
-  vault: { title: '系统设置', desc: '环境自检 · 开机自启 · 密码库与 AI 模型' },
 }
 
 function DesktopStudioApp() {
@@ -122,13 +118,19 @@ function DesktopStudioApp() {
   const [tunnelBusy, setTunnelBusy] = useState(false)
   const [copiedUrl, setCopiedUrl] = useState(false)
 
-  // JetBrains-style Ctrl+K Command Palette
+  // JetBrains-style Ctrl+K Command Palette & Ctrl+, Settings Modal
   const [cmdOpen, setCmdOpen] = useState(false)
   const [cmdQuery, setCmdQuery] = useState('')
   const [cmdIndex, setCmdIndex] = useState(0)
   const cmdInputRef = useRef<HTMLInputElement | null>(null)
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null)
-  const [updateModalOpen, setUpdateModalOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('general')
+
+  const openSettings = useCallback((sec: SettingsSection = 'general') => {
+    setSettingsSection(sec)
+    setSettingsOpen(true)
+  }, [])
 
   const notify = useCallback((message: string, level: 'info' | 'success' | 'warn' | 'error' = 'info') => {
     const id = Date.now() + Math.random()
@@ -137,20 +139,23 @@ function DesktopStudioApp() {
   }, [])
 
   const checkDesktopUpdate = useCallback(
-    async (force = false, openEvenIfLatest = false) => {
+    async (force = false, openSettingsOnResult = false) => {
       try {
         const res = await api.checkUpdate(force)
         setUpdateInfo(res)
-        if (res.has_update && (openEvenIfLatest || res.latest_version !== getDismissedVersion())) {
-          setUpdateModalOpen(true)
-        } else if (openEvenIfLatest) {
-          setUpdateModalOpen(true)
+        if (openSettingsOnResult) {
+          openSettings('updates')
+        } else if (force) {
+          notify(
+            res.has_update ? `发现新版本 v${res.latest_version}，可点击一键安装升级` : `当前 v${res.current_version} 已是最新版本`,
+            res.has_update ? 'success' : 'info'
+          )
         }
       } catch {
-        if (openEvenIfLatest) notify('检查更新失败，请检查网络连接', 'warn')
+        if (force || openSettingsOnResult) notify('检查更新失败，请检查网络连接', 'warn')
       }
     },
-    [notify]
+    [notify, openSettings]
   )
 
   const refreshAll = useCallback(async () => {
@@ -220,7 +225,7 @@ function DesktopStudioApp() {
     }
   }, [])
 
-  // Global Ctrl+K shortcut for Command Palette
+  // Global Ctrl+K Command Palette & Ctrl+, IDEA-style Settings shortcut
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -228,6 +233,11 @@ function DesktopStudioApp() {
         setCmdOpen((prev) => !prev)
         setCmdQuery('')
         setCmdIndex(0)
+      } else if ((e.ctrlKey || e.metaKey) && e.key === ',') {
+        e.preventDefault()
+        setCmdOpen(false)
+        setSettingsSection('general')
+        setSettingsOpen((prev) => !prev)
       } else if (e.key === 'Escape' && cmdOpen) {
         setCmdOpen(false)
       }
@@ -248,15 +258,6 @@ function DesktopStudioApp() {
       setMobileInfo(await api.mobileInfo())
     } catch {
       // ignore
-    }
-  }
-
-  const openFloatingToolbox = async () => {
-    try {
-      await api.toolboxOpen(selectedWorkflowId || '')
-      notify('桌面置顶「悬浮调试小工具」已打开', 'success')
-    } catch (e: any) {
-      notify(`打开小工具失败: ${e.message}`, 'error')
     }
   }
 
@@ -416,9 +417,8 @@ function DesktopStudioApp() {
       ],
     },
     {
-      label: '系统',
+      label: '工具',
       items: [
-        { id: 'vault', label: '系统设置', icon: ShieldCheck },
         { id: 'lab', label: '拾取工具', icon: ScanEye },
       ],
     },
@@ -445,12 +445,23 @@ function DesktopStudioApp() {
         }))
       ),
       {
-        id: 'act_toolbox',
-        group: '快捷工具',
-        title: '打开桌面置顶悬浮调试小工具',
-        sub: '切到其他软件也能随时运行、单步与录制',
-        icon: Wrench,
-        action: () => openFloatingToolbox(),
+        id: 'act_settings',
+        group: '系统设置',
+        title: '打开系统设置 (Ctrl+,)',
+        sub: '环境自检 · 开机自启 · 手机远程 · 变量密码库 · AI 引擎 · 软件更新',
+        icon: Settings,
+        action: () => openSettings('general'),
+      },
+      {
+        id: 'act_updates',
+        group: '系统设置',
+        title: updateInfo?.has_update ? `发现新版本 v${updateInfo.latest_version} — 检查与安装更新` : '检查软件更新与关于',
+        sub: '查看当前版本与一键增量升级',
+        icon: Download,
+        action: () => {
+          openSettings('updates')
+          checkDesktopUpdate(true, false)
+        },
       },
       {
         id: 'act_mobile',
@@ -565,20 +576,39 @@ function DesktopStudioApp() {
           ))}
         </nav>
 
-        {/* Clean Engine Status Footer */}
-        <div className="p-3.5 border-t border-slate-100 text-[11px] space-y-2 bg-slate-50/60">
-          <div className="flex items-center justify-between text-[#5f6368]">
+        {/* Bottom IDEA-style Preferences Trigger + Engine Status Footer */}
+        <div className="px-3 pb-2 pt-2 border-t border-[#f4f4f5]">
+          <button
+            onClick={() => openSettings('general')}
+            className="group w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-[13px] font-medium text-[#3f3f46] hover:bg-[#f4f4f5] hover:text-[#18181b] transition"
+            title="打开系统设置弹窗 (Ctrl+,)"
+          >
+            <Settings className="w-4 h-4 shrink-0 text-[#71717a] group-hover:text-[#18181b] transition" />
+            <span className="truncate">系统设置</span>
+            {updateInfo?.has_update ? (
+              <span className="ml-auto flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[#eff6ff] border border-[#bfdbfe] text-[10px] font-medium text-[#1d4ed8]">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#1a73e8] animate-pulse" />
+                新版
+              </span>
+            ) : (
+              <kbd className="af-kbd ml-auto text-[9.5px]">Ctrl+,</kbd>
+            )}
+          </button>
+        </div>
+
+        <div className="px-3.5 py-2.5 border-t border-[#f4f4f5] text-[11px] space-y-1.5 bg-[#fafafa]">
+          <div className="flex items-center justify-between text-[#52525b]">
             <span>引擎状态</span>
-            <span className={`flex items-center gap-1.5 font-mono text-[10.5px] font-medium ${wsConnected ? 'text-[#137333]' : 'text-[#c5221f]'}`}>
-              <span className={`w-1.5 h-1.5 rounded-full ${wsConnected ? 'bg-[#34a853]' : 'bg-[#ea4335]'}`} />
+            <span className={`flex items-center gap-1.5 font-mono text-[10.5px] font-medium ${wsConnected ? 'text-[#15803d]' : 'text-[#dc2626]'}`}>
+              <span className={`w-1.5 h-1.5 rounded-full ${wsConnected ? 'bg-[#16a34a]' : 'bg-[#dc2626]'}`} />
               {wsConnected ? '就绪' : '离线'}
             </span>
           </div>
-          <div className="flex items-center justify-between text-[#5f6368]">
+          <div className="flex items-center justify-between text-[#52525b]">
             <span>搜索 / 急停</span>
             <div className="flex items-center gap-1">
               <kbd className="af-kbd">Ctrl+K</kbd>
-              <kbd className="af-kbd text-[#c5221f]">F12</kbd>
+              <kbd className="af-kbd text-[#dc2626]">F12</kbd>
             </div>
           </div>
         </div>
@@ -641,66 +671,47 @@ function DesktopStudioApp() {
               <kbd className="af-kbd ml-auto shrink-0">Ctrl K</kbd>
             </button>
 
-            <div className="h-5 w-px bg-slate-200 mx-0.5 hidden md:block" />
+            <div className="h-5 w-px bg-[#e4e4e7] mx-0.5 hidden md:block" />
 
-            <button
-              onClick={openFloatingToolbox}
-              className="af-btn-secondary text-xs py-1.5 px-2.5"
-              title="弹出桌面置顶悬浮调试小工具"
-            >
-              <Wrench className="w-3.5 h-3.5 text-sky-400" />
-              <span className="hidden sm:inline">悬浮工具</span>
-            </button>
-
-            <button
-              onClick={() => checkDesktopUpdate(true, true)}
-              className={`af-btn-secondary text-xs py-1.5 px-2.5 relative ${
-                updateInfo?.has_update ? 'border-sky-400/45 bg-sky-500/15 text-sky-200' : ''
-              }`}
-              title={updateInfo?.has_update ? `发现新版本 v${updateInfo.latest_version}，点击立即升级` : '检查桌面端自动更新'}
-            >
-              <Download className={`w-3.5 h-3.5 ${updateInfo?.has_update ? 'text-sky-300 animate-bounce' : 'text-emerald-400'}`} />
-              <span className="hidden xl:inline">{updateInfo?.has_update ? `升级 v${updateInfo.latest_version}` : '检查更新'}</span>
-              {updateInfo?.has_update && (
-                <span className="w-2 h-2 rounded-full bg-sky-400 absolute -top-0.5 -right-0.5 animate-pulse" />
-              )}
-            </button>
-
-            <button
+            <Button
+              variant="outline"
+              size="sm"
               onClick={openMobileModal}
-              className="af-btn-secondary text-xs py-1.5 px-2.5 relative"
+              className="relative"
               title="扫码连接手机客户端 / 开启 4G 公网穿透"
             >
-              <Smartphone className="w-3.5 h-3.5 text-violet-400" />
+              <Smartphone className="w-3.5 h-3.5 text-[#7c3aed]" />
               <span className="hidden sm:inline">手机端</span>
               {pendingApprovals > 0 && (
-                <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[10px] font-mono font-bold tabular-nums">
+                <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-[#dc2626] text-white af-on-color text-[10px] font-mono font-bold tabular-nums">
                   {pendingApprovals}
                 </span>
               )}
-            </button>
+            </Button>
 
-            <button
+            <Button
+              variant={consoleOpen ? 'tonalBlue' : 'outline'}
+              size="sm"
               onClick={() => setConsoleOpen(!consoleOpen)}
-              className={`af-btn-secondary text-xs py-1.5 px-2.5 ${consoleOpen ? 'bg-white/[0.1] border-white/[0.18] text-white' : ''}`}
               title="展开/收起实时遥测终端"
             >
-              <Terminal className="w-3.5 h-3.5 text-slate-300" />
+              <Terminal className="w-3.5 h-3.5" />
               <span className="font-mono tabular-nums text-[11px]">{liveLogs.length}</span>
               {consoleOpen ? <ChevronDown className="w-3.5 h-3.5 opacity-70" /> : <ChevronUp className="w-3.5 h-3.5 opacity-70" />}
-            </button>
+            </Button>
 
-            <button
+            <Button
+              variant="destructive"
+              size="sm"
               onClick={async () => {
                 const res = await api.stopAllRuns()
                 notify(res.stopped > 0 ? `已紧急停止 ${res.stopped} 个运行中任务` : '当前没有运行中的任务', res.stopped > 0 ? 'warn' : 'info')
               }}
-              className="af-btn-danger text-xs py-1.5 px-2.5"
               title="全局紧急停止全部任务 (热键 F12)"
             >
               <OctagonX className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">急停</span>
-            </button>
+            </Button>
           </div>
         </header>
 
@@ -726,7 +737,13 @@ function DesktopStudioApp() {
                 setActiveTab('editor')
               }}
               onQuickRecord={quickStartRecording}
-              onNavigate={(tab) => setActiveTab(tab as StudioTab)}
+              onNavigate={(tab) => {
+                if (tab === 'vault') {
+                  openSettings('general')
+                } else {
+                  setActiveTab(tab as StudioTab)
+                }
+              }}
               onOpenMobileModal={openMobileModal}
               onRunStarted={(rid) => {
                 setSelectedRunId(rid)
@@ -802,7 +819,6 @@ function DesktopStudioApp() {
               onNotify={notify}
             />
           )}
-          {activeTab === 'vault' && <VaultView onNotify={notify} />}
         </main>
 
         {/* Collapsible Live Log Terminal Drawer — Clean Google Console Drawer */}
@@ -850,15 +866,15 @@ function DesktopStudioApp() {
         )}
 
         {/* Clean Google-Style Bottom Status Bar */}
-        <footer className="h-7 shrink-0 px-4 border-t border-slate-200/80 bg-white flex items-center justify-between gap-4 text-[11px] font-mono text-[#5f6368] select-none">
+        <footer className="h-7 shrink-0 px-4 border-t border-[#e4e4e7] bg-white flex items-center justify-between gap-4 text-[11px] font-mono text-[#71717a] select-none">
           <div className="flex items-center gap-4 min-w-0">
-            <span className={`flex items-center gap-1.5 ${wsConnected ? 'text-emerald-400' : 'text-rose-400'}`}>
-              <span className={`w-1.5 h-1.5 rounded-full ${wsConnected ? 'bg-emerald-400' : 'bg-rose-400'}`} />
+            <span className={`flex items-center gap-1.5 ${wsConnected ? 'text-[#15803d]' : 'text-[#dc2626]'}`}>
+              <span className={`w-1.5 h-1.5 rounded-full ${wsConnected ? 'bg-[#16a34a]' : 'bg-[#dc2626]'}`} />
               {wsConnected ? 'ENGINE READY' : 'OFFLINE'}
             </span>
             {isAdmin !== null && (
               <span
-                className={`hidden sm:inline ${isAdmin ? 'text-emerald-400/90' : 'text-amber-300/90'}`}
+                className={`hidden sm:inline ${isAdmin ? 'text-[#15803d]' : 'text-[#b45309]'}`}
                 title={
                   isAdmin
                     ? '当前以管理员权限运行，可直接操控向日葵、ToDesk 等高权限窗口'
@@ -870,7 +886,7 @@ function DesktopStudioApp() {
             )}
             <button
               onClick={() => setActiveTab('runs')}
-              className="hidden md:inline hover:text-slate-200 transition tabular-nums"
+              className="hidden md:inline text-[#52525b] hover:text-[#18181b] transition tabular-nums"
               title="查看并发槽位与防撞车队列"
             >
               桌面锁: {stats?.queue?.desktop_busy ? '占用' : '空闲'} · 后台: {stats?.queue?.background_running ?? 0}/
@@ -880,44 +896,45 @@ function DesktopStudioApp() {
           </div>
           <div className="flex items-center gap-3 shrink-0">
             {deviceId && (
-              <button onClick={openMobileModal} className="hover:text-sky-300 transition" title="点击打开手机配对二维码与云中继设置">
+              <button onClick={openMobileModal} className="text-[#52525b] hover:text-[#1a73e8] transition" title="点击打开手机配对二维码与云中继设置">
                 设备码: {deviceId}
               </button>
             )}
             <button
-              onClick={() => checkDesktopUpdate(true, true)}
-              className={`inline-flex items-center gap-1.5 hover:text-sky-300 transition ${
-                updateInfo?.has_update ? 'text-sky-300 font-semibold' : 'text-slate-400'
+              onClick={() => openSettings('updates')}
+              className={`inline-flex items-center gap-1.5 hover:text-[#1a73e8] transition ${
+                updateInfo?.has_update ? 'text-[#1d4ed8] font-semibold' : 'text-[#71717a]'
               }`}
-              title={updateInfo?.has_update ? `发现新版本 v${updateInfo.latest_version}，点击立即升级` : '点击检查软件更新'}
+              title={updateInfo?.has_update ? `发现新版本 v${updateInfo.latest_version}，点击打开设置升级` : '点击查看软件版本与更新'}
             >
-              {updateInfo?.has_update && <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse" />}
+              {updateInfo?.has_update && <span className="w-1.5 h-1.5 rounded-full bg-[#1a73e8] animate-pulse" />}
               v{updateInfo?.current_version || APP_VERSION}
               {updateInfo?.has_update ? ` → v${updateInfo.latest_version}` : ''}
             </button>
-            <span className="hidden lg:inline text-slate-500">Ctrl+K 搜索 · F12 急停</span>
+            <span className="hidden lg:inline text-[#a1a1aa]">Ctrl+, 设置 · Ctrl+K 搜索 · F12 急停</span>
           </div>
         </footer>
       </div>
 
-      {/* Auto-Update Modal */}
-      {updateModalOpen && updateInfo && (
-        <UpdateModal
-          info={updateInfo}
-          onClose={() => setUpdateModalOpen(false)}
-          onRecheck={() => checkDesktopUpdate(true, true)}
-        />
-      )}
+      {/* JetBrains IDEA-Style System Settings Modal (includes Updates & About) */}
+      <SettingsModal
+        open={settingsOpen}
+        initialSection={settingsSection}
+        updateInfo={updateInfo}
+        onCheckUpdate={(force) => checkDesktopUpdate(Boolean(force), false)}
+        onClose={() => setSettingsOpen(false)}
+        onNotify={notify}
+      />
 
       {/* JetBrains-style Ctrl+K Command Palette */}
       {cmdOpen && (
         <div
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-md flex items-start justify-center pt-[12vh] px-4"
+          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-start justify-center pt-[12vh] px-4"
           onClick={() => setCmdOpen(false)}
         >
-          <div className="af-modal w-full max-w-xl overflow-hidden" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center gap-3 px-4 py-3 border-b border-white/[0.08]">
-              <Command className="w-4 h-4 text-sky-400 shrink-0" />
+          <div className="w-full max-w-xl bg-white rounded-2xl border border-[#e4e4e7] shadow-2xl overflow-hidden" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center gap-3 px-4 py-3 border-b border-[#e4e4e7]">
+              <Command className="w-4 h-4 text-[#1a73e8] shrink-0" />
               <input
                 ref={cmdInputRef}
                 value={cmdQuery}
@@ -937,14 +954,14 @@ function DesktopStudioApp() {
                     executeCmd(cmdIndex)
                   }
                 }}
-                placeholder="输入关键词快速跳转页面、打开流程、导入标准案例或执行工具..."
-                className="flex-1 bg-transparent text-sm text-white placeholder-slate-500 focus:outline-none"
+                placeholder="输入关键词快速跳转页面、打开流程、系统设置或执行工具..."
+                className="flex-1 bg-transparent text-sm text-[#18181b] placeholder-[#a1a1aa] focus:outline-none"
               />
               <kbd className="af-kbd">ESC</kbd>
             </div>
             <div className="max-h-[55vh] overflow-y-auto p-2 space-y-0.5">
               {cmdItems.length === 0 ? (
-                <div className="py-10 text-center text-xs text-slate-500">没有匹配的页面、流程或指令</div>
+                <div className="py-10 text-center text-xs text-[#71717a]">没有匹配的页面、流程或指令</div>
               ) : (
                 cmdItems.map((it, idx) => {
                   const Icon = it.icon
@@ -955,30 +972,30 @@ function DesktopStudioApp() {
                       onMouseEnter={() => setCmdIndex(idx)}
                       onClick={() => executeCmd(idx)}
                       className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition ${
-                        selected ? 'bg-sky-500/15 text-white' : 'text-slate-300 hover:bg-white/[0.04]'
+                        selected ? 'bg-[#eff6ff] text-[#1d4ed8]' : 'text-[#27272a] hover:bg-[#f4f4f5]'
                       }`}
                     >
                       <div
                         className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
-                          selected ? 'bg-sky-500/20 text-sky-300' : 'bg-white/[0.05] text-slate-400'
+                          selected ? 'bg-[#dbeafe] text-[#1d4ed8]' : 'bg-[#f4f4f5] text-[#52525b]'
                         }`}
                       >
                         <Icon className="w-3.5 h-3.5" />
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="text-[13px] font-medium truncate">{it.title}</div>
-                        <div className="text-[11px] text-slate-500 truncate">{it.sub}</div>
+                        <div className="text-[11px] text-[#71717a] truncate">{it.sub}</div>
                       </div>
-                      <span className="text-[10px] px-2 py-0.5 rounded-md bg-white/[0.05] text-slate-400 shrink-0">
+                      <span className="text-[10px] px-2 py-0.5 rounded-md bg-[#f4f4f5] border border-[#e4e4e7] text-[#52525b] shrink-0">
                         {it.group}
                       </span>
-                      {selected && <ArrowRight className="w-3.5 h-3.5 text-sky-400 shrink-0" />}
+                      {selected && <ArrowRight className="w-3.5 h-3.5 text-[#1a73e8] shrink-0" />}
                     </button>
                   )
                 })
               )}
             </div>
-            <div className="px-4 py-2 border-t border-white/[0.06] flex items-center justify-between text-[11px] text-slate-500">
+            <div className="px-4 py-2 border-t border-[#e4e4e7] bg-[#fafafa] flex items-center justify-between text-[11px] text-[#71717a]">
               <span>↑↓ 选择 · Enter 执行</span>
               <span>AutoForge Search Everywhere</span>
             </div>
@@ -989,18 +1006,18 @@ function DesktopStudioApp() {
       {/* Mobile Companion App QR Pairing Modal */}
       {showMobileModal && (
         <div
-          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-md flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4"
           onClick={() => setShowMobileModal(false)}
         >
-          <div className="af-modal w-full max-w-lg p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
+          <div className="w-full max-w-lg bg-white rounded-2xl border border-[#e4e4e7] shadow-2xl p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-xl bg-violet-500/15 border border-violet-400/30 flex items-center justify-center">
-                  <Smartphone className="w-4 h-4 text-violet-300" />
+                <div className="w-8 h-8 rounded-xl bg-[#f5f3ff] border border-[#ddd6fe] flex items-center justify-center">
+                  <Smartphone className="w-4 h-4 text-[#7c3aed]" />
                 </div>
                 <div>
-                  <div className="text-sm font-semibold text-white">连接手机伴侣客户端</div>
-                  <div className="text-[11px] text-slate-400">支持局域网直连与 4G/5G 公网加密穿透</div>
+                  <div className="text-sm font-semibold text-[#18181b]">连接手机伴侣客户端</div>
+                  <div className="text-[11px] text-[#71717a]">支持局域网直连与 4G/5G 公网加密穿透</div>
                 </div>
               </div>
               <button onClick={() => setShowMobileModal(false)} className="af-btn-ghost p-1.5">
@@ -1011,13 +1028,13 @@ function DesktopStudioApp() {
             <div
               className={`p-3.5 rounded-xl border space-y-2 ${
                 mobileInfo?.access_mode === 'tunnel' || mobileInfo?.access_mode === 'custom_public'
-                  ? 'bg-emerald-500/10 border-emerald-500/30'
-                  : 'bg-white/[0.03] border-white/[0.07]'
+                  ? 'bg-[#f0fdf4] border-[#bbf7d0]'
+                  : 'bg-[#fafafa] border-[#e4e4e7]'
               }`}
             >
               <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="text-xs font-semibold text-white">
+                  <div className="text-xs font-semibold text-[#18181b]">
                     {mobileInfo?.access_mode === 'cloud_relay'
                       ? `云端多用户中继已在线（设备 ${mobileInfo.device_id}）`
                       : mobileInfo?.access_mode === 'tunnel'
@@ -1026,14 +1043,16 @@ function DesktopStudioApp() {
                       ? '已绑定固定公网域名'
                       : '当前仅限同一 Wi-Fi 局域网访问'}
                   </div>
-                  <div className="text-[11px] text-slate-400 mt-0.5">
+                  <div className="text-[11px] text-[#52525b] mt-0.5">
                     {mobileInfo?.access_mode === 'cloud_relay' || mobileInfo?.access_mode === 'tunnel'
                       ? `已启用 6 位口令 PIN (${mobileInfo.mobile_pin}) · 已持久化，关机重启电脑后自动恢复`
                       : '点击开启 4G/5G 穿透（已内置免安装组件，开启后关机重启自动恢复）；配置固定 Token 可永久固定域名'}
                   </div>
                 </div>
                 {mobileInfo?.tunnel?.running ? (
-                  <button
+                  <Button
+                    variant="destructive"
+                    size="sm"
                     disabled={tunnelBusy}
                     onClick={async () => {
                       setTunnelBusy(true)
@@ -1047,12 +1066,14 @@ function DesktopStudioApp() {
                         setTunnelBusy(false)
                       }
                     }}
-                    className="af-btn-danger text-xs py-1.5 px-3 shrink-0"
+                    className="shrink-0"
                   >
                     关闭穿透
-                  </button>
+                  </Button>
                 ) : (
-                  <button
+                  <Button
+                    variant="brand"
+                    size="sm"
                     disabled={tunnelBusy}
                     onClick={async () => {
                       setTunnelBusy(true)
@@ -1067,16 +1088,16 @@ function DesktopStudioApp() {
                         setTunnelBusy(false)
                       }
                     }}
-                    className="af-btn-primary text-xs py-1.5 px-3 shrink-0"
+                    className="shrink-0"
                   >
                     {tunnelBusy ? '连接中...' : '开启 4G/5G 穿透'}
-                  </button>
+                  </Button>
                 )}
               </div>
             </div>
 
             <div className="flex justify-center py-1">
-              <div className="p-3.5 bg-white rounded-2xl shadow-xl">
+              <div className="p-3.5 bg-white rounded-2xl border border-[#e4e4e7] shadow-sm">
                 <QRCodeSVG
                   value={buildUniversalPairingLink(mobileInfo?.mobile_url || `${window.location.origin}/mobile`, mobileInfo?.device_name)}
                   size={188}
@@ -1086,7 +1107,8 @@ function DesktopStudioApp() {
             </div>
 
             <div className="space-y-2.5">
-              <button
+              <Button
+                variant="brand"
                 onClick={() => {
                   const link = buildUniversalPairingLink(mobileInfo?.mobile_url || `${window.location.origin}/mobile`, mobileInfo?.device_name)
                   navigator.clipboard.writeText(link)
@@ -1094,35 +1116,36 @@ function DesktopStudioApp() {
                   notify('已复制配对口令，手机端一键粘贴即可秒连！', 'success')
                   setTimeout(() => setCopiedUrl(false), 2200)
                 }}
-                className="af-btn-primary w-full py-2.5 text-xs justify-center font-semibold"
+                className="w-full h-10 text-xs font-semibold"
               >
-                {copiedUrl ? <Check className="w-4 h-4 text-emerald-200" /> : <Copy className="w-4 h-4" />}
+                {copiedUrl ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
                 {copiedUrl ? '已复制配对链接（发到手机直接粘贴即可）' : '一键复制配对链接（含安全口令 · 手机粘贴即连）'}
-              </button>
+              </Button>
               <input
                 readOnly
-                className="af-input font-mono text-[11px] text-sky-300/85"
+                className="af-input font-mono text-[11px] text-[#1d4ed8]"
                 value={buildUniversalPairingLink(mobileInfo?.mobile_url || `${window.location.origin}/mobile`, mobileInfo?.device_name)}
               />
               {mobileInfo?.lan_url && mobileInfo.access_mode !== 'lan' && (
-                <div className="text-[11px] text-slate-500 font-mono">局域网直连：{mobileInfo.lan_url}</div>
+                <div className="text-[11px] text-[#71717a] font-mono">局域网直连：{mobileInfo.lan_url}</div>
               )}
-              <div className="text-[11px] text-slate-400 leading-relaxed">
-                在手机打开 <strong className="text-slate-200">AutoForge 伴侣 App</strong>，点「扫一扫」扫上方二维码，或点「一键粘贴连接」即可自动绑定，无需手动填写参数。
+              <div className="text-[11px] text-[#52525b] leading-relaxed">
+                在手机打开 <strong className="text-[#18181b]">AutoForge 伴侣 App</strong>，点「扫一扫」扫上方二维码，或点「一键粘贴连接」即可自动绑定，无需手动填写参数。
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-2 pt-3 border-t border-white/[0.07]">
-              <button
+            <div className="flex items-center justify-between gap-2 pt-3 border-t border-[#e4e4e7]">
+              <Button
+                variant="outline"
+                size="sm"
                 onClick={async () => {
                   await api.createDemoApproval()
                   await refreshAll()
                   notify('已推送一条模拟截图协助到手机端', 'success')
                 }}
-                className="af-btn-secondary text-xs"
               >
-                <BellRing className="w-3.5 h-3.5 text-violet-400" /> 发送模拟协助测试
-              </button>
+                <BellRing className="w-3.5 h-3.5 text-[#7c3aed]" /> 发送模拟协助测试
+              </Button>
               <a href="/mobile" target="_blank" rel="noreferrer" className="af-btn-primary text-xs">
                 <ExternalLink className="w-3.5 h-3.5" /> 本机预览手机端
               </a>

@@ -178,7 +178,7 @@ class CloudRelayClient:
         qs = urlencode({"name": dev_name, **({"secret": secret} if secret else {})})
         full_ws = f"{base_ws_url}/{dev_id}?{qs}"
 
-        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{SERVER_PORT}", timeout=30.0) as http_client:
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{SERVER_PORT}", timeout=30.0, trust_env=False) as http_client:
             while not self._stop_ev.is_set():
                 try:
                     async with websockets.connect(full_ws, ping_interval=20, ping_timeout=15, max_size=16 * 1024 * 1024) as ws:

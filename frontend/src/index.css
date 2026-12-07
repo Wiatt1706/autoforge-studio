@@ -146,119 +146,121 @@
 }
 
 /* =========================================================================
-   Cohesive Google Material 3 Light-Mode Token Harmonizer across all views
-   Ensures high contrast, airy daylight surfaces, and zero dark-on-light glitches
+   Cohesive shadcn Daylight + Google Light-Mode Token Harmonizer
+   SAFE: Never overrides solid colored CTAs (.af-on-color / .af-btn-primary / bg-[#1a73e8] / bg-[#18181b])!
    ========================================================================= */
-.af-light-theme .text-white:not(.af-btn-primary):not(.af-on-color):not([class*="from-"]):not([class*="bg-[#1a73e8]"]):not([class*="bg-blue-600"]):not([class*="bg-rose-500"]):not([class*="bg-emerald-600"]):not([class*="bg-sky-500"]) {
-  color: #202124;
+.af-light-theme .text-white:where(:not(.af-btn-primary):not(.af-on-color):not([class*="from-"]):not([class*="bg-[#1a73e8]"]):not([class*="bg-[#18181b]"]):not([class*="bg-[#dc2626]"]):not([class*="bg-[#d93025]"]):not([class*="bg-[#ea4335]"]):not([class*="bg-blue-600"]):not([class*="bg-rose-500"]):not([class*="bg-rose-600"]):not([class*="bg-emerald-600"]):not([class*="bg-sky-500"]):not([class*="bg-cyan-500"])) {
+  color: #18181b;
 }
 .af-light-theme .af-btn-primary,
 .af-light-theme .af-btn-primary *,
 .af-light-theme .af-on-color,
 .af-light-theme .af-on-color * {
-  color: #ffffff;
+  color: #ffffff !important;
 }
-.af-light-theme .text-slate-100,
-.af-light-theme .text-slate-200 {
-  color: #202124;
+.af-light-theme .text-slate-100:not(.af-on-color):not(.af-dark-surface *),
+.af-light-theme .text-slate-200:not(.af-on-color):not(.af-dark-surface *) {
+  color: #18181b;
 }
-.af-light-theme .text-slate-300 {
-  color: #3c4043;
+.af-light-theme .text-slate-300:not(.af-on-color):not(.af-dark-surface *) {
+  color: #3f3f46;
 }
-.af-light-theme .text-slate-400 {
-  color: #5f6368;
+.af-light-theme .text-slate-400:not(.af-on-color):not(.af-dark-surface *) {
+  color: #52525b;
 }
-.af-light-theme .text-slate-500 {
-  color: #70757a;
-}
-
-/* Crisp Google Tonal Accent Inks on White */
-.af-light-theme .text-sky-200,
-.af-light-theme .text-sky-300,
-.af-light-theme .text-sky-400,
-.af-light-theme .text-cyan-200,
-.af-light-theme .text-cyan-300,
-.af-light-theme .text-cyan-400 {
-  color: #1967d2;
-}
-.af-light-theme .text-emerald-100,
-.af-light-theme .text-emerald-200,
-.af-light-theme .text-emerald-300,
-.af-light-theme .text-emerald-400 {
-  color: #137333;
-}
-.af-light-theme .text-amber-100,
-.af-light-theme .text-amber-200,
-.af-light-theme .text-amber-300,
-.af-light-theme .text-amber-400 {
-  color: #b06000;
-}
-.af-light-theme .text-rose-100,
-.af-light-theme .text-rose-200,
-.af-light-theme .text-rose-300,
-.af-light-theme .text-rose-400 {
-  color: #c5221f;
-}
-.af-light-theme .text-violet-200,
-.af-light-theme .text-violet-300,
-.af-light-theme .text-violet-400,
-.af-light-theme .text-fuchsia-200,
-.af-light-theme .text-fuchsia-300,
-.af-light-theme .text-indigo-300,
-.af-light-theme .text-indigo-400 {
-  color: #7627bb;
+.af-light-theme .text-slate-500:not(.af-on-color):not(.af-dark-surface *) {
+  color: #71717a;
 }
 
-/* Harmonize legacy dark container surfaces & borders cleanly into Google Light Surfaces */
-.af-light-theme [class*="bg-[#0"],
-.af-light-theme [class*="bg-[#1"],
-.af-light-theme [class*="bg-[#2"],
-.af-light-theme .bg-slate-950,
-.af-light-theme .bg-slate-900 {
+/* Crisp Tonal Accent Inks on White */
+.af-light-theme .text-sky-100:not(.af-on-color),
+.af-light-theme .text-sky-200:not(.af-on-color),
+.af-light-theme .text-sky-300:not(.af-on-color),
+.af-light-theme .text-sky-400:not(.af-on-color),
+.af-light-theme .text-cyan-200:not(.af-on-color),
+.af-light-theme .text-cyan-300:not(.af-on-color),
+.af-light-theme .text-cyan-400:not(.af-on-color) {
+  color: #1d4ed8;
+}
+.af-light-theme .text-emerald-100:not(.af-on-color),
+.af-light-theme .text-emerald-200:not(.af-on-color),
+.af-light-theme .text-emerald-300:not(.af-on-color),
+.af-light-theme .text-emerald-400:not(.af-on-color) {
+  color: #15803d;
+}
+.af-light-theme .text-amber-100:not(.af-on-color),
+.af-light-theme .text-amber-200:not(.af-on-color),
+.af-light-theme .text-amber-300:not(.af-on-color),
+.af-light-theme .text-amber-400:not(.af-on-color) {
+  color: #b45309;
+}
+.af-light-theme .text-rose-100:not(.af-on-color),
+.af-light-theme .text-rose-200:not(.af-on-color),
+.af-light-theme .text-rose-300:not(.af-on-color),
+.af-light-theme .text-rose-400:not(.af-on-color) {
+  color: #dc2626;
+}
+.af-light-theme .text-violet-200:not(.af-on-color),
+.af-light-theme .text-violet-300:not(.af-on-color),
+.af-light-theme .text-violet-400:not(.af-on-color),
+.af-light-theme .text-fuchsia-200:not(.af-on-color),
+.af-light-theme .text-fuchsia-300:not(.af-on-color),
+.af-light-theme .text-indigo-200:not(.af-on-color),
+.af-light-theme .text-indigo-300:not(.af-on-color),
+.af-light-theme .text-indigo-400:not(.af-on-color) {
+  color: #6d28d9;
+}
+
+/* Harmonize legacy slate dark backgrounds cleanly (NEVER touching hex brand colors!) */
+.af-light-theme .bg-slate-950:not(.af-dark-surface),
+.af-light-theme .bg-slate-900:not(.af-dark-surface) {
   background-color: #ffffff;
 }
-.af-light-theme .bg-slate-800,
-.af-light-theme .bg-slate-800\/80,
-.af-light-theme .bg-slate-800\/60,
-.af-light-theme [class*="bg-white/["] {
-  background-color: #f1f3f4;
+.af-light-theme .bg-slate-800:not(.af-dark-surface),
+.af-light-theme .bg-slate-800\/80:not(.af-dark-surface),
+.af-light-theme .bg-slate-800\/60:not(.af-dark-surface),
+.af-light-theme [class*="bg-white/["]:not(.af-dark-surface):not(.af-dark-surface *) {
+  background-color: #f4f4f5;
 }
-.af-light-theme [class*="border-white/["],
-.af-light-theme .border-slate-800,
-.af-light-theme .border-slate-700 {
-  border-color: #e2e8f0;
+.af-light-theme [class*="border-white/["]:not(.af-dark-surface):not(.af-dark-surface *),
+.af-light-theme .border-slate-800:not(.af-dark-surface),
+.af-light-theme .border-slate-700:not(.af-dark-surface) {
+  border-color: #e4e4e7;
 }
 .af-light-theme .bg-sky-500\/15,
 .af-light-theme .bg-sky-500\/12,
 .af-light-theme .bg-sky-500\/10,
 .af-light-theme .bg-cyan-500\/15,
 .af-light-theme .bg-cyan-500\/10 {
-  background-color: #e8f0fe;
+  background-color: #eff6ff;
 }
 .af-light-theme .bg-emerald-500\/15,
 .af-light-theme .bg-emerald-500\/10 {
-  background-color: #e6f4ea;
+  background-color: #f0fdf4;
 }
 .af-light-theme .bg-amber-500\/15,
 .af-light-theme .bg-amber-500\/10 {
-  background-color: #fef7e0;
+  background-color: #fffbeb;
 }
 .af-light-theme .bg-rose-500\/15,
 .af-light-theme .bg-rose-500\/10 {
-  background-color: #fce8e6;
+  background-color: #fef2f2;
 }
 .af-light-theme .bg-violet-500\/15,
-.af-light-theme .bg-violet-500\/10 {
-  background-color: #f3e8fd;
+.af-light-theme .bg-violet-500\/10,
+.af-light-theme .bg-fuchsia-500\/15 {
+  background-color: #f5f3ff;
 }
 
-/* Preserve dark console & camera scanner intentionally */
+/* Preserve dark camera viewfinder intentionally */
 .af-light-theme .af-dark-surface {
-  background-color: #1e293b !important;
-  color: #e2e8f0 !important;
-  border-color: #334155 !important;
+  background-color: #09090b !important;
+  color: #f4f4f5 !important;
+  border-color: #27272a !important;
 }
-.af-light-theme .af-dark-surface .text-slate-200 { color: #e2e8f0 !important; }
-.af-light-theme .af-dark-surface .text-emerald-400 { color: #6ee7b7 !important; }
+.af-light-theme .af-dark-surface .text-white { color: #ffffff !important; }
+.af-light-theme .af-dark-surface .text-slate-200,
+.af-light-theme .af-dark-surface .text-slate-300 { color: #e4e4e7 !important; }
+.af-light-theme .af-dark-surface .text-emerald-400 { color: #4ade80 !important; }
 .af-light-theme .af-dark-surface .text-amber-300 { color: #fcd34d !important; }
-.af-light-theme .af-dark-surface .text-rose-400 { color: #fda4af !important; }
+.af-light-theme .af-dark-surface .text-rose-400 { color: #fb7185 !important; }

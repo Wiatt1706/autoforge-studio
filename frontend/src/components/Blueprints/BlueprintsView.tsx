@@ -318,7 +318,7 @@ export const BlueprintsView: React.FC<Props> = ({
                       </button>
                     </div>
                     {activeBp.companion_pool && (
-                      <span className="text-[11px] text-emerald-300/90 flex items-center gap-1">
+                      <span className="text-[11px] text-[#15803d] flex items-center gap-1">
                         <Database className="w-3.5 h-3.5" /> 导入自动附带数据池「{activeBp.companion_pool.name}」
                       </span>
                     )}

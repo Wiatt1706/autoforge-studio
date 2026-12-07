@@ -255,7 +255,7 @@ export const ApprovalsPoolsView: React.FC<Props> = ({
                                 ? 'bg-rose-500/20 text-rose-300 animate-pulse'
                                 : apr.status === 'approved'
                                 ? 'bg-emerald-500/15 text-emerald-300'
-                                : 'bg-slate-700 text-slate-300'
+                                : 'bg-[#f4f4f5] text-[#52525b] border border-[#e4e4e7]'
                             }`}
                           >
                             {isPending ? '等待人工处理' : apr.status}

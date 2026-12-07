@@ -44,7 +44,7 @@ def resolve_available_browser(preferred: str = "chrome") -> tuple[str, Optional[
 def check_cdp_status(cdp_url: str = "http://127.0.0.1:9222") -> dict[str, Any]:
     url = cdp_url.rstrip("/")
     try:
-        with httpx.Client(timeout=2.0) as client:
+        with httpx.Client(timeout=2.0, trust_env=False) as client:
             ver = client.get(f"{url}/json/version").json()
             pages = client.get(f"{url}/json/list").json()
             tab_list = [

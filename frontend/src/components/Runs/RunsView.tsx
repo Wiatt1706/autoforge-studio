@@ -319,7 +319,7 @@ export const RunsView: React.FC<Props> = ({ runs, queue, selectedRunId, liveLogs
 
               <div className="lg:col-span-4 af-card flex flex-col overflow-hidden">
                 <div className="px-4 py-2.5 border-b border-slate-800 text-xs font-semibold text-slate-300">运行时变量快照</div>
-                <pre className="flex-1 overflow-auto p-3 font-mono text-[11px] text-cyan-200/90 bg-obsidian-950/80 whitespace-pre-wrap break-all">
+                <pre className="flex-1 overflow-auto p-3 font-mono text-[11px] text-[#1d4ed8] bg-[#fafafa] whitespace-pre-wrap break-all">
                   {JSON.stringify(detail.variables || {}, null, 2)}
                 </pre>
               </div>

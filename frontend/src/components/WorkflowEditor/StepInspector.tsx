@@ -771,7 +771,7 @@ export const StepInspector: React.FC<Props> = ({
             <input className="af-input font-mono" value={p.keys ?? 'ctrl+c'} onChange={(e) => updateParam('keys', e.target.value)} />
             <div className="flex flex-wrap gap-1.5 mt-2">
               {['ctrl+a', 'ctrl+c', 'ctrl+v', 'ctrl+s', 'alt+tab', 'alt+f4', 'win+d'].map((hk) => (
-                <button key={hk} type="button" onClick={() => updateParam('keys', hk)} className="px-2 py-0.5 text-[11px] font-mono bg-slate-800 hover:bg-slate-700 text-cyan-300 rounded">{hk}</button>
+                <button key={hk} type="button" onClick={() => updateParam('keys', hk)} className="px-2 py-0.5 text-[11px] font-mono bg-[#f4f4f5] hover:bg-[#e4e4e7] text-[#1d4ed8] border border-[#e4e4e7] rounded">{hk}</button>
               ))}
             </div>
           </div>

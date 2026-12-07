@@ -122,6 +122,40 @@ def list_windows(include_empty_title: bool = False) -> list[dict[str, Any]]:
     return windows
 
 
+def _safe_pattern_match(pattern: str, text: str) -> bool:
+    if not pattern:
+        return True
+    if not text:
+        return False
+    try:
+        if re.search(pattern, text, re.IGNORECASE):
+            return True
+    except re.error:
+        pass
+    return pattern.lower() in text.lower()
+
+
+def _extract_app_suffix(title: str) -> str:
+    """Extract stable app name suffix from titles like '订单查询 - Google Chrome' -> 'Google Chrome'."""
+    for sep in (" - ", " — ", " – ", " | "):
+        if sep in title:
+            tail = title.rsplit(sep, 1)[-1].strip()
+            if len(tail) >= 2:
+                return tail
+    return ""
+
+
+def _win_rank_key(w: dict[str, Any]) -> tuple[int, int, int]:
+    """Prefer foreground, non-minimized, largest main application window."""
+    r = w.get("rect") or {}
+    area = max(0, int(r.get("width", 0))) * max(0, int(r.get("height", 0)))
+    return (
+        1 if w.get("foreground") else 0,
+        0 if w.get("minimized") else 1,
+        area,
+    )
+
+
 def find_window(
     title_pattern: str = "",
     process_pattern: str = "",
@@ -134,14 +168,61 @@ def find_window(
                 return w
         return None
 
-    for w in all_wins:
-        if title_pattern:
-            if not re.search(title_pattern, w["title"], re.IGNORECASE):
-                continue
-        if process_pattern:
-            if not re.search(process_pattern, w["process"], re.IGNORECASE):
-                continue
-        return w
+    tp = (title_pattern or "").strip()
+    pp = (process_pattern or "").strip()
+
+    # Exclude AutoForge's own browser studio window when matching generic browser processes
+    def _not_autoforge_studio(w: dict[str, Any]) -> bool:
+        t = w.get("title") or ""
+        return "AutoForge Studio" not in t and "AutoForge 录制" not in t
+
+    # Tier 1: Both title_pattern and process_pattern match (regex or safe substring)
+    tier1 = [
+        w for w in all_wins
+        if _safe_pattern_match(tp, w["title"]) and _safe_pattern_match(pp, w["process"])
+    ]
+    if tier1:
+        tier1.sort(key=_win_rank_key, reverse=True)
+        return tier1[0]
+
+    # Tier 2: App suffix fallback (e.g. browser tab changed from '百度 - Google Chrome' to '首页 - Google Chrome')
+    suffix = _extract_app_suffix(tp)
+    if suffix:
+        tier2 = [
+            w for w in all_wins
+            if _not_autoforge_studio(w)
+            and suffix.lower() in (w.get("title") or "").lower()
+            and _safe_pattern_match(pp, w["process"])
+        ]
+        if tier2:
+            tier2.sort(key=_win_rank_key, reverse=True)
+            return tier2[0]
+
+    # Tier 3: Process fallback — if document/tab title changed completely, still activate the app's main window!
+    if pp:
+        tier3 = [
+            w for w in all_wins
+            if _not_autoforge_studio(w)
+            and _safe_pattern_match(pp, w["process"])
+            and (w.get("title") or "").strip() != ""
+        ]
+        if not tier3:
+            tier3 = [w for w in all_wins if _not_autoforge_studio(w) and _safe_pattern_match(pp, w["process"])]
+        if tier3:
+            tier3.sort(key=_win_rank_key, reverse=True)
+            return tier3[0]
+
+    # Tier 4: Loose token match on title when only title_pattern was provided
+    if tp and not pp:
+        clean_tp = re.sub(r"\\([()\[\].+*?^$|{}])", r"\1", tp)
+        tokens = [tok for tok in re.split(r"[\s\-—_|/\\()\[\]]+", clean_tp) if len(tok) >= 2]
+        if tokens:
+            tail_tok = tokens[-1].lower()
+            tier4 = [w for w in all_wins if _not_autoforge_studio(w) and tail_tok in (w.get("title") or "").lower()]
+            if tier4:
+                tier4.sort(key=_win_rank_key, reverse=True)
+                return tier4[0]
+
     return None
 
 
@@ -195,6 +276,17 @@ def activate_window(
         raise RuntimeError(f"未找到目标窗口 (title='{title_pattern}', process='{process_pattern}')")
 
     h = target["hwnd"]
+    # Fast-path: already foreground & visible with no resize/maximize needed
+    if (
+        int(user32.GetForegroundWindow()) == int(h)
+        and not user32.IsIconic(wintypes.HWND(h))
+        and not maximize
+        and not move_rect
+    ):
+        target["rect"] = _get_window_rect(h)
+        target["foreground"] = True
+        return target
+
     if user32.IsIconic(wintypes.HWND(h)):
         user32.ShowWindow(wintypes.HWND(h), SW_RESTORE)
         time.sleep(0.1)

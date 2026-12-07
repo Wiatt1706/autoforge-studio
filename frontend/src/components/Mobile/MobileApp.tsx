@@ -52,6 +52,7 @@ import {
 } from '../../utils/appUpdater'
 import { parsePairingString } from '../../utils/pairing'
 import { QrScannerModal } from './QrScannerModal'
+import { AutoForgeLogoMark } from '../ui/BrandIcons'
 import type { ApprovalItem, DashboardStats, DataPool, RunLogEntry, Workflow } from '../../types'
 
 export const MobileApp: React.FC = () => {
@@ -208,13 +209,13 @@ export const MobileApp: React.FC = () => {
 
   if (pinLocked) {
     return (
-      <div className="min-h-screen bg-obsidian-950 text-slate-100 flex items-center justify-center p-6">
-        <div className="af-card w-full max-w-sm p-6 space-y-4 text-center">
-          <div className="w-12 h-12 rounded-2xl bg-cyan-500/15 border border-cyan-500/40 flex items-center justify-center mx-auto">
-            <Lock className="w-6 h-6 text-cyan-400" />
+      <div className="min-h-[100dvh] bg-[#fafafa] text-[#18181b] flex items-center justify-center p-6">
+        <div className="w-full max-w-sm rounded-2xl bg-white border border-[#e4e4e7] shadow-glass p-6 space-y-4 text-center">
+          <div className="w-12 h-12 rounded-2xl bg-[#eff6ff] border border-[#bfdbfe] flex items-center justify-center mx-auto">
+            <Lock className="w-6 h-6 text-[#1a73e8]" />
           </div>
-          <h1 className="text-lg font-bold text-white">AutoForge 手机客户端</h1>
-          <p className="text-xs text-slate-400">服务端已启用访问口令保护，请输入 PIN 解锁</p>
+          <h1 className="text-lg font-bold text-[#18181b]">AutoForge 手机伴侣端</h1>
+          <p className="text-xs text-[#71717a]">电脑端已启用访问口令保护，请输入 6 位 PIN 解锁</p>
           <input
             type="password"
             inputMode="numeric"
@@ -230,7 +231,7 @@ export const MobileApp: React.FC = () => {
             }}
             className="af-btn-primary w-full py-3 text-sm"
           >
-            解锁连接服务端
+            解锁连接电脑端
           </button>
         </div>
       </div>
@@ -384,8 +385,8 @@ export const MobileApp: React.FC = () => {
       <div className="min-h-[100dvh] w-screen af-ambient-bg text-[#202124] flex flex-col justify-center p-5">
         <div className="w-full max-w-md mx-auto rounded-3xl border border-slate-200/90 bg-white shadow-[0_12px_36px_rgba(32,33,36,0.1)] p-6 space-y-5">
           <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-[#1a73e8] flex items-center justify-center shadow-[0_6px_20px_rgba(26,115,232,0.28)] shrink-0 af-on-color">
-              <Sparkles className="w-5 h-5 text-white" />
+            <div className="w-11 h-11 rounded-2xl bg-[#18181b] flex items-center justify-center shadow-xs shrink-0 af-on-color">
+              <AutoForgeLogoMark className="w-5 h-5 text-white" />
             </div>
             <div>
               <h1 className="text-base font-bold text-[#202124]">连接你的 AutoForge 电脑</h1>
@@ -458,7 +459,7 @@ export const MobileApp: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => connectWithRawString(hostUrl, false, hostName, hostPin)}
-                  className="text-[11px] underline text-slate-300 hover:text-white"
+                  className="text-[11px] underline text-[#52525b] hover:text-[#18181b]"
                 >
                   跳过检测，强制保存该地址 →
                 </button>
@@ -471,7 +472,7 @@ export const MobileApp: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowAdvancedPair((v) => !v)}
-              className="w-full flex items-center justify-center gap-1 text-[11px] text-slate-500 hover:text-slate-300 transition py-1"
+              className="w-full flex items-center justify-center gap-1 text-[11px] text-[#71717a] hover:text-[#18181b] transition py-1"
             >
               <span>高级：手动填写云中继或备注名</span>
               <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showAdvancedPair ? 'rotate-180' : ''}`} />
@@ -566,19 +567,19 @@ export const MobileApp: React.FC = () => {
   }
 
   return (
-    <div className="h-[100dvh] w-screen af-ambient-bg text-slate-100 flex flex-col overflow-hidden">
-      {/* Mobile Top App Bar — Frosted Glass */}
-      <header className="shrink-0 px-4 pt-3 pb-2.5 af-glass-chrome border-b flex items-center justify-between gap-2">
+    <div className="h-[100dvh] w-screen bg-[#fafafa] text-[#18181b] flex flex-col overflow-hidden">
+      {/* Mobile Top App Bar — Clean shadcn Daylight */}
+      <header className="shrink-0 px-4 pt-3 pb-2.5 bg-white border-b border-[#e4e4e7] flex items-center justify-between gap-2">
         <button onClick={() => setShowHostDrawer(true)} className="flex items-center gap-2.5 text-left min-w-0">
-          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-sky-400 to-blue-600 flex items-center justify-center shadow-[0_2px_10px_rgba(56,189,248,0.28)] shrink-0">
-            <Sparkles className="w-4 h-4 text-white" />
+          <div className="w-8 h-8 rounded-lg bg-[#18181b] flex items-center justify-center shrink-0 af-on-color">
+            <AutoForgeLogoMark className="w-4 h-4 text-white" />
           </div>
           <div className="min-w-0">
-            <div className="text-[13.5px] font-semibold text-white leading-none truncate">
+            <div className="text-[13.5px] font-semibold text-[#18181b] leading-none truncate">
               {currentHostObj ? currentHostObj.name : isCapacitorNative() ? '点击绑定 PC 主机' : 'AutoForge 伴侣端'}
             </div>
-            <div className="text-[10.5px] font-mono mt-1 flex items-center gap-1.5 text-slate-400">
-              <span className={`w-1.5 h-1.5 rounded-full ${wsOnline ? 'bg-emerald-400' : 'bg-rose-400'}`} />
+            <div className="text-[10.5px] font-mono mt-1 flex items-center gap-1.5 text-[#71717a]">
+              <span className={`w-1.5 h-1.5 rounded-full ${wsOnline ? 'bg-[#16a34a]' : 'bg-[#dc2626]'}`} />
               {wsOnline ? '已连 PC' : '重连中'} · 切换主机
             </div>
           </div>
@@ -586,13 +587,13 @@ export const MobileApp: React.FC = () => {
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             onClick={enableStrongAlerts}
-            className={`af-btn-secondary p-2 ${alertsEnabled ? 'text-emerald-400 border-emerald-500/35' : 'text-amber-300 border-amber-500/35'}`}
+            className={`af-btn-secondary p-2 ${alertsEnabled ? 'text-[#16a34a] border-[#bbf7d0] bg-[#f0fdf4]' : 'text-[#b45309] border-[#fde68a] bg-[#fffbeb]'}`}
             title="开启强提醒声音与系统通知"
           >
             <Volume2 className="w-4 h-4" />
           </button>
           <button onClick={() => setShowHostDrawer(true)} className="af-btn-secondary p-2" title="管理与切换多台电脑主机">
-            <Server className="w-4 h-4 text-sky-400" />
+            <Server className="w-4 h-4 text-[#1a73e8]" />
           </button>
           {activeRuns.length > 0 && (
             <button
@@ -607,7 +608,7 @@ export const MobileApp: React.FC = () => {
             </button>
           )}
           <button onClick={refreshAll} className="af-btn-secondary p-2">
-            <RefreshCw className="w-4 h-4" />
+            <RefreshCw className="w-4 h-4 text-[#52525b]" />
           </button>
         </div>
       </header>
@@ -625,20 +626,20 @@ export const MobileApp: React.FC = () => {
         {tab === 'approvals' && (
           <>
             {pendingApprovals.length === 0 ? (
-              <div className="af-card p-8 text-center space-y-2">
-                <CheckCircle2 className="w-10 h-10 mx-auto text-emerald-400/60" />
-                <div className="text-sm font-semibold text-slate-200">全部远程协助已清空</div>
-                <p className="text-xs text-slate-500">PC 端录制或运行到需要人工识别/核对/反馈的画面时，这里会立即震动弹出截图卡片</p>
+              <div className="rounded-2xl bg-white border border-[#e4e4e7] p-8 text-center space-y-2 shadow-xs">
+                <CheckCircle2 className="w-10 h-10 mx-auto text-[#16a34a]/70" />
+                <div className="text-sm font-semibold text-[#18181b]">全部远程协助已清空</div>
+                <p className="text-xs text-[#71717a] leading-relaxed">PC 端录制或运行到需要人工识别/核对/反馈的画面时，这里会立即震动弹出截图卡片</p>
               </div>
             ) : (
               pendingApprovals.map((apr) => {
                 const pt = clickPts[apr.id]
                 return (
-                  <div key={apr.id} className="af-card p-4 space-y-3 border-fuchsia-500/60 shadow-lg shadow-fuchsia-500/10">
+                  <div key={apr.id} className="rounded-2xl bg-white border border-[#ddd6fe] shadow-sm p-4 space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5">
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500 text-white animate-pulse">待反馈</span>
-                        <span className="px-2 py-0.5 rounded-full text-[10px] bg-fuchsia-500/15 text-fuchsia-300 border border-fuchsia-500/30">
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#dc2626] text-white af-on-color animate-pulse">待反馈</span>
+                        <span className="px-2 py-0.5 rounded-full text-[10px] bg-[#f5f3ff] text-[#6d28d9] border border-[#ddd6fe]">
                           {apr.approval_type === 'text_input'
                             ? '回复后自动反写目标框'
                             : apr.approval_type === 'click_point'
@@ -646,12 +647,12 @@ export const MobileApp: React.FC = () => {
                             : '人工确认'}
                         </span>
                       </div>
-                      <span className="text-[11px] font-mono text-slate-400">{apr.created_at.slice(11)}</span>
+                      <span className="text-[11px] font-mono text-[#71717a]">{apr.created_at.slice(11)}</span>
                     </div>
                     <div>
-                      <div className="text-base font-bold text-white">{apr.title}</div>
-                      <div className="text-xs text-cyan-300 mt-0.5">流程：{apr.workflow_name}</div>
-                      {apr.prompt && <div className="text-xs text-slate-400 mt-1">{apr.prompt}</div>}
+                      <div className="text-base font-bold text-[#18181b]">{apr.title}</div>
+                      <div className="text-xs text-[#1d4ed8] mt-0.5">流程：{apr.workflow_name}</div>
+                      {apr.prompt && <div className="text-xs text-[#52525b] mt-1">{apr.prompt}</div>}
                     </div>
 
                     {apr.screenshot_filename && (
@@ -720,12 +721,12 @@ export const MobileApp: React.FC = () => {
               <div className="space-y-2 pt-2">
                 <div className="text-xs font-semibold text-slate-500">最近已处理 ({historyApprovals.length})</div>
                 {historyApprovals.map((a) => (
-                  <div key={a.id} className="p-3 rounded-xl bg-obsidian-900/70 border border-slate-800/80 flex items-center justify-between text-xs">
+                  <div key={a.id} className="p-3 rounded-xl bg-white border border-[#e4e4e7] flex items-center justify-between text-xs">
                     <div className="min-w-0">
-                      <div className="text-slate-200 truncate">{a.title}</div>
-                      <div className="text-[11px] font-mono text-emerald-400 truncate mt-0.5">{a.response_text || a.status}</div>
+                      <div className="text-[#18181b] font-medium truncate">{a.title}</div>
+                      <div className="text-[11px] font-mono text-[#15803d] truncate mt-0.5">{a.response_text || a.status}</div>
                     </div>
-                    <span className="text-[10px] text-slate-500 shrink-0">{a.resolved_at?.slice(11)}</span>
+                    <span className="text-[10px] text-[#71717a] shrink-0">{a.resolved_at?.slice(11)}</span>
                   </div>
                 ))}
               </div>
@@ -753,10 +754,10 @@ export const MobileApp: React.FC = () => {
                   </button>
                 </div>
 
-                <div className="af-card p-4 space-y-3">
+                <div className="rounded-2xl bg-white border border-[#e4e4e7] p-4 space-y-3 shadow-xs">
                   <div className="flex items-center justify-between">
-                    <h2 className="text-base font-bold text-white">{activePool.name}</h2>
-                    <span className="text-xs font-mono text-emerald-400">可用 {activePool.available_count} / {activePool.total_count}</span>
+                    <h2 className="text-base font-bold text-[#18181b]">{activePool.name}</h2>
+                    <span className="text-xs font-mono text-[#15803d]">可用 {activePool.available_count} / {activePool.total_count}</span>
                   </div>
                   <textarea
                     rows={4}
@@ -775,11 +776,11 @@ export const MobileApp: React.FC = () => {
                     <div
                       key={it.id}
                       className={`p-3 rounded-xl border text-xs font-mono flex items-center justify-between ${
-                        it.status === 'available' ? 'bg-obsidian-900 border-slate-800 text-slate-100' : 'bg-obsidian-900/40 border-slate-800/40 text-slate-500 line-through'
+                        it.status === 'available' ? 'bg-white border-[#e4e4e7] text-[#18181b]' : 'bg-[#f4f4f5] border-[#e4e4e7] text-[#a1a1aa] line-through'
                       }`}
                     >
                       <span className="truncate pr-2">{it.raw_text}</span>
-                      <span className={`text-[10px] shrink-0 ${it.status === 'available' ? 'text-emerald-400' : 'text-slate-600'}`}>
+                      <span className={`text-[10px] shrink-0 ${it.status === 'available' ? 'text-[#15803d]' : 'text-[#a1a1aa]'}`}>
                         {it.status === 'available' ? '待用' : '已消'}
                       </span>
                     </div>
@@ -788,22 +789,22 @@ export const MobileApp: React.FC = () => {
               </div>
             ) : (
               <div className="space-y-3">
-                <div className="text-xs text-slate-400">点击任意配置数据池，随时在手机上补充新的账号、兑换码或待处理任务（用完自动消失）</div>
+                <div className="text-xs text-[#71717a]">点击任意数据池，随时在手机上补充新的账号、兑换码或待处理任务</div>
                 {pools.map((pl) => (
-                  <div key={pl.id} onClick={() => openPool(pl.id)} className="af-card p-4 active:scale-[0.99] transition cursor-pointer space-y-2">
+                  <div key={pl.id} onClick={() => openPool(pl.id)} className="rounded-2xl bg-white border border-[#e4e4e7] shadow-xs p-4 active:scale-[0.99] transition cursor-pointer space-y-2">
                     <div className="flex items-center justify-between">
-                      <span className="text-sm font-bold text-white">{pl.name}</span>
-                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300">
+                      <span className="text-sm font-bold text-[#18181b]">{pl.name}</span>
+                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#eff6ff] text-[#1d4ed8] border border-[#bfdbfe]">
                         {pl.mode === 'consume_once' ? '用完即消' : pl.mode === 'cycle' ? '循环' : '随机'}
                       </span>
                     </div>
                     <div className="flex items-center justify-between text-xs font-mono">
-                      <span className="text-emerald-400">剩余可用：{pl.available_count} 条</span>
-                      <span className="text-slate-500">已用 {pl.consumed_count}</span>
+                      <span className="text-[#15803d]">剩余可用：{pl.available_count} 条</span>
+                      <span className="text-[#71717a]">已用 {pl.consumed_count}</span>
                     </div>
-                    <div className="w-full h-1.5 bg-obsidian-950 rounded-full overflow-hidden">
+                    <div className="w-full h-1.5 bg-[#f4f4f5] rounded-full overflow-hidden">
                       <div
-                        className="h-full bg-gradient-to-r from-cyan-400 to-emerald-400"
+                        className="h-full bg-[#1a73e8] rounded-full"
                         style={{ width: `${pl.total_count ? (pl.available_count / pl.total_count) * 100 : 0}%` }}
                       />
                     </div>
@@ -818,10 +819,10 @@ export const MobileApp: React.FC = () => {
         {tab === 'workers' && (
           <div className="space-y-3">
             {workflows.map((wf) => (
-              <div key={wf.id} className="af-card p-4 flex items-center justify-between gap-3">
+              <div key={wf.id} className="rounded-2xl bg-white border border-[#e4e4e7] shadow-xs p-4 flex items-center justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="text-sm font-semibold text-white truncate">{wf.name}</div>
-                  <div className="text-xs text-slate-400 mt-0.5 truncate">{wf.description || `${wf.steps.length} 步骤`}</div>
+                  <div className="text-sm font-semibold text-[#18181b] truncate">{wf.name}</div>
+                  <div className="text-xs text-[#71717a] mt-0.5 truncate">{wf.description || `${wf.steps.length} 步骤`}</div>
                 </div>
                 <button
                   onClick={async () => {
@@ -846,25 +847,25 @@ export const MobileApp: React.FC = () => {
         {tab === 'monitor' && (
           <div className="space-y-3">
             <div className="grid grid-cols-2 gap-3">
-              <div className="af-card p-3.5">
-                <div className="text-[11px] text-slate-400">今日执行</div>
-                <div className="text-xl font-bold font-mono text-white mt-0.5">{stats?.today_runs ?? 0} 次</div>
+              <div className="rounded-2xl bg-white border border-[#e4e4e7] p-3.5 shadow-xs">
+                <div className="text-[11px] text-[#71717a]">今日执行</div>
+                <div className="text-xl font-bold font-mono text-[#18181b] mt-0.5">{stats?.today_runs ?? 0} 次</div>
               </div>
-              <div className="af-card p-3.5">
-                <div className="text-[11px] text-slate-400">累计成功率</div>
-                <div className="text-xl font-bold font-mono text-emerald-400 mt-0.5">{stats?.success_rate ?? 100}%</div>
+              <div className="rounded-2xl bg-white border border-[#e4e4e7] p-3.5 shadow-xs">
+                <div className="text-[11px] text-[#71717a]">累计成功率</div>
+                <div className="text-xl font-bold font-mono text-[#15803d] mt-0.5">{stats?.success_rate ?? 100}%</div>
               </div>
             </div>
-            <div className="af-card p-3.5">
-              <div className="text-xs font-semibold text-cyan-300 mb-2">实时运行日志流</div>
+            <div className="rounded-2xl bg-white border border-[#e4e4e7] p-3.5 shadow-xs">
+              <div className="text-xs font-semibold text-[#1d4ed8] mb-2">实时运行日志流</div>
               <div className="space-y-1 font-mono text-[11px] max-h-96 overflow-y-auto">
                 {logs.length === 0 ? (
-                  <div className="text-slate-500 py-6 text-center">等待 PC 端任务输出实时日志...</div>
+                  <div className="text-[#a1a1aa] py-6 text-center">等待 PC 端任务输出实时日志...</div>
                 ) : (
                   logs.map((l, i) => (
                     <div key={i} className="leading-relaxed break-all">
-                      <span className="text-slate-600 mr-1.5">{l.timestamp}</span>
-                      <span className={l.level === 'error' ? 'text-rose-400' : l.level === 'success' ? 'text-emerald-400' : l.level === 'warn' ? 'text-amber-300' : 'text-slate-200'}>
+                      <span className="text-[#a1a1aa] mr-1.5">{l.timestamp}</span>
+                      <span className={l.level === 'error' ? 'text-[#dc2626]' : l.level === 'success' ? 'text-[#15803d]' : l.level === 'warn' ? 'text-[#b45309]' : 'text-[#18181b]'}>
                         {l.message}
                       </span>
                     </div>
@@ -878,11 +879,11 @@ export const MobileApp: React.FC = () => {
 
       {/* Multi-PC Host Manager Sheet (for Native App & Multi-Device Users) */}
       {showHostDrawer && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-md flex items-end sm:items-center justify-center p-3" onClick={() => setShowHostDrawer(false)}>
+        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-end sm:items-center justify-center p-3" onClick={() => setShowHostDrawer(false)}>
           <div className="af-modal w-full max-w-md p-5 space-y-4 max-h-[85vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between">
-              <div className="text-sm font-semibold text-white flex items-center gap-2">
-                <Server className="w-4 h-4 text-sky-400" /> 电脑主机管理与切换
+              <div className="text-sm font-semibold text-[#18181b] flex items-center gap-2">
+                <Server className="w-4 h-4 text-[#1a73e8]" /> 电脑主机管理与切换
               </div>
               <button onClick={() => setShowHostDrawer(false)} className="af-btn-ghost p-1">
                 <X className="w-4 h-4" />
@@ -899,11 +900,11 @@ export const MobileApp: React.FC = () => {
                     window.location.reload()
                   }}
                   className={`w-full p-3 rounded-xl border text-left text-xs flex items-center justify-between ${
-                    !activeHostId ? 'bg-sky-500/15 border-sky-400/45 text-white' : 'af-subcard text-slate-300'
+                    !activeHostId ? 'bg-[#eff6ff] border-[#bfdbfe] text-[#1d4ed8] font-medium' : 'bg-[#fafafa] border-[#e4e4e7] text-[#3f3f46]'
                   }`}
                 >
                   <span>当前扫码接入的主机（默认）</span>
-                  {!activeHostId && <span className="text-sky-400 font-medium">使用中</span>}
+                  {!activeHostId && <span className="text-[#1d4ed8] font-semibold">使用中</span>}
                 </button>
               )}
 
@@ -917,12 +918,12 @@ export const MobileApp: React.FC = () => {
                     window.location.reload()
                   }}
                   className={`p-3 rounded-xl border flex items-center justify-between gap-2 cursor-pointer ${
-                    activeHostId === h.id ? 'bg-sky-500/15 border-sky-400/45' : 'af-subcard'
+                    activeHostId === h.id ? 'bg-[#eff6ff] border-[#bfdbfe]' : 'bg-[#fafafa] border-[#e4e4e7]'
                   }`}
                 >
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-white truncate">{h.name}</div>
-                    <div className="text-[10.5px] font-mono text-slate-400 truncate">{h.baseUrl}</div>
+                    <div className="text-xs font-semibold text-[#18181b] truncate">{h.name}</div>
+                    <div className="text-[10.5px] font-mono text-[#71717a] truncate">{h.baseUrl}</div>
                   </div>
                   <button
                     onClick={(e) => {
@@ -987,8 +988,8 @@ export const MobileApp: React.FC = () => {
               </button>
             </div>
 
-            <div className="pt-2 border-t border-white/[0.08] flex items-center justify-between text-xs">
-              <span className="font-mono text-slate-400">
+            <div className="pt-2 border-t border-[#e4e4e7] flex items-center justify-between text-xs">
+              <span className="font-mono text-[#71717a]">
                 伴侣版本 v{APP_VERSION}
                 {mobileUpdate?.hasUpdate ? ` → 新版 v${mobileUpdate.latestVersion}` : ''}
               </span>
@@ -997,7 +998,7 @@ export const MobileApp: React.FC = () => {
                 onClick={() => runMobileUpdateCheck(true)}
                 className="af-btn-secondary py-1 px-2.5 text-[11px]"
               >
-                <Download className="w-3 h-3 text-sky-400" /> {checkingUpdate ? '检查中...' : '检查 App 更新'}
+                <Download className="w-3 h-3 text-[#1a73e8]" /> {checkingUpdate ? '检查中...' : '检查 App 更新'}
               </button>
             </div>
           </div>
@@ -1026,14 +1027,14 @@ export const MobileApp: React.FC = () => {
             className="af-modal w-full max-w-sm overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between">
+            <div className="px-5 py-4 border-b border-[#e4e4e7] flex items-center justify-between">
               <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-xl bg-sky-500/15 border border-sky-400/30 flex items-center justify-center">
-                  <Download className="w-4 h-4 text-sky-400" />
+                <div className="w-8 h-8 rounded-xl bg-[#eff6ff] border border-[#bfdbfe] flex items-center justify-center">
+                  <Download className="w-4 h-4 text-[#1d4ed8]" />
                 </div>
                 <div>
-                  <div className="text-sm font-semibold text-white">发现新版伴侣 App</div>
-                  <div className="text-[11px] font-mono text-sky-300">
+                  <div className="text-sm font-semibold text-[#18181b]">发现新版伴侣 App</div>
+                  <div className="text-[11px] font-mono text-[#1d4ed8]">
                     v{mobileUpdate.currentVersion} → v{mobileUpdate.latestVersion}
                     {mobileUpdate.apkSizeBytes > 0 ? ` · ${(mobileUpdate.apkSizeBytes / (1024 * 1024)).toFixed(1)}MB` : ''}
                   </div>
@@ -1045,23 +1046,23 @@ export const MobileApp: React.FC = () => {
             </div>
 
             <div className="p-5 space-y-3">
-              <div className="rounded-xl bg-white/[0.03] border border-white/[0.08] p-3 max-h-44 overflow-y-auto">
-                <pre className="text-xs text-slate-200 whitespace-pre-wrap font-sans leading-relaxed m-0">
+              <div className="rounded-xl bg-[#fafafa] border border-[#e4e4e7] p-3 max-h-44 overflow-y-auto">
+                <pre className="text-xs text-[#27272a] whitespace-pre-wrap font-sans leading-relaxed m-0">
                   {mobileUpdate.notes?.trim() || '包含连接稳定性提升、通知体验优化与问题修复。'}
                 </pre>
               </div>
-              <div className="text-[11px] text-slate-400">
+              <div className="text-[11px] text-[#71717a]">
                 下载新安装包覆盖安装即可升级，已绑定的电脑主机与口令会自动保留。
               </div>
             </div>
 
-            <div className="px-5 py-3.5 border-t border-white/[0.08] flex items-center justify-between gap-2">
+            <div className="px-5 py-3.5 border-t border-[#e4e4e7] bg-[#fafafa] flex items-center justify-between gap-2">
               <button
                 onClick={() => {
                   dismissVersion(mobileUpdate.latestVersion)
                   setShowUpdateModal(false)
                 }}
-                className="af-btn-ghost text-xs text-slate-400"
+                className="af-btn-ghost text-xs text-[#71717a]"
               >
                 跳过此版本
               </button>

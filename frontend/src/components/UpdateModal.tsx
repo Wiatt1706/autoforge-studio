@@ -104,10 +104,10 @@ export const UpdateModal: React.FC<Props> = ({ info, onClose, onRecheck }) => {
                 </pre>
               </div>
 
-              <div className="flex items-start gap-2.5 rounded-xl bg-emerald-500/[0.07] border border-emerald-400/20 px-3.5 py-2.5 text-[11.5px] text-emerald-200/90">
-                <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+              <div className="flex items-start gap-2.5 rounded-xl bg-[#f0fdf4] border border-[#bbf7d0] px-3.5 py-2.5 text-[11.5px] text-[#15803d]">
+                <ShieldCheck className="w-4 h-4 text-[#16a34a] shrink-0 mt-0.5" />
                 <div>
-                  你的所有流程、数据池与加密凭据保存在独立数据目录（<span className="font-mono text-emerald-300/90">{info.data_dir}</span>），一键升级覆盖安装包<strong>不会丢失任何历史数据</strong>。
+                  你的所有流程、数据池与加密凭据保存在独立数据目录（<span className="font-mono text-[#166534] font-medium">{info.data_dir}</span>），一键升级覆盖安装包<strong>不会丢失任何历史数据</strong>。
                 </div>
               </div>
             </>

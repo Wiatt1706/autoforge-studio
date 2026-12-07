@@ -87,13 +87,14 @@ def main() -> None:
 
     # Wait briefly then open browser automatically
     def _auto_open():
-        for _ in range(30):
-            try:
-                if httpx.get(f"{url}/api/health", timeout=1.0).status_code == 200:
-                    webbrowser.open(url)
-                    return
-            except Exception:
-                time.sleep(0.3)
+        with httpx.Client(trust_env=False, timeout=1.0) as _hc:
+            for _ in range(30):
+                try:
+                    if _hc.get(f"{url}/api/health").status_code == 200:
+                        webbrowser.open(url)
+                        return
+                except Exception:
+                    time.sleep(0.3)
 
     threading.Thread(target=_auto_open, daemon=True).start()
 
@@ -103,7 +104,8 @@ def main() -> None:
     def _call_bg(path: str):
         def _go():
             try:
-                httpx.post(f"{url}{path}", json={}, timeout=5.0)
+                with httpx.Client(trust_env=False, timeout=5.0) as _hc:
+                    _hc.post(f"{url}{path}", json={})
             except Exception:
                 pass
         threading.Thread(target=_go, daemon=True).start()

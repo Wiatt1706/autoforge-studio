@@ -135,8 +135,12 @@ class FloatingToolboxManager:
                 return
             api_base = f"http://127.0.0.1:{SERVER_PORT}"
             try:
+                from app.config import DATA_DIR
+                log_dir = DATA_DIR / "logs"
+                log_dir.mkdir(parents=True, exist_ok=True)
+                err_fh = open(log_dir / "overlay.log", "a", encoding="utf-8")
                 cmd = _overlay_cmd("recorder_pill", api_base)
-                self._rec_pill_proc = subprocess.Popen(cmd, cwd=_overlay_cwd(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=_NO_WIN)
+                self._rec_pill_proc = subprocess.Popen(cmd, cwd=_overlay_cwd(), stdout=subprocess.DEVNULL, stderr=err_fh, creationflags=_NO_WIN)
             except Exception:
                 pass
 
