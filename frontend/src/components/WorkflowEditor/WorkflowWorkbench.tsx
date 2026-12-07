@@ -11,8 +11,6 @@ import {
   CircleDot,
   Square,
   Pause,
-  Crosshair,
-  Crop,
   Settings2,
   Search,
   ArrowUp,
@@ -37,12 +35,28 @@ import {
   ShieldAlert,
   AlertTriangle,
   Info,
+  PanelLeft,
+  PanelRight,
+  Zap,
+  GitBranch,
+  Repeat,
+  ChevronRight,
+  Crosshair,
+  Crop,
 } from 'lucide-react'
 import { api } from '../../api/client'
-import { ACTION_CATEGORIES, ACTION_DEFS, ACTION_MAP, createNewStep, getCategoryMeta } from '../../constants/actions'
+import { ACTION_MAP, createNewStep } from '../../constants/actions'
 import type { ActiveRunInfo, StepExecState, Workflow, WorkflowDiagnosis, WorkflowStep } from '../../types'
 import { StepInspector } from './StepInspector'
 import { ScriptModeEditor } from './ScriptModeEditor'
+import { ActionPickerPopover } from './ActionPickerPopover'
+import { Button } from '../ui/button'
+import { Badge } from '../ui/badge'
+import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
+import { Switch } from '../ui/switch'
+import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip'
+import { getStepVisualMeta } from '../ui/BrandIcons'
+import { cn } from '../../lib/utils'
 
 interface Props {
   workflows: Workflow[]
@@ -108,6 +122,16 @@ function addChildStepInTree(
   })
 }
 
+function countAllSteps(steps: WorkflowStep[]): number {
+  let total = 0
+  for (const s of steps) {
+    total += 1
+    if (s.children?.length) total += countAllSteps(s.children)
+    if (s.else_children?.length) total += countAllSteps(s.else_children)
+  }
+  return total
+}
+
 export const WorkflowWorkbench: React.FC<Props> = ({
   workflows,
   selectedId,
@@ -125,12 +149,10 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null)
-  const [insertTarget, setInsertTarget] = useState<{ parentId: string; branch: 'children' | 'else_children' } | null>(null)
-  const [paletteQuery, setPaletteQuery] = useState('')
-  const [showAllActions, setShowAllActions] = useState(false)
   const [wfSearch, setWfSearch] = useState('')
+  const [showLeftList, setShowLeftList] = useState(true)
+  const [showInspector, setShowInspector] = useState(true)
   const [showSettings, setShowSettings] = useState(false)
-  const [showRecConfig, setShowRecConfig] = useState(false)
   const [showLiveVars, setShowLiveVars] = useState(false)
   const [varsJsonText, setVarsJsonText] = useState('{}')
   const [copiedWebhook, setCopiedWebhook] = useState(false)
@@ -148,6 +170,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     step_id: '',
     label: '主流程',
   })
+  const [recLiveVars, setRecLiveVars] = useState<Record<string, string>>({})
   const [recOpts, setRecOpts] = useState({
     record_delays: true,
     min_delay_ms: 400,
@@ -162,7 +185,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
 
   const currentWf = workflows.find((w) => w.id === selectedId) || workflows[0] || null
 
-  // Sync draft when switching workflow OR when backend auto-stitches recorded steps!
+  // Sync draft when switching workflow
   useEffect(() => {
     if (currentWf && (!draft || draft.id !== currentWf.id)) {
       const cloned = JSON.parse(JSON.stringify(currentWf))
@@ -170,13 +193,12 @@ export const WorkflowWorkbench: React.FC<Props> = ({
       setVarsJsonText(JSON.stringify(cloned.variables || {}, null, 2))
       setDirty(false)
       setSelectedStepId(cloned.steps?.[0]?.id || null)
-      setInsertTarget(null)
       setDiag(null)
       setDiagOpen(false)
     }
   }, [currentWf?.id, workflows.length])
 
-  // Reload fresh workflow directly from server after recorder finishes (via ESC / Pill / Replay-Then-Record)
+  // Reload fresh workflow directly from server after recorder finishes
   useEffect(() => {
     if (recorderTick > 0 && draft?.id) {
       api
@@ -199,6 +221,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
         setRecPaused(!!st.paused)
         setRecCount(st.step_count || 0)
         setRecLastStep(st.last_step || '')
+        setRecLiveVars(st.live_vars || {})
         if (st.active_scope) {
           setRecScope({
             branch: st.active_scope.branch || 'main',
@@ -218,7 +241,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     return () => clearInterval(timer)
   }, [recording, recorderTick])
 
-  // Ctrl+S shortcut to save workflow smoothly
+  // Ctrl+S shortcut
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
@@ -246,7 +269,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
         onNotify(`体检通过（${res.score} 分 · ${res.lane_label}）`, 'success')
       } else {
         onNotify(
-          `体检发现 ${res.summary.errors} 个错误、${res.summary.warnings} 个警告，点击下方问题可直接定位步骤`,
+          `体检发现 ${res.summary.errors} 个错误、${res.summary.warnings} 个警告，点击下方列表即可定位`,
           res.summary.errors > 0 ? 'error' : 'warn'
         )
       }
@@ -309,11 +332,11 @@ export const WorkflowWorkbench: React.FC<Props> = ({
       })
       onRunStarted(res.run_id)
       if (opts.then_record) {
-        onNotify('正在自动复现前置步骤，完成后将响铃并自动开启衔接追加录制（按 ESC 结束）！', 'info')
+        onNotify('正在自动复现前置步骤，完成后将无缝进入后续追加录制（按 ESC 结束）', 'info')
       } else if (opts.debug_mode) {
-        onNotify('已进入断点调试模式：遇断点或报错将冻结现场，可修改保存后原地重试！', 'info')
+        onNotify('已进入断点调试模式：遇断点或报错将冻结现场，修改保存后可原地重试', 'info')
       } else {
-        onNotify(`已启动执行「${target.name}」(按 F12 急停)`, 'info')
+        onNotify(`已启动执行「${target.name}」（按 F12 急停）`, 'info')
       }
     } catch (e: any) {
       onNotify(`启动失败: ${e.message}`, 'error')
@@ -323,7 +346,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   const handleCreateWorkflow = async (mode: 'steps' | 'script') => {
     try {
       const created = await api.createWorkflow({
-        name: mode === 'steps' ? `新建预设流程 ${workflows.length + 1}` : `新建动态脚本 ${workflows.length + 1}`,
+        name: mode === 'steps' ? `新建流程 ${workflows.length + 1}` : `新建脚本 ${workflows.length + 1}`,
         description: mode === 'steps' ? '可视化步骤编排流程' : '自由 Python 动态脚本任务',
         category: '自定义',
         mode,
@@ -394,7 +417,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
       })
       await onRefresh()
       onSelect(created.id)
-      onNotify(`已成功导入「${created.name}」`, 'success')
+      onNotify(`已导入「${created.name}」`, 'success')
     } catch (err: any) {
       onNotify(`导入失败: ${err.message}`, 'error')
     } finally {
@@ -408,21 +431,32 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     try {
       const res = await api.toPython(draft.id)
       patchDraft({ mode: 'script', script_code: res.code })
-      onNotify('已将所有可视化步骤无损转换为 Python 动态脚本！', 'success')
+      onNotify('已将步骤流无损转换为 Python 脚本', 'success')
     } catch (e: any) {
       onNotify(e.message, 'error')
     }
   }
 
-  const addStep = (type: string) => {
+  const insertStepAt = (type: string, index?: number) => {
     if (!draft) return
     const ns = createNewStep(type)
-    if (insertTarget) {
-      patchDraft({ steps: addChildStepInTree(draft.steps, insertTarget.parentId, insertTarget.branch, ns) })
+    const arr = [...draft.steps]
+    if (index !== undefined && index >= 0 && index <= arr.length) {
+      arr.splice(index, 0, ns)
     } else {
-      patchDraft({ steps: [...draft.steps, ns] })
+      arr.push(ns)
     }
+    patchDraft({ steps: arr })
     setSelectedStepId(ns.id)
+    setShowInspector(true)
+  }
+
+  const insertBranchStep = (parentId: string, branch: 'children' | 'else_children', type: string) => {
+    if (!draft) return
+    const ns = createNewStep(type)
+    patchDraft({ steps: addChildStepInTree(draft.steps, parentId, branch, ns) })
+    setSelectedStepId(ns.id)
+    setShowInspector(true)
   }
 
   const handleQuickPickClick = async () => {
@@ -438,6 +472,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
         ns.params = { ...ns.params, x: res.x, y: res.y, window_title: wTitle, rel_x: res.rel_x ?? 0, rel_y: res.rel_y ?? 0 }
         patchDraft({ steps: [...draft.steps, ns] })
         setSelectedStepId(ns.id)
+        setShowInspector(true)
         onNotify(`已添加点击步骤 (${res.x}, ${res.y})`, 'success')
       }
     } catch (e: any) {
@@ -450,7 +485,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   const handleQuickCropImageClick = async () => {
     if (!draft) return
     setQuickBusy('crop')
-    onNotify('请拖拽框选屏幕图标/按钮，将直接保存模板并生成「找图点击」步骤', 'info')
+    onNotify('请拖拽框选屏幕图标/按钮，将保存模板并生成「找图点击」步骤', 'info')
     try {
       const res = await api.cropRegion(true, '')
       if (!res.cancelled && res.filename) {
@@ -459,7 +494,8 @@ export const WorkflowWorkbench: React.FC<Props> = ({
         ns.params = { ...ns.params, template: res.filename }
         patchDraft({ steps: [...draft.steps, ns] })
         setSelectedStepId(ns.id)
-        onNotify(`已创建找图点击步骤：${res.filename}`, 'success')
+        setShowInspector(true)
+        onNotify(`已创建找图点击：${res.filename}`, 'success')
       }
     } catch (e: any) {
       onNotify(e.message, 'error')
@@ -484,7 +520,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
         setRecording(true)
         setRecCount(0)
         setRecLastStep('')
-        onNotify('高保真录制已开启！请切到目标软件/网页操作，完成后按 ESC 或点「停止录制」自动生成步骤', 'info')
+        onNotify('录制已开启：切到目标窗口操作，随时点悬浮条「提取结果」取数复用，按 ESC 结束', 'info')
       } catch (e: any) {
         onNotify(e.message, 'error')
       }
@@ -508,9 +544,9 @@ export const WorkflowWorkbench: React.FC<Props> = ({
           patchDraft({ steps: [...draft.steps, ...res.steps] })
         }
         if (res.step_count > 0) {
-          onNotify(`录制完成，已成功生成并保存 ${res.step_count} 个步骤！`, 'success')
+          onNotify(`录制完成，已自动生成并保存 ${res.step_count} 个步骤`, 'success')
         } else {
-          onNotify('本次未捕获到桌面点击或按键操作（点击控制台窗口内不会录制）', 'warn')
+          onNotify('本次未捕获到桌面点击或按键操作', 'warn')
         }
       } catch (e: any) {
         onNotify(e.message, 'error')
@@ -543,44 +579,60 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     const p = step.params || {}
     switch (step.type) {
       case 'mouse_click':
-        return p.relative_to_window ? `相对「${p.window_title?.slice(0, 12)}」(${p.rel_x},${p.rel_y})` : `(${p.x}, ${p.y}) · ${p.button}${p.clicks > 1 ? `×${p.clicks}` : ''}`
+        return p.relative_to_window
+          ? `相对「${p.window_title?.slice(0, 14)}」(${p.rel_x}, ${p.rel_y})`
+          : `坐标 (${p.x}, ${p.y}) · ${p.button === 'right' ? '右键' : '左键'}${p.clicks > 1 ? ` ×${p.clicks}` : ''}`
       case 'text_input':
-        return `${p.click_first ? `🎯(${p.x},${p.y}) ` : ''}[${p.mode}] "${String(p.text || '').slice(0, 26)}"`
+        return `${p.click_first ? `定位(${p.x},${p.y}) → ` : ''}${String(p.text || '').slice(0, 38)}`
       case 'window_activate':
-        return `窗口: ${p.title_pattern || p.process_pattern || '未指定'}`
+        return `窗口「${p.title_pattern || p.process_pattern || '未指定'}」`
       case 'uia_click':
       case 'uia_set_text':
-        return `UIA: ${p.control_name || p.automation_id || p.control_type || '未配置'}`
+      case 'uia_get_text':
+        return `控件 ${p.control_name || p.automation_id || p.control_type || '未配置'}${p.save_to ? ` → {{${p.save_to}}}` : ''}`
       case 'image_click':
       case 'image_wait':
-        return `模板: ${p.template || '未选择'} (${Math.round((p.confidence || 0.82) * 100)}%)`
+        return `模板 ${p.template || '未选'} · 相似度 ${Math.round((p.confidence || 0.82) * 100)}%`
       case 'ocr_click':
-        return `找字: "${p.query || ''}"`
+        return `点击屏幕文字「${p.query || ''}」`
+      case 'ocr_read':
+        return `${p.region ? `框选区域 (${p.region.width}×${p.region.height})` : p.window_title ? `窗口「${p.window_title}」` : '当前屏幕'} → 存入 {{${p.save_to || 'screen_text'}}}`
+      case 'clipboard_get':
+        return `读取剪贴板 → 存入 {{${p.save_to || 'clip_text'}}}`
+      case 'clipboard_set':
+        return `写入剪贴板「${String(p.text || '').slice(0, 30)}」`
       case 'web_goto':
         return p.url || ''
       case 'web_click':
       case 'web_input':
       case 'web_wait':
       case 'web_extract':
-        return `${p.selector || '未拾取选择器'}${step.type === 'web_input' ? ` ← "${String(p.text || '').slice(0, 16)}"` : ''}`
+        return `${p.selector || '未拾取元素'}${step.type === 'web_input' ? ` ← "${String(p.text || '').slice(0, 20)}"` : ''}${step.type === 'web_extract' ? ` → {{${p.save_to || 'web_data'}}}` : ''}`
       case 'human_approval':
-        return `📱 ${p.approval_type === 'text_input' ? '文本反写' : p.approval_type === 'click_point' ? '点图回传' : p.approval_type}${p.target_x != null && p.target_y != null ? ` 🎯(${p.target_x},${p.target_y})` : ''} → {{${p.save_to || 'client_feedback'}}}`
+        return `${p.approval_type === 'text_input' ? '手机回复反写' : p.approval_type === 'click_point' ? '手机点图回传' : '手机确认'} → {{${p.save_to || 'client_feedback'}}}`
       case 'pool_pop':
-        return `📦 池「${p.pool_name || '未选'}」→ {{${p.save_to || 'pool_item'}}}`
+        return `从「${p.pool_name || '未选数据池'}」取一条 → {{${p.save_to || 'pool_item'}}}`
       case 'pool_push':
-        return `📦 写入「${p.pool_name || '未选'}」`
+        return `写入「${p.pool_name || '未选数据池'}」← ${String(p.value || '').slice(0, 24)}`
       case 'hotkey':
         return String(p.keys || '').toUpperCase()
       case 'wait':
         return p.smart_wait
-          ? `⚡ 智能等待（就绪即走 · 封顶 ${p.idle_cap_ms || 1400}ms / 加载上限 ${Math.round((p.max_wait_ms || 10000) / 1000)}s）`
-          : p.min_ms && p.max_ms
-          ? `随机 ${p.min_ms}~${p.max_ms}ms`
-          : `${p.ms || 1000}ms`
+          ? `智能加速（就绪即走 · 封顶 ${p.idle_cap_ms || 1400}ms / 上限 ${Math.round((p.max_wait_ms || 10000) / 1000)}s）`
+          : `${p.ms || 1000} ms`
       case 'loop':
-        return p.loop_mode === 'times' ? `重复 ${p.times} 次` : p.loop_mode === 'for_each' ? `遍历 ${p.items}` : `while ${p.expression}`
-      case 'condition_if':
-        return `if ${p.expression}`
+        return p.loop_mode === 'times' ? `重复执行 ${p.times} 次` : p.loop_mode === 'for_each' ? `遍历 ${p.items}` : `while ${p.expression}`
+      case 'condition_if': {
+        const expr = String(p.expression || '')
+        const mAny = expr.match(/any\(k\s+in\s+str\(vars\.get\(['"]([^'"]+)['"],\s*''\)\)\s+for\s+k\s+in\s+\[([^\]]*)\]\)/)
+        if (mAny) {
+          const kws = mAny[2].replace(/['"]/g, '')
+          return `若 {{${mAny[1]}}} 包含任一词：[${kws}]`
+        }
+        return `条件：${expr}`
+      }
+      case 'set_var':
+        return `{{${p.key || 'var'}}} = ${String(p.value || '').slice(0, 28)}`
       case 'python_script':
         return `${String(p.code || '').split('\n').length} 行 Python 代码`
       default:
@@ -588,15 +640,39 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     }
   }
 
-  const renderStepCard = (step: WorkflowStep, idx: number, depth = 0) => {
+  /** Renders text with crisp highlighted {{variable}} pills */
+  const renderHighlightedSummary = (text: string) => {
+    if (!text) return null
+    const parts = text.split(/(\{\{[^}]+\}\})/g)
+    return parts.map((part, i) =>
+      part.startsWith('{{') && part.endsWith('}}') ? (
+        <span
+          key={i}
+          className="inline-flex items-center px-1.5 py-0.2 mx-0.5 rounded bg-[#eff6ff] border border-[#bfdbfe] text-[#1d4ed8] font-mono text-[10.5px] font-medium"
+        >
+          {part}
+        </span>
+      ) : (
+        <span key={i}>{part}</span>
+      )
+    )
+  }
+
+  const renderStepCard = (step: WorkflowStep, idx: number, depth = 0, isLast = false) => {
     const def = ACTION_MAP[step.type]
-    const cat = getCategoryMeta(def?.category || 'control')
+    const vis = getStepVisualMeta(step.type)
+    const Icon = vis.icon
     const isSelected = selectedStepId === step.id
     const st = stepStates[step.id]
     const stName = st?.status
 
     return (
-      <div key={step.id} className={depth > 0 ? 'ml-6 mt-1.5 border-l border-slate-700/80 pl-3' : ''}>
+      <div key={step.id} className="relative">
+        {/* Subtle vertical timeline connector */}
+        {depth === 0 && !isLast && (
+          <div className="pointer-events-none absolute left-[23px] top-[44px] bottom-[-14px] w-px bg-[#e4e4e7]" />
+        )}
+
         <div
           draggable={depth === 0}
           onDragStart={() => (dragIdxRef.current = idx)}
@@ -610,127 +686,158 @@ export const WorkflowWorkbench: React.FC<Props> = ({
           onClick={(e) => {
             e.stopPropagation()
             setSelectedStepId(step.id)
+            setShowInspector(true)
           }}
-          className={`group flex items-center gap-2.5 px-3 py-2.5 rounded-2xl border cursor-pointer transition duration-150 ${
+          className={cn(
+            'group relative flex items-center gap-3 px-3 py-2.5 rounded-xl border bg-white cursor-pointer transition-all duration-150',
             stName === 'running'
-              ? 'bg-[#e8f0fe] border-[#1a73e8] shadow-sm'
+              ? 'border-[#1a73e8] bg-[#eff6ff]/60 shadow-[0_0_0_3px_rgba(26,115,232,0.12)]'
               : stName === 'error' || stName === 'error_paused'
-              ? 'bg-[#fce8e6] border-[#d93025]'
+              ? 'border-[#f87171] bg-[#fef2f2]'
               : stName === 'paused'
-              ? 'bg-[#fef7e0] border-[#f9ab00]'
+              ? 'border-[#fbbf24] bg-[#fffbeb]'
               : stName === 'waiting_approval'
-              ? 'bg-[#f3e8fd] border-[#9334e6]'
+              ? 'border-[#c084fc] bg-[#faf5ff]'
               : isSelected
-              ? 'bg-[#e8f0fe]/70 border-[#1a73e8]/60 shadow-[0_2px_10px_rgba(26,115,232,0.12)]'
-              : 'bg-white border-slate-200/90 hover:border-slate-300 hover:shadow-sm'
-          } ${!step.enabled ? 'opacity-45' : ''}`}
+              ? 'border-[#1a73e8] shadow-[0_2px_10px_-2px_rgba(26,115,232,0.16)] ring-1 ring-[#1a73e8]/15'
+              : 'border-[#e4e4e7] hover:border-[#d4d4d8] hover:shadow-[0_2px_8px_rgba(0,0,0,0.03)]',
+            !step.enabled && 'opacity-45'
+          )}
         >
           {/* Breakpoint Gutter Dot */}
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation()
-              if (!draft) return
-              patchDraft({
-                steps: updateStepInTree(draft.steps, step.id, (s) => ({ ...s, breakpoint: !s.breakpoint })),
-              })
-            }}
-            className="w-4 h-4 flex items-center justify-center shrink-0"
-            title={step.breakpoint ? '点击取消断点' : '点击设置断点（调试运行至此步前暂停）'}
-          >
-            <span
-              className={`w-2.5 h-2.5 rounded-full transition ${
-                step.breakpoint ? 'bg-rose-500 ring-2 ring-rose-500/40' : 'bg-slate-800 group-hover:bg-slate-600'
-              }`}
-            />
-          </button>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  if (!draft) return
+                  patchDraft({
+                    steps: updateStepInTree(draft.steps, step.id, (s) => ({ ...s, breakpoint: !s.breakpoint })),
+                  })
+                }}
+                className="w-3.5 h-3.5 flex items-center justify-center shrink-0"
+              >
+                <span
+                  className={cn(
+                    'w-2 h-2 rounded-full transition',
+                    step.breakpoint
+                      ? 'bg-[#dc2626] ring-2 ring-[#fecaca]'
+                      : 'bg-transparent group-hover:bg-[#d4d4d8]'
+                  )}
+                />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>{step.breakpoint ? '点击取消断点' : '点击设置断点'}</TooltipContent>
+          </Tooltip>
 
-          {/* Step Index / Status Icon */}
-          <span className="w-6 h-6 rounded-lg bg-[#f1f3f4] text-[11px] font-mono text-[#5f6368] flex items-center justify-center shrink-0">
-            {stName === 'ok' ? (
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-            ) : stName === 'error' || stName === 'error_paused' ? (
-              <XCircle className="w-3.5 h-3.5 text-rose-400" />
-            ) : stName === 'running' ? (
-              <Loader2 className="w-3.5 h-3.5 text-cyan-300 animate-spin" />
-            ) : stName === 'waiting_approval' ? (
-              <Smartphone className="w-3.5 h-3.5 text-fuchsia-300" />
-            ) : (
-              idx + 1
+          {/* Semantic Vector Icon Tile with live status overlay */}
+          <div
+            className={cn(
+              'relative w-8 h-8 rounded-lg border flex items-center justify-center shrink-0',
+              vis.iconBg,
+              vis.iconColor,
+              vis.accentBorder
             )}
-          </span>
+          >
+            {stName === 'running' ? (
+              <Loader2 className="w-4 h-4 text-[#1a73e8] animate-spin" />
+            ) : stName === 'ok' ? (
+              <CheckCircle2 className="w-4 h-4 text-[#16a34a]" />
+            ) : stName === 'error' || stName === 'error_paused' ? (
+              <XCircle className="w-4 h-4 text-[#dc2626]" />
+            ) : stName === 'waiting_approval' ? (
+              <Smartphone className="w-4 h-4 text-[#9333ea]" />
+            ) : (
+              <Icon className="w-4 h-4" />
+            )}
+          </div>
 
           {/* Click Visual Thumbnail Preview */}
           {step.thumbnail && (
             <img
               src={`/media/thumbnails/${step.thumbnail}`}
-              alt="thumb"
-              className="w-11 h-7 rounded object-cover border border-slate-700/80 shrink-0"
+              alt="anchor"
+              className="w-12 h-8 rounded-md object-cover border border-[#e4e4e7] shrink-0"
             />
           )}
 
+          {/* Title & Parameter Preview */}
           <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span className="text-xs font-medium text-slate-100 truncate">{step.name}</span>
-              <span className={`text-[10px] px-1.5 py-0.5 rounded border font-mono shrink-0 ${cat.badgeClass}`}>
-                {def?.label || step.type}
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-mono text-[#a1a1aa] tabular-nums shrink-0">
+                {String(idx + 1).padStart(2, '0')}
               </span>
+              <span className="text-[13px] font-medium text-[#18181b] truncate">{step.name}</span>
+              <Badge variant="outline" className="shrink-0 font-normal text-[10.5px] text-[#71717a] border-[#e4e4e7]">
+                {vis.tagLabel}
+              </Badge>
               {step.delay_before_ms > 0 && (
-                <span className="text-[10px] font-mono text-amber-400/80 shrink-0">+{step.delay_before_ms}ms</span>
+                <span className="text-[10.5px] font-mono text-[#b45309] shrink-0">+{step.delay_before_ms}ms</span>
               )}
               {st?.duration_ms !== undefined && stName === 'ok' && (
-                <span className="text-[10px] font-mono text-emerald-400/80 shrink-0">{st.duration_ms}ms</span>
+                <span className="text-[10.5px] font-mono text-[#16a34a] shrink-0">{st.duration_ms}ms</span>
               )}
             </div>
-            <div className="text-[11px] font-mono text-slate-400 truncate mt-0.5">{renderStepSummary(step)}</div>
-            {step.comment && (
-              <div className="text-[11px] text-slate-500 truncate mt-0.5">{step.comment}</div>
-            )}
-            {st?.error && (
-              <div className="text-[11px] font-mono text-rose-300 truncate mt-0.5">✗ {st.error}</div>
-            )}
+            <div className="text-[12px] text-[#71717a] truncate mt-0.5 leading-relaxed">
+              {renderHighlightedSummary(renderStepSummary(step))}
+            </div>
+            {step.comment && <div className="text-[11px] text-[#a1a1aa] truncate mt-0.5">{step.comment}</div>}
+            {st?.error && <div className="text-[11px] font-mono text-[#dc2626] truncate mt-0.5">{st.error}</div>}
           </div>
 
-          {/* Per-Step Quick Debug & Edit Actions */}
-          <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition shrink-0">
+          {/* Per-Step Quick Debug & Edit Actions (hover reveal — clean & restrained) */}
+          <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0 bg-white/90 pl-1 rounded-lg">
             {depth === 0 && (
               <>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    launchRun({ debug_mode: true, pause_on_error: true, stop_after_step_id: step.id })
-                  }}
-                  className="p-1 rounded hover:bg-cyan-500/20 text-slate-400 hover:text-cyan-300"
-                  title="运行到此步停下"
-                >
-                  <StepForward className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    launchRun({ debug_mode: true, pause_on_error: true, start_from_step_id: step.id })
-                  }}
-                  className="p-1 rounded hover:bg-blue-500/20 text-slate-400 hover:text-blue-300"
-                  title="从此步往后运行"
-                >
-                  <FastForward className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    launchRun({ stop_after_step_id: step.id, then_record: true })
-                  }}
-                  className="p-1 rounded hover:bg-violet-500/25 text-slate-400 hover:text-violet-300"
-                  title="先运行到此步，完成后立即衔接追加录制！"
-                >
-                  <CircleDot className="w-3.5 h-3.5 text-rose-400" />
-                </button>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        launchRun({ debug_mode: true, pause_on_error: true, stop_after_step_id: step.id })
+                      }}
+                      className="p-1.5 rounded-md hover:bg-[#f4f4f5] text-[#71717a] hover:text-[#1a73e8]"
+                    >
+                      <StepForward className="w-3.5 h-3.5" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent>运行到此步停下</TooltipContent>
+                </Tooltip>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        launchRun({ debug_mode: true, pause_on_error: true, start_from_step_id: step.id })
+                      }}
+                      className="p-1.5 rounded-md hover:bg-[#f4f4f5] text-[#71717a] hover:text-[#1a73e8]"
+                    >
+                      <FastForward className="w-3.5 h-3.5" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent>从此步往后运行</TooltipContent>
+                </Tooltip>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        launchRun({ stop_after_step_id: step.id, then_record: true })
+                      }}
+                      className="p-1.5 rounded-md hover:bg-[#fef2f2] text-[#71717a] hover:text-[#dc2626]"
+                    >
+                      <CircleDot className="w-3.5 h-3.5" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent>跑完此步无缝接录</TooltipContent>
+                </Tooltip>
                 <button
                   onClick={(e) => {
                     e.stopPropagation()
                     moveTopLevelStep(idx, -1)
                   }}
-                  className="p-1 rounded hover:bg-slate-700 text-slate-400 hover:text-white"
+                  className="p-1.5 rounded-md hover:bg-[#f4f4f5] text-[#71717a] hover:text-[#18181b]"
                   title="上移"
                 >
                   <ArrowUp className="w-3.5 h-3.5" />
@@ -740,7 +847,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                     e.stopPropagation()
                     moveTopLevelStep(idx, 1)
                   }}
-                  className="p-1 rounded hover:bg-slate-700 text-slate-400 hover:text-white"
+                  className="p-1.5 rounded-md hover:bg-[#f4f4f5] text-[#71717a] hover:text-[#18181b]"
                   title="下移"
                 >
                   <ArrowDown className="w-3.5 h-3.5" />
@@ -761,8 +868,8 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                   setSelectedStepId(cloned.id)
                 }
               }}
-              className="p-1 rounded hover:bg-slate-700 text-slate-400 hover:text-cyan-300"
-              title="复制此步骤"
+              className="p-1.5 rounded-md hover:bg-[#f4f4f5] text-[#71717a] hover:text-[#18181b]"
+              title="复制"
             >
               <Copy className="w-3.5 h-3.5" />
             </button>
@@ -772,8 +879,11 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 if (!draft) return
                 patchDraft({ steps: updateStepInTree(draft.steps, step.id, (s) => ({ ...s, enabled: !s.enabled })) })
               }}
-              className={`p-1 rounded hover:bg-slate-700 ${step.enabled ? 'text-emerald-400' : 'text-slate-500'}`}
-              title={step.enabled ? '禁用此步骤' : '启用此步骤'}
+              className={cn(
+                'p-1.5 rounded-md hover:bg-[#f4f4f5]',
+                step.enabled ? 'text-[#16a34a]' : 'text-[#a1a1aa]'
+              )}
+              title={step.enabled ? '禁用此步' : '启用此步'}
             >
               <Power className="w-3.5 h-3.5" />
             </button>
@@ -784,67 +894,107 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 patchDraft({ steps: deleteStepInTree(draft.steps, step.id) })
                 if (selectedStepId === step.id) setSelectedStepId(null)
               }}
-              className="p-1 rounded hover:bg-rose-900/60 text-slate-400 hover:text-rose-300"
-              title="删除步骤"
+              className="p-1.5 rounded-md hover:bg-[#fef2f2] text-[#71717a] hover:text-[#dc2626]"
+              title="删除"
             >
               <Trash2 className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>
 
-        {/* Nested Children for Loop / Condition_IF */}
+        {/* Nested Branch Containers (THEN / ELSE / LOOP) with direct Popover insertion */}
         {(def?.hasChildren || def?.hasElse) && (
-          <div className="mt-1 space-y-1.5">
+          <div className="mt-2 ml-6 space-y-2">
             {def?.hasChildren && (
-              <div className="ml-4 pl-2 border-l-2 border-cyan-500/30">
-                <div className="flex items-center justify-between py-1">
-                  <span className="text-[11px] font-medium text-cyan-400">
-                    {step.type === 'condition_if' ? '↳ 满足条件执行 (THEN)' : '↳ 循环体内步骤'}
+              <div className="rounded-xl border border-[#bfdbfe]/80 bg-[#eff6ff]/35 p-2.5 space-y-1.5">
+                <div className="flex items-center justify-between px-1">
+                  <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[#1d4ed8]">
+                    {step.type === 'condition_if' ? (
+                      <>
+                        <GitBranch className="w-3.5 h-3.5" /> 满足条件执行（THEN）
+                      </>
+                    ) : (
+                      <>
+                        <Repeat className="w-3.5 h-3.5" /> 循环体内步骤
+                      </>
+                    )}
+                    <span className="text-[10.5px] font-mono text-[#60a5fa]">({(step.children || []).length})</span>
                   </span>
-                  <button
-                    onClick={() =>
-                      setInsertTarget(
-                        insertTarget?.parentId === step.id && insertTarget.branch === 'children'
-                          ? null
-                          : { parentId: step.id, branch: 'children' }
-                      )
+                  <ActionPickerPopover
+                    title={step.type === 'condition_if' ? '向 THEN 分支插入步骤' : '向循环体内插入步骤'}
+                    onSelect={(t) => insertBranchStep(step.id, 'children', t)}
+                    align="end"
+                    trigger={
+                      <button
+                        type="button"
+                        onClick={(e) => e.stopPropagation()}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-[#bfdbfe] text-[11px] font-medium text-[#1d4ed8] hover:bg-[#dbeafe] transition"
+                      >
+                        <Plus className="w-3 h-3" /> 添加步骤
+                      </button>
                     }
-                    className={`text-[11px] px-2 py-0.5 rounded ${
-                      insertTarget?.parentId === step.id && insertTarget.branch === 'children'
-                        ? 'bg-cyan-500 text-white'
-                        : 'bg-slate-800 text-cyan-300 hover:bg-slate-700'
-                    }`}
-                  >
-                    {insertTarget?.parentId === step.id && insertTarget.branch === 'children' ? '正在向此处添加(点击左侧动作)' : '+ 添加子步骤'}
-                  </button>
+                  />
                 </div>
-                {(step.children || []).map((ch, ci) => renderStepCard(ch, ci, depth + 1))}
+                {(step.children || []).length === 0 ? (
+                  <div className="px-2 py-2 text-[11.5px] text-[#71717a] italic">暂无子步骤，点击右上角添加或在录制时切入本分支</div>
+                ) : (
+                  (step.children || []).map((ch, ci) =>
+                    renderStepCard(ch, ci, depth + 1, ci === (step.children || []).length - 1)
+                  )
+                )}
               </div>
             )}
+
             {def?.hasElse && (
-              <div className="ml-4 pl-2 border-l-2 border-amber-500/30">
-                <div className="flex items-center justify-between py-1">
-                  <span className="text-[11px] font-medium text-amber-400">↳ 否则执行 (ELSE)</span>
-                  <button
-                    onClick={() =>
-                      setInsertTarget(
-                        insertTarget?.parentId === step.id && insertTarget.branch === 'else_children'
-                          ? null
-                          : { parentId: step.id, branch: 'else_children' }
-                      )
+              <div className="rounded-xl border border-[#fde68a] bg-[#fffbeb]/45 p-2.5 space-y-1.5">
+                <div className="flex items-center justify-between px-1">
+                  <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[#b45309]">
+                    <GitBranch className="w-3.5 h-3.5" /> 否则执行（ELSE）
+                    <span className="text-[10.5px] font-mono text-[#d97706]">({(step.else_children || []).length})</span>
+                  </span>
+                  <ActionPickerPopover
+                    title="向 ELSE 分支插入步骤"
+                    onSelect={(t) => insertBranchStep(step.id, 'else_children', t)}
+                    align="end"
+                    trigger={
+                      <button
+                        type="button"
+                        onClick={(e) => e.stopPropagation()}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-[#fde68a] text-[11px] font-medium text-[#b45309] hover:bg-[#fef3c7] transition"
+                      >
+                        <Plus className="w-3 h-3" /> 添加步骤
+                      </button>
                     }
-                    className={`text-[11px] px-2 py-0.5 rounded ${
-                      insertTarget?.parentId === step.id && insertTarget.branch === 'else_children'
-                        ? 'bg-amber-500 text-obsidian-950'
-                        : 'bg-slate-800 text-amber-300 hover:bg-slate-700'
-                    }`}
-                  >
-                    + 添加 Else 步骤
-                  </button>
+                  />
                 </div>
-                {(step.else_children || []).map((ch, ci) => renderStepCard(ch, ci, depth + 1))}
+                {(step.else_children || []).length === 0 ? (
+                  <div className="px-2 py-2 text-[11.5px] text-[#71717a] italic">暂无子步骤，未命中条件时继续主流程</div>
+                ) : (
+                  (step.else_children || []).map((ch, ci) =>
+                    renderStepCard(ch, ci, depth + 1, ci === (step.else_children || []).length - 1)
+                  )
+                )}
               </div>
             )}
+          </div>
+        )}
+
+        {/* Subtle hover-between-steps insert handle (top-level only) */}
+        {depth === 0 && (
+          <div className="h-3.5 flex items-center justify-center group/ins relative">
+            <ActionPickerPopover
+              title={`在第 ${idx + 1} 步后插入新步骤`}
+              onSelect={(t) => insertStepAt(t, idx + 1)}
+              align="center"
+              trigger={
+                <button
+                  type="button"
+                  className="opacity-0 group-hover/ins:opacity-100 focus:opacity-100 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white border border-[#e4e4e7] hover:border-[#1a73e8] text-[10.5px] text-[#71717a] hover:text-[#1a73e8] shadow-xs transition"
+                >
+                  <Plus className="w-2.5 h-2.5" /> 在此处插入
+                </button>
+              }
+            />
           </div>
         )}
       </div>
@@ -856,164 +1006,278 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   )
 
   const webhookUrl = draft ? `${window.location.origin}/api/webhooks/${draft.id}?token=${draft.webhook_token}` : ''
+  const totalStepCount = draft ? countAllSteps(draft.steps) : 0
+  const hasLongWait = draft?.steps.some((s) => s.type === 'wait' && !s.params?.smart_wait && Number(s.params?.ms || 0) >= 800)
 
   return (
-    <div className="h-full flex min-h-0">
-      {/* Column 1: Workflow Preset Library */}
-      <div className="w-56 shrink-0 border-r border-slate-200/80 bg-white flex flex-col">
-        <div className="p-3 border-b border-slate-100 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#5f6368]">我的流程库</span>
-            <div className="flex items-center gap-0.5">
-              {onOpenBlueprints && (
-                <button onClick={onOpenBlueprints} className="af-btn-ghost p-1" title="从标准案例库一键导入">
-                  <BookOpenCheck className="w-3.5 h-3.5 text-sky-400" />
-                </button>
-              )}
-              <button onClick={() => fileInputRef.current?.click()} className="af-btn-ghost p-1" title="导入 JSON 流程">
-                <Upload className="w-3.5 h-3.5" />
-              </button>
-            </div>
-            <input ref={fileInputRef} type="file" accept=".json" className="hidden" onChange={handleImportJson} />
-          </div>
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
-            <input className="af-input pl-8 text-xs py-1.5" placeholder="搜索流程..." value={wfSearch} onChange={(e) => setWfSearch(e.target.value)} />
-          </div>
-          <div className="grid grid-cols-2 gap-1.5">
-            <button onClick={() => handleCreateWorkflow('steps')} className="af-btn-primary text-xs py-1.5 px-2"><Plus className="w-3.5 h-3.5" /> 步骤流</button>
-            <button onClick={() => handleCreateWorkflow('script')} className="af-btn-secondary text-xs py-1.5 px-2"><Code2 className="w-3.5 h-3.5 text-violet-400" /> 脚本</button>
-          </div>
-        </div>
-
-        <div className="flex-1 overflow-y-auto p-2 space-y-1">
-          {filteredWorkflows.map((w) => {
-            const active = draft?.id === w.id
-            return (
-              <div
-                key={w.id}
-                onClick={() => onSelect(w.id)}
-                className={`group p-2.5 rounded-xl border cursor-pointer transition duration-150 ${
-                  active
-                    ? 'bg-[#e8f0fe] border-[#c2e7ff] text-[#1967d2]'
-                    : 'bg-transparent border-transparent hover:bg-[#f1f3f4] text-[#3c4043]'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-1">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    {w.mode === 'script' ? <Code2 className="w-3.5 h-3.5 text-violet-400 shrink-0" /> : <Layers className="w-3.5 h-3.5 text-sky-400 shrink-0" />}
-                    <span className="text-xs font-medium truncate">{w.name}</span>
-                  </div>
-                  <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100">
-                    <button onClick={(e) => { e.stopPropagation(); handleDuplicate(w.id) }} className="p-0.5 hover:text-sky-300"><Copy className="w-3 h-3" /></button>
-                    <button onClick={(e) => { e.stopPropagation(); handleDelete(w.id) }} className="p-0.5 hover:text-rose-400"><Trash2 className="w-3 h-3" /></button>
-                  </div>
-                </div>
-                <div className="flex items-center justify-between mt-1 text-[10.5px] text-slate-500">
-                  <span className="font-mono tabular-nums">{w.mode === 'script' ? 'Python' : `${w.steps.length} 步`}</span>
-                  {w.hotkey && <span className="font-mono text-sky-400/80">{w.hotkey}</span>}
-                </div>
+    <div className="h-full flex min-h-0 bg-[#fafafa]">
+      {/* Column 1: Collapsible Workflow List (responsive: hidden below lg unless toggled) */}
+      {showLeftList && (
+        <aside className="hidden lg:flex w-60 shrink-0 border-r border-[#e4e4e7] bg-white flex-col">
+          <div className="p-3 border-b border-[#f4f4f5] space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-semibold tracking-wider text-[#71717a]">我的流程 ({workflows.length})</span>
+              <div className="flex items-center gap-0.5">
+                {onOpenBlueprints && (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <button onClick={onOpenBlueprints} className="p-1.5 rounded-md text-[#71717a] hover:bg-[#f4f4f5] hover:text-[#1a73e8] transition">
+                        <BookOpenCheck className="w-3.5 h-3.5" />
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent>从标准案例导入</TooltipContent>
+                  </Tooltip>
+                )}
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button onClick={() => fileInputRef.current?.click()} className="p-1.5 rounded-md text-[#71717a] hover:bg-[#f4f4f5] hover:text-[#18181b] transition">
+                      <Upload className="w-3.5 h-3.5" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent>导入 JSON 流程</TooltipContent>
+                </Tooltip>
               </div>
-            )
-          })}
-        </div>
-      </div>
+              <input ref={fileInputRef} type="file" accept=".json" className="hidden" onChange={handleImportJson} />
+            </div>
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-[#a1a1aa] absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                className="w-full h-8 pl-8 pr-2.5 rounded-lg border border-[#e4e4e7] bg-[#fafafa] focus:bg-white text-xs text-[#18181b] placeholder:text-[#a1a1aa] focus:outline-none focus:border-[#1a73e8]"
+                placeholder="搜索流程..."
+                value={wfSearch}
+                onChange={(e) => setWfSearch(e.target.value)}
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <Button variant="brand" size="sm" onClick={() => handleCreateWorkflow('steps')} className="w-full">
+                <Plus className="w-3.5 h-3.5" /> 新建流程
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => handleCreateWorkflow('script')} className="w-full">
+                <Code2 className="w-3.5 h-3.5 text-[#6d28d9]" /> 脚本
+              </Button>
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-2 space-y-1">
+            {filteredWorkflows.map((w) => {
+              const active = draft?.id === w.id
+              return (
+                <div
+                  key={w.id}
+                  onClick={() => onSelect(w.id)}
+                  className={cn(
+                    'group px-2.5 py-2 rounded-lg border cursor-pointer transition-colors',
+                    active
+                      ? 'bg-[#eff6ff] border-[#bfdbfe] text-[#1d4ed8]'
+                      : 'bg-transparent border-transparent hover:bg-[#f4f4f5] text-[#27272a]'
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-2 min-w-0">
+                      {w.mode === 'script' ? (
+                        <Code2 className="w-3.5 h-3.5 text-[#6d28d9] shrink-0" />
+                      ) : (
+                        <Layers className={cn('w-3.5 h-3.5 shrink-0', active ? 'text-[#1d4ed8]' : 'text-[#71717a]')} />
+                      )}
+                      <span className="text-[12.5px] font-medium truncate">{w.name}</span>
+                    </div>
+                    <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100">
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          handleDuplicate(w.id)
+                        }}
+                        className="p-1 rounded hover:bg-white text-[#71717a] hover:text-[#18181b]"
+                        title="复制"
+                      >
+                        <Copy className="w-3 h-3" />
+                      </button>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          handleDelete(w.id)
+                        }}
+                        className="p-1 rounded hover:bg-[#fef2f2] text-[#71717a] hover:text-[#dc2626]"
+                        title="删除"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between mt-1 pl-5 text-[11px] text-[#71717a]">
+                    <span className="font-mono tabular-nums">{w.mode === 'script' ? 'Python' : `${countAllSteps(w.steps)} 步`}</span>
+                    {w.hotkey && <span className="font-mono text-[#1d4ed8]">{w.hotkey}</span>}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </aside>
+      )}
 
       {/* Main Editor Workspace */}
       {!draft ? (
-        <div className="flex-1 flex items-center justify-center text-slate-500">请选择或创建一个工作流</div>
+        <div className="flex-1 flex flex-col items-center justify-center text-[#71717a] gap-3 p-6">
+          <Layers className="w-10 h-10 text-[#d4d4d8]" />
+          <div className="text-sm font-medium text-[#18181b]">选择一个流程，或立即新建开始录制</div>
+          <Button variant="brand" onClick={() => handleCreateWorkflow('steps')}>
+            <Plus className="w-4 h-4" /> 新建自动化流程
+          </Button>
+        </div>
       ) : (
         <div className="flex-1 flex flex-col min-w-0 min-h-0">
-          {/* Workflow Header Bar */}
-          <div className="px-4 py-2 border-b border-slate-200/80 bg-white flex items-center justify-between gap-2 flex-wrap">
-            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          {/* Top Unified Header Bar — Clean, Uncluttered, Responsive */}
+          <div className="px-4 py-2 border-b border-[#e4e4e7] bg-white flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="iconSm"
+                    onClick={() => setShowLeftList((v) => !v)}
+                    className="hidden lg:inline-flex"
+                  >
+                    <PanelLeft className="w-4 h-4" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>{showLeftList ? '收起流程列表' : '展开流程列表'}</TooltipContent>
+              </Tooltip>
+
+              {/* Responsive workflow dropdown on screens < lg */}
+              <select
+                className="lg:hidden h-8 rounded-lg border border-[#e4e4e7] bg-[#fafafa] px-2 text-xs font-medium text-[#18181b] max-w-[160px]"
+                value={draft.id}
+                onChange={(e) => onSelect(e.target.value)}
+              >
+                {workflows.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name}
+                  </option>
+                ))}
+              </select>
+
               <input
-                className="bg-transparent text-[14px] font-semibold text-[#202124] focus:outline-none focus:bg-[#f8fafd] rounded-xl px-2.5 py-1 min-w-[160px] max-w-xs border border-transparent focus:border-[#1a73e8] transition"
+                className="bg-transparent text-[14.5px] font-semibold text-[#18181b] focus:outline-none focus:bg-[#fafafa] rounded-lg px-2 py-1 min-w-[140px] max-w-xs border border-transparent focus:border-[#1a73e8] transition"
                 value={draft.name}
                 onChange={(e) => patchDraft({ name: e.target.value })}
               />
-              <div className="af-segmented shrink-0">
+
+              <div className="inline-flex items-center p-0.5 rounded-lg bg-[#f4f4f5] border border-[#e4e4e7]/70 shrink-0">
                 <button
                   onClick={() => patchDraft({ mode: 'steps' })}
-                  className={`af-segmented-item py-1 px-2.5 ${draft.mode === 'steps' ? 'af-segmented-item-active' : ''}`}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition',
+                    draft.mode === 'steps' ? 'bg-white text-[#18181b] shadow-xs' : 'text-[#71717a] hover:text-[#18181b]'
+                  )}
                 >
-                  <Layers className="w-3.5 h-3.5 text-sky-400" /> 步骤流
+                  <Layers className="w-3.5 h-3.5" /> 步骤流
                 </button>
                 <button
                   onClick={() => patchDraft({ mode: 'script' })}
-                  className={`af-segmented-item py-1 px-2.5 ${draft.mode === 'script' ? 'af-segmented-item-active' : ''}`}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition',
+                    draft.mode === 'script' ? 'bg-white text-[#18181b] shadow-xs' : 'text-[#71717a] hover:text-[#18181b]'
+                  )}
                 >
-                  <Code2 className="w-3.5 h-3.5 text-violet-400" /> Python
+                  <Code2 className="w-3.5 h-3.5" /> 代码
                 </button>
               </div>
-              {dirty && <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/25 shrink-0">未保存</span>}
+
+              {dirty && <Badge variant="amber">未保存</Badge>}
             </div>
 
+            {/* Right Execution & Utility Actions */}
             <div className="flex items-center gap-1.5 flex-wrap">
               {draft.mode === 'steps' && (
-                <button onClick={handleConvertToPython} className="af-btn-ghost text-xs py-1.5 px-2.5" title="一键无损转换为 Python 动态脚本">
-                  <FileCode2 className="w-3.5 h-3.5 text-violet-400" /> 转代码
-                </button>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button variant="ghost" size="sm" onClick={handleConvertToPython} className="hidden xl:inline-flex">
+                      <FileCode2 className="w-3.5 h-3.5" /> 转代码
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>无损转换为 Python 动态脚本</TooltipContent>
+                </Tooltip>
               )}
-              <button onClick={handleExportJson} className="af-btn-ghost text-xs py-1.5 px-2" title="导出 JSON">
-                <Download className="w-3.5 h-3.5" />
-              </button>
-              <button onClick={() => setShowSettings(true)} className="af-btn-ghost text-xs py-1.5 px-2.5">
-                <Settings2 className="w-3.5 h-3.5 text-slate-300" /> 设置
-              </button>
-              <button
-                onClick={runDiagnosis}
-                disabled={diagBusy}
-                className="af-btn-ghost text-xs py-1.5 px-2.5"
-                title="IDEA 级运行前静态体检：检查选择器、数据池、图像模板、加密凭据、Python 语法与并发资源类型"
-              >
-                {diagBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldAlert className="w-3.5 h-3.5 text-emerald-400" />}
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button variant="ghost" size="iconSm" onClick={handleExportJson}>
+                    <Download className="w-3.5 h-3.5" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>导出流程 JSON</TooltipContent>
+              </Tooltip>
+              <Button variant="ghost" size="sm" onClick={() => setShowSettings(true)}>
+                <Settings2 className="w-3.5 h-3.5" /> 设置
+              </Button>
+              <Button variant="ghost" size="sm" onClick={runDiagnosis} disabled={diagBusy}>
+                {diagBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldAlert className="w-3.5 h-3.5 text-[#16a34a]" />}
                 体检
                 {diag && (diag.summary.errors > 0 || diag.summary.warnings > 0) && (
-                  <span
-                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
-                      diag.summary.errors > 0 ? 'bg-rose-500/25 text-rose-300' : 'bg-amber-500/25 text-amber-300'
-                    }`}
-                  >
+                  <Badge variant={diag.summary.errors > 0 ? 'rose' : 'amber'} className="ml-0.5 font-mono">
                     {diag.summary.errors + diag.summary.warnings}
-                  </span>
+                  </Badge>
                 )}
-              </button>
-              <div className="h-4 w-px bg-white/[0.08] mx-0.5" />
-              <button onClick={handleSave} disabled={saving} className="af-btn-secondary text-xs py-1.5 px-3">
-                {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5 text-sky-400" />} 保存
-              </button>
+              </Button>
+
+              <div className="h-4 w-px bg-[#e4e4e7] mx-0.5" />
+
+              <Button variant="outline" size="sm" onClick={handleSave} disabled={saving}>
+                {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} 保存
+              </Button>
               {draft.mode === 'steps' && (
-                <button
+                <Button
+                  variant="outline"
+                  size="sm"
                   onClick={() => launchRun({ debug_mode: true, pause_on_error: true })}
-                  className="af-btn-secondary text-xs py-1.5 px-3"
-                  title="断点调试运行：遇断点或报错冻结现场，支持修改后原地重试"
+                  title="断点调试运行：遇断点或报错冻结现场，修改后可原地重试"
                 >
-                  <Bug className="w-3.5 h-3.5 text-amber-400" /> 调试
-                </button>
+                  <Bug className="w-3.5 h-3.5 text-[#b45309]" /> 调试
+                </Button>
               )}
-              <button onClick={() => launchRun({})} className="af-btn-primary text-xs py-1.5 px-3.5">
+              <Button variant="brand" size="sm" onClick={() => launchRun({})}>
                 <Play className="w-3.5 h-3.5 fill-current" /> 运行
-              </button>
+              </Button>
+              {draft.mode === 'steps' && (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button variant="ghost" size="iconSm" onClick={() => setShowInspector((v) => !v)}>
+                      <PanelRight className={cn('w-4 h-4', showInspector && 'text-[#1a73e8]')} />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>{showInspector ? '收起右侧属性面板' : '展开右侧属性面板'}</TooltipContent>
+                </Tooltip>
+              )}
             </div>
           </div>
 
-          {/* Live Interactive Debugger Control Ribbon (shows when paused/running this workflow!) */}
+          {/* Live Interactive Debugger Control Ribbon */}
           {isCurrentWfRunning && activeRun && (
-            <div className={`px-4 py-2 border-b flex items-center justify-between gap-3 flex-wrap ${
-              activeRun.paused_reason === 'error'
-                ? 'bg-[#fce8e6] border-[#f6aea9]'
-                : activeRun.paused
-                ? 'bg-[#fef7e0] border-[#fdd663]'
-                : 'bg-[#e8f0fe] border-[#c2e7ff]'
-            }`}>
+            <div
+              className={cn(
+                'px-4 py-2 border-b flex items-center justify-between gap-3 flex-wrap',
+                activeRun.paused_reason === 'error'
+                  ? 'bg-[#fef2f2] border-[#fecaca]'
+                  : activeRun.paused
+                  ? 'bg-[#fffbeb] border-[#fde68a]'
+                  : 'bg-[#eff6ff] border-[#bfdbfe]'
+              )}
+            >
               <div className="flex items-center gap-2 text-xs min-w-0">
-                <span className={`w-2 h-2 rounded-full shrink-0 ${activeRun.paused_reason === 'error' ? 'bg-rose-400' : activeRun.paused ? 'bg-amber-400' : 'bg-cyan-400 animate-ping'}`} />
-                <span className="font-semibold text-white truncate">
+                <span
+                  className={cn(
+                    'w-2 h-2 rounded-full shrink-0',
+                    activeRun.paused_reason === 'error'
+                      ? 'bg-[#dc2626]'
+                      : activeRun.paused
+                      ? 'bg-[#f59e0b]'
+                      : 'bg-[#1a73e8] animate-ping'
+                  )}
+                />
+                <span className="font-semibold text-[#18181b] truncate">
                   {activeRun.paused_reason === 'error'
-                    ? `出错冻结于「${activeRun.current_step_name}」— 可在右侧修改步骤并保存后点「重试当前步」`
+                    ? `出错冻结于「${activeRun.current_step_name}」— 右侧修改保存后点击「重试当前步」`
                     : activeRun.paused_reason === 'approval'
-                    ? `挂起等待手机/客户端审批「${activeRun.current_step_name}」...`
+                    ? `挂起等待手机协助「${activeRun.current_step_name}」...`
                     : activeRun.paused
                     ? `已暂停于「${activeRun.current_step_name}」`
                     : `正在执行「${activeRun.current_step_name}」`}
@@ -1022,180 +1286,135 @@ export const WorkflowWorkbench: React.FC<Props> = ({
               <div className="flex items-center gap-1.5 shrink-0">
                 {activeRun.paused ? (
                   <>
-                    <button
+                    <Button
+                      variant="default"
+                      size="xs"
                       onClick={async () => {
                         if (dirty) await handleSave()
                         await api.retryStepRun(activeRun.run_id)
                       }}
-                      className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-obsidian-950 text-xs font-semibold flex items-center gap-1"
-                      title="热加载最新保存的参数并原地重试本步！"
                     >
-                      <RotateCcw className="w-3.5 h-3.5" /> 保存并重试当前步
-                    </button>
-                    <button onClick={() => api.stepOverRun(activeRun.run_id)} className="af-btn-secondary text-xs py-1 px-2.5 text-cyan-300">
-                      <StepForward className="w-3.5 h-3.5" /> 单步
-                    </button>
-                    <button onClick={() => api.resumeRun(activeRun.run_id)} className="af-btn-primary text-xs py-1 px-2.5">
-                      <Play className="w-3.5 h-3.5 fill-current" /> 继续
-                    </button>
-                    <button onClick={() => api.skipStepRun(activeRun.run_id)} className="af-btn-secondary text-xs py-1 px-2">
-                      <SkipForward className="w-3.5 h-3.5" /> 跳过
-                    </button>
+                      <RotateCcw className="w-3 h-3" /> 保存并重试
+                    </Button>
+                    <Button variant="outline" size="xs" onClick={() => api.stepOverRun(activeRun.run_id)}>
+                      <StepForward className="w-3 h-3" /> 单步
+                    </Button>
+                    <Button variant="brand" size="xs" onClick={() => api.resumeRun(activeRun.run_id)}>
+                      <Play className="w-3 h-3 fill-current" /> 继续
+                    </Button>
+                    <Button variant="outline" size="xs" onClick={() => api.skipStepRun(activeRun.run_id)}>
+                      <SkipForward className="w-3 h-3" /> 跳过
+                    </Button>
                   </>
                 ) : (
-                  <button onClick={() => api.pauseRun(activeRun.run_id)} className="af-btn-secondary text-xs py-1 px-2.5">
-                    <Pause className="w-3.5 h-3.5" /> 暂停
-                  </button>
+                  <Button variant="outline" size="xs" onClick={() => api.pauseRun(activeRun.run_id)}>
+                    <Pause className="w-3 h-3" /> 暂停
+                  </Button>
                 )}
-                <button onClick={() => setShowLiveVars(!showLiveVars)} className="af-btn-secondary text-xs py-1 px-2">
+                <Button variant="outline" size="xs" onClick={() => setShowLiveVars(!showLiveVars)}>
                   变量 ({Object.keys(liveVars).length})
-                </button>
-                <button onClick={() => api.stopRun(activeRun.run_id)} className="af-btn-danger text-xs py-1 px-2.5">
+                </Button>
+                <Button variant="destructive" size="xs" onClick={() => api.stopRun(activeRun.run_id)}>
                   <Square className="w-3 h-3 fill-current" /> 停止
-                </button>
+                </Button>
               </div>
             </div>
           )}
 
           {showLiveVars && isCurrentWfRunning && (
-            <div className="px-4 py-2 bg-obsidian-950 border-b border-slate-800 max-h-32 overflow-y-auto font-mono text-[11px] text-cyan-200">
+            <div className="px-4 py-2 bg-white border-b border-[#e4e4e7] max-h-32 overflow-y-auto font-mono text-[11px] text-[#1d4ed8]">
               <pre className="whitespace-pre-wrap break-all">{JSON.stringify(liveVars, null, 2)}</pre>
             </div>
           )}
 
-          {/* Body: Steps Mode OR Script Mode */}
+          {/* Body: Steps Flow OR Script Mode */}
           {draft.mode === 'script' ? (
             <div className="flex-1 min-h-0">
-              <ScriptModeEditor code={draft.script_code} cdpUrl={draft.settings.cdp_url} onChange={(code) => patchDraft({ script_code: code })} onNotify={onNotify} />
+              <ScriptModeEditor
+                code={draft.script_code}
+                cdpUrl={draft.settings.cdp_url}
+                onChange={(code) => patchDraft({ script_code: code })}
+                onNotify={onNotify}
+              />
             </div>
           ) : (
-            <div className="flex-1 flex min-h-0">
-              {/* Action Palette */}
-              <div className="w-52 shrink-0 border-r border-slate-200/80 bg-[#f8fafd] flex flex-col">
-                <div className="p-2.5 border-b border-slate-200/70">
-                  <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
-                    <input className="af-input pl-8 text-xs py-1.5" placeholder="搜索动作/协助/数据池" value={paletteQuery} onChange={(e) => setPaletteQuery(e.target.value)} />
-                  </div>
-                  {insertTarget && (
-                    <div className="mt-2 px-2 py-1 rounded-lg bg-sky-500/15 border border-sky-400/30 text-[11px] text-sky-300 flex items-center justify-between">
-                      <span>插入目标：子分支</span>
-                      <button onClick={() => setInsertTarget(null)} className="hover:text-white"><X className="w-3 h-3" /></button>
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex-1 overflow-y-auto p-2 space-y-3">
-                  {ACTION_CATEGORIES.map((cat) => {
-                    const items = ACTION_DEFS.filter(
-                      (a) =>
-                        a.category === cat.id &&
-                        (paletteQuery || showAllActions || !a.advanced) &&
-                        (!paletteQuery ||
-                          a.label.toLowerCase().includes(paletteQuery.toLowerCase()) ||
-                          a.type.toLowerCase().includes(paletteQuery.toLowerCase()) ||
-                          a.desc.toLowerCase().includes(paletteQuery.toLowerCase()))
-                    )
-                    if (!items.length) return null
-                    return (
-                      <div key={cat.id}>
-                        <div className="flex items-center gap-1.5 px-1.5 mb-1">
-                          <span className={`w-1.5 h-1.5 rounded-full ${cat.dotClass}`} />
-                          <span className="text-[10.5px] font-medium text-slate-400">{cat.label}</span>
-                        </div>
-                        <div className="space-y-0.5">
-                          {items.map((a) => (
-                            <button
-                              key={a.type}
-                              onClick={() => addStep(a.type)}
-                              title={a.desc}
-                              className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:text-white hover:bg-white/[0.06] border border-transparent hover:border-white/[0.08] transition flex items-center justify-between group"
-                            >
-                              <span className="truncate">{a.label}</span>
-                              <Plus className="w-3 h-3 text-slate-600 group-hover:text-sky-400 shrink-0" />
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )
-                  })}
-                  {!paletteQuery && (
-                    <button
-                      type="button"
-                      onClick={() => setShowAllActions(!showAllActions)}
-                      className="w-full py-1.5 rounded-lg text-[11px] text-slate-500 hover:text-slate-200 hover:bg-white/[0.04] border border-dashed border-white/[0.07] transition"
-                    >
-                      {showAllActions
-                        ? '收起低频底层动作'
-                        : `展开更多底层动作 (+${ACTION_DEFS.filter((a) => a.advanced).length})`}
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Center Step Canvas */}
-              <div className="flex-1 flex flex-col min-w-0 bg-[#f6f8fc]">
-                {/* Enhanced Recorder & Replay-Then-Record Bar */}
-                <div className="px-3.5 py-2.5 border-b border-slate-200/80 bg-white space-y-2">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <button
+            <div className="flex-1 flex min-h-0 relative">
+              {/* Center Spacious Step-Flow Canvas */}
+              <div className="flex-1 flex flex-col min-w-0 bg-[#fafafa]">
+                {/* Primary Recording & Flow Action Bar */}
+                <div className="px-4 py-2.5 border-b border-[#e4e4e7] bg-white/85 backdrop-blur-md space-y-2">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <Button
+                      variant={recording ? 'record' : 'recordSoft'}
+                      size="sm"
                       onClick={() => toggleRecording(false)}
-                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition ${
-                        recording
-                          ? 'bg-[#d93025] text-white af-on-color animate-pulse shadow-md'
-                          : 'bg-[#fce8e6] text-[#c5221f] border border-[#f6aea9] hover:bg-[#fad2cf]'
-                      }`}
+                      className={cn(recording && 'animate-pulse')}
                     >
                       {recording ? <Square className="w-3.5 h-3.5 fill-current" /> : <CircleDot className="w-3.5 h-3.5" />}
-                      {recording ? `完成并保存 (${recCount}步 · ESC)` : '高保真录制'}
-                    </button>
+                      {recording ? `完成并保存 (${recCount}步 · ESC)` : '开始录制'}
+                    </Button>
 
                     {recording && (
                       <>
-                        <button
+                        <Button
+                          variant="outline"
+                          size="sm"
                           onClick={() => (recPaused ? api.recorderResume() : api.recorderPause())}
-                          className="af-btn-secondary text-xs py-1.5 px-2.5"
                         >
                           {recPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-                          {recPaused ? '继续录' : '暂停录'}
-                        </button>
-                        <button
-                          onClick={() => toggleRecording(true)}
-                          className="af-btn-secondary text-xs py-1.5 px-2.5 text-slate-400 hover:text-rose-300"
-                        >
-                          放弃录制
-                        </button>
+                          {recPaused ? '继续录' : '暂停'}
+                        </Button>
+                        <Button variant="ghost" size="sm" onClick={() => toggleRecording(true)}>
+                          放弃
+                        </Button>
                       </>
                     )}
 
                     {!recording && draft.steps.length > 0 && (
-                      <button
+                      <Button
+                        variant="tonalBlue"
+                        size="sm"
                         onClick={() =>
                           launchRun({
                             stop_after_step_id: selectedStepId || draft.steps[draft.steps.length - 1]?.id,
                             then_record: true,
                           })
                         }
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-violet-500/20 hover:bg-violet-500/30 text-violet-200 border border-violet-500/40 transition"
-                        title="先自动把前置步骤跑完，到达状态后响铃并无缝进入后续录制，新步骤自动衔接插在后面！"
+                        title="自动把前置步骤跑完后，原地无缝接着录后续步骤"
                       >
-                        <Play className="w-3 h-3 fill-current" />+<CircleDot className="w-3 h-3 text-rose-400" />
-                        先跑完前面，再衔接录
-                      </button>
+                        <Play className="w-3 h-3 fill-current" />
+                        <span>跑完接录</span>
+                      </Button>
                     )}
 
-                    <button onClick={() => setShowRecConfig(!showRecConfig)} className={`af-btn-secondary text-xs py-1.5 px-2 ${showRecConfig ? 'border-cyan-500 text-cyan-300' : ''}`} title="高保真录制选项（停顿间隙/缩略图/窗口切换）">
-                      <SlidersHorizontal className="w-3.5 h-3.5" /> 录制选项
-                    </button>
+                    {/* On-demand shadcn Action Popover (replaces permanent wasted sidebar!) */}
+                    <ActionPickerPopover
+                      title="向流程末尾插入步骤"
+                      onSelect={(t) => insertStepAt(t)}
+                      trigger={
+                        <Button variant="outline" size="sm">
+                          <Plus className="w-3.5 h-3.5" /> 插入步骤
+                        </Button>
+                      }
+                    />
 
-                    <button onClick={handleQuickPickClick} disabled={!!quickBusy} className="af-btn-secondary text-xs py-1.5 px-2.5">
-                      {quickBusy === 'pick' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Crosshair className="w-3.5 h-3.5 text-cyan-400" />} 取点
-                    </button>
-                    <button onClick={handleQuickCropImageClick} disabled={!!quickBusy} className="af-btn-secondary text-xs py-1.5 px-2.5">
-                      {quickBusy === 'crop' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Crop className="w-3.5 h-3.5 text-amber-400" />} 找图
-                    </button>
-                    {draft.steps.some((s) => s.type === 'wait') && (
-                      <button
+                    {/* Quick screen pickers */}
+                    <div className="hidden sm:flex items-center gap-1">
+                      <Button variant="ghost" size="sm" onClick={handleQuickPickClick} disabled={!!quickBusy}>
+                        {quickBusy === 'pick' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Crosshair className="w-3.5 h-3.5 text-[#1a73e8]" />}
+                        取点
+                      </Button>
+                      <Button variant="ghost" size="sm" onClick={handleQuickCropImageClick} disabled={!!quickBusy}>
+                        {quickBusy === 'crop' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Crop className="w-3.5 h-3.5 text-[#b45309]" />}
+                        找图
+                      </Button>
+                    </div>
+
+                    {/* Smart wait compressor (appears only when helpful) */}
+                    {hasLongWait && (
+                      <Button
+                        variant="tonalBlue"
+                        size="sm"
                         onClick={() => {
                           patchDraft({
                             steps: draft.steps.map((s) => {
@@ -1204,8 +1423,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                               if (raw < 800) return s
                               return {
                                 ...s,
-                                name: `⚡ 智能等待（原录 ${(raw / 1000).toFixed(1)}s · 就绪即走）`,
-                                comment: '自动去除发呆冗余时长；若画面/窗口仍在加载则耐心等待就绪',
+                                name: `智能等待（原 ${(raw / 1000).toFixed(1)}s · 就绪即走）`,
                                 params: {
                                   ...s.params,
                                   ms: raw,
@@ -1217,23 +1435,68 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                               }
                             }),
                           })
-                          onNotify('已将所有长停顿升级为「智能自适应等待」（发呆秒过、加载慢自动耐心等）', 'success')
+                          onNotify('已将长停顿升级为智能加速等待（发呆秒过、慢加载自动等待）', 'success')
                         }}
-                        className="af-btn-secondary text-[11px] py-1 px-2.5 text-sky-300"
-                        title="把录制时产生的长停顿全部升级为智能自适应等待，去除发呆冗余且不误伤慢加载"
                       >
-                        ⚡ 智能浓缩停顿
-                      </button>
+                        <Zap className="w-3.5 h-3.5" /> 智能浓缩停顿
+                      </Button>
                     )}
-                    <span className="ml-auto text-[11px] text-slate-500">点左侧圆点设断点 · Ctrl+S 保存 · 共 {draft.steps.length} 步</span>
+
+                    {/* Clean shadcn Popover for Recorder Options */}
+                    <Popover>
+                      <PopoverTrigger asChild>
+                        <Button variant="ghost" size="sm" className="ml-auto">
+                          <SlidersHorizontal className="w-3.5 h-3.5" />
+                          <span className="hidden md:inline">录制偏好</span>
+                        </Button>
+                      </PopoverTrigger>
+                      <PopoverContent align="end" className="w-72 p-3.5 space-y-3">
+                        <div className="text-xs font-semibold text-[#18181b]">高保真录制选项</div>
+                        <div className="space-y-2.5 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[#3f3f46]">录制停顿间隙</span>
+                            <Switch
+                              checked={recOpts.record_delays}
+                              onCheckedChange={(v) => setRecOpts({ ...recOpts, record_delays: v })}
+                            />
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[#3f3f46]">自动记录窗口切换</span>
+                            <Switch
+                              checked={recOpts.auto_window_activate}
+                              onCheckedChange={(v) => setRecOpts({ ...recOpts, auto_window_activate: v })}
+                            />
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[#3f3f46]">抓拍点击锚点缩略图</span>
+                            <Switch
+                              checked={recOpts.capture_thumbnails}
+                              onCheckedChange={(v) => setRecOpts({ ...recOpts, capture_thumbnails: v })}
+                            />
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[#3f3f46]">使用相对窗口坐标</span>
+                            <Switch
+                              checked={recOpts.use_relative_coords}
+                              onCheckedChange={(v) => setRecOpts({ ...recOpts, use_relative_coords: v })}
+                            />
+                          </div>
+                        </div>
+                      </PopoverContent>
+                    </Popover>
+
+                    <span className="text-[11.5px] font-mono text-[#a1a1aa] tabular-nums hidden sm:inline">
+                      共 {totalStepCount} 步
+                    </span>
                   </div>
 
+                  {/* Active Recording Banner (with Live Branch Scope + Captured Results preview!) */}
                   {recording && (
-                    <div className="px-3.5 py-2 rounded-xl bg-[#fce8e6] border border-[#f6aea9] flex items-center justify-between gap-2 text-xs flex-wrap">
+                    <div className="px-3.5 py-2 rounded-xl bg-[#fef2f2] border border-[#fecaca] flex items-center justify-between gap-2 text-xs flex-wrap">
                       <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                        <span className={`w-2 h-2 rounded-full shrink-0 ${recPaused ? 'bg-[#f9ab00]' : 'bg-[#d93025] animate-ping'}`} />
-                        <span className="font-semibold text-[#c5221f] shrink-0">
-                          {recPaused ? '录制已暂停' : `正在实时录制 · 已录 ${recCount} 步`}
+                        <span className={cn('w-2 h-2 rounded-full shrink-0', recPaused ? 'bg-[#f59e0b]' : 'bg-[#dc2626] animate-ping')} />
+                        <span className="font-semibold text-[#b91c1c] shrink-0">
+                          {recPaused ? '录制已暂停' : `正在录制 · 已捕获 ${recCount} 步`}
                         </span>
                         {recScope.branch !== 'main' && (
                           <button
@@ -1242,127 +1505,142 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                               try {
                                 await api.recorderScope('main')
                                 setRecScope({ branch: 'main', step_id: '', label: '主流程' })
-                                onNotify('已退出分支，后续操作将录回主流程', 'info')
+                                onNotify('已退回主流程继续录制', 'info')
                               } catch {}
                             }}
-                            className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition ${
+                            className={cn(
+                              'px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition',
                               recScope.branch === 'else'
-                                ? 'bg-[#e6f4ea] border-[#a8dab5] text-[#137333] hover:bg-[#ceead6]'
-                                : 'bg-[#fef7e0] border-[#fdd663] text-[#b06000] hover:bg-[#feefc3]'
-                            }`}
-                            title="点击退出当前条件分支，回到主流程继续录"
+                                ? 'bg-[#f0fdf4] border-[#bbf7d0] text-[#15803d] hover:bg-[#dcfce7]'
+                                : 'bg-[#fffbeb] border-[#fde68a] text-[#b45309] hover:bg-[#fef3c7]'
+                            )}
                           >
-                            {recScope.branch === 'else' ? '🟢 正在录正常分支' : '🟠 正在录异常分支'} · 点此退回主流程
+                            {recScope.branch === 'else' ? '当前：正常分支 (ELSE)' : '当前：异常分支 (THEN)'} · 点此退回主流程
                           </button>
                         )}
-                        {recLastStep && <span className="font-mono text-[#3c4043] truncate">最新：{recLastStep}</span>}
+                        {Object.keys(recLiveVars).length > 0 && (
+                          <div className="flex items-center gap-1 flex-wrap">
+                            {Object.entries(recLiveVars).slice(0, 3).map(([k, v]) => (
+                              <Badge key={k} variant="blue" className="font-mono">
+                                {`{{${k}}}`}={String(v).slice(0, 12)}
+                              </Badge>
+                            ))}
+                          </div>
+                        )}
+                        {recLastStep && <span className="font-mono text-[#52525b] truncate">最新：{recLastStep}</span>}
                       </div>
-                      <span className="text-[11px] text-[#5f6368] shrink-0">按键盘 ESC 键或点「完成并保存」</span>
-                    </div>
-                  )}
-
-                  {showRecConfig && (
-                    <div className="p-2.5 rounded-xl bg-[#f8fafd] border border-slate-200 flex flex-wrap items-center gap-4 text-xs text-[#3c4043]">
-                      <label className="flex items-center gap-1.5">
-                        <input type="checkbox" checked={recOpts.record_delays} onChange={(e) => setRecOpts({ ...recOpts, record_delays: e.target.checked })} />
-                        录制真实停顿间隙 (&ge;
-                        <input
-                          type="number"
-                          className="w-16 bg-obsidian-900 border border-slate-700 rounded px-1.5 py-0.5 font-mono text-[11px]"
-                          value={recOpts.min_delay_ms}
-                          onChange={(e) => setRecOpts({ ...recOpts, min_delay_ms: Number(e.target.value) })}
-                        />
-                        ms)
-                      </label>
-                      <select
-                        className="bg-obsidian-900 border border-slate-700 rounded px-2 py-0.5 text-xs"
-                        value={recOpts.delay_mode}
-                        onChange={(e) => setRecOpts({ ...recOpts, delay_mode: e.target.value as any })}
-                      >
-                        <option value="wait_step">插入显式「停顿等待」步骤</option>
-                        <option value="inline">内嵌为下一步「步前停顿」</option>
-                      </select>
-                      <label className="flex items-center gap-1.5">
-                        <input type="checkbox" checked={recOpts.auto_window_activate} onChange={(e) => setRecOpts({ ...recOpts, auto_window_activate: e.target.checked })} />
-                        自动记录窗口切换
-                      </label>
-                      <label className="flex items-center gap-1.5">
-                        <input type="checkbox" checked={recOpts.capture_thumbnails} onChange={(e) => setRecOpts({ ...recOpts, capture_thumbnails: e.target.checked })} />
-                        抓拍点击缩略图
-                      </label>
-                      <label className="flex items-center gap-1.5">
-                        <input type="checkbox" checked={recOpts.use_relative_coords} onChange={(e) => setRecOpts({ ...recOpts, use_relative_coords: e.target.checked })} />
-                        记录相对窗口坐标
-                      </label>
+                      <span className="text-[11px] text-[#71717a] shrink-0">按 ESC 结束录制</span>
                     </div>
                   )}
                 </div>
 
-                {/* Step List */}
-                <div className="flex-1 overflow-y-auto p-4 space-y-2">
-                  {draft.steps.length === 0 ? (
-                    <div className="h-full flex flex-col items-center justify-center text-slate-500 border border-dashed border-white/[0.1] rounded-2xl p-8 text-center bg-white/[0.015] backdrop-blur-sm space-y-3">
-                      <Layers className="w-9 h-9 opacity-30" />
-                      <div className="space-y-1">
-                        <p className="text-sm font-medium text-slate-200">流程画布为空</p>
-                        <p className="text-xs text-slate-500 max-w-md">
-                          点击上方「高保真录制」捕获操作，或从左侧动作栏添加步骤，也可以一键导入标准案例范本快速上手。
-                        </p>
+                {/* Centered Spacious Step Timeline */}
+                <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5">
+                  <div className="max-w-[780px] mx-auto">
+                    {draft.steps.length === 0 ? (
+                      <div className="rounded-2xl border border-dashed border-[#d4d4d8] bg-white p-10 text-center space-y-4">
+                        <div className="w-12 h-12 rounded-2xl bg-[#eff6ff] border border-[#bfdbfe] text-[#1a73e8] mx-auto flex items-center justify-center">
+                          <CircleDot className="w-6 h-6" />
+                        </div>
+                        <div className="space-y-1">
+                          <h3 className="text-[15px] font-semibold text-[#18181b]">直接录制你的操作，一步步自动生成流程</h3>
+                          <p className="text-xs text-[#71717a] max-w-md mx-auto leading-relaxed">
+                            点击下方「开始录制」，切到任意网页或软件正常操作；途中可随时点悬浮条「提取结果」把屏幕文字/网页数据存成变量供后续粘贴或判断。
+                          </p>
+                        </div>
+                        <div className="flex items-center justify-center gap-2.5 flex-wrap pt-1">
+                          <Button variant="brand" onClick={() => toggleRecording(false)}>
+                            <CircleDot className="w-4 h-4" /> 开始高保真录制
+                          </Button>
+                          {onOpenBlueprints && (
+                            <Button variant="outline" onClick={onOpenBlueprints}>
+                              <BookOpenCheck className="w-4 h-4 text-[#1a73e8]" /> 导入标准案例
+                            </Button>
+                          )}
+                          <ActionPickerPopover
+                            title="手动添加第一步"
+                            onSelect={(t) => insertStepAt(t)}
+                            trigger={
+                              <Button variant="ghost">
+                                <Plus className="w-4 h-4" /> 手动添加步骤
+                              </Button>
+                            }
+                          />
+                        </div>
                       </div>
-                      {onOpenBlueprints && (
-                        <button onClick={onOpenBlueprints} className="af-btn-secondary text-xs">
-                          <BookOpenCheck className="w-3.5 h-3.5 text-sky-400" /> 浏览并导入标准案例
-                        </button>
-                      )}
-                    </div>
-                  ) : (
-                    draft.steps.map((s, i) => renderStepCard(s, i, 0))
-                  )}
+                    ) : (
+                      <div>
+                        {draft.steps.map((s, i) => renderStepCard(s, i, 0, i === draft.steps.length - 1))}
+
+                        {/* Clean end-of-flow add trigger */}
+                        <div className="pt-2 flex justify-center">
+                          <ActionPickerPopover
+                            title="在流程末尾追加步骤"
+                            onSelect={(t) => insertStepAt(t)}
+                            align="center"
+                            trigger={
+                              <button
+                                type="button"
+                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-dashed border-[#d4d4d8] hover:border-[#1a73e8] bg-white hover:bg-[#eff6ff]/40 text-xs font-medium text-[#71717a] hover:text-[#1a73e8] transition"
+                              >
+                                <Plus className="w-3.5 h-3.5" /> 追加新步骤
+                              </button>
+                            }
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </div>
 
-                {/* IDEA-Style Collapsible Pre-Flight Problems Panel */}
+                {/* Collapsible Pre-Flight Problems Panel */}
                 {diagOpen && diag && (
-                  <div className="border-t border-slate-200 bg-white max-h-52 flex flex-col shadow-sm">
-                    <div className="px-4 py-2 border-b border-slate-100 flex items-center justify-between gap-2 text-xs bg-[#f8fafd]">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="font-semibold text-[#202124]">运行前静态诊断</span>
-                        <span className="font-mono text-[11px] px-2 py-0.5 rounded-full bg-[#e8f0fe] text-[#1967d2]">
+                  <div className="border-t border-[#e4e4e7] bg-white max-h-52 flex flex-col">
+                    <div className="px-4 py-2 border-b border-[#f4f4f5] flex items-center justify-between gap-2 text-xs bg-[#fafafa]">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-semibold text-[#18181b]">运行前静态体检</span>
+                        <Badge variant="blue" className="font-mono">
                           {diag.lane_label}
-                        </span>
-                        <span className="font-mono text-[11px] text-[#5f6368]">
-                          健康分 {diag.score} · {diag.summary.errors} 错 / {diag.summary.warnings} 警 / {diag.summary.infos} 提示
+                        </Badge>
+                        <span className="font-mono text-[11px] text-[#71717a]">
+                          健康分 {diag.score} · {diag.summary.errors} 错 / {diag.summary.warnings} 警
                         </span>
                       </div>
-                      <button onClick={() => setDiagOpen(false)} className="af-btn-ghost p-1">
+                      <button onClick={() => setDiagOpen(false)} className="p-1 rounded hover:bg-[#f4f4f5] text-[#71717a]">
                         <X className="w-3.5 h-3.5" />
                       </button>
                     </div>
                     <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
                       {diag.issues.length === 0 ? (
-                        <div className="py-4 text-center text-xs text-emerald-400 flex items-center justify-center gap-1.5">
-                          <CheckCircle2 className="w-4 h-4" /> 未发现配置或语法问题，可放心运行！
+                        <div className="py-4 text-center text-xs text-[#16a34a] flex items-center justify-center gap-1.5">
+                          <CheckCircle2 className="w-4 h-4" /> 未发现配置或语法问题，可放心运行
                         </div>
                       ) : (
                         diag.issues.map((iss, idx) => (
                           <div
                             key={idx}
-                            onClick={() => iss.step_id && setSelectedStepId(iss.step_id)}
-                            className={`px-3 py-2 rounded-xl border text-xs flex items-start gap-2.5 transition ${
-                              iss.step_id ? 'cursor-pointer hover:border-white/[0.2]' : ''
-                            } ${
+                            onClick={() => {
+                              if (iss.step_id) {
+                                setSelectedStepId(iss.step_id)
+                                setShowInspector(true)
+                              }
+                            }}
+                            className={cn(
+                              'px-3 py-2 rounded-xl border text-xs flex items-start gap-2.5 transition',
+                              iss.step_id && 'cursor-pointer hover:shadow-xs',
                               iss.severity === 'error'
-                                ? 'bg-rose-500/10 border-rose-500/30 text-rose-200'
+                                ? 'bg-[#fef2f2] border-[#fecaca] text-[#991b1b]'
                                 : iss.severity === 'warning'
-                                ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
-                                : 'bg-sky-500/10 border-sky-500/25 text-sky-200'
-                            }`}
+                                ? 'bg-[#fffbeb] border-[#fde68a] text-[#92400e]'
+                                : 'bg-[#eff6ff] border-[#bfdbfe] text-[#1e40af]'
+                            )}
                           >
                             {iss.severity === 'error' ? (
-                              <XCircle className="w-3.5 h-3.5 text-rose-400 mt-0.5 shrink-0" />
+                              <XCircle className="w-3.5 h-3.5 text-[#dc2626] mt-0.5 shrink-0" />
                             ) : iss.severity === 'warning' ? (
-                              <AlertTriangle className="w-3.5 h-3.5 text-amber-400 mt-0.5 shrink-0" />
+                              <AlertTriangle className="w-3.5 h-3.5 text-[#d97706] mt-0.5 shrink-0" />
                             ) : (
-                              <Info className="w-3.5 h-3.5 text-sky-400 mt-0.5 shrink-0" />
+                              <Info className="w-3.5 h-3.5 text-[#2563eb] mt-0.5 shrink-0" />
                             )}
                             <div className="min-w-0 flex-1">
                               <div className="font-medium">
@@ -1371,7 +1649,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                               </div>
                               {iss.suggestion && <div className="text-[11px] opacity-80 mt-0.5">{iss.suggestion}</div>}
                             </div>
-                            <span className="font-mono text-[10px] opacity-60 shrink-0">{iss.code}</span>
+                            <ChevronRight className="w-3.5 h-3.5 opacity-40 shrink-0 mt-0.5" />
                           </div>
                         ))
                       )}
@@ -1380,31 +1658,40 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 )}
               </div>
 
-              {/* Right Step Inspector */}
-              <div className="w-[380px] shrink-0 border-l border-slate-200/80">
-                <StepInspector
-                  step={selectedStep}
-                  stepState={selectedStep ? stepStates[selectedStep.id] : undefined}
-                  workflow={draft}
-                  allWorkflows={workflows}
-                  onChange={(updated) => patchDraft({ steps: updateStepInTree(draft.steps, updated.id, () => updated) })}
-                  onRunFromHere={(sid) => launchRun({ debug_mode: true, pause_on_error: true, start_from_step_id: sid })}
-                  onRunToHere={(sid) => launchRun({ debug_mode: true, pause_on_error: true, stop_after_step_id: sid })}
-                  onReplayThenRecordAfter={(sid) => launchRun({ stop_after_step_id: sid, then_record: true })}
-                  onInsertBefore={(sid, stepType, customParams) => {
-                    const ns = createNewStep(stepType)
-                    if (customParams) ns.params = { ...ns.params, ...customParams }
-                    const idx = draft.steps.findIndex((s) => s.id === sid)
-                    const next = [...draft.steps]
-                    if (idx >= 0) next.splice(idx, 0, ns)
-                    else next.push(ns)
-                    patchDraft({ steps: next })
-                    setSelectedStepId(ns.id)
-                    onNotify(`已在当前步骤前插入「${ns.name}」`, 'success')
-                  }}
-                  onNotify={onNotify}
-                />
-              </div>
+              {/* Right Step Inspector — Responsive (docked on xl:, crisp slide-over sheet below xl) */}
+              {showInspector && (
+                <>
+                  <div
+                    className="xl:hidden fixed inset-0 z-30 bg-black/20 backdrop-blur-[1px]"
+                    onClick={() => setShowInspector(false)}
+                  />
+                  <div className="fixed xl:static right-0 top-14 bottom-7 xl:top-auto xl:bottom-auto z-40 xl:z-auto w-[372px] max-w-[92vw] shrink-0 border-l border-[#e4e4e7] bg-white shadow-xl xl:shadow-none flex flex-col">
+                    <StepInspector
+                      step={selectedStep}
+                      stepState={selectedStep ? stepStates[selectedStep.id] : undefined}
+                      workflow={draft}
+                      allWorkflows={workflows}
+                      onClose={() => setShowInspector(false)}
+                      onChange={(updated) => patchDraft({ steps: updateStepInTree(draft.steps, updated.id, () => updated) })}
+                      onRunFromHere={(sid) => launchRun({ debug_mode: true, pause_on_error: true, start_from_step_id: sid })}
+                      onRunToHere={(sid) => launchRun({ debug_mode: true, pause_on_error: true, stop_after_step_id: sid })}
+                      onReplayThenRecordAfter={(sid) => launchRun({ stop_after_step_id: sid, then_record: true })}
+                      onInsertBefore={(sid, stepType, customParams) => {
+                        const ns = createNewStep(stepType)
+                        if (customParams) ns.params = { ...ns.params, ...customParams }
+                        const idx = draft.steps.findIndex((s) => s.id === sid)
+                        const next = [...draft.steps]
+                        if (idx >= 0) next.splice(idx, 0, ns)
+                        else next.push(ns)
+                        patchDraft({ steps: next })
+                        setSelectedStepId(ns.id)
+                        onNotify(`已在当前步骤前插入「${ns.name}」`, 'success')
+                      }}
+                      onNotify={onNotify}
+                    />
+                  </div>
+                </>
+              )}
             </div>
           )}
         </div>
@@ -1412,44 +1699,119 @@ export const WorkflowWorkbench: React.FC<Props> = ({
 
       {/* Workflow Settings Modal */}
       {showSettings && draft && (
-        <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-md flex items-center justify-center p-4" onClick={() => setShowSettings(false)}>
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/35 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setShowSettings(false)}
+        >
           <div className="af-modal w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden" onClick={(e) => e.stopPropagation()}>
-            <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
-              <h3 className="text-base font-semibold text-white">工作流变量、拟真参数与数字员工接口</h3>
-              <button onClick={() => setShowSettings(false)} className="text-slate-400 hover:text-white"><X className="w-5 h-5" /></button>
+            <div className="px-5 py-3.5 border-b border-[#f4f4f5] flex items-center justify-between">
+              <h3 className="text-[15px] font-semibold text-[#18181b]">流程运行参数与触发配置</h3>
+              <button onClick={() => setShowSettings(false)} className="p-1.5 rounded-lg hover:bg-[#f4f4f5] text-[#71717a]">
+                <X className="w-4 h-4" />
+              </button>
             </div>
             <div className="p-5 overflow-y-auto space-y-5 text-sm">
               <div className="grid grid-cols-2 gap-3">
-                <div><label className="af-label">分类</label><input className="af-input" value={draft.category} onChange={(e) => patchDraft({ category: e.target.value })} /></div>
-                <div><label className="af-label">全局唤醒快捷键（如 ctrl+alt+1）</label><input className="af-input font-mono" value={draft.hotkey || ''} onChange={(e) => patchDraft({ hotkey: e.target.value })} /></div>
+                <div>
+                  <label className="af-label">分类</label>
+                  <input className="af-input" value={draft.category} onChange={(e) => patchDraft({ category: e.target.value })} />
+                </div>
+                <div>
+                  <label className="af-label">全局启动快捷键（如 ctrl+alt+1）</label>
+                  <input className="af-input font-mono" value={draft.hotkey || ''} onChange={(e) => patchDraft({ hotkey: e.target.value })} />
+                </div>
               </div>
-              <div><label className="af-label">描述</label><input className="af-input" value={draft.description} onChange={(e) => patchDraft({ description: e.target.value })} /></div>
-              <div className="p-4 rounded-xl bg-obsidian-950/70 border border-slate-800 space-y-3">
-                <div className="text-xs font-semibold text-cyan-400 uppercase tracking-wider">拟真操控与运行时保护</div>
+              <div>
+                <label className="af-label">流程说明</label>
+                <input className="af-input" value={draft.description} onChange={(e) => patchDraft({ description: e.target.value })} />
+              </div>
+
+              <div className="p-4 rounded-xl bg-[#fafafa] border border-[#e4e4e7] space-y-3.5">
+                <div className="text-xs font-semibold text-[#18181b]">拟真操控与稳定性保护</div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="af-label">鼠标移动速度 ({draft.settings.mouse_speed}x)</label>
-                    <input type="range" min={0} max={3} step={0.1} className="w-full accent-cyan-400" value={draft.settings.mouse_speed} onChange={(e) => patchDraft({ settings: { ...draft.settings, mouse_speed: Number(e.target.value) } })} />
+                    <input
+                      type="range"
+                      min={0}
+                      max={3}
+                      step={0.1}
+                      className="w-full accent-[#1a73e8]"
+                      value={draft.settings.mouse_speed}
+                      onChange={(e) => patchDraft({ settings: { ...draft.settings, mouse_speed: Number(e.target.value) } })}
+                    />
                   </div>
-                  <div><label className="af-label">步间默认延迟 (ms)</label><input type="number" className="af-input font-mono" value={draft.settings.default_delay_ms} onChange={(e) => patchDraft({ settings: { ...draft.settings, default_delay_ms: Number(e.target.value) } })} /></div>
+                  <div>
+                    <label className="af-label">步间默认延迟 (ms)</label>
+                    <input
+                      type="number"
+                      className="af-input font-mono"
+                      value={draft.settings.default_delay_ms}
+                      onChange={(e) => patchDraft({ settings: { ...draft.settings, default_delay_ms: Number(e.target.value) } })}
+                    />
+                  </div>
                 </div>
-                <div className="flex flex-wrap gap-4 text-xs text-slate-300">
-                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={draft.settings.human_like} onChange={(e) => patchDraft({ settings: { ...draft.settings, human_like: e.target.checked } })} /> 贝塞尔拟真轨迹</label>
-                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={draft.settings.show_hud} onChange={(e) => patchDraft({ settings: { ...draft.settings, show_hud: e.target.checked } })} /> 显示运行监控浮窗</label>
-                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={draft.settings.screenshot_on_error} onChange={(e) => patchDraft({ settings: { ...draft.settings, screenshot_on_error: e.target.checked } })} /> 失败自动截屏</label>
-                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={draft.settings.failsafe_corner} onChange={(e) => patchDraft({ settings: { ...draft.settings, failsafe_corner: e.target.checked } })} /> 左上角急停</label>
-                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={draft.settings.smart_pacing !== false} onChange={(e) => patchDraft({ settings: { ...draft.settings, smart_pacing: e.target.checked } })} /> 智能浓缩冗余停顿</label>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-1 text-xs">
+                  <label className="flex items-center justify-between gap-2 p-2 rounded-lg bg-white border border-[#e4e4e7]">
+                    <span>贝塞尔拟真轨迹</span>
+                    <Switch
+                      checked={draft.settings.human_like}
+                      onCheckedChange={(v) => patchDraft({ settings: { ...draft.settings, human_like: v } })}
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-2 p-2 rounded-lg bg-white border border-[#e4e4e7]">
+                    <span>智能浓缩停顿</span>
+                    <Switch
+                      checked={draft.settings.smart_pacing !== false}
+                      onCheckedChange={(v) => patchDraft({ settings: { ...draft.settings, smart_pacing: v } })}
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-2 p-2 rounded-lg bg-white border border-[#e4e4e7]">
+                    <span>运行监控浮窗</span>
+                    <Switch
+                      checked={draft.settings.show_hud}
+                      onCheckedChange={(v) => patchDraft({ settings: { ...draft.settings, show_hud: v } })}
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-2 p-2 rounded-lg bg-white border border-[#e4e4e7]">
+                    <span>失败自动截屏</span>
+                    <Switch
+                      checked={draft.settings.screenshot_on_error}
+                      onCheckedChange={(v) => patchDraft({ settings: { ...draft.settings, screenshot_on_error: v } })}
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-2 p-2 rounded-lg bg-white border border-[#e4e4e7]">
+                    <span>左上角急停</span>
+                    <Switch
+                      checked={draft.settings.failsafe_corner}
+                      onCheckedChange={(v) => patchDraft({ settings: { ...draft.settings, failsafe_corner: v } })}
+                    />
+                  </label>
                 </div>
+
                 <div className="grid grid-cols-2 gap-3 pt-1">
                   <div>
                     <label className="af-label">默认浏览器模式</label>
-                    <select className="af-input text-xs" value={draft.settings.browser_mode} onChange={(e) => patchDraft({ settings: { ...draft.settings, browser_mode: e.target.value as any } })}>
-                      <option value="cdp">CDP 接管本机浏览器</option><option value="persistent">独立持久化浏览器</option>
+                    <select
+                      className="af-input text-xs"
+                      value={draft.settings.browser_mode}
+                      onChange={(e) => patchDraft({ settings: { ...draft.settings, browser_mode: e.target.value as any } })}
+                    >
+                      <option value="cdp">CDP 接管本机浏览器</option>
+                      <option value="persistent">独立持久化浏览器</option>
                     </select>
                   </div>
-                  <div><label className="af-label">CDP 地址</label><input className="af-input font-mono text-xs" value={draft.settings.cdp_url} onChange={(e) => patchDraft({ settings: { ...draft.settings, cdp_url: e.target.value } })} /></div>
+                  <div>
+                    <label className="af-label">CDP 调试地址</label>
+                    <input
+                      className="af-input font-mono text-xs"
+                      value={draft.settings.cdp_url}
+                      onChange={(e) => patchDraft({ settings: { ...draft.settings, cdp_url: e.target.value } })}
+                    />
+                  </div>
                 </div>
-                <div className="grid grid-cols-3 gap-3 pt-2 border-t border-white/[0.06]">
+
+                <div className="grid grid-cols-3 gap-3 pt-2 border-t border-[#e4e4e7]">
                   <div>
                     <label className="af-label">并发通道（防撞车）</label>
                     <select
@@ -1476,7 +1838,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                     </select>
                   </div>
                   <div>
-                    <label className="af-label">桌面繁忙时策略</label>
+                    <label className="af-label">桌面繁忙策略</label>
                     <select
                       className="af-input text-xs"
                       value={draft.settings.on_conflict || 'queue'}
@@ -1488,23 +1850,54 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                   </div>
                 </div>
               </div>
+
               <div>
                 <label className="af-label">默认流程变量 JSON</label>
-                <textarea rows={4} className="af-input font-mono text-xs" value={varsJsonText} onChange={(e) => { setVarsJsonText(e.target.value); setDirty(true) }} />
+                <textarea
+                  rows={3}
+                  className="af-input font-mono text-xs"
+                  value={varsJsonText}
+                  onChange={(e) => {
+                    setVarsJsonText(e.target.value)
+                    setDirty(true)
+                  }}
+                />
               </div>
-              <div className="p-4 rounded-xl bg-violet-950/25 border border-violet-500/30 space-y-2">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-violet-300"><Webhook className="w-4 h-4" /> 数字员工外部唤醒 Webhook</div>
+
+              <div className="p-4 rounded-xl bg-[#f5f3ff] border border-[#ddd6fe] space-y-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[#6d28d9]">
+                  <Webhook className="w-4 h-4" /> 外部 Webhook 唤醒地址
+                </div>
                 <div className="flex items-center gap-2">
-                  <input readOnly className="af-input font-mono text-xs text-violet-200" value={webhookUrl} />
-                  <button onClick={() => { navigator.clipboard.writeText(webhookUrl); setCopiedWebhook(true); setTimeout(() => setCopiedWebhook(false), 1800) }} className="af-btn-secondary text-xs shrink-0">
-                    {copiedWebhook ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />} 复制
-                  </button>
+                  <input readOnly className="af-input font-mono text-xs" value={webhookUrl} />
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      navigator.clipboard.writeText(webhookUrl)
+                      setCopiedWebhook(true)
+                      setTimeout(() => setCopiedWebhook(false), 1800)
+                    }}
+                  >
+                    {copiedWebhook ? <Check className="w-3.5 h-3.5 text-[#16a34a]" /> : <Copy className="w-3.5 h-3.5" />} 复制
+                  </Button>
                 </div>
               </div>
             </div>
-            <div className="px-5 py-3 border-t border-slate-800 flex justify-end gap-2">
-              <button onClick={() => setShowSettings(false)} className="af-btn-secondary text-xs">关闭</button>
-              <button onClick={async () => { await handleSave(); setShowSettings(false) }} className="af-btn-primary text-xs">保存配置</button>
+            <div className="px-5 py-3 border-t border-[#f4f4f5] flex justify-end gap-2 bg-[#fafafa]">
+              <Button variant="outline" size="sm" onClick={() => setShowSettings(false)}>
+                关闭
+              </Button>
+              <Button
+                variant="brand"
+                size="sm"
+                onClick={async () => {
+                  await handleSave()
+                  setShowSettings(false)
+                }}
+              >
+                保存配置
+              </Button>
             </div>
           </div>
         </div>

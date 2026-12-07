@@ -1278,7 +1278,7 @@ class WorkflowRunner:
             final_text = _coerce_input_text(raw_params.get("text"), p.get("text", ""), log_fn, step.id, step.name)
             if is_remote_desktop_foreground() and not is_running_as_admin():
                 log_fn(
-                    "⚠ 检测到当前前台为向日葵/远程桌面软件，而本服务非管理员权限；若输入被系统拦截，请用「管理员身份启动_AutoForge.bat」启动",
+                    "⚠ 检测到当前前台为向日葵/远程桌面软件，而本服务非管理员权限；若输入被系统拦截，请右键「启动_AutoForge.bat」以管理员身份运行",
                     "warn",
                     step.id,
                     step.name,
@@ -1300,7 +1300,8 @@ class WorkflowRunner:
             return True
 
         if t == "clipboard_get":
-            txt = get_clipboard_text()
+            from app.core.vision_engine import clean_extracted_text
+            txt = clean_extracted_text(get_clipboard_text(), str(p.get("clean_mode", "trim")))
             if p.get("save_to"):
                 ctx.vars[str(p["save_to"])] = txt
             return txt
@@ -1435,9 +1436,15 @@ class WorkflowRunner:
             return res
 
         if t == "ocr_read":
-            txt = ctx.vision.read_text(region=p.get("region"), window_title=str(p.get("window_title", "")))
+            txt = ctx.vision.read_text(
+                region=p.get("region"),
+                window_title=str(p.get("window_title", "")),
+                clean_mode=str(p.get("clean_mode", "trim")),
+            )
             if p.get("save_to"):
                 ctx.vars[str(p["save_to"])] = txt
+            if p.get("copy_to_clipboard") and txt:
+                set_clipboard_text(txt)
             return txt
 
         if t == "screenshot":
@@ -1496,14 +1503,19 @@ class WorkflowRunner:
             )
 
         if t == "web_extract":
+            from app.core.vision_engine import clean_extracted_text
             val = ctx.web.extract(
                 selector=str(p.get("selector", "")),
                 extract_type=str(p.get("extract_type", "inner_text")),
                 attr_name=str(p.get("attr_name", "")),
                 timeout_ms=int(p.get("timeout_ms", 10000)),
             )
+            if isinstance(val, str):
+                val = clean_extracted_text(val, str(p.get("clean_mode", "trim")))
             if p.get("save_to"):
                 ctx.vars[str(p["save_to"])] = val
+            if p.get("copy_to_clipboard") and val is not None:
+                set_clipboard_text(val if isinstance(val, str) else json.dumps(val, ensure_ascii=False))
             return val
 
         if t == "web_select":

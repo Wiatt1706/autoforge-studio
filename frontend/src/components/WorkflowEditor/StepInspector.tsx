@@ -15,16 +15,22 @@ import {
   CircleDot,
   Smartphone,
   Database,
+  X,
 } from 'lucide-react'
 import { ACTION_MAP } from '../../constants/actions'
 import { api } from '../../api/client'
 import type { DataPool, StepExecState, TemplateAsset, WindowInfo, Workflow, WorkflowSettings, WorkflowStep } from '../../types'
+import { Switch } from '../ui/switch'
+import { Button } from '../ui/button'
+import { getStepVisualMeta } from '../ui/BrandIcons'
+import { cn } from '../../lib/utils'
 
 interface Props {
   step: WorkflowStep | null
   stepState?: StepExecState
   workflow: Workflow
   allWorkflows: Workflow[]
+  onClose?: () => void
   onChange: (updated: WorkflowStep) => void
   onRunFromHere: (stepId: string) => void
   onRunToHere: (stepId: string) => void
@@ -38,6 +44,7 @@ export const StepInspector: React.FC<Props> = ({
   stepState,
   workflow,
   allWorkflows,
+  onClose,
   onChange,
   onRunFromHere,
   onRunToHere,
@@ -235,6 +242,20 @@ export const StepInspector: React.FC<Props> = ({
   }
 
   const renderDynamicDataBar = (field = 'text') => {
+    const collectExtracted = (list: WorkflowStep[]): string[] => {
+      const out: string[] = []
+      for (const s of list) {
+        if (['ocr_read', 'web_extract', 'clipboard_get', 'uia_get_text', 'web_eval_js'].includes(s.type) && s.params?.save_to) {
+          out.push(String(s.params.save_to))
+        } else if (s.type === 'set_var' && s.params?.key) {
+          out.push(String(s.params.key))
+        }
+        if (s.children?.length) out.push(...collectExtracted(s.children))
+        if (s.else_children?.length) out.push(...collectExtracted(s.else_children))
+      }
+      return Array.from(new Set(out))
+    }
+    const extractedVars = collectExtracted(workflow.steps)
     const approvalVars = workflow.steps
       .filter((s) => s.type === 'human_approval')
       .map((s) => s.params?.save_to || 'client_feedback')
@@ -242,22 +263,23 @@ export const StepInspector: React.FC<Props> = ({
     for (const pl of ctxData.pools || []) {
       if (pl.fields?.length) {
         for (const f of pl.fields) {
-          poolChips.push({ label: `📦 ${pl.name}.${f}`, expr: `{{pool_item.${f}}}`, poolName: pl.name })
+          poolChips.push({ label: `${pl.name}.${f}`, expr: `{{pool_item.${f}}}`, poolName: pl.name })
         }
       } else {
-        poolChips.push({ label: `📦 ${pl.name}`, expr: '{{pool_item}}', poolName: pl.name })
+        poolChips.push({ label: `${pl.name}`, expr: '{{pool_item}}', poolName: pl.name })
       }
     }
     const varChips = [
-      ...Object.keys(workflow.variables || {}).map((k) => ({ label: `🔹 ${k}`, expr: `{{${k}}}` })),
+      ...extractedVars.map((k) => ({ label: `提取 · ${k}`, expr: `{{${k}}}` })),
+      ...Object.keys(workflow.variables || {}).map((k) => ({ label: k, expr: `{{${k}}}` })),
       ...(ctxData.variables || []).map((v: any) => ({
-        label: v.is_secret ? `🔒 secret.${v.key}` : `🔹 ${v.key}`,
+        label: v.is_secret ? `密钥 · ${v.key}` : v.key,
         expr: v.is_secret ? `{{secret.${v.key}}}` : `{{${v.key}}}`,
       })),
     ]
 
     return (
-      <div className="p-2.5 rounded-lg bg-obsidian-950/80 border border-slate-800 space-y-2">
+      <div className="p-2.5 rounded-xl bg-[#fafafa] border border-[#e4e4e7] space-y-2">
         <div className="flex items-center justify-between">
           <span className="text-[11px] font-semibold text-cyan-300">⚡ 一键绑定动态数据 / 手机反馈 / 凭据</span>
           {onInsertBefore && (
@@ -343,24 +365,40 @@ export const StepInspector: React.FC<Props> = ({
     </div>
   )
 
+  const visMeta = getStepVisualMeta(step.type)
+  const StepIconComp = visMeta.icon
+
   return (
     <div className="h-full flex flex-col bg-white">
       {/* Header */}
-      <div className="px-4 py-3 border-b border-slate-200/80 space-y-2.5 bg-[#f8fafd]">
+      <div className="px-4 py-3 border-b border-[#e4e4e7] space-y-2.5 bg-[#fafafa]">
         <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="text-[10.5px] font-mono text-[#1a73e8] uppercase tracking-wider">{step.type}</div>
-            <div className="text-[14px] font-semibold text-[#202124] truncate">{def?.label || step.type}</div>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className={cn('w-8 h-8 rounded-lg border flex items-center justify-center shrink-0', visMeta.iconBg, visMeta.iconColor, visMeta.accentBorder)}>
+              <StepIconComp className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[10.5px] font-mono text-[#71717a] uppercase tracking-wider">{step.type}</div>
+              <div className="text-[14px] font-semibold text-[#18181b] truncate">{def?.label || step.type}</div>
+            </div>
           </div>
-          <button
-            onClick={handleTestStep}
-            disabled={!!busyTool}
-            className="af-btn-secondary text-xs py-1 px-2.5"
-            title="单独执行当前步骤"
-          >
-            {busyTool === 'test' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5 text-emerald-400" />}
-            单步试跑
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={handleTestStep}
+              disabled={!!busyTool}
+              title="单独执行当前步骤"
+            >
+              {busyTool === 'test' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Play className="w-3 h-3 text-[#16a34a]" />}
+              试跑
+            </Button>
+            {onClose && (
+              <Button variant="ghost" size="iconSm" onClick={onClose} className="xl:hidden">
+                <X className="w-4 h-4" />
+              </Button>
+            )}
+          </div>
         </div>
 
         {/* Context-Aware Debug Actions */}
@@ -778,7 +816,21 @@ export const StepInspector: React.FC<Props> = ({
         )}
 
         {step.type === 'clipboard_set' && <div><label className="af-label">写入剪贴板内容</label><textarea rows={3} className="af-input font-mono text-xs" value={p.text ?? ''} onChange={(e) => updateParam('text', e.target.value)} /></div>}
-        {step.type === 'clipboard_get' && <div><label className="af-label">保存到变量名</label><input className="af-input font-mono" value={p.save_to ?? 'clip_text'} onChange={(e) => updateParam('save_to', e.target.value)} /></div>}
+        {step.type === 'clipboard_get' && (
+          <div className="space-y-3">
+            <div><label className="af-label">保存到变量名</label><input className="af-input font-mono" value={p.save_to ?? 'clip_text'} onChange={(e) => updateParam('save_to', e.target.value)} /></div>
+            <div>
+              <label className="af-label">结果清洗规则</label>
+              <select className="af-input text-xs" value={p.clean_mode || 'trim'} onChange={(e) => updateParam('clean_mode', e.target.value)}>
+                <option value="trim">去除首尾空格（推荐）</option>
+                <option value="single_line">合并换行为单行</option>
+                <option value="digits">仅提取数字/金额</option>
+                <option value="alnum">仅提取编号/字母数字</option>
+                <option value="raw">保留原始内容</option>
+              </select>
+            </div>
+          </div>
+        )}
 
         {step.type === 'app_launch' && (
           <div className="space-y-3">
@@ -874,6 +926,20 @@ export const StepInspector: React.FC<Props> = ({
                   </button>
                 </div>
                 <div><label className="af-label">识别文字存入变量</label><input className="af-input font-mono" value={p.save_to ?? 'screen_text'} onChange={(e) => updateParam('save_to', e.target.value)} /></div>
+                <div>
+                  <label className="af-label">结果清洗规则</label>
+                  <select className="af-input text-xs" value={p.clean_mode || 'trim'} onChange={(e) => updateParam('clean_mode', e.target.value)}>
+                    <option value="trim">去除首尾空格（推荐）</option>
+                    <option value="single_line">合并换行为单行</option>
+                    <option value="digits">仅提取数字/金额</option>
+                    <option value="alnum">仅提取编号/字母数字</option>
+                    <option value="raw">保留原始内容</option>
+                  </select>
+                </div>
+                <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#fafafa] border border-[#e4e4e7] text-xs text-[#27272a]">
+                  <span>提取后同步复制到剪贴板</span>
+                  <Switch checked={!!p.copy_to_clipboard} onCheckedChange={(v) => updateParam('copy_to_clipboard', v)} />
+                </label>
               </div>
             )}
           </div>
@@ -936,9 +1002,25 @@ export const StepInspector: React.FC<Props> = ({
               </>
             )}
             {step.type === 'web_extract' && (
-              <div className="grid grid-cols-2 gap-2">
-                <div><label className="af-label">提取类型</label><select className="af-input" value={p.extract_type || 'inner_text'} onChange={(e) => updateParam('extract_type', e.target.value)}><option value="inner_text">innerText</option><option value="all_texts">全部列表</option><option value="value">value</option><option value="attr">属性</option><option value="html">HTML</option></select></div>
-                <div><label className="af-label">存入变量</label><input className="af-input font-mono" value={p.save_to ?? 'web_data'} onChange={(e) => updateParam('save_to', e.target.value)} /></div>
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-2 gap-2">
+                  <div><label className="af-label">提取类型</label><select className="af-input text-xs" value={p.extract_type || 'inner_text'} onChange={(e) => updateParam('extract_type', e.target.value)}><option value="inner_text">元素文本</option><option value="all_texts">全部列表</option><option value="value">输入框值</option><option value="attr">元素属性</option><option value="html">HTML</option></select></div>
+                  <div><label className="af-label">存入变量</label><input className="af-input font-mono text-xs" value={p.save_to ?? 'web_data'} onChange={(e) => updateParam('save_to', e.target.value)} /></div>
+                </div>
+                <div>
+                  <label className="af-label">结果清洗规则</label>
+                  <select className="af-input text-xs" value={p.clean_mode || 'trim'} onChange={(e) => updateParam('clean_mode', e.target.value)}>
+                    <option value="trim">去除首尾空格（推荐）</option>
+                    <option value="single_line">合并换行为单行</option>
+                    <option value="digits">仅提取数字/金额</option>
+                    <option value="alnum">仅提取编号/字母数字</option>
+                    <option value="raw">保留原始内容</option>
+                  </select>
+                </div>
+                <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#fafafa] border border-[#e4e4e7] text-xs text-[#27272a]">
+                  <span>提取后同步复制到剪贴板</span>
+                  <Switch checked={!!p.copy_to_clipboard} onCheckedChange={(v) => updateParam('copy_to_clipboard', v)} />
+                </label>
               </div>
             )}
             {step.type === 'web_select' && (

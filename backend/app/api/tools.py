@@ -106,7 +106,7 @@ def recorder_start(req: RecorderStartReq = RecorderStartReq()):
     if len(list_windows()) == 0:
         raise HTTPException(
             status_code=409,
-            detail="当前后端运行在受限/非交互桌面会话中，无法捕获本机键鼠！请双击项目目录下的「双击启动_AutoForge.bat」在真实桌面启动服务。",
+            detail="当前后端运行在受限/非交互桌面会话中，无法捕获本机键鼠！请双击项目根目录的「启动_AutoForge.bat」在真实桌面启动服务。",
         )
     if req.show_pill:
         toolbox_manager.open_recorder_pill()
@@ -182,6 +182,30 @@ class RecorderApplyFeedbackReq(BaseModel):
     press_enter: bool = False
 
 
+class RecorderLiveExtractReq(BaseModel):
+    mode: str = "ocr_region"  # ocr_region | web_element | clipboard
+    region: Optional[dict[str, int]] = None
+    window_title: str = ""
+    cdp_url: str = "http://127.0.0.1:9222"
+    clean_mode: str = "trim"  # trim | single_line | digits | alnum | raw
+    send_copy: bool = False
+
+
+class RecorderCommitExtractReq(BaseModel):
+    mode: str = "ocr_region"  # ocr_region | web_element | clipboard
+    var_name: str = "result_1"
+    live_text: str = ""
+    clean_mode: str = "trim"
+    region: Optional[dict[str, int]] = None
+    window_title: str = ""
+    selector: str = ""
+    extract_type: str = "inner_text"
+    send_copy: bool = False
+    copy_to_clipboard: bool = True
+    push_pool_name: str = ""
+    live_push_to_pool: bool = False
+
+
 _live_apr_cancel_ev = None
 
 
@@ -223,6 +247,144 @@ def recorder_insert_step(req: RecorderInsertReq):
 @router.post("/recorder/scope")
 def recorder_set_scope(req: RecorderScopeReq):
     return recorder.set_scope(branch=req.branch, step_id=req.step_id, label=req.label)
+
+
+@router.post("/recorder/live-extract")
+def recorder_live_extract(req: RecorderLiveExtractReq):
+    """
+    Immediately extract data from the live screen / web page / clipboard during recording,
+    so the user can preview the exact extracted result AND reuse it in the next step!
+    """
+    from app.core.vision_engine import VisionEngine, clean_extracted_text
+    from app.core.input_engine import InputEngine, get_clipboard_text
+
+    if req.mode == "ocr_region":
+        vis = VisionEngine()
+        txt = vis.read_text(
+            region=req.region,
+            window_title=req.window_title,
+            clean_mode=req.clean_mode,
+        )
+        return {"ok": True, "mode": "ocr_region", "text": txt, "region": req.region}
+
+    if req.mode == "web_element":
+        picked = pick_web_element_over_cdp(cdp_url=req.cdp_url)
+        if picked.get("cancelled"):
+            return {"ok": False, "cancelled": True, "text": ""}
+        raw_val = picked.get("value") or picked.get("text") or ""
+        tag = str(picked.get("tag") or "").lower()
+        ex_type = "value" if tag in ("input", "textarea") and picked.get("value") else "inner_text"
+        cleaned = clean_extracted_text(str(raw_val), req.clean_mode)
+        return {
+            "ok": True,
+            "mode": "web_element",
+            "text": cleaned,
+            "selector": picked.get("selector", ""),
+            "extract_type": ex_type,
+            "tag": tag,
+        }
+
+    if req.mode == "clipboard":
+        if req.send_copy:
+            inp = InputEngine(human_like=False)
+            time.sleep(0.12)
+            inp.hotkey("ctrl+c")
+            time.sleep(0.18)
+        raw = get_clipboard_text()
+        cleaned = clean_extracted_text(raw, req.clean_mode)
+        return {"ok": True, "mode": "clipboard", "text": cleaned}
+
+    raise HTTPException(400, f"不支持的提取模式: {req.mode}")
+
+
+@router.post("/recorder/commit-extract")
+def recorder_commit_extract(req: RecorderCommitExtractReq):
+    """
+    Commit an extracted result step into the active recording, cache its live value as a reusable
+    variable, copy to clipboard (so pressing Ctrl+V automatically binds `{{var_name}}`!),
+    and optionally append to a Data Pool.
+    """
+    from app.core.input_engine import set_clipboard_text
+
+    vname = (req.var_name or "result_1").strip()
+    preview_short = (req.live_text or "").replace("\n", " ")[:16]
+    steps_to_add: list[dict[str, Any]] = []
+
+    if req.mode == "ocr_region":
+        steps_to_add.append(
+            {
+                "name": f"提取屏幕结果 → {{{{{vname}}}}}" + (f" ({preview_short})" if preview_short else ""),
+                "type": "ocr_read",
+                "params": {
+                    "region": req.region,
+                    "window_title": req.window_title,
+                    "save_to": vname,
+                    "clean_mode": req.clean_mode,
+                    "copy_to_clipboard": req.copy_to_clipboard,
+                },
+            }
+        )
+    elif req.mode == "web_element":
+        steps_to_add.append(
+            {
+                "name": f"提取网页元素 → {{{{{vname}}}}}" + (f" ({preview_short})" if preview_short else ""),
+                "type": "web_extract",
+                "params": {
+                    "selector": req.selector,
+                    "extract_type": req.extract_type or "inner_text",
+                    "save_to": vname,
+                    "clean_mode": req.clean_mode,
+                    "copy_to_clipboard": req.copy_to_clipboard,
+                },
+            }
+        )
+    else:
+        if req.send_copy:
+            steps_to_add.append(
+                {
+                    "name": "复制选中内容 (CTRL+C)",
+                    "type": "hotkey",
+                    "params": {"keys": "ctrl+c"},
+                }
+            )
+        steps_to_add.append(
+            {
+                "name": f"读取剪贴板 → {{{{{vname}}}}}" + (f" ({preview_short})" if preview_short else ""),
+                "type": "clipboard_get",
+                "params": {
+                    "save_to": vname,
+                    "clean_mode": req.clean_mode,
+                },
+            }
+        )
+
+    if req.push_pool_name:
+        steps_to_add.append(
+            {
+                "name": f"写入数据池「{req.push_pool_name}」← {{{{{vname}}}}}",
+                "type": "pool_push",
+                "params": {
+                    "pool_name": req.push_pool_name,
+                    "value": f"{{{{{vname}}}}}",
+                },
+            }
+        )
+        if req.live_push_to_pool and req.live_text:
+            try:
+                pl = db.get_pool(req.push_pool_name, include_items=False)
+                if pl:
+                    db.push_pool_items(pl["id"], [req.live_text])
+            except Exception:
+                pass
+
+    recorder.insert_steps(steps_to_add)
+    recorder.set_live_var(vname, req.live_text)
+    if req.copy_to_clipboard and req.live_text:
+        try:
+            set_clipboard_text(req.live_text)
+        except Exception:
+            pass
+    return {"ok": True, "var_name": vname, "live_text": req.live_text, "recorder": recorder.status()}
 
 
 @router.post("/recorder/live-approval")
@@ -383,10 +545,12 @@ def recorder_context_data():
         )
     vars_list = db.list_variables(reveal_secrets=False)
     plain_vars, secret_vars = db.get_all_vars_and_secrets()
+    live_vars = recorder.status().get("live_vars", {})
     return {
         "pools": pools_out,
         "variables": vars_list,
-        "preview_values": {**plain_vars, **{f"secret.{k}": v for k, v in secret_vars.items()}},
+        "live_vars": live_vars,
+        "preview_values": {**plain_vars, **{f"secret.{k}": v for k, v in secret_vars.items()}, **live_vars},
     }
 
 

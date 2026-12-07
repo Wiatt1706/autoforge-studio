@@ -1,57 +1,86 @@
 """
-AutoForge Studio — Modern Google Material 3 Light Floating Overlays
-====================================================================
-- Instant Frame-1 render (lazy-imports httpx & Win32 helpers off main paint path)
-- Native Win32 WS_EX_NOACTIVATE on Floating Recording Bar: clicking ANY tool button
-  NEVER steals focus from the target app, so dropdown menus & context popups NEVER close!
-- Seamless 1-Click `✂ 找图点`: freezes popup immediately, saves template, inserts `image_click`,
-  AND clicks its exact center so the target app opens the next screen for seamless recording!
-- Branch-Scoped Recording: Vision Patrol lets users pick whether subsequent recorded actions
-  go into Main Flow, Normal Branch (ELSE), or Anomaly Branch (THEN), with a crisp exit pill!
+AutoForge Studio — Modern Anti-Aliased Canvas Floating UI (Zero Retro Win32 Widgets)
+====================================================================================
+- 2x-Supersampled Pillow (LANCZOS) anti-aliased pill buttons, custom geometric vector
+  icons, shadcn-style toggle switches, segmented pill controls, and rounded input boxes.
+- Native Win32 WS_EX_NOACTIVATE on Floating Recording Bar & HUD: clicking ANY tool
+  button NEVER steals focus from the target app, so open dropdowns/popups stay OPEN!
+- First-Class Mid-Recording Tools:
+    1. 提取结果 : Live OCR region / CDP web element / clipboard capture with instant
+                  preview, live cleaning pills, auto clipboard sync (Ctrl+V auto-binds
+                  `{{var}}`!), and optional Data Pool push.
+    2. 找图点   : 1-click freeze popup, crop icon, save template, insert `image_click`,
+                  AND immediately click center so the target app advances seamlessly.
+    3. 视觉巡检 : Branch-aware patrol (`main` / `else` 正常分支 / `then` 异常分支) +
+                  OCR Click + Image Click.
+    4. 用变量   : Live extracted results + Data Pools + Encrypted Secrets with seamless
+                  instant paste & record.
+    5. 手机协助 : Send cropped region live to Mobile Companion App and write back.
 """
 from __future__ import annotations
 
 import ctypes
 import json
+import re
 import sys
 import threading
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
+
+from PIL import Image, ImageDraw, ImageTk
 
 from app.core.input_engine import ensure_dpi_aware
 
-# ---- Google Material 3 Light Surface Palette ----
-G_WHITE = "#FFFFFF"
-G_SURFACE = "#F8FAFC"
-G_TONAL = "#F1F3F4"
-G_HOVER = "#E8EAED"
-G_BORDER = "#DADCE0"
-G_INK = "#202124"
-G_SEC = "#5F6368"
-G_MUTED = "#80868B"
+# ---- shadcn Daylight + Google Workspace Palette ----
+C_BG = "#FFFFFF"
+C_SUB = "#FAFAFA"
+C_MUTED_BG = "#F4F4F5"
+C_HOVER = "#E4E4E7"
+C_BORDER = "#E4E4E7"
+C_BORDER_STRONG = "#D4D4D8"
 
-G_BLUE = "#1A73E8"
-G_BLUE_HOVER = "#1557B0"
-G_BLUE_TINT = "#E8F0FE"
-G_BLUE_INK = "#1967D2"
+C_INK = "#18181B"
+C_SEC = "#52525B"
+C_MUTED = "#71717A"
 
-G_GREEN_TINT = "#E6F4EA"
-G_GREEN_INK = "#137333"
-G_AMBER_TINT = "#FEF7E0"
-G_AMBER_INK = "#B06000"
-G_RED_TINT = "#FCE8E6"
-G_RED_INK = "#C5221F"
-G_PURPLE_TINT = "#F3E8FD"
-G_PURPLE_INK = "#7627BB"
+C_BLUE = "#1A73E8"
+C_BLUE_HOVER = "#1557B0"
+C_BLUE_TINT = "#EFF6FF"
+C_BLUE_BORDER = "#BFDBFE"
+C_BLUE_INK = "#1D4ED8"
+
+C_CYAN_TINT = "#ECFEFF"
+C_CYAN_BORDER = "#A5F3FC"
+C_CYAN_INK = "#0E7490"
+
+C_GREEN_TINT = "#F0FDF4"
+C_GREEN_BORDER = "#BBF7D0"
+C_GREEN_INK = "#15803D"
+
+C_AMBER_TINT = "#FFFBEB"
+C_AMBER_BORDER = "#FDE68A"
+C_AMBER_INK = "#B45309"
+
+C_RED = "#DC2626"
+C_RED_TINT = "#FEF2F2"
+C_RED_BORDER = "#FECACA"
+C_RED_INK = "#B91C1C"
+
+C_VIOLET_TINT = "#F5F3FF"
+C_VIOLET_BORDER = "#DDD6FE"
+C_VIOLET_INK = "#6D28D9"
 
 GWL_EXSTYLE = -20
 WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_TOPMOST = 0x00000008
 WS_EX_NOACTIVATE = 0x08000000
 
+UI_FONT = "Microsoft YaHei UI"
+MONO_FONT = "Consolas"
 
-def _apply_google_light_glass(win: Any, alpha: float = 0.97, no_activate: bool = False) -> int:
-    """Apply Win11 light titlebar, native rounded corners, and optional WS_EX_NOACTIVATE."""
+
+def _apply_google_light_glass(win: Any, alpha: float = 0.98, no_activate: bool = False) -> int:
+    """Apply Win11 light titlebar, native rounded shadow corners, and optional WS_EX_NOACTIVATE."""
     try:
         win.attributes("-alpha", alpha)
     except Exception:
@@ -74,46 +103,456 @@ def _apply_google_light_glass(win: Any, alpha: float = 0.97, no_activate: bool =
     return hwnd
 
 
-def _pill_btn(
-    parent: Any,
-    text: str,
-    command: Any,
-    fg: str = G_INK,
-    bg: str = G_WHITE,
-    hover_bg: str = G_TONAL,
-    padx: int = 10,
-    pady: int = 6,
-    bold: bool = False,
-    font_size: int = 8,
-    border_color: str = "",
-) -> Any:
-    import tkinter as tk
+# ============================================================================
+# 2x-Supersampled Anti-Aliased Pillow Canvas UI Kit (Zero Retro Win32 Widgets!)
+# ============================================================================
 
-    fnt = ("Microsoft YaHei UI", font_size, "bold" if bold else "normal")
-    b = tk.Button(
-        parent,
-        text=text,
-        command=command,
-        bg=bg,
-        fg=fg,
-        activebackground=hover_bg,
-        activeforeground=fg,
-        relief="flat",
-        bd=0,
-        highlightthickness=1 if border_color else 0,
-        highlightbackground=border_color or bg,
-        font=fnt,
-        padx=padx,
-        pady=pady,
-        cursor="hand2",
+def _hex_rgba(hx: str, a: int = 255) -> tuple[int, int, int, int]:
+    h = hx.lstrip("#")
+    if len(h) == 3:
+        h = "".join(c * 2 for c in h)
+    return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), a)
+
+
+def _draw_vector_icon(draw: ImageDraw.ImageDraw, kind: str, cx: int, cy: int, sz: int, color: str) -> None:
+    """Draw razor-sharp geometric vector icons at 2x resolution."""
+    c = _hex_rgba(color)
+    r = sz // 2
+    sw = max(2, sz // 7)
+
+    if kind == "extract":
+        # Viewfinder brackets + downward capture arrow
+        b = int(r * 0.48)
+        draw.line([(cx - r, cy - r + b), (cx - r, cy - r), (cx - r + b, cy - r)], fill=c, width=sw)
+        draw.line([(cx + r - b, cy - r), (cx + r, cy - r), (cx + r, cy - r + b)], fill=c, width=sw)
+        draw.line([(cx - r, cy + r - b), (cx - r, cy + r), (cx - r + b, cy + r)], fill=c, width=sw)
+        draw.line([(cx + r - b, cy + r), (cx + r, cy + r), (cx + r, cy + r - b)], fill=c, width=sw)
+        draw.line([(cx, cy - int(r * 0.45)), (cx, cy + int(r * 0.45))], fill=c, width=sw)
+        draw.line([(cx - int(r * 0.35), cy + int(r * 0.12)), (cx, cy + int(r * 0.48)), (cx + int(r * 0.35), cy + int(r * 0.12))], fill=c, width=sw)
+    elif kind == "crop":
+        # Clean crop frame with crosshair center
+        draw.rounded_rectangle([cx - r + 2, cy - r + 2, cx + r - 2, cy + r - 2], radius=max(3, r // 3), outline=c, width=sw)
+        ir = max(3, int(r * 0.34))
+        draw.ellipse([cx - ir, cy - ir, cx + ir, cy + ir], fill=c)
+    elif kind == "eye":
+        # Minimalist patrol eye
+        draw.arc([cx - r, cy - int(r * 0.65), cx + r, cy + int(r * 0.65)], 180, 360, fill=c, width=sw)
+        draw.arc([cx - r, cy - int(r * 0.65), cx + r, cy + int(r * 0.65)], 0, 180, fill=c, width=sw)
+        ir = max(3, int(r * 0.32))
+        draw.ellipse([cx - ir, cy - ir, cx + ir, cy + ir], fill=c)
+    elif kind == "pool":
+        # Stacked cylinder database
+        ry = max(3, int(r * 0.32))
+        draw.ellipse([cx - r + 2, cy - r + 1, cx + r - 2, cy - r + 1 + ry * 2], outline=c, width=sw)
+        draw.line([(cx - r + 2, cy - r + 1 + ry), (cx - r + 2, cy + r - ry)], fill=c, width=sw)
+        draw.line([(cx + r - 2, cy - r + 1 + ry), (cx + r - 2, cy + r - ry)], fill=c, width=sw)
+        draw.arc([cx - r + 2, cy - ry, cx + r - 2, cy + ry], 0, 180, fill=c, width=sw)
+        draw.arc([cx - r + 2, cy + r - ry * 2, cx + r - 2, cy + r], 0, 180, fill=c, width=sw)
+    elif kind == "phone":
+        pw = int(r * 0.68)
+        draw.rounded_rectangle([cx - pw, cy - r, cx + pw, cy + r], radius=max(4, sw * 2), outline=c, width=sw)
+        draw.line([(cx - pw // 3, cy + r - sw * 2), (cx + pw // 3, cy + r - sw * 2)], fill=c, width=sw)
+    elif kind == "undo":
+        draw.arc([cx - r + 2, cy - int(r * 0.4), cx + r - 2, cy + r], 190, 360, fill=c, width=sw)
+        draw.line([(cx - r + 2, cy - int(r * 0.1)), (cx - r + 2, cy - int(r * 0.65))], fill=c, width=sw)
+        draw.line([(cx - r + 2, cy - int(r * 0.1)), (cx - r + int(r * 0.65), cy - int(r * 0.1))], fill=c, width=sw)
+    elif kind == "pause":
+        g = max(3, int(r * 0.34))
+        draw.rounded_rectangle([cx - g - sw, cy - r + 2, cx - g + 1, cy + r - 2], radius=2, fill=c)
+        draw.rounded_rectangle([cx + g - 1, cy - r + 2, cx + g + sw, cy + r - 2], radius=2, fill=c)
+    elif kind == "play":
+        pts = [(cx - int(r * 0.45), cy - int(r * 0.72)), (cx + int(r * 0.72), cy), (cx - int(r * 0.45), cy + int(r * 0.72))]
+        draw.polygon(pts, fill=c)
+    elif kind == "check":
+        pts = [(cx - int(r * 0.72), cy + int(r * 0.05)), (cx - int(r * 0.15), cy + int(r * 0.6)), (cx + int(r * 0.78), cy - int(r * 0.52))]
+        draw.line(pts, fill=c, width=sw + 1, joint="curve")
+    elif kind == "stop":
+        sr = int(r * 0.62)
+        draw.rounded_rectangle([cx - sr, cy - sr, cx + sr, cy + sr], radius=max(3, sw), fill=c)
+    elif kind == "globe":
+        draw.ellipse([cx - r + 1, cy - r + 1, cx + r - 1, cy + r - 1], outline=c, width=sw)
+        draw.ellipse([cx - int(r * 0.45), cy - r + 1, cx + int(r * 0.45), cy + r - 1], outline=c, width=sw)
+        draw.line([(cx - r + 2, cy), (cx + r - 2, cy)], fill=c, width=sw)
+    elif kind == "clip":
+        pw = int(r * 0.72)
+        draw.rounded_rectangle([cx - pw, cy - int(r * 0.72), cx + pw, cy + r], radius=4, outline=c, width=sw)
+        draw.rounded_rectangle([cx - int(pw * 0.55), cy - r, cx + int(pw * 0.55), cy - int(r * 0.45)], radius=3, fill=c)
+    elif kind == "spark":
+        pts = [
+            (cx, cy - r), (cx + int(r * 0.28), cy - int(r * 0.28)),
+            (cx + r, cy), (cx + int(r * 0.28), cy + int(r * 0.28)),
+            (cx, cy + r), (cx - int(r * 0.28), cy + int(r * 0.28)),
+            (cx - r, cy), (cx - int(r * 0.28), cy - int(r * 0.28)),
+        ]
+        draw.polygon(pts, fill=c)
+    elif kind == "close":
+        d = int(r * 0.62)
+        draw.line([(cx - d, cy - d), (cx + d, cy + d)], fill=c, width=sw)
+        draw.line([(cx + d, cy - d), (cx - d, cy + d)], fill=c, width=sw)
+
+
+def _render_pill_photo(
+    w: int,
+    h: int,
+    radius: int,
+    bg: str,
+    border: str,
+    parent_bg: str,
+    icon: str = "",
+    icon_color: str = C_INK,
+    icon_x: int = 16,
+) -> ImageTk.PhotoImage:
+    """Create a 2x-supersampled anti-aliased rounded pill background + optional crisp icon."""
+    s = 2
+    img = Image.new("RGBA", (w * s, h * s), _hex_rgba(parent_bg, 255))
+    draw = ImageDraw.Draw(img)
+    pad = 1
+    outline_col = _hex_rgba(border) if border else None
+    draw.rounded_rectangle(
+        [pad, pad, w * s - 1 - pad, h * s - 1 - pad],
+        radius=radius * s,
+        fill=_hex_rgba(bg),
+        outline=outline_col,
+        width=s if outline_col else 0,
     )
-    b.bind("<Enter>", lambda _e: b.config(bg=hover_bg))
-    b.bind("<Leave>", lambda _e: b.config(bg=bg))
-    return b
+    if icon:
+        _draw_vector_icon(draw, icon, icon_x * s, (h * s) // 2, 13 * s, icon_color)
+    out = img.resize((w, h), Image.Resampling.LANCZOS)
+    return ImageTk.PhotoImage(out)
 
+
+class CanvasPillButton:
+    """Anti-aliased Pillow Canvas Pill Button — ZERO retro Win32 bevels!"""
+
+    def __init__(
+        self,
+        parent: Any,
+        text: str,
+        command: Callable[[], Any],
+        icon: str = "",
+        bg: str = C_BG,
+        hover_bg: str = C_MUTED_BG,
+        fg: str = C_INK,
+        icon_color: Optional[str] = None,
+        border: str = "",
+        hover_border: Optional[str] = None,
+        parent_bg: str = C_BG,
+        height: int = 30,
+        radius: int = 15,
+        padx: int = 11,
+        font_size: int = 8,
+        bold: bool = False,
+        min_width: int = 0,
+    ) -> None:
+        import tkinter as tk
+        import tkinter.font as tkfont
+
+        self.parent_bg = parent_bg
+        self.command = command
+        self.height = height
+        self.radius = radius
+        self.padx = padx
+        self.font_size = font_size
+        self.bold = bold
+        self.min_width = min_width
+        self._font = tkfont.Font(family=UI_FONT, size=font_size, weight="bold" if bold else "normal")
+
+        self.canvas = tk.Canvas(
+            parent,
+            height=height,
+            bg=parent_bg,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+        )
+        self._hover = False
+        self._state_cfg: dict[str, Any] = {}
+        self.configure_style(
+            text=text,
+            icon=icon,
+            bg=bg,
+            hover_bg=hover_bg,
+            fg=fg,
+            icon_color=icon_color or fg,
+            border=border,
+            hover_border=hover_border if hover_border is not None else border,
+        )
+
+        self.canvas.bind("<Enter>", self._on_enter)
+        self.canvas.bind("<Leave>", self._on_leave)
+        self.canvas.bind("<ButtonRelease-1>", self._on_click)
+
+    def _compute_width(self, text: str, icon: str) -> int:
+        tw = self._font.measure(text) if text else 0
+        icon_part = 18 if icon else 0
+        gap = 5 if (icon and text) else 0
+        return max(self.min_width, self.padx * 2 + icon_part + gap + tw)
+
+    def configure_style(
+        self,
+        text: Optional[str] = None,
+        icon: Optional[str] = None,
+        bg: Optional[str] = None,
+        hover_bg: Optional[str] = None,
+        fg: Optional[str] = None,
+        icon_color: Optional[str] = None,
+        border: Optional[str] = None,
+        hover_border: Optional[str] = None,
+    ) -> None:
+        cfg = self._state_cfg
+        if text is not None:
+            cfg["text"] = text
+        if icon is not None:
+            cfg["icon"] = icon
+        if bg is not None:
+            cfg["bg"] = bg
+        if hover_bg is not None:
+            cfg["hover_bg"] = hover_bg
+        if fg is not None:
+            cfg["fg"] = fg
+        if icon_color is not None:
+            cfg["icon_color"] = icon_color
+        if border is not None:
+            cfg["border"] = border
+        if hover_border is not None:
+            cfg["hover_border"] = hover_border
+
+        txt = cfg.get("text", "")
+        ic = cfg.get("icon", "")
+        w = self._compute_width(txt, ic)
+        icon_x = self.padx + 7 if txt else w // 2
+        self._w = w
+        self.canvas.config(width=w, height=self.height)
+        self._img_normal = _render_pill_photo(
+            w, self.height, self.radius, cfg["bg"], cfg["border"], self.parent_bg, ic, cfg["icon_color"], icon_x
+        )
+        self._img_hover = _render_pill_photo(
+            w, self.height, self.radius, cfg["hover_bg"], cfg["hover_border"], self.parent_bg, ic, cfg["icon_color"], icon_x
+        )
+        self._redraw()
+
+    def _redraw(self) -> None:
+        self.canvas.delete("all")
+        img = self._img_hover if self._hover else self._img_normal
+        self.canvas.create_image(0, 0, anchor="nw", image=img)
+        txt = self._state_cfg.get("text", "")
+        ic = self._state_cfg.get("icon", "")
+        if txt:
+            if ic:
+                tx = self.padx + 20
+                anchor = "w"
+            else:
+                tx = self._w // 2
+                anchor = "center"
+            self.canvas.create_text(
+                tx,
+                self.height // 2,
+                text=txt,
+                fill=self._state_cfg["fg"],
+                font=self._font,
+                anchor=anchor,
+            )
+
+    def _on_enter(self, _e: Any = None) -> None:
+        self._hover = True
+        self._redraw()
+
+    def _on_leave(self, _e: Any = None) -> None:
+        self._hover = False
+        self._redraw()
+
+    def _on_click(self, _e: Any = None) -> None:
+        if self.command:
+            self.command()
+
+    def pack(self, **kw: Any) -> "CanvasPillButton":
+        self.canvas.pack(**kw)
+        return self
+
+    def pack_forget(self) -> None:
+        self.canvas.pack_forget()
+
+
+class CanvasToggleSwitch:
+    """Silky 2x anti-aliased shadcn Toggle Switch (replaces 1998 Checkbutton!)."""
+
+    def __init__(
+        self,
+        parent: Any,
+        label: str,
+        initial: bool = True,
+        on_change: Optional[Callable[[bool], Any]] = None,
+        bg: str = C_BG,
+        fg: str = C_INK,
+        font_size: int = 8,
+    ) -> None:
+        import tkinter as tk
+
+        self._val = bool(initial)
+        self._on_change = on_change
+        self._bg = bg
+        self.frame = tk.Frame(parent, bg=bg, cursor="hand2")
+        self.sw = tk.Canvas(self.frame, width=36, height=20, bg=bg, highlightthickness=0, bd=0, cursor="hand2")
+        self.sw.pack(side="left")
+        self.lbl = tk.Label(self.frame, text=label, bg=bg, fg=fg, font=(UI_FONT, font_size), cursor="hand2")
+        self.lbl.pack(side="left", padx=(8, 0))
+
+        self._img_on = self._build_img(True)
+        self._img_off = self._build_img(False)
+        self._draw()
+
+        for w in (self.frame, self.sw, self.lbl):
+            w.bind("<ButtonRelease-1>", self._toggle)
+
+    def _build_img(self, checked: bool) -> ImageTk.PhotoImage:
+        w, h, s = 36, 20, 2
+        img = Image.new("RGBA", (w * s, h * s), _hex_rgba(self._bg))
+        d = ImageDraw.Draw(img)
+        track = _hex_rgba(C_BLUE if checked else C_BORDER_STRONG)
+        d.rounded_rectangle([1, 1, w * s - 2, h * s - 2], radius=(h * s) // 2, fill=track)
+        knob_r = 14
+        kx = (w * s - 4 - knob_r * 2) if checked else 4
+        ky = 4
+        d.ellipse([kx, ky, kx + knob_r * 2, ky + knob_r * 2], fill=_hex_rgba("#FFFFFF"))
+        return ImageTk.PhotoImage(img.resize((w, h), Image.Resampling.LANCZOS))
+
+    def _draw(self) -> None:
+        self.sw.delete("all")
+        self.sw.create_image(0, 0, anchor="nw", image=self._img_on if self._val else self._img_off)
+
+    def _toggle(self, _e: Any = None) -> None:
+        self._val = not self._val
+        self._draw()
+        if self._on_change:
+            self._on_change(self._val)
+
+    def get(self) -> bool:
+        return self._val
+
+    def set(self, val: bool) -> None:
+        self._val = bool(val)
+        self._draw()
+
+    def pack(self, **kw: Any) -> "CanvasToggleSwitch":
+        self.frame.pack(**kw)
+        return self
+
+
+class CanvasSegmentControl:
+    """Clean shadcn Segmented Pill Control (replaces ugly Radiobutton circles!)."""
+
+    def __init__(
+        self,
+        parent: Any,
+        options: list[tuple[str, str]],
+        initial: str,
+        on_change: Optional[Callable[[str], Any]] = None,
+        parent_bg: str = C_BG,
+    ) -> None:
+        import tkinter as tk
+
+        self._value = initial
+        self._on_change = on_change
+        self.frame = tk.Frame(parent, bg=C_MUTED_BG, padx=3, pady=3)
+        self._btns: dict[str, CanvasPillButton] = {}
+        for key, label in options:
+            btn = CanvasPillButton(
+                self.frame,
+                text=label,
+                command=lambda k=key: self.set(k),
+                bg=C_BG if key == initial else C_MUTED_BG,
+                hover_bg=C_BG if key == initial else "#EBECEF",
+                fg=C_INK if key == initial else C_SEC,
+                border=C_BORDER if key == initial else "",
+                parent_bg=C_MUTED_BG,
+                height=26,
+                radius=7,
+                padx=10,
+                bold=(key == initial),
+            )
+            btn.pack(side="left", padx=1)
+            self._btns[key] = btn
+
+    def set(self, key: str) -> None:
+        self._value = key
+        for k, b in self._btns.items():
+            active = k == key
+            b.configure_style(
+                bg=C_BG if active else C_MUTED_BG,
+                hover_bg=C_BG if active else "#EBECEF",
+                fg=C_INK if active else C_SEC,
+                border=C_BORDER if active else "",
+            )
+        if self._on_change:
+            self._on_change(key)
+
+    def get(self) -> str:
+        return self._value
+
+    def pack(self, **kw: Any) -> "CanvasSegmentControl":
+        self.frame.pack(**kw)
+        return self
+
+
+class RoundedInput:
+    """Clean shadcn-style rounded text input (no ugly Win32 sunken border!)."""
+
+    def __init__(
+        self,
+        parent: Any,
+        initial: str = "",
+        mono: bool = False,
+        parent_bg: str = C_BG,
+    ) -> None:
+        import tkinter as tk
+
+        self.var = tk.StringVar(value=initial)
+        self.frame = tk.Frame(parent, bg=C_BG, highlightbackground=C_BORDER, highlightcolor=C_BLUE, highlightthickness=1)
+        self.entry = tk.Entry(
+            self.frame,
+            textvariable=self.var,
+            bg=C_BG,
+            fg=C_INK,
+            insertbackground=C_BLUE,
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
+            font=(MONO_FONT if mono else UI_FONT, 9),
+        )
+        self.entry.pack(fill="x", padx=9, pady=6)
+
+    def get(self) -> str:
+        return self.var.get()
+
+    def set(self, val: str) -> None:
+        self.var.set(val)
+
+    def pack(self, **kw: Any) -> "RoundedInput":
+        self.frame.pack(**kw)
+        return self
+
+
+def _clean_text_local(raw: str, mode: str) -> str:
+    s = str(raw or "")
+    if mode == "raw":
+        return s
+    if mode == "single_line":
+        return " ".join(s.split()).strip()
+    if mode == "digits":
+        m = re.findall(r"[-+]?\d+(?:\.\d+)?", s)
+        return "".join(m) if len(m) == 1 else " ".join(m)
+    if mode == "alnum":
+        m = re.findall(r"[A-Za-z0-9_-]+", s)
+        return " ".join(m).strip()
+    return s.strip()
+
+
+# ============================================================================
+# 1. Runtime Monitor HUD (Anti-Aliased White Pill, WS_EX_NOACTIVATE)
+# ============================================================================
 
 def main_hud_light(workflow_name: str, api_base: str, run_id: str) -> None:
-    """Clean Google White minimal runtime execution pill HUD."""
+    """Clean minimal white runtime execution pill HUD."""
     ensure_dpi_aware()
     import tkinter as tk
 
@@ -121,31 +560,31 @@ def main_hud_light(workflow_name: str, api_base: str, run_id: str) -> None:
     root.title("AutoForge 运行中")
     root.overrideredirect(True)
     root.attributes("-topmost", True)
-    root.configure(bg=G_WHITE)
+    root.configure(bg=C_BG)
 
     sw = root.winfo_screenwidth()
     sh = root.winfo_screenheight()
-    hud_w, hud_h = 396, 80
+    hud_w, hud_h = 412, 82
     root.geometry(f"{hud_w}x{hud_h}+{sw - hud_w - 22}+{sh - hud_h - 66}")
 
-    frame = tk.Frame(root, bg=G_WHITE, highlightbackground=G_BORDER, highlightthickness=1)
+    frame = tk.Frame(root, bg=C_BG, highlightbackground=C_BORDER, highlightthickness=1)
     frame.pack(fill="both", expand=True)
 
     drag_pos = {"x": 0, "y": 0}
     frame.bind("<Button-1>", lambda e: drag_pos.update(x=e.x, y=e.y))
     frame.bind("<B1-Motion>", lambda e: root.geometry(f"+{root.winfo_x() + e.x - drag_pos['x']}+{root.winfo_y() + e.y - drag_pos['y']}"))
 
-    top_row = tk.Frame(frame, bg=G_WHITE)
-    top_row.pack(fill="x", padx=12, pady=(8, 2))
-    dot_lbl = tk.Label(top_row, text="●", fg=G_BLUE, bg=G_WHITE, font=("Segoe UI", 10, "bold"))
+    top_row = tk.Frame(frame, bg=C_BG)
+    top_row.pack(fill="x", padx=14, pady=(10, 2))
+    dot_lbl = tk.Label(top_row, text="●", fg=C_BLUE, bg=C_BG, font=("Segoe UI", 9, "bold"))
     dot_lbl.pack(side="left")
-    tk.Label(top_row, text=f" {workflow_name[:22]}", fg=G_INK, bg=G_WHITE, font=("Microsoft YaHei UI", 9, "bold")).pack(side="left")
-    timer_lbl = tk.Label(top_row, text="0.0s", fg=G_MUTED, bg=G_WHITE, font=("Consolas", 9))
+    tk.Label(top_row, text=f" {workflow_name[:22]}", fg=C_INK, bg=C_BG, font=(UI_FONT, 9, "bold")).pack(side="left")
+    timer_lbl = tk.Label(top_row, text="0.0s", fg=C_MUTED, bg=C_BG, font=(MONO_FONT, 9))
     timer_lbl.pack(side="right")
 
-    bot_row = tk.Frame(frame, bg=G_WHITE)
-    bot_row.pack(fill="x", padx=12, pady=(2, 8))
-    step_lbl = tk.Label(bot_row, text="准备启动...", fg=G_SEC, bg=G_WHITE, font=("Microsoft YaHei UI", 8), anchor="w")
+    bot_row = tk.Frame(frame, bg=C_BG)
+    bot_row.pack(fill="x", padx=14, pady=(3, 9))
+    step_lbl = tk.Label(bot_row, text="准备启动...", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8), anchor="w")
     step_lbl.pack(side="left", fill="x", expand=True)
 
     state = {"paused": False, "start": time.time()}
@@ -159,12 +598,12 @@ def main_hud_light(workflow_name: str, api_base: str, run_id: str) -> None:
                 pass
         threading.Thread(target=_go, daemon=True).start()
 
-    _pill_btn(bot_row, "停止 F12", lambda: post_action("stop"), fg=G_RED_INK, bg=G_RED_TINT, hover_bg="#FAD2CF", bold=True, padx=8, pady=2).pack(side="right")
-    _pill_btn(bot_row, "单步", lambda: post_action("step-over"), fg=G_BLUE_INK, bg=G_BLUE_TINT, hover_bg="#D2E3FC", padx=7, pady=2).pack(side="right", padx=(0, 4))
-    pause_btn = _pill_btn(bot_row, "暂停", lambda: post_action("resume" if state["paused"] else "pause"), fg=G_INK, bg=G_TONAL, hover_bg=G_HOVER, padx=7, pady=2)
-    pause_btn.pack(side="right", padx=(4, 4))
+    CanvasPillButton(bot_row, "停止 F12", lambda: post_action("stop"), icon="stop", fg=C_RED_INK, bg=C_RED_TINT, hover_bg="#FEE2E2", border=C_RED_BORDER, height=24, radius=12, padx=8, bold=True).pack(side="right")
+    CanvasPillButton(bot_row, "单步", lambda: post_action("step-over"), fg=C_BLUE_INK, bg=C_BLUE_TINT, hover_bg="#DBEAFE", border=C_BLUE_BORDER, height=24, radius=12, padx=8).pack(side="right", padx=(0, 5))
+    pause_btn = CanvasPillButton(bot_row, "暂停", lambda: post_action("resume" if state["paused"] else "pause"), fg=C_INK, bg=C_MUTED_BG, hover_bg=C_HOVER, height=24, radius=12, padx=8)
+    pause_btn.pack(side="right", padx=(5, 5))
 
-    _apply_google_light_glass(root, alpha=0.96, no_activate=True)
+    _apply_google_light_glass(root, alpha=0.97, no_activate=True)
 
     def tick_timer():
         timer_lbl.config(text=f"{time.time() - state['start']:.1f}s")
@@ -178,21 +617,16 @@ def main_hud_light(workflow_name: str, api_base: str, run_id: str) -> None:
                 return
             try:
                 msg = json.loads(line)
-                step_txt = msg.get("step", "")
-                prog = msg.get("progress", "")
-                paused = bool(msg.get("paused", False))
-                state["paused"] = paused
-                display = f"[{prog}] {step_txt}" if prog else step_txt
-
-                def _apply(d=display, p=paused):
-                    step_lbl.config(text=d[:30])
-                    pause_btn.config(text="继续" if p else "暂停")
-                    dot_lbl.config(fg=G_AMBER_INK if p else G_BLUE)
-
-                root.after(0, _apply)
+                t = msg.get("text", "")
+                p = bool(msg.get("paused", False))
+                state["paused"] = p
+                root.after(0, lambda tt=t, pp=p: (
+                    step_lbl.config(text=tt[:34]),
+                    dot_lbl.config(fg=C_AMBER_INK if pp else C_BLUE),
+                    pause_btn.configure_style(text="继续" if pp else "暂停"),
+                ))
             except Exception:
                 pass
-        root.after(0, root.quit)
 
     threading.Thread(target=read_stdin, daemon=True).start()
     root.after(200, tick_timer)
@@ -203,1157 +637,1396 @@ def main_hud_light(workflow_name: str, api_base: str, run_id: str) -> None:
         pass
 
 
+# ============================================================================
+# 2. Floating Recording Director Bar (Anti-Aliased Capsule + Extract Result!)
+# ============================================================================
+
 def main_recorder_pill_light(api_base: str) -> None:
     """
-    Instant-launch, non-focus-stealing (WS_EX_NOACTIVATE) Google Material 3 White Recording Pill Bar.
-    All tool dialogs feature seamless immediate live execution & branch-scoped recording!
+    Modern Anti-Aliased Capsule Recording Bar:
+    - True WS_EX_NOACTIVATE: never steals focus or closes target dropdowns/menus!
+    - 100% custom Pillow 2x anti-aliased pill buttons & icons (zero retro Win32 chrome!)
+    - First-class `提取结果` tool: OCR region / CDP web element / clipboard with instant
+      live preview, cleaning chips, auto Ctrl+V binding & Data Pool push!
+    - Branch-aware Vision Patrol & 1-click seamless `找图点`!
     """
     ensure_dpi_aware()
     import tkinter as tk
-    from tkinter import ttk
-
-    user32 = ctypes.windll.user32
 
     root = tk.Tk()
-    root.title("AutoForge 录制控制条")
+    root.title("AutoForge 录制悬浮条")
     root.overrideredirect(True)
     root.attributes("-topmost", True)
-    root.configure(bg=G_WHITE)
+    root.configure(bg=C_BG)
 
     sw = root.winfo_screenwidth()
-    sh = root.winfo_screenheight()
-    dpi = max(1.0, min(2.2, root.winfo_fpixels("1i") / 96.0))
+    pill_h = 52
+    # Width adapts dynamically as pills appear/update
+    root.geometry(f"+{max(12, (sw - 860) // 2)}+12")
 
-    # Crisp pure-white elevated Google bar with 1px light border
-    frame = tk.Frame(root, bg=G_WHITE, highlightbackground=G_BORDER, highlightthickness=1)
-    frame.pack(fill="both", expand=True)
+    outer = tk.Frame(root, bg=C_BG, highlightbackground=C_BORDER, highlightthickness=1)
+    outer.pack(fill="both", expand=True)
 
-    drag_pos = {"x": 0, "y": 0}
-    def _start_drag(e):
-        drag_pos["x"], drag_pos["y"] = e.x, e.y
-    def _do_drag(e):
-        root.geometry(f"+{root.winfo_x() + e.x - drag_pos['x']}+{root.winfo_y() + e.y - drag_pos['y']}")
-    frame.bind("<Button-1>", _start_drag)
-    frame.bind("<B1-Motion>", _do_drag)
+    bar = tk.Frame(outer, bg=C_BG, padx=10, pady=9)
+    bar.pack(fill="both", expand=True)
 
-    # Status dot + step count
-    dot = tk.Label(frame, text="●", fg="#EA4335", bg=G_WHITE, font=("Segoe UI", 10, "bold"))
-    dot.pack(side="left", padx=(12, 4))
+    # Dragging handle
+    drag = {"x": 0, "y": 0}
 
-    info_lbl = tk.Label(frame, text="录制 · 0步", fg=G_INK, bg=G_WHITE, font=("Microsoft YaHei UI", 9, "bold"), anchor="w")
-    info_lbl.pack(side="left", padx=(0, 6))
-    info_lbl.bind("<Button-1>", _start_drag)
-    info_lbl.bind("<B1-Motion>", _do_drag)
+    def start_drag(e):
+        drag["x"], drag["y"] = e.x, e.y
 
-    # Dynamic active branch pill (only shown when recording inside a condition_if THEN/ELSE branch!)
-    branch_frame = tk.Frame(frame, bg=G_WHITE)
-    branch_btn = _pill_btn(branch_frame, "", lambda: exit_branch(), fg=G_GREEN_INK, bg=G_GREEN_TINT, hover_bg="#CEEAD6", padx=8, pady=4, bold=True, font_size=8)
-    branch_btn.pack(side="left", padx=(0, 4))
+    def do_drag(e):
+        root.geometry(f"+{root.winfo_x() + e.x - drag['x']}+{root.winfo_y() + e.y - drag['y']}")
 
-    tk.Frame(frame, bg="#E8EAED", width=1).pack(side="left", fill="y", pady=9, padx=(2, 6))
+    # Left status cluster: recording dot + step counter + live step preview
+    left_box = tk.Frame(bar, bg=C_BG, cursor="fleur")
+    left_box.pack(side="left")
+    left_box.bind("<Button-1>", start_drag)
+    left_box.bind("<B1-Motion>", do_drag)
+
+    # Smooth 2x recording indicator dot
+    dot_canvas = tk.Canvas(left_box, width=16, height=16, bg=C_BG, highlightthickness=0, bd=0, cursor="fleur")
+    dot_canvas.pack(side="left", padx=(2, 4))
+    dot_canvas.bind("<Button-1>", start_drag)
+    dot_canvas.bind("<B1-Motion>", do_drag)
+
+    def _make_dot_img(inner_hex: str, halo_hex: str) -> ImageTk.PhotoImage:
+        img = Image.new("RGBA", (32, 32), _hex_rgba(C_BG))
+        d = ImageDraw.Draw(img)
+        d.ellipse([2, 2, 30, 30], fill=_hex_rgba(halo_hex))
+        d.ellipse([8, 8, 24, 24], fill=_hex_rgba(inner_hex))
+        return ImageTk.PhotoImage(img.resize((16, 16), Image.Resampling.LANCZOS))
+
+    dot_imgs = {
+        "rec_on": _make_dot_img("#DC2626", "#FEE2E2"),
+        "rec_dim": _make_dot_img("#EF4444", "#FEF2F2"),
+        "paused": _make_dot_img("#D97706", "#FEF3C7"),
+    }
+    dot_canvas.create_image(0, 0, anchor="nw", image=dot_imgs["rec_on"])
+
+    count_lbl = tk.Label(left_box, text="0 步", fg=C_INK, bg=C_BG, font=(UI_FONT, 9, "bold"), cursor="fleur")
+    count_lbl.pack(side="left", padx=(0, 6))
+    count_lbl.bind("<Button-1>", start_drag)
+    count_lbl.bind("<B1-Motion>", do_drag)
+
+    step_lbl = tk.Label(left_box, text="请操作目标窗口", fg=C_MUTED, bg=C_BG, font=(UI_FONT, 8), width=15, anchor="w", cursor="fleur")
+    step_lbl.pack(side="left")
+    step_lbl.bind("<Button-1>", start_drag)
+    step_lbl.bind("<B1-Motion>", do_drag)
 
     state: dict[str, Any] = {
         "paused": False,
-        "blink": True,
         "modal_open": False,
-        "last_target_hwnd": 0,
-        "last_click_xy": None,
-        "own_hwnd": 0,
-        "poll_busy": False,
+        "blink": True,
         "active_scope": None,
-        "client": None,
+        "live_vars": {},
+        "extract_seq": 0,
     }
 
-    def _get_client():
-        if state["client"] is None:
-            import httpx
-            state["client"] = httpx.Client(base_url=api_base, timeout=4.0)
-        return state["client"]
-
-    def _restore_target_window():
-        hwnd = state.get("last_target_hwnd")
-        if hwnd:
-            try:
-                from app.core.window_engine import activate_window
-                activate_window(hwnd=hwnd, timeout_sec=0.6)
-                time.sleep(0.06)
-            except Exception:
-                pass
-
-    def post_bg(path: str, payload: Optional[dict] = None):
+    def post_bg(path: str, payload: Optional[dict] = None, cb: Any = None):
         def _go():
+            import httpx
+            res = None
             try:
-                _get_client().post(path, json=payload or {}, timeout=12.0)
+                r = httpx.post(f"{api_base}{path}", json=payload or {}, timeout=120.0)
+                if r.status_code == 200:
+                    res = r.json()
             except Exception:
                 pass
+            if cb:
+                root.after(0, lambda: cb(res))
         threading.Thread(target=_go, daemon=True).start()
-
-    def exit_branch():
-        post_bg("/api/tools/recorder/scope", {"branch": "main"})
 
     def pause_for_modal():
         state["modal_open"] = True
         post_bg("/api/tools/recorder/pause")
 
-    def resume_after_modal(restore_win: bool = True):
+    def resume_after_modal():
         state["modal_open"] = False
-        def _go():
-            if restore_win:
-                _restore_target_window()
-            try:
-                _get_client().post("/api/tools/recorder/resume", timeout=2.0)
-            except Exception:
-                pass
-        threading.Thread(target=_go, daemon=True).start()
+        post_bg("/api/tools/recorder/resume")
 
-    def refit_bar():
-        root.update_idletasks()
-        bw = max(int(860 * dpi), root.winfo_reqwidth() + int(16 * dpi))
-        bh = max(int(44 * dpi), root.winfo_reqheight() + 4)
-        cur_x = root.winfo_x()
-        cur_y = root.winfo_y()
-        if cur_x <= 0 and cur_y <= 0:
-            cur_x = max(10, (sw - bw) // 2)
-            cur_y = 14
-        root.geometry(f"{bw}x{bh}+{cur_x}+{cur_y}")
+    def exit_branch():
+        post_bg("/api/tools/recorder/scope", {"branch": "main"}, lambda _r: step_lbl.config(text="已退回主流程", fg=C_GREEN_INK))
 
-    def create_google_modal(title: str, subtitle: str = "") -> tuple[tk.Toplevel, tk.Frame, tk.Frame]:
+    # Dynamic branch exit pill (shown ONLY when inside THEN / ELSE branch!)
+    branch_pill = CanvasPillButton(
+        bar,
+        text="正常分支 · 退出",
+        command=exit_branch,
+        bg=C_GREEN_TINT,
+        hover_bg="#DCFCE7",
+        fg=C_GREEN_INK,
+        border=C_GREEN_BORDER,
+        height=28,
+        radius=14,
+        padx=10,
+        bold=True,
+    )
+
+    # Dynamic live-extracted result quick badge (appears when >= 1 variable extracted!)
+    def open_quick_vars():
+        open_data_var_popover(prefer_extracted=True)
+
+    var_quick_pill = CanvasPillButton(
+        bar,
+        text="已提 1 项",
+        command=open_quick_vars,
+        icon="spark",
+        bg=C_BLUE_TINT,
+        hover_bg="#DBEAFE",
+        fg=C_BLUE_INK,
+        border=C_BLUE_BORDER,
+        height=28,
+        radius=14,
+        padx=9,
+        bold=True,
+    )
+
+    def _sep():
+        tk.Frame(bar, bg=C_BORDER, width=1, height=22).pack(side="left", padx=7)
+
+    _sep()
+
+    # ---- Modern Anchored Popover Sheet Factory (replaces retro Windows dialogs!) ----
+    def create_popover_sheet(title: str, subtitle: str, width: int = 500):
         dlg = tk.Toplevel(root)
-        dlg.withdraw()
         dlg.title(title)
+        dlg.overrideredirect(True)
         dlg.attributes("-topmost", True)
-        dlg.configure(bg=G_WHITE)
-        dlg.resizable(True, True)
+        dlg.configure(bg=C_BG)
 
-        # Clean Google Dialog Header
-        hdr = tk.Frame(dlg, bg=G_WHITE)
-        hdr.pack(side="top", fill="x", padx=20, pady=(16, 10))
-        tk.Label(hdr, text=title, fg=G_INK, bg=G_WHITE, font=("Microsoft YaHei UI", 11, "bold"), anchor="w").pack(fill="x")
+        # Position cleanly right underneath the floating bar!
+        root.update_idletasks()
+        bx = root.winfo_x()
+        bw = root.winfo_width()
+        by = root.winfo_y() + root.winfo_height() + 8
+        px = max(16, min(sw - width - 16, bx + (bw - width) // 2))
+        dlg.geometry(f"{width}x420+{px}+{by}")
+
+        card = tk.Frame(dlg, bg=C_BG, highlightbackground=C_BORDER_STRONG, highlightthickness=1)
+        card.pack(fill="both", expand=True)
+
+        # Clean drag header
+        hdr = tk.Frame(card, bg=C_SUB, padx=16, pady=12)
+        hdr.pack(fill="x")
+        hdrag = {"x": 0, "y": 0}
+        hdr.bind("<Button-1>", lambda e: hdrag.update(x=e.x, y=e.y))
+        hdr.bind("<B1-Motion>", lambda e: dlg.geometry(f"+{dlg.winfo_x() + e.x - hdrag['x']}+{dlg.winfo_y() + e.y - hdrag['y']}"))
+
+        tcol = tk.Frame(hdr, bg=C_SUB)
+        tcol.pack(side="left", fill="x", expand=True)
+        tk.Label(tcol, text=title, fg=C_INK, bg=C_SUB, font=(UI_FONT, 10, "bold"), anchor="w").pack(fill="x")
         if subtitle:
-            tk.Label(hdr, text=subtitle, fg=G_SEC, bg=G_WHITE, font=("Microsoft YaHei UI", 8), anchor="w", wraplength=520, justify="left").pack(fill="x", pady=(3, 0))
-        tk.Frame(dlg, bg="#E8EAED", height=1).pack(side="top", fill="x")
+            tk.Label(tcol, text=subtitle, fg=C_MUTED, bg=C_SUB, font=(UI_FONT, 8), anchor="w").pack(fill="x", pady=(1, 0))
 
-        # Pinned Google Light Footer
-        footer = tk.Frame(dlg, bg=G_SURFACE, highlightbackground="#E8EAED", highlightthickness=1)
-        footer.pack(side="bottom", fill="x")
+        close_holder = {"fn": None}
+        CanvasPillButton(
+            hdr,
+            text="",
+            icon="close",
+            command=lambda: close_holder["fn"]() if close_holder["fn"] else dlg.destroy(),
+            bg=C_SUB,
+            hover_bg=C_HOVER,
+            fg=C_SEC,
+            parent_bg=C_SUB,
+            height=26,
+            radius=13,
+            padx=5,
+            min_width=26,
+        ).pack(side="right")
 
-        body = tk.Frame(dlg, bg=G_WHITE)
-        body.pack(side="top", fill="both", expand=True, padx=20, pady=14)
-        return dlg, body, footer
+        tk.Frame(card, bg=C_BORDER, height=1).pack(fill="x")
+        body = tk.Frame(card, bg=C_BG, padx=16, pady=12)
+        body.pack(fill="both", expand=True)
+        tk.Frame(card, bg=C_BORDER, height=1).pack(fill="x")
+        footer = tk.Frame(card, bg=C_SUB, padx=16, pady=10)
+        footer.pack(fill="x")
 
-    def show_modal(dlg: tk.Toplevel, min_w: int = 540):
-        dlg.update_idletasks()
-        rw = max(int(min_w * dpi), dlg.winfo_reqwidth() + int(28 * dpi))
-        rh = min(sh - int(96 * dpi), dlg.winfo_reqheight() + int(22 * dpi))
-        mx = max(12, (sw - rw) // 2)
-        my = max(int(68 * dpi), min(int(92 * dpi), (sh - rh) // 2))
-        dlg.geometry(f"{rw}x{rh}+{mx}+{my}")
-        dlg.deiconify()
-        _apply_google_light_glass(dlg, alpha=0.98, no_activate=False)
-        dlg.lift()
-        dlg.focus_force()
+        def finalize_size():
+            dlg.update_idletasks()
+            req_h = min(640, max(240, card.winfo_reqheight() + 4))
+            sh = root.winfo_screenheight()
+            fy = min(by, sh - req_h - 48)
+            dlg.geometry(f"{width}x{req_h}+{px}+{max(16, fy)}")
+            _apply_google_light_glass(dlg, alpha=0.99, no_activate=False)
+            dlg.lift()
+            dlg.focus_force()
 
-    def make_input(parent: tk.Frame, label: str, default: str = "") -> tk.StringVar:
-        row = tk.Frame(parent, bg=G_WHITE)
-        row.pack(fill="x", pady=4)
-        tk.Label(row, text=label, fg=G_SEC, bg=G_WHITE, font=("Microsoft YaHei UI", 8, "bold"), width=13, anchor="w").pack(side="left")
-        var = tk.StringVar(value=default)
-        tk.Entry(
-            row, textvariable=var, bg=G_SURFACE, fg=G_INK, insertbackground=G_BLUE,
-            relief="flat", highlightbackground=G_BORDER, highlightcolor=G_BLUE, highlightthickness=1,
-            font=("Microsoft YaHei UI", 9)
-        ).pack(side="left", fill="x", expand=True, ipady=4, ipadx=6)
-        return var
+        return dlg, body, footer, close_holder, finalize_size
 
-    def make_target_xy_card(parent: tk.Frame, dlg: tk.Toplevel, label_prefix: str = "填入位置"):
-        init_xy = state.get("last_click_xy")
-        tgt: dict[str, Optional[int]] = {
-            "x": int(init_xy[0]) if init_xy else None,
-            "y": int(init_xy[1]) if init_xy else None,
-        }
-        card = tk.Frame(parent, bg=G_SURFACE, highlightbackground="#E2E8F0", highlightthickness=1)
-        card.pack(fill="x", pady=5)
-
-        def _fmt():
-            if tgt["x"] is not None and tgt["y"] is not None:
-                return f"🎯 {label_prefix}：自动锁定上次点击处 ({tgt['x']}, {tgt['y']})"
-            return f"🎯 {label_prefix}：当前光标处（多段输入框可点右侧精确定点）"
-
-        lbl = tk.Label(card, text=_fmt(), fg=G_INK, bg=G_SURFACE, font=("Microsoft YaHei UI", 8), anchor="w", padx=10, pady=8)
-        lbl.pack(side="left", fill="x", expand=True)
-
-        def pick_target():
-            dlg.withdraw()
-            root.withdraw()
-            def _work():
-                try:
-                    res = _get_client().post("/api/tools/pick-point", timeout=120.0).json()
-                    if not res.get("cancelled"):
-                        tgt["x"], tgt["y"] = int(res["x"]), int(res["y"])
-                        root.after(0, lambda: lbl.config(text=_fmt(), fg=G_GREEN_INK))
-                finally:
-                    root.after(0, lambda: (root.deiconify(), dlg.deiconify(), dlg.lift()))
-            threading.Thread(target=_work, daemon=True).start()
-
-        _pill_btn(card, "重选位置", pick_target, fg=G_BLUE_INK, bg=G_BLUE_TINT, hover_bg="#D2E3FC", padx=10, pady=4, bold=True).pack(side="right", padx=8, pady=5)
-        return tgt
-
-    # ---- DIRECT 1-CLICK SEAMLESS IMAGE-CLICK (NEVER CLOSES DROPDOWNS / POPUPS!) ----
-    def quick_image_click_now():
-        """1-Click instant freeze -> crop icon/menu -> insert `image_click` -> IMMEDIATELY click center -> resume recording!"""
+    # ========================================================================
+    # TOOL 1 (HERO): 提取结果并复用 (OCR Region / CDP Web Element / Clipboard)
+    # ========================================================================
+    def open_extract_popover():
         if state["modal_open"]:
             return
-        state["modal_open"] = True
-        info_lbl.config(text="框选要点击的图标...", fg=G_BLUE_INK)
+        pause_for_modal()
+        state["extract_seq"] += 1
+        default_var = f"result_{state['extract_seq']}"
+
+        dlg, body, footer, close_holder, finalize_size = create_popover_sheet(
+            "提取操作结果并复用",
+            "抓下当前屏幕/网页返回的数据存为变量，接下来按 Ctrl+V 或点变量胶囊即可动态填入",
+            width=520,
+        )
+
+        ext: dict[str, Any] = {
+            "mode": "ocr_region",
+            "raw_text": "",
+            "clean_mode": "trim",
+            "region": None,
+            "selector": "",
+            "extract_type": "inner_text",
+            "send_copy": False,
+            "pools": [],
+            "extracted": False,
+        }
+
+        def close_me():
+            dlg.destroy()
+            resume_after_modal()
+
+        close_holder["fn"] = close_me
+        dlg.bind("<Escape>", lambda _e: close_me())
+
+        # Step A: 3 Clean Clickable Source Cards (zero retro widgets!)
+        tk.Label(body, text="1. 选择怎么抓取当前结果（点一下立刻抓取预览）", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 6))
+        cards_row = tk.Frame(body, bg=C_BG)
+        cards_row.pack(fill="x", pady=(0, 10))
+
+        preview_status = tk.Label(body, text="点击上方任一方式，立即抓取并预览结果", fg=C_MUTED, bg=C_BG, font=(UI_FONT, 8), anchor="w")
+
+        # Live preview panel
+        preview_box = tk.Frame(body, bg=C_SUB, highlightbackground=C_BORDER, highlightthickness=1, padx=10, pady=8)
+        preview_val_lbl = tk.Label(preview_box, text="（尚未抓取）", fg=C_MUTED, bg=C_SUB, font=(MONO_FONT, 10, "bold"), anchor="w", justify="left", wraplength=460)
+        preview_val_lbl.pack(fill="x")
+
+        def refresh_preview():
+            cleaned = _clean_text_local(ext["raw_text"], ext["clean_mode"])
+            if ext["extracted"]:
+                if cleaned:
+                    preview_val_lbl.config(text=cleaned[:260], fg=C_INK)
+                    preview_box.config(highlightbackground=C_BLUE_BORDER, bg=C_BLUE_TINT)
+                    preview_val_lbl.config(bg=C_BLUE_TINT)
+                else:
+                    preview_val_lbl.config(text="（已执行抓取，但内容为空，可重新框选或调整清洗规则）", fg=C_AMBER_INK)
+                    preview_box.config(highlightbackground=C_AMBER_BORDER, bg=C_AMBER_TINT)
+                    preview_val_lbl.config(bg=C_AMBER_TINT)
+
+        def run_ocr_crop():
+            ext["mode"] = "ocr_region"
+            dlg.withdraw()
+            root.withdraw()
+
+            def _work():
+                import httpx
+                try:
+                    c_res = httpx.post(f"{api_base}/api/tools/crop-region", json={"save_as_template": False}, timeout=120.0).json()
+                    if c_res.get("cancelled") or not c_res.get("region"):
+                        root.after(0, lambda: (root.deiconify(), dlg.deiconify(), dlg.lift()))
+                        return
+                    rg = c_res["region"]
+                    ext["region"] = rg
+                    root.after(0, lambda: (
+                        root.deiconify(),
+                        dlg.deiconify(),
+                        dlg.lift(),
+                        preview_status.config(text=f"正在识别框选区域 ({rg['width']}×{rg['height']})...", fg=C_BLUE_INK),
+                    ))
+                    ex_res = httpx.post(
+                        f"{api_base}/api/tools/recorder/live-extract",
+                        json={"mode": "ocr_region", "region": rg, "clean_mode": "raw"},
+                        timeout=30.0,
+                    ).json()
+                    ext["raw_text"] = ex_res.get("text", "")
+                    ext["extracted"] = True
+                    root.after(0, lambda: (
+                        preview_status.config(text=f"✓ 框选识字成功 ({rg['width']}×{rg['height']}) · 可按需切换下方清洗规则", fg=C_GREEN_INK),
+                        refresh_preview(),
+                        finalize_size(),
+                    ))
+                except Exception as err:
+                    root.after(0, lambda e=str(err): (
+                        root.deiconify(),
+                        dlg.deiconify(),
+                        preview_status.config(text=f"识字失败: {e[:60]}", fg=C_RED_INK),
+                    ))
+
+            threading.Thread(target=_work, daemon=True).start()
+
+        def run_web_pick():
+            ext["mode"] = "web_element"
+            dlg.withdraw()
+
+            def _work():
+                import httpx
+                try:
+                    ex_res = httpx.post(
+                        f"{api_base}/api/tools/recorder/live-extract",
+                        json={"mode": "web_element", "cdp_url": "http://127.0.0.1:9222", "clean_mode": "raw"},
+                        timeout=90.0,
+                    ).json()
+                    if ex_res.get("cancelled") or not ex_res.get("ok"):
+                        root.after(0, lambda: (dlg.deiconify(), dlg.lift(), preview_status.config(text="已取消或未检测到 CDP 浏览器（建议用左侧「框选屏幕识字」，通用所有浏览器！）", fg=C_AMBER_INK)))
+                        return
+                    ext["selector"] = ex_res.get("selector", "")
+                    ext["extract_type"] = ex_res.get("extract_type", "inner_text")
+                    ext["raw_text"] = ex_res.get("text", "")
+                    ext["extracted"] = True
+                    root.after(0, lambda: (
+                        dlg.deiconify(),
+                        dlg.lift(),
+                        preview_status.config(text=f"✓ 已提取网页元素 {ext['selector'][:36]}", fg=C_GREEN_INK),
+                        refresh_preview(),
+                        finalize_size(),
+                    ))
+                except Exception as err:
+                    root.after(0, lambda e=str(err): (
+                        dlg.deiconify(),
+                        dlg.lift(),
+                        preview_status.config(text=f"网页拾取不可用（请先启动 CDP 浏览器，或直接用「框选屏幕识字」）", fg=C_AMBER_INK),
+                    ))
+
+            threading.Thread(target=_work, daemon=True).start()
+
+        def run_clipboard_read(send_copy: bool):
+            ext["mode"] = "clipboard"
+            ext["send_copy"] = send_copy
+            if send_copy:
+                dlg.withdraw()
+
+            def _work():
+                import httpx
+                try:
+                    ex_res = httpx.post(
+                        f"{api_base}/api/tools/recorder/live-extract",
+                        json={"mode": "clipboard", "send_copy": send_copy, "clean_mode": "raw"},
+                        timeout=10.0,
+                    ).json()
+                    ext["raw_text"] = ex_res.get("text", "")
+                    ext["extracted"] = True
+                    root.after(0, lambda: (
+                        dlg.deiconify() if send_copy else None,
+                        dlg.lift(),
+                        preview_status.config(text="✓ 已读取剪贴板内容，可存入变量供后续使用", fg=C_GREEN_INK),
+                        refresh_preview(),
+                        finalize_size(),
+                    ))
+                except Exception as err:
+                    root.after(0, lambda e=str(err): (
+                        dlg.deiconify() if send_copy else None,
+                        preview_status.config(text=f"读取失败: {e[:50]}", fg=C_RED_INK),
+                    ))
+
+            threading.Thread(target=_work, daemon=True).start()
+
+        CanvasPillButton(
+            cards_row,
+            text="框选屏幕识字（通用推荐）",
+            icon="extract",
+            command=run_ocr_crop,
+            bg=C_BLUE_TINT,
+            hover_bg="#DBEAFE",
+            fg=C_BLUE_INK,
+            border=C_BLUE_BORDER,
+            height=34,
+            radius=10,
+            padx=11,
+            bold=True,
+        ).pack(side="left", padx=(0, 6))
+
+        CanvasPillButton(
+            cards_row,
+            text="点选网页元素",
+            icon="globe",
+            command=run_web_pick,
+            bg=C_BG,
+            hover_bg=C_MUTED_BG,
+            fg=C_INK,
+            border=C_BORDER,
+            height=34,
+            radius=10,
+            padx=10,
+        ).pack(side="left", padx=(0, 6))
+
+        CanvasPillButton(
+            cards_row,
+            text="读取剪贴板",
+            icon="clip",
+            command=lambda: run_clipboard_read(False),
+            bg=C_BG,
+            hover_bg=C_MUTED_BG,
+            fg=C_INK,
+            border=C_BORDER,
+            height=34,
+            radius=10,
+            padx=10,
+        ).pack(side="left")
+
+        preview_status.pack(fill="x", pady=(0, 4))
+        preview_box.pack(fill="x", pady=(0, 10))
+
+        # Step B: Live Clean-Mode Segmented Pill
+        tk.Label(body, text="2. 数据清洗（自动去掉多余空格或只留编号/数字）", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 5))
+        clean_seg = CanvasSegmentControl(
+            body,
+            options=[
+                ("trim", "去空格"),
+                ("single_line", "单行"),
+                ("digits", "仅数字"),
+                ("alnum", "仅编号"),
+                ("raw", "原文"),
+            ],
+            initial="trim",
+            on_change=lambda m: (ext.update(clean_mode=m), refresh_preview()),
+        )
+        clean_seg.pack(anchor="w", pady=(0, 10))
+
+        # Step C: Variable name + Copy to Clipboard Toggle + Optional Pool Push
+        row_var = tk.Frame(body, bg=C_BG)
+        row_var.pack(fill="x", pady=(0, 8))
+        tk.Label(row_var, text="存入变量名：", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold")).pack(side="left")
+        var_input = RoundedInput(row_var, initial=default_var, mono=True)
+        var_input.pack(side="left", fill="x", expand=True, padx=(4, 12))
+
+        tk.Label(row_var, text="同时存池：", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8)).pack(side="left")
+        pool_var = tk.StringVar(value="")
+        pool_menu_btn = tk.Menubutton(
+            row_var,
+            text="不存数据池 ▾",
+            bg=C_SUB,
+            fg=C_SEC,
+            activebackground=C_MUTED_BG,
+            relief="flat",
+            highlightbackground=C_BORDER,
+            highlightthickness=1,
+            font=(UI_FONT, 8),
+            padx=8,
+            pady=4,
+            cursor="hand2",
+        )
+        pool_menu = tk.Menu(pool_menu_btn, tearoff=0, bg=C_BG, fg=C_INK, font=(UI_FONT, 8))
+        pool_menu.add_command(label="不存入数据池", command=lambda: (pool_var.set(""), pool_menu_btn.config(text="不存数据池 ▾")))
+        pool_menu_btn.config(menu=pool_menu)
+        pool_menu_btn.pack(side="left")
+
+        def _load_pools():
+            import httpx
+            try:
+                cd = httpx.get(f"{api_base}/api/tools/recorder/context-data", timeout=3.0).json()
+                pls = cd.get("pools") or []
+                def _fill():
+                    for pl in pls:
+                        pname = pl["name"]
+                        pool_menu.add_command(
+                            label=f"写入「{pname}」",
+                            command=lambda n=pname: (pool_var.set(n), pool_menu_btn.config(text=f"{n[:10]} ▾")),
+                        )
+                root.after(0, _fill)
+            except Exception:
+                pass
+
+        threading.Thread(target=_load_pools, daemon=True).start()
+
+        copy_toggle = CanvasToggleSwitch(
+            body,
+            label="同步复制到剪贴板（接下来在任意输入框直接按 Ctrl+V，自动生成动态变量！）",
+            initial=True,
+        )
+        copy_toggle.pack(fill="x", pady=(2, 2))
+
+        def commit_extract():
+            if not ext["extracted"]:
+                preview_status.config(text="请先点击上方「框选屏幕识字 / 网页元素 / 剪贴板」完成抓取", fg=C_AMBER_INK)
+                return
+            vname = var_input.get().strip() or default_var
+            cleaned = _clean_text_local(ext["raw_text"], ext["clean_mode"])
+            payload = {
+                "mode": ext["mode"],
+                "var_name": vname,
+                "live_text": cleaned,
+                "clean_mode": ext["clean_mode"],
+                "region": ext["region"],
+                "selector": ext["selector"],
+                "extract_type": ext["extract_type"],
+                "send_copy": ext["send_copy"],
+                "copy_to_clipboard": copy_toggle.get(),
+                "push_pool_name": pool_var.get(),
+                "live_push_to_pool": bool(pool_var.get()),
+            }
+            dlg.destroy()
+
+            def _done(_r):
+                step_lbl.config(text=f"已存 {{{{{vname}}}}} · 可 Ctrl+V", fg=C_BLUE_INK)
+                resume_after_modal()
+
+            post_bg("/api/tools/recorder/commit-extract", payload, _done)
+
+        CanvasPillButton(footer, "取消", close_me, bg=C_BG, hover_bg=C_MUTED_BG, fg=C_SEC, border=C_BORDER, parent_bg=C_SUB, height=30, radius=15, padx=14).pack(side="left")
+        CanvasPillButton(
+            footer,
+            "保存变量并继续录",
+            commit_extract,
+            icon="check",
+            bg=C_BLUE,
+            hover_bg=C_BLUE_HOVER,
+            fg="#FFFFFF",
+            parent_bg=C_SUB,
+            height=30,
+            radius=15,
+            padx=16,
+            bold=True,
+        ).pack(side="right")
+
+        finalize_size()
+
+    # ========================================================================
+    # TOOL 2: 1-Click Seamless `找图点` (Freeze without closing dropdowns + click!)
+    # ========================================================================
+    def quick_image_click():
+        if state["modal_open"]:
+            return
+        pause_for_modal()
+        root.withdraw()
 
         def _work():
+            import httpx
             try:
-                _get_client().post("/api/tools/recorder/pause", timeout=2.0)
-                # Hide ONLY our bar briefly without activating target window so dropdown stays open!
-                root.after(0, root.withdraw)
-                time.sleep(0.04)
-                res = _get_client().post("/api/tools/crop-region", json={"save_as_template": True}, timeout=120.0).json()
-                root.after(0, root.deiconify)
-                if not res.get("cancelled") and res.get("filename") and res.get("region"):
-                    fn = str(res["filename"])
-                    rg = res["region"]
-                    cx = int(rg["left"]) + int(rg["width"]) // 2
-                    cy = int(rg["top"]) + int(rg["height"]) // 2
-                    step = {
-                        "name": f"✂ 找图点击「{fn.replace('.png', '')}」",
-                        "type": "image_click",
-                        "params": {"template": fn, "confidence": 0.82, "timeout_sec": 8, "button": "left", "clicks": 1},
-                    }
-                    # Insert AND immediately click the exact cropped center so target app opens next page seamlessly!
-                    _get_client().post(
-                        "/api/tools/recorder/insert-step",
-                        json={"steps": [step], "live_click_only": True, "live_click_x": cx, "live_click_y": cy},
-                        timeout=10.0,
-                    )
+                res = httpx.post(
+                    f"{api_base}/api/tools/crop-region",
+                    json={"save_as_template": True, "name": f"btn_{int(time.time()) % 10000}"},
+                    timeout=120.0,
+                ).json()
+                if res.get("cancelled") or not res.get("filename"):
+                    root.after(0, lambda: (root.deiconify(), resume_after_modal()))
+                    return
+                fname = res["filename"]
+                rg = res.get("region") or {}
+                cx = int(rg.get("left", 0)) + int(rg.get("width", 0)) // 2
+                cy = int(rg.get("top", 0)) + int(rg.get("height", 0)) // 2
+                step = {
+                    "name": f"找图点击「{fname.replace('.png', '')}」",
+                    "type": "image_click",
+                    "params": {"template": fname, "confidence": 0.82, "timeout_sec": 8, "button": "left", "clicks": 1},
+                }
+                httpx.post(
+                    f"{api_base}/api/tools/recorder/insert-step",
+                    json={"steps": [step], "live_click_only": True, "live_click_x": cx, "live_click_y": cy},
+                    timeout=10.0,
+                )
+                root.after(0, lambda: (
+                    root.deiconify(),
+                    step_lbl.config(text=f"已点「{fname[:12]}」", fg=C_GREEN_INK),
+                    resume_after_modal(),
+                ))
             except Exception:
-                root.after(0, root.deiconify)
-            finally:
-                state["modal_open"] = False
-                try:
-                    _get_client().post("/api/tools/recorder/resume", timeout=2.0)
-                except Exception:
-                    pass
-                root.after(0, lambda: info_lbl.config(fg=G_INK))
+                root.after(0, lambda: (root.deiconify(), resume_after_modal()))
 
         threading.Thread(target=_work, daemon=True).start()
 
-    # ---- 1. Vision Patrol / OCR Click / Image Click Wizard (WITH BRANCH-SCOPED RECORDING!) ----
-    def open_vision_patrol_dialog():
+    # ========================================================================
+    # TOOL 3: 视觉巡检 + 分支录制 / 找字点
+    # ========================================================================
+    def open_vision_popover():
         if state["modal_open"]:
             return
         pause_for_modal()
-        dlg, body, footer = create_google_modal(
-            "智能视觉巡检与识字点击",
-            "录制中无缝插入离线识字巡检、异常手机决策或找字/找图点击，支持直接进入条件分支继续录制",
+        dlg, body, footer, close_holder, finalize_size = create_popover_sheet(
+            "视觉巡检与找字点击",
+            "自动识字判断异常并唤起手机决策；支持指定接下来录进哪条逻辑分支",
+            width=510,
         )
 
-        # Clean Google Material 3 Segmented Tabs
-        mode_var = tk.StringVar(value="patrol")
-        seg_wrap = tk.Frame(body, bg=G_TONAL, padx=4, pady=4)
-        seg_wrap.pack(fill="x", pady=(0, 12))
-        tab_btns: dict[str, tk.Button] = {}
-        content_box = tk.Frame(body, bg=G_WHITE)
-        content_box.pack(fill="both", expand=True)
-
-        # Tab 1: OCR Patrol + Anomaly Mobile Decision + Branch Target Selector!
-        f_patrol = tk.Frame(content_box, bg=G_WHITE)
-        patrol_reg: dict[str, Any] = {"region": None}
-
-        reg_card = tk.Frame(f_patrol, bg=G_SURFACE, highlightbackground="#E2E8F0", highlightthickness=1)
-        reg_card.pack(fill="x", pady=(0, 8))
-        reg_lbl = tk.Label(reg_card, text="📷 巡检区域：整个屏幕（可点右侧框选局部区域更精准）", fg=G_INK, bg=G_SURFACE, font=("Microsoft YaHei UI", 8), anchor="w", padx=10, pady=8)
-        reg_lbl.pack(side="left", fill="x", expand=True)
-
-        ocr_preview = tk.Label(f_patrol, text="", fg=G_SEC, bg=G_BLUE_TINT, font=("Microsoft YaHei UI", 8), anchor="w", padx=10, pady=6, wraplength=500, justify="left")
-
-        def pick_patrol_reg():
-            dlg.withdraw()
-            root.withdraw()
-            def _w():
-                try:
-                    res = _get_client().post("/api/tools/crop-region", json={"save_as_template": False}, timeout=120.0).json()
-                    if not res.get("cancelled") and res.get("region"):
-                        rg = res["region"]
-                        patrol_reg["region"] = rg
-                        root.after(0, lambda: reg_lbl.config(text=f"✓ 已框选巡检区域：({rg['left']},{rg['top']}) {rg['width']}×{rg['height']}", fg=G_GREEN_INK))
-                finally:
-                    root.after(0, lambda: (root.deiconify(), dlg.deiconify(), dlg.lift()))
-            threading.Thread(target=_w, daemon=True).start()
-
-        def preview_ocr():
-            ocr_preview.config(text="⚡ 正在离线识字读取当前画面...", fg=G_BLUE_INK, bg=G_BLUE_TINT)
-            ocr_preview.pack(fill="x", pady=(0, 8))
-            dlg.withdraw()
-            root.withdraw()
-            def _w():
-                try:
-                    time.sleep(0.08)
-                    res = _get_client().post("/api/tools/vision/ocr-scan", json={"region": patrol_reg["region"]}, timeout=25.0).json()
-                    txt = (res.get("full_text") or "").replace("\n", " / ").strip()
-                    cnt = int(res.get("count", 0))
-                    msg = f"⚡ 实时识字 ({cnt}段)：{txt[:160]}" if txt else "⚡ 当前区域未识别到文字，可调整框选范围"
-                    root.after(0, lambda: ocr_preview.config(text=msg, fg=G_GREEN_INK if txt else G_AMBER_INK, bg=G_GREEN_TINT if txt else G_AMBER_TINT))
-                except Exception as e:
-                    root.after(0, lambda: ocr_preview.config(text=f"识字失败：{str(e)[:80]}", fg=G_RED_INK, bg=G_RED_TINT))
-                finally:
-                    root.after(0, lambda: (root.deiconify(), dlg.deiconify(), dlg.lift()))
-            threading.Thread(target=_w, daemon=True).start()
-
-        _pill_btn(reg_card, "⚡ 试读画面", preview_ocr, fg=G_GREEN_INK, bg=G_GREEN_TINT, hover_bg="#CEEAD6", padx=9, pady=4, bold=True).pack(side="right", padx=(2, 8), pady=5)
-        _pill_btn(reg_card, "✂ 框选区域", pick_patrol_reg, fg=G_BLUE_INK, bg=G_BLUE_TINT, hover_bg="#D2E3FC", padx=9, pady=4, bold=True).pack(side="right", padx=2, pady=5)
-
-        kw_var = make_input(f_patrol, "异常关键词:", "异常, 失败, 断开, Error, Timeout")
-        opts_var = make_input(f_patrol, "手机决策按钮:", "立即重试恢复, 忽略继续, 停止任务")
-
-        # ---- KEY UX UPGRADE: Explicit Branch Routing After Insert! ----
-        branch_card = tk.Frame(f_patrol, bg=G_SURFACE, highlightbackground="#D2E3FC", highlightthickness=1, padx=12, pady=10)
-        branch_card.pack(fill="x", pady=(8, 2))
-        tk.Label(branch_card, text="🧭 插入判断后，接下来你录制的步骤要放在哪条分支？", fg=G_INK, bg=G_SURFACE, font=("Microsoft YaHei UI", 8, "bold"), anchor="w").pack(fill="x", pady=(0, 5))
-
-        next_branch = tk.StringVar(value="main")
-        branch_choices = [
-            ("main", "继续录主流程（最省心 · 正常直接往下走，发现异常先暂停发手机决策）"),
-            ("else", "进入「正常分支」继续录（仅画面未发现异常时才执行后续操作）"),
-            ("then", "进入「异常分支」继续录（仅发现异常时才执行后续操作，如自动点重试）"),
-        ]
-        for bval, blbl in branch_choices:
-            tk.Radiobutton(
-                branch_card, text=blbl, variable=next_branch, value=bval,
-                bg=G_SURFACE, fg=G_INK, selectcolor=G_WHITE, activebackground=G_SURFACE,
-                font=("Microsoft YaHei UI", 8), anchor="w"
-            ).pack(fill="x", pady=1)
-
-        # Tab 2: OCR Find Text & Click (Seamless Live Click ON by default!)
-        f_ocr_click = tk.Frame(content_box, bg=G_WHITE)
-        ocr_q_var = make_input(f_ocr_click, "要找的文字:", "")
-        ocr_exact = tk.BooleanVar(value=False)
-        ocr_live = tk.BooleanVar(value=True)
-        r_oc = tk.Frame(f_ocr_click, bg=G_WHITE)
-        r_oc.pack(fill="x", pady=6)
-        tk.Checkbutton(r_oc, text="插入后立刻执行一次点击（无缝衔接下一步录制）", variable=ocr_live, bg=G_WHITE, fg=G_BLUE_INK, selectcolor=G_WHITE, activebackground=G_WHITE, font=("Microsoft YaHei UI", 8, "bold")).pack(side="left")
-        tk.Checkbutton(r_oc, text="严格全字匹配", variable=ocr_exact, bg=G_WHITE, fg=G_SEC, selectcolor=G_WHITE, activebackground=G_WHITE, font=("Microsoft YaHei UI", 8)).pack(side="left", padx=12)
-
-        # Tab 3: Crop Image & Click (Seamless Live Click ON by default!)
-        f_img_click = tk.Frame(content_box, bg=G_WHITE)
-        img_holder: dict[str, Any] = {"filename": "", "region": None}
-        img_card = tk.Frame(f_img_click, bg=G_SURFACE, highlightbackground="#E2E8F0", highlightthickness=1)
-        img_card.pack(fill="x", pady=6)
-        img_lbl = tk.Label(img_card, text="🎯 尚未框选目标图标（点击右侧框选，插入后将自动点击该位置无缝继续录）", fg=G_SEC, bg=G_SURFACE, font=("Microsoft YaHei UI", 8), anchor="w", padx=10, pady=10, wraplength=410, justify="left")
-        img_lbl.pack(side="left", fill="x", expand=True)
-
-        def crop_img():
-            dlg.withdraw()
-            root.withdraw()
-            def _w():
-                try:
-                    res = _get_client().post("/api/tools/crop-region", json={"save_as_template": True}, timeout=120.0).json()
-                    if not res.get("cancelled") and res.get("filename"):
-                        img_holder["filename"] = res["filename"]
-                        img_holder["region"] = res.get("region")
-                        root.after(0, lambda: img_lbl.config(text=f"✓ 已捕获图标模板：{res['filename']} ({res.get('width',0)}×{res.get('height',0)})", fg=G_GREEN_INK))
-                finally:
-                    root.after(0, lambda: (root.deiconify(), dlg.deiconify(), dlg.lift()))
-            threading.Thread(target=_w, daemon=True).start()
-
-        _pill_btn(img_card, "✂ 框选目标图标", crop_img, fg=G_BLUE_INK, bg=G_BLUE_TINT, hover_bg="#D2E3FC", padx=12, pady=6, bold=True).pack(side="right", padx=8, pady=6)
-        img_live = tk.BooleanVar(value=True)
-        tk.Checkbutton(f_img_click, text="插入后立刻点击框选中心位置（自动进入下一页，无缝衔接继续录）", variable=img_live, bg=G_WHITE, fg=G_BLUE_INK, selectcolor=G_WHITE, activebackground=G_WHITE, font=("Microsoft YaHei UI", 8, "bold")).pack(anchor="w", pady=4)
-
-        def switch_tab(key: str):
-            mode_var.set(key)
-            for k, b in tab_btns.items():
-                active = k == key
-                b.config(bg=G_WHITE if active else G_TONAL, fg=G_BLUE_INK if active else G_SEC)
-            for f in (f_patrol, f_ocr_click, f_img_click):
-                f.pack_forget()
-            (f_patrol if key == "patrol" else (f_ocr_click if key == "ocr_click" else f_img_click)).pack(fill="both", expand=True)
-
-        for key, label in [("patrol", "👁️ 异常巡检 + 手机决策"), ("ocr_click", "📝 找字并点击"), ("img_click", "✂ 找图并点击")]:
-            b = tk.Button(seg_wrap, text=label, command=lambda k=key: switch_tab(k), bg=G_TONAL, fg=G_SEC, relief="flat", bd=0, font=("Microsoft YaHei UI", 8, "bold"), padx=12, pady=6, cursor="hand2")
-            b.pack(side="left", fill="x", expand=True, padx=2)
-            tab_btns[key] = b
-
-        def on_close(_e=None):
+        def close_me():
             dlg.destroy()
             resume_after_modal()
 
-        def on_submit():
-            m = mode_var.get()
-            steps_to_add: list[dict[str, Any]] = []
-            enter_branch = ""
-            branch_label = ""
-            live_click_only = False
-            live_cx = live_cy = None
+        close_holder["fn"] = close_me
+        dlg.bind("<Escape>", lambda _e: close_me())
 
-            if m == "patrol":
-                kws = [k.strip() for k in kw_var.get().replace("，", ",").split(",") if k.strip()] or ["异常", "失败", "Error"]
-                opts = [o.strip() for o in opts_var.get().replace("，", ",").split(",") if o.strip()] or ["立即重试", "继续运行", "停止任务"]
-                rg = patrol_reg["region"]
-                steps_to_add.append({
-                    "name": "👁️ 离线识字巡检" + ("（局部区域）" if rg else "（全屏）"),
-                    "type": "ocr_read",
-                    "params": {"window_title": "", "region": rg, "save_to": "screen_text"},
-                })
+        mode_state = {"tab": "patrol", "region": None}
+        tab_patrol = tk.Frame(body, bg=C_BG)
+        tab_ocr = tk.Frame(body, bg=C_BG)
+
+        def switch_tab(t: str):
+            mode_state["tab"] = t
+            tab_patrol.pack_forget()
+            tab_ocr.pack_forget()
+            (tab_patrol if t == "patrol" else tab_ocr).pack(fill="x", pady=(8, 0))
+            finalize_size()
+
+        CanvasSegmentControl(
+            body,
+            options=[("patrol", "异常巡检 + 手机决策"), ("ocr_click", "屏幕找字并立刻点击")],
+            initial="patrol",
+            on_change=switch_tab,
+        ).pack(anchor="w")
+
+        # --- Tab 1: Patrol ---
+        rg_row = tk.Frame(tab_patrol, bg=C_SUB, highlightbackground=C_BORDER, highlightthickness=1, padx=10, pady=7)
+        rg_row.pack(fill="x", pady=(4, 8))
+        rg_lbl = tk.Label(rg_row, text="巡检范围：全屏（推荐点右侧框选重点区域）", fg=C_SEC, bg=C_SUB, font=(UI_FONT, 8), anchor="w")
+        rg_lbl.pack(side="left", fill="x", expand=True)
+
+        def pick_patrol_region():
+            dlg.withdraw()
+            root.withdraw()
+
+            def _w():
+                import httpx
+                try:
+                    r = httpx.post(f"{api_base}/api/tools/crop-region", json={"save_as_template": False}, timeout=120.0).json()
+                    if not r.get("cancelled") and r.get("region"):
+                        mode_state["region"] = r["region"]
+                        rg = r["region"]
+                        root.after(0, lambda: rg_lbl.config(text=f"✓ 已框选 ({rg['left']},{rg['top']}) {rg['width']}×{rg['height']}", fg=C_GREEN_INK))
+                finally:
+                    root.after(0, lambda: (root.deiconify(), dlg.deiconify(), dlg.lift()))
+
+            threading.Thread(target=_w, daemon=True).start()
+
+        CanvasPillButton(rg_row, "框选区域", pick_patrol_region, icon="crop", bg=C_BG, hover_bg=C_MUTED_BG, fg=C_BLUE_INK, border=C_BLUE_BORDER, parent_bg=C_SUB, height=26, radius=8, padx=9).pack(side="right")
+
+        tk.Label(tab_patrol, text="触发异常的关键词（逗号分隔，命中任意词即推送手机）", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(2, 4))
+        kw_in = RoundedInput(tab_patrol, initial="错误, 报错, 失败, 超时, 验证码, 异常")
+        kw_in.pack(fill="x", pady=(0, 8))
+
+        tk.Label(tab_patrol, text="插入巡检判断后，接下来录制的步骤放到哪条分支？", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(2, 5))
+        branch_seg = CanvasSegmentControl(
+            tab_patrol,
+            options=[
+                ("else", "录进正常分支 (推荐)"),
+                ("then", "录进异常分支"),
+                ("main", "继续录主流程"),
+            ],
+            initial="else",
+        )
+        branch_seg.pack(anchor="w", pady=(0, 4))
+
+        # --- Tab 2: OCR Click ---
+        tk.Label(tab_ocr, text="要查找并点击的屏幕文字（如：确认、下一步、提交）", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(4, 4))
+        ocr_in = RoundedInput(tab_ocr, initial="")
+        ocr_in.pack(fill="x", pady=(0, 8))
+        ocr_live_toggle = CanvasToggleSwitch(tab_ocr, "插入后立即识别并点击它，无缝进入下一步", initial=True)
+        ocr_live_toggle.pack(fill="x", pady=(0, 4))
+
+        tab_patrol.pack(fill="x", pady=(8, 0))
+
+        def on_confirm():
+            if mode_state["tab"] == "patrol":
+                kws = [k.strip() for k in kw_in.get().replace("，", ",").split(",") if k.strip()] or ["错误", "失败", "验证码"]
                 expr = f"any(k in str(vars.get('screen_text', '')) for k in {kws!r})"
-                steps_to_add.append({
-                    "name": f"判断异常关键字 ({'/'.join(kws[:3])})",
-                    "type": "condition_if",
-                    "params": {"expression": expr},
-                    "children": [
-                        {"name": "截取异常现场留档", "type": "screenshot", "params": {"window_title": "", "region": rg, "filename": "", "save_to": "alert_shot"}},
-                        {
-                            "name": "📱 异常手机决策",
-                            "type": "human_approval",
-                            "params": {
-                                "title": "⚠ 视觉巡检发现异常",
-                                "prompt": "画面检测到异常关键字，请查看截图并指示处理方式",
-                                "approval_type": "choice",
-                                "capture_mode": "region" if rg else "full_screen",
-                                "region": rg,
-                                "options": opts,
-                                "save_to": "patrol_decision",
-                                "timeout_sec": 300,
-                                "on_reject": "skip_remaining",
-                            },
-                        },
-                    ],
-                    "else_children": [
-                        {"name": "巡检正常 · 记录日志", "type": "log_message", "params": {"message": "视觉巡检正常，未发现异常", "level": "success"}}
-                    ],
-                })
-                b_choice = next_branch.get()
-                if b_choice in ("then", "else"):
-                    enter_branch = b_choice
-                    branch_label = "异常分支" if b_choice == "then" else "正常分支"
-            elif m == "ocr_click":
-                q = ocr_q_var.get().strip()
+                steps = [
+                    {
+                        "name": "视觉巡检识字 → {{screen_text}}",
+                        "type": "ocr_read",
+                        "params": {"region": mode_state["region"], "window_title": "", "save_to": "screen_text", "clean_mode": "trim"},
+                    },
+                    {
+                        "name": f"异常检测（命中 {', '.join(kws[:3])}）",
+                        "type": "condition_if",
+                        "params": {"expression": expr},
+                        "children": [
+                            {
+                                "name": "异常推送手机决策",
+                                "type": "human_approval",
+                                "params": {
+                                    "title": "巡检发现界面异常，请决策",
+                                    "prompt": "识别内容：{{screen_text}}",
+                                    "approval_type": "confirm",
+                                    "capture_mode": "region" if mode_state["region"] else "full_screen",
+                                    "region": mode_state["region"],
+                                    "save_to": "patrol_decision",
+                                    "on_reject": "fail",
+                                },
+                            }
+                        ],
+                        "else_children": [],
+                    },
+                ]
+                br = branch_seg.get()
+                dlg.destroy()
+                post_bg(
+                    "/api/tools/recorder/insert-step",
+                    {
+                        "steps": steps,
+                        "enter_branch": "" if br == "main" else br,
+                        "branch_label": "正常分支" if br == "else" else ("异常分支" if br == "then" else ""),
+                    },
+                    lambda _r: resume_after_modal(),
+                )
+            else:
+                q = ocr_in.get().strip()
                 if not q:
                     return
-                steps_to_add.append({
-                    "name": f"📝 找字点击「{q}」",
+                step = {
+                    "name": f"找字点击「{q[:14]}」",
                     "type": "ocr_click",
-                    "params": {"query": q, "exact": bool(ocr_exact.get()), "use_regex": False, "timeout_sec": 8, "window_title": "", "button": "left", "clicks": 1},
-                })
-            else:
-                if not img_holder["filename"]:
-                    return
-                fn = img_holder["filename"]
-                steps_to_add.append({
-                    "name": f"✂ 找图点击「{fn.replace('.png', '')}」",
-                    "type": "image_click",
-                    "params": {"template": fn, "confidence": 0.82, "timeout_sec": 8, "button": "left", "clicks": 1},
-                })
-                if img_live.get() and img_holder.get("region"):
-                    rg = img_holder["region"]
-                    live_click_only = True
-                    live_cx = int(rg["left"]) + int(rg["width"]) // 2
-                    live_cy = int(rg["top"]) + int(rg["height"]) // 2
+                    "params": {"query": q, "timeout_sec": 8, "exact": False},
+                }
+                do_live = ocr_live_toggle.get()
+                dlg.destroy()
 
-            dlg.destroy()
+                def _run_ocr():
+                    import httpx
+                    try:
+                        if do_live:
+                            scan = httpx.post(f"{api_base}/api/tools/vision/ocr-scan", json={}, timeout=15.0).json()
+                            hit = next((it for it in (scan.get("items") or []) if q.lower() in str(it.get("text", "")).lower()), None)
+                            if hit:
+                                httpx.post(
+                                    f"{api_base}/api/tools/recorder/insert-step",
+                                    json={"steps": [step], "live_click_only": True, "live_click_x": hit["cx"], "live_click_y": hit["cy"]},
+                                    timeout=10.0,
+                                )
+                                root.after(0, resume_after_modal)
+                                return
+                        httpx.post(f"{api_base}/api/tools/recorder/insert-step", json={"steps": [step]}, timeout=10.0)
+                    finally:
+                        root.after(0, resume_after_modal)
 
-            def _inject():
-                try:
-                    _restore_target_window()
-                    _get_client().post(
-                        "/api/tools/recorder/insert-step",
-                        json={
-                            "steps": steps_to_add,
-                            "enter_branch": enter_branch,
-                            "branch_label": branch_label,
-                            "live_click_only": live_click_only,
-                            "live_click_x": live_cx,
-                            "live_click_y": live_cy,
-                        },
-                        timeout=10.0,
-                    )
-                    if m == "ocr_click" and ocr_live.get():
-                        time.sleep(0.08)
-                        from app.core.vision_engine import VisionEngine
-                        VisionEngine().click_text(query=ocr_q_var.get().strip(), exact=bool(ocr_exact.get()), timeout_sec=3.0)
-                except Exception:
-                    pass
-                finally:
-                    root.after(0, lambda: resume_after_modal(restore_win=False))
+                threading.Thread(target=_run_ocr, daemon=True).start()
 
-            threading.Thread(target=_inject, daemon=True).start()
+        CanvasPillButton(footer, "取消", close_me, bg=C_BG, hover_bg=C_MUTED_BG, fg=C_SEC, border=C_BORDER, parent_bg=C_SUB, height=30, radius=15, padx=14).pack(side="left")
+        CanvasPillButton(footer, "插入并继续录", on_confirm, icon="check", bg=C_BLUE, hover_bg=C_BLUE_HOVER, fg="#FFFFFF", parent_bg=C_SUB, height=30, radius=15, padx=16, bold=True).pack(side="right")
+        finalize_size()
 
-        dlg.protocol("WM_DELETE_WINDOW", on_close)
-        dlg.bind("<Escape>", on_close)
-
-        f_pad = tk.Frame(footer, bg=G_SURFACE)
-        f_pad.pack(fill="x", padx=20, pady=12)
-        _pill_btn(f_pad, "取消", on_close, fg=G_SEC, bg=G_SURFACE, hover_bg=G_TONAL, padx=14, pady=6).pack(side="left")
-        _pill_btn(f_pad, "✓ 插入并继续录制", on_submit, fg="#FFFFFF", bg=G_BLUE, hover_bg=G_BLUE_HOVER, padx=18, pady=7, bold=True).pack(side="right")
-
-        switch_tab("patrol")
-        show_modal(dlg, min_w=560)
-
-    # ---- 2. Data Pool Smart Filler (Google White) ----
-    def open_pool_dialog():
+    # ========================================================================
+    # TOOL 4: 用变量 / 数据池填入 (Live Extracted Vars + Pools + Secrets)
+    # ========================================================================
+    def open_data_var_popover(prefer_extracted: bool = False):
         if state["modal_open"]:
             return
         pause_for_modal()
-        dlg, body, footer = create_google_modal(
-            "填入数据池动态值",
-            "自动从消费型数据池取出下一条数据并立即填入目标输入框，无缝衔接继续录",
+        dlg, body, footer, close_holder, finalize_size = create_popover_sheet(
+            "使用提取结果 / 数据池 / 变量",
+            "点选任意已提取变量或数据池，立刻把真实值填入当前焦点框并生成动态步骤",
+            width=500,
         )
 
-        style = ttk.Style()
-        style.theme_use("clam")
-        style.configure("G.TCombobox", fieldbackground=G_SURFACE, background=G_WHITE, foreground=G_INK, bordercolor=G_BORDER)
-
-        pools_data: list[dict[str, Any]] = []
-        pool_var = tk.StringVar(value="正在加载数据池...")
-        field_var = tk.StringVar(value="（整条纯文本值）")
-
-        r1 = tk.Frame(body, bg=G_WHITE)
-        r1.pack(fill="x", pady=4)
-        tk.Label(r1, text="选择数据池:", fg=G_SEC, bg=G_WHITE, font=("Microsoft YaHei UI", 8, "bold"), width=13, anchor="w").pack(side="left")
-        pool_combo = ttk.Combobox(r1, textvariable=pool_var, state="readonly", style="G.TCombobox", font=("Microsoft YaHei UI", 9))
-        pool_combo.pack(side="left", fill="x", expand=True)
-
-        r2 = tk.Frame(body, bg=G_WHITE)
-        r2.pack(fill="x", pady=4)
-        tk.Label(r2, text="选择字段:", fg=G_SEC, bg=G_WHITE, font=("Microsoft YaHei UI", 8, "bold"), width=13, anchor="w").pack(side="left")
-        field_combo = ttk.Combobox(r2, textvariable=field_var, state="readonly", style="G.TCombobox", font=("Microsoft YaHei UI", 9))
-        field_combo.pack(side="left", fill="x", expand=True)
-
-        sample_lbl = tk.Label(body, text="示例预览：加载中...", fg=G_BLUE_INK, bg=G_BLUE_TINT, font=("Consolas", 8), anchor="w", padx=10, pady=7)
-        sample_lbl.pack(fill="x", pady=6)
-
-        tgt_xy = make_target_xy_card(body, dlg, "填入目标框")
-
-        insert_pop = tk.BooleanVar(value=True)
-        live_type = tk.BooleanVar(value=True)
-        clear_bf = tk.BooleanVar(value=False)
-        press_ent = tk.BooleanVar(value=False)
-        r_chk = tk.Frame(body, bg=G_WHITE)
-        r_chk.pack(fill="x", pady=4)
-        tk.Checkbutton(r_chk, text="先取下一条（本条首次）", variable=insert_pop, bg=G_WHITE, fg=G_INK, selectcolor=G_WHITE, activebackground=G_WHITE, font=("Microsoft YaHei UI", 8)).pack(side="left")
-        tk.Checkbutton(r_chk, text="立刻填入继续录", variable=live_type, bg=G_WHITE, fg=G_BLUE_INK, selectcolor=G_WHITE, activebackground=G_WHITE, font=("Microsoft YaHei UI", 8, "bold")).pack(side="left", padx=8)
-        tk.Checkbutton(r_chk, text="清空原内容", variable=clear_bf, bg=G_WHITE, fg=G_SEC, selectcolor=G_WHITE, activebackground=G_WHITE, font=("Microsoft YaHei UI", 8)).pack(side="left", padx=4)
-        tk.Checkbutton(r_chk, text="回车", variable=press_ent, bg=G_WHITE, fg=G_SEC, selectcolor=G_WHITE, activebackground=G_WHITE, font=("Microsoft YaHei UI", 8)).pack(side="left")
-
-        def current_pool() -> Optional[dict[str, Any]]:
-            idx = pool_combo.current()
-            if 0 <= idx < len(pools_data):
-                return pools_data[idx]
-            return pools_data[0] if pools_data else None
-
-        def update_preview(_e=None):
-            p = current_pool()
-            if not p:
-                return
-            sv = p.get("sample_value")
-            fld = field_var.get()
-            if isinstance(sv, dict) and fld and fld != "（整条纯文本值）":
-                val = sv.get(fld, "")
-                sample_lbl.config(text=f"将填入字段 {{{{pool_item.{fld}}}}}  →  示例值：{str(val)[:56]}")
-            else:
-                sample_lbl.config(text=f"将填入 {{{{pool_item}}}}  →  示例值：{str(sv or '')[:56]}")
-
-        def on_pool_selected(_e=None):
-            p = current_pool()
-            if not p:
-                return
-            fields = p.get("fields") or []
-            if fields:
-                field_combo["values"] = fields
-                field_var.set(fields[0])
-            else:
-                field_combo["values"] = ["（整条纯文本值）"]
-                field_var.set("（整条纯文本值）")
-            update_preview()
-
-        pool_combo.bind("<<ComboboxSelected>>", on_pool_selected)
-        field_combo.bind("<<ComboboxSelected>>", update_preview)
-
-        def load_pools():
-            try:
-                ctx = _get_client().get("/api/tools/recorder/context-data", timeout=4.0).json()
-                pls = ctx.get("pools") or []
-                def _apply():
-                    pools_data.clear()
-                    pools_data.extend(pls)
-                    if not pools_data:
-                        pool_combo["values"] = ["（请先在「协作与数据」创建数据池）"]
-                        pool_var.set("（请先在「协作与数据」创建数据池）")
-                        sample_lbl.config(text="当前尚无数据池，可先在主界面新建后使用", fg=G_AMBER_INK, bg=G_AMBER_TINT)
-                        return
-                    pool_combo["values"] = [f"{p['name']}（剩余 {p['available']}/{p['total']}）" for p in pools_data]
-                    pool_combo.current(0)
-                    on_pool_selected()
-                root.after(0, _apply)
-            except Exception:
-                pass
-        threading.Thread(target=load_pools, daemon=True).start()
-
-        def on_close(_e=None):
+        def close_me():
             dlg.destroy()
             resume_after_modal()
 
-        def on_submit():
-            p = current_pool()
-            if not p:
-                on_close()
-                return
-            fld = field_var.get()
-            use_field = fld and fld != "（整条纯文本值）"
-            tpl = f"{{{{pool_item.{fld}}}}}" if use_field else "{{pool_item}}"
-            steps_to_add: list[dict[str, Any]] = []
-            if insert_pop.get():
-                steps_to_add.append({
-                    "name": f"📦 取数据池「{p['name']}」下一条",
-                    "type": "pool_pop",
-                    "params": {"pool_id": p["id"], "save_to": "pool_item", "on_empty": "skip_remaining"},
-                })
-            steps_to_add.append({
-                "name": f"填入数据 {tpl}",
-                "type": "text_input",
-                "params": {
-                    "text": tpl,
-                    "mode": "auto",
-                    "click_x": tgt_xy["x"],
-                    "click_y": tgt_xy["y"],
-                    "clear_before": bool(clear_bf.get()),
-                    "press_enter": bool(press_ent.get()),
-                },
-            })
-            live_txt = ""
-            if live_type.get():
-                sv = p.get("sample_value")
-                if isinstance(sv, dict) and use_field:
-                    live_txt = str(sv.get(fld, ""))
-                elif sv is not None and not isinstance(sv, (dict, list)):
-                    live_txt = str(sv)
+        close_holder["fn"] = close_me
+        dlg.bind("<Escape>", lambda _e: close_me())
 
+        list_box = tk.Frame(body, bg=C_BG)
+        list_box.pack(fill="x", pady=(0, 8))
+        loading_lbl = tk.Label(list_box, text="正在读取已提取变量与数据池...", fg=C_MUTED, bg=C_BG, font=(UI_FONT, 8))
+        loading_lbl.pack(anchor="w")
+
+        enter_toggle = CanvasToggleSwitch(body, "填入后自动按回车 (Enter)", initial=False)
+        enter_toggle.pack(fill="x", pady=(4, 2))
+        clear_toggle = CanvasToggleSwitch(body, "填入前先清空输入框 (Ctrl+A)", initial=False)
+        clear_toggle.pack(fill="x", pady=(2, 2))
+
+        def inject_var_now(expr: str, live_val: str, label: str, extra_steps: Optional[list[dict]] = None):
+            steps = list(extra_steps or [])
+            steps.append(
+                {
+                    "name": f"动态填入 {label}",
+                    "type": "text_input",
+                    "params": {
+                        "text": expr,
+                        "mode": "auto",
+                        "clear_before": clear_toggle.get(),
+                        "press_enter": enter_toggle.get(),
+                    },
+                }
+            )
             dlg.destroy()
-            def _inject():
-                try:
-                    if live_txt:
-                        _restore_target_window()
-                    _get_client().post(
-                        "/api/tools/recorder/insert-step",
-                        json={
-                            "steps": steps_to_add,
-                            "live_type_text": live_txt,
-                            "live_click_x": tgt_xy["x"],
-                            "live_click_y": tgt_xy["y"],
-                            "live_clear_before": bool(clear_bf.get()),
-                            "live_press_enter": bool(press_ent.get()),
-                        },
-                        timeout=10.0,
-                    )
-                except Exception:
-                    pass
-                finally:
-                    root.after(0, lambda: resume_after_modal(restore_win=not bool(live_txt)))
-            threading.Thread(target=_inject, daemon=True).start()
+            post_bg(
+                "/api/tools/recorder/insert-step",
+                {
+                    "steps": steps,
+                    "live_type_text": live_val,
+                    "live_clear_before": clear_toggle.get(),
+                    "live_press_enter": enter_toggle.get(),
+                },
+                lambda _r: (step_lbl.config(text=f"已填入 {label}", fg=C_GREEN_INK), resume_after_modal()),
+            )
 
-        dlg.protocol("WM_DELETE_WINDOW", on_close)
-        dlg.bind("<Escape>", on_close)
-        f_pad = tk.Frame(footer, bg=G_SURFACE)
-        f_pad.pack(fill="x", padx=20, pady=12)
-        _pill_btn(f_pad, "取消", on_close, fg=G_SEC, bg=G_SURFACE, hover_bg=G_TONAL, padx=14, pady=6).pack(side="left")
-        _pill_btn(f_pad, "✓ 插入并立即填入", on_submit, fg="#FFFFFF", bg=G_BLUE, hover_bg=G_BLUE_HOVER, padx=18, pady=7, bold=True).pack(side="right")
-        show_modal(dlg, min_w=540)
+        def _fetch():
+            import httpx
+            try:
+                cd = httpx.get(f"{api_base}/api/tools/recorder/context-data", timeout=3.0).json()
+            except Exception:
+                cd = {"pools": [], "variables": [], "live_vars": {}, "preview_values": {}}
 
-    # ---- 3. Remote Mobile Assistance / Screenshot Feedback (Google White) ----
-    def open_approval_dialog():
+            def _render():
+                loading_lbl.destroy()
+                lvars = cd.get("live_vars") or {}
+                pools = cd.get("pools") or []
+                gvars = cd.get("variables") or []
+                previews = cd.get("preview_values") or {}
+
+                # 1. Extracted Live Results (Hero section!)
+                if lvars:
+                    tk.Label(list_box, text="本次录制已提取的结果（点一下立刻填入）", fg=C_BLUE_INK, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 5))
+                    wrap = tk.Frame(list_box, bg=C_BG)
+                    wrap.pack(fill="x", pady=(0, 10))
+                    for k, v in list(lvars.items())[:8]:
+                        short_v = str(v).replace("\n", " ")[:18]
+                        CanvasPillButton(
+                            wrap,
+                            text=f"{{{{{k}}}}} = {short_v}",
+                            icon="spark",
+                            command=lambda kk=k, vv=str(v): inject_var_now(f"{{{{{kk}}}}}", vv, f"{{{{{kk}}}}}"),
+                            bg=C_BLUE_TINT,
+                            hover_bg="#DBEAFE",
+                            fg=C_BLUE_INK,
+                            border=C_BLUE_BORDER,
+                            height=30,
+                            radius=9,
+                            padx=10,
+                            bold=True,
+                        ).pack(side="left", padx=(0, 6), pady=2)
+
+                # 2. Data Pools
+                if pools:
+                    tk.Label(list_box, text="动态数据池（取下一条并填入）", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(2, 5))
+                    pwrap = tk.Frame(list_box, bg=C_BG)
+                    pwrap.pack(fill="x", pady=(0, 8))
+                    for pl in pools[:6]:
+                        pname = pl["name"]
+                        sample = pl.get("sample_value")
+                        fields = pl.get("fields") or []
+                        if fields and isinstance(sample, dict):
+                            for f in fields[:3]:
+                                sval = str(sample.get(f, ""))
+                                pop_step = {"name": f"从数据池「{pname}」取一条", "type": "pool_pop", "params": {"pool_name": pname, "save_to": "pool_item", "on_empty": "skip_remaining"}}
+                                CanvasPillButton(
+                                    pwrap,
+                                    text=f"{pname}.{f}",
+                                    icon="pool",
+                                    command=lambda ps=pop_step, ff=f, sv=sval: inject_var_now(f"{{{{pool_item.{ff}}}}}", sv, f"pool_item.{ff}", [ps]),
+                                    bg=C_GREEN_TINT,
+                                    hover_bg="#DCFCE7",
+                                    fg=C_GREEN_INK,
+                                    border=C_GREEN_BORDER,
+                                    height=28,
+                                    radius=8,
+                                    padx=9,
+                                ).pack(side="left", padx=(0, 5), pady=2)
+                        else:
+                            sval = str(sample or "")
+                            pop_step = {"name": f"从数据池「{pname}」取一条", "type": "pool_pop", "params": {"pool_name": pname, "save_to": "pool_item", "on_empty": "skip_remaining"}}
+                            CanvasPillButton(
+                                pwrap,
+                                text=f"{pname} (余{pl.get('available_count', 0)})",
+                                icon="pool",
+                                command=lambda ps=pop_step, pn=pname, sv=sval: inject_var_now("{{pool_item}}", sv, pn, [ps]),
+                                bg=C_GREEN_TINT,
+                                hover_bg="#DCFCE7",
+                                fg=C_GREEN_INK,
+                                border=C_GREEN_BORDER,
+                                height=28,
+                                radius=8,
+                                padx=9,
+                            ).pack(side="left", padx=(0, 5), pady=2)
+
+                # 3. Global Variables / Secrets
+                if gvars:
+                    tk.Label(list_box, text="全局变量与加密凭据", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(2, 5))
+                    vwrap = tk.Frame(list_box, bg=C_BG)
+                    vwrap.pack(fill="x")
+                    for gv in gvars[:8]:
+                        k = gv["key"]
+                        is_sec = bool(gv.get("is_secret"))
+                        expr = f"{{{{secret.{k}}}}}" if is_sec else f"{{{{{k}}}}}"
+                        val = str(previews.get(f"secret.{k}" if is_sec else k, ""))
+                        CanvasPillButton(
+                            vwrap,
+                            text=f"{'密钥 ' if is_sec else ''}{k}",
+                            command=lambda e=expr, v=val, kk=k: inject_var_now(e, v, kk),
+                            bg=C_SUB,
+                            hover_bg=C_MUTED_BG,
+                            fg=C_INK,
+                            border=C_BORDER,
+                            height=26,
+                            radius=8,
+                            padx=9,
+                        ).pack(side="left", padx=(0, 5), pady=2)
+
+                if not lvars and not pools and not gvars:
+                    tk.Label(list_box, text="暂无已提取结果或数据池：可先点悬浮条「提取结果」抓取屏幕数据！", fg=C_MUTED, bg=C_BG, font=(UI_FONT, 8)).pack(anchor="w", pady=8)
+
+                finalize_size()
+
+            root.after(0, _render)
+
+        threading.Thread(target=_fetch, daemon=True).start()
+        CanvasPillButton(footer, "关闭", close_me, bg=C_BG, hover_bg=C_MUTED_BG, fg=C_SEC, border=C_BORDER, parent_bg=C_SUB, height=28, radius=14, padx=14).pack(side="right")
+        finalize_size()
+
+    # ========================================================================
+    # TOOL 5: 手机协助 (Send Cropped Region to Mobile App & Write Back Live!)
+    # ========================================================================
+    def open_mobile_popover():
         if state["modal_open"]:
             return
         pause_for_modal()
-        dlg, body, footer = create_google_modal(
-            "手机截图协助与自动反写",
-            "截取当前局部画面发给手机，你在手机回复内容后立即自动写进目标框并无缝继续录",
+        dlg, body, footer, close_holder, finalize_size = create_popover_sheet(
+            "远程手机协助 / 验证码回填",
+            "截取屏幕区域发到手机伴侣端，手机回复后自动填入当前输入框并继续录",
+            width=480,
         )
 
-        title_var = make_input(body, "协助标题:", "请查看截图并回复")
-        prompt_var = make_input(body, "手机提示语:", "请查看截图并在手机回复验证码或处理内容")
+        apr_state: dict[str, Any] = {"region": None, "waiting": False}
 
-        apr_type = tk.StringVar(value="text_input")
-        r_m = tk.Frame(body, bg=G_WHITE)
-        r_m.pack(fill="x", pady=5)
-        tk.Label(r_m, text="手机反馈形式:", fg=G_SEC, bg=G_WHITE, font=("Microsoft YaHei UI", 8, "bold"), width=13, anchor="w").pack(side="left")
-        for val, text in [("text_input", "回复文字反写"), ("click_point", "点图回传坐标"), ("confirm", "仅批准/拒绝")]:
-            tk.Radiobutton(r_m, text=text, variable=apr_type, value=val, bg=G_WHITE, fg=G_INK, selectcolor=G_WHITE, activebackground=G_WHITE, font=("Microsoft YaHei UI", 8)).pack(side="left", padx=4)
-
-        cap_state: dict[str, Any] = {"mode": "full_screen", "region": None}
-        cap_card = tk.Frame(body, bg=G_SURFACE, highlightbackground="#E2E8F0", highlightthickness=1)
-        cap_card.pack(fill="x", pady=5)
-        cap_lbl = tk.Label(cap_card, text="📷 截图范围：全屏（推荐点右侧框选清晰局部区域）", fg=G_INK, bg=G_SURFACE, font=("Microsoft YaHei UI", 8), anchor="w", padx=10, pady=8)
-        cap_lbl.pack(side="left", fill="x", expand=True)
-
-        def do_crop():
-            dlg.withdraw()
-            root.withdraw()
-            def _w():
-                try:
-                    res = _get_client().post("/api/tools/crop-region", json={"save_as_template": False}, timeout=120.0).json()
-                    if not res.get("cancelled") and res.get("region"):
-                        rg = res["region"]
-                        cap_state["mode"] = "region"
-                        cap_state["region"] = rg
-                        root.after(0, lambda: cap_lbl.config(text=f"✓ 已框选区域：({rg['left']},{rg['top']}) {rg['width']}×{rg['height']}", fg=G_GREEN_INK))
-                finally:
-                    root.after(0, lambda: (root.deiconify(), dlg.deiconify(), dlg.lift()))
-            threading.Thread(target=_w, daemon=True).start()
-
-        _pill_btn(cap_card, "✂ 框选截图区域", do_crop, fg=G_BLUE_INK, bg=G_BLUE_TINT, hover_bg="#D2E3FC", padx=10, pady=4, bold=True).pack(side="right", padx=8, pady=5)
-
-        tgt_xy = make_target_xy_card(body, dlg, "手机回复反写位置")
-        clear_bf = tk.BooleanVar(value=False)
-        press_ent = tk.BooleanVar(value=False)
-        r_c = tk.Frame(body, bg=G_WHITE)
-        r_c.pack(fill="x", pady=2)
-        tk.Checkbutton(r_c, text="反写前清空输入框", variable=clear_bf, bg=G_WHITE, fg=G_SEC, selectcolor=G_WHITE, activebackground=G_WHITE, font=("Microsoft YaHei UI", 8)).pack(side="left")
-        tk.Checkbutton(r_c, text="反写后自动回车", variable=press_ent, bg=G_WHITE, fg=G_SEC, selectcolor=G_WHITE, activebackground=G_WHITE, font=("Microsoft YaHei UI", 8)).pack(side="left", padx=12)
-
-        status_lbl = tk.Label(body, text="💡 点右下角「📱 立即发手机试跑」：现在就推送给手机，回复后自动填入并接着录！", fg=G_BLUE_INK, bg=G_BLUE_TINT, font=("Microsoft YaHei UI", 8), anchor="w", padx=10, pady=7, wraplength=500, justify="left")
-        status_lbl.pack(fill="x", pady=(6, 0))
-
-        waiting_live = {"active": False}
-
-        def on_close(_e=None):
-            if waiting_live["active"]:
+        def close_me():
+            if apr_state["waiting"]:
                 post_bg("/api/tools/recorder/cancel-live-approval")
             dlg.destroy()
             resume_after_modal()
 
-        def on_insert_only():
-            t = apr_type.get()
-            step = {
-                "name": f"📱 {title_var.get().strip() or '手机截图协助'}",
-                "type": "human_approval",
-                "params": {
-                    "title": title_var.get().strip() or "请查看截图并回复",
-                    "prompt": prompt_var.get().strip(),
-                    "approval_type": t,
-                    "capture_mode": cap_state["mode"],
-                    "region": cap_state["region"],
-                    "save_to": "client_feedback",
-                    "auto_type_desktop": t == "text_input",
-                    "auto_click_point": t == "click_point",
-                    "target_x": tgt_xy["x"],
-                    "target_y": tgt_xy["y"],
-                    "clear_before": bool(clear_bf.get()),
-                    "press_enter": bool(press_ent.get()),
-                    "timeout_sec": 300,
-                    "on_reject": "fail",
-                },
-            }
-            dlg.destroy()
-            def _go():
+        close_holder["fn"] = close_me
+        dlg.bind("<Escape>", lambda _e: close_me())
+
+        tk.Label(body, text="手机通知标题", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 4))
+        title_in = RoundedInput(body, initial="请查看截图并回复验证码/意见")
+        title_in.pack(fill="x", pady=(0, 8))
+
+        rg_row = tk.Frame(body, bg=C_SUB, highlightbackground=C_BORDER, highlightthickness=1, padx=10, pady=7)
+        rg_row.pack(fill="x", pady=(0, 8))
+        rg_lbl = tk.Label(rg_row, text="截图范围：全屏（推荐点右侧框选验证码区域）", fg=C_SEC, bg=C_SUB, font=(UI_FONT, 8), anchor="w")
+        rg_lbl.pack(side="left", fill="x", expand=True)
+
+        def crop_apr():
+            dlg.withdraw()
+            root.withdraw()
+
+            def _w():
+                import httpx
                 try:
-                    _get_client().post("/api/tools/recorder/insert-step", json={"steps": [step]}, timeout=10.0)
+                    r = httpx.post(f"{api_base}/api/tools/crop-region", json={"save_as_template": False}, timeout=120.0).json()
+                    if not r.get("cancelled") and r.get("region"):
+                        apr_state["region"] = r["region"]
+                        rg = r["region"]
+                        root.after(0, lambda: rg_lbl.config(text=f"✓ 已框选 ({rg['width']}×{rg['height']})", fg=C_GREEN_INK))
                 finally:
-                    root.after(0, resume_after_modal)
-            threading.Thread(target=_go, daemon=True).start()
+                    root.after(0, lambda: (root.deiconify(), dlg.deiconify(), dlg.lift()))
 
-        def on_live_run():
-            if waiting_live["active"]:
-                return
-            waiting_live["active"] = True
-            t = apr_type.get()
-            status_lbl.config(text="📡 已截图发送至手机客户端！请打开手机回复，收到后将自动反写...", fg=G_PURPLE_INK, bg=G_PURPLE_TINT)
-            live_btn.config(state="disabled", text="⏳ 等待手机回复中...")
+            threading.Thread(target=_w, daemon=True).start()
+
+        CanvasPillButton(rg_row, "框选区域", crop_apr, icon="crop", bg=C_BG, hover_bg=C_MUTED_BG, fg=C_VIOLET_INK, border=C_VIOLET_BORDER, parent_bg=C_SUB, height=26, radius=8, padx=9).pack(side="right")
+
+        apr_mode_seg = CanvasSegmentControl(
+            body,
+            options=[("text_input", "手机回复文本反写"), ("click_point", "手机点图回传点击"), ("confirm", "仅批准/拒绝")],
+            initial="text_input",
+        )
+        apr_mode_seg.pack(anchor="w", pady=(0, 8))
+
+        status_lbl = tk.Label(body, text="点击右下角「发手机并等待」后，手机端将立刻弹出截图卡片", fg=C_MUTED, bg=C_BG, font=(UI_FONT, 8), anchor="w")
+        status_lbl.pack(fill="x")
+
+        def send_live():
+            apr_state["waiting"] = True
+            status_lbl.config(text="已推送到手机，等待手机端回复中...", fg=C_VIOLET_INK)
+            t = apr_mode_seg.get()
+            payload = {
+                "title": title_in.get().strip() or "请查看截图并反馈",
+                "prompt": "手机回复后将自动写入桌面并继续录制",
+                "approval_type": t,
+                "capture_mode": "region" if apr_state["region"] else "full_screen",
+                "region": apr_state["region"],
+                "save_to": "client_feedback",
+                "auto_type_desktop": t == "text_input",
+                "auto_click_point": t == "click_point",
+                "defer_apply": True,
+            }
 
             def _go():
+                import httpx
                 try:
-                    dlg.after(0, dlg.withdraw)
-                    time.sleep(0.12)
-                    payload = {
-                        "title": title_var.get().strip() or "请查看截图并回复",
-                        "prompt": prompt_var.get().strip(),
-                        "approval_type": t,
-                        "capture_mode": cap_state["mode"],
-                        "region": cap_state["region"],
-                        "save_to": "client_feedback",
-                        "auto_type_desktop": t == "text_input",
-                        "auto_click_point": t == "click_point",
-                        "target_x": tgt_xy["x"],
-                        "target_y": tgt_xy["y"],
-                        "clear_before": bool(clear_bf.get()),
-                        "press_enter": bool(press_ent.get()),
-                        "timeout_sec": 300,
-                        "defer_apply": True,
-                    }
-                    dlg.after(0, dlg.deiconify)
-                    resp = _get_client().post("/api/tools/recorder/live-approval", json=payload, timeout=310.0)
-                    data = resp.json()
-                    apr = data.get("approval") or {}
-                    waiting_live["active"] = False
-                    if apr.get("approved"):
-                        root.after(0, dlg.destroy)
-                        time.sleep(0.14)
-                        _restore_target_window()
-                        _get_client().post(
-                            "/api/tools/recorder/apply-feedback",
-                            json={
-                                "approval_type": t,
-                                "text": str(apr.get("text") or ""),
-                                "point": apr.get("point"),
-                                "auto_type_desktop": t == "text_input",
-                                "auto_click_point": t == "click_point",
-                                "target_x": data.get("target_x"),
-                                "target_y": data.get("target_y"),
-                                "clear_before": bool(clear_bf.get()),
-                                "press_enter": bool(press_ent.get()),
-                            },
-                            timeout=10.0,
-                        )
-                        root.after(0, lambda: resume_after_modal(restore_win=False))
-                    else:
-                        root.after(0, lambda: (status_lbl.config(text="手机端已拒绝或超时，可重试或取消", fg=G_RED_INK, bg=G_RED_TINT), live_btn.config(state="normal", text="📱 立即发手机试跑")))
-                except Exception as e:
-                    waiting_live["active"] = False
-                    root.after(0, lambda: (status_lbl.config(text=f"中断：{str(e)[:80]}", fg=G_RED_INK, bg=G_RED_TINT), live_btn.config(state="normal", text="📱 立即发手机试跑")))
+                    res = httpx.post(f"{api_base}/api/tools/recorder/live-approval", json=payload, timeout=310.0).json()
+                    apr = res.get("approval") or {}
+                    def _finish():
+                        apr_state["waiting"] = False
+                        dlg.destroy()
+                        if apr.get("approved"):
+                            post_bg(
+                                "/api/tools/recorder/apply-feedback",
+                                {
+                                    "approval_type": t,
+                                    "text": apr.get("text", ""),
+                                    "point": apr.get("point"),
+                                    "auto_type_desktop": t == "text_input",
+                                    "auto_click_point": t == "click_point",
+                                    "target_x": res.get("target_x"),
+                                    "target_y": res.get("target_y"),
+                                },
+                                lambda _r: resume_after_modal(),
+                            )
+                        else:
+                            resume_after_modal()
+                    root.after(0, _finish)
+                except Exception:
+                    root.after(0, close_me)
+
             threading.Thread(target=_go, daemon=True).start()
 
-        dlg.protocol("WM_DELETE_WINDOW", on_close)
-        dlg.bind("<Escape>", on_close)
-        f_pad = tk.Frame(footer, bg=G_SURFACE)
-        f_pad.pack(fill="x", padx=20, pady=12)
-        _pill_btn(f_pad, "取消", on_close, fg=G_SEC, bg=G_SURFACE, hover_bg=G_TONAL, padx=14, pady=6).pack(side="left")
-        live_btn = _pill_btn(f_pad, "📱 立即发手机试跑并继续录", on_live_run, fg="#FFFFFF", bg=G_BLUE, hover_bg=G_BLUE_HOVER, padx=16, pady=7, bold=True)
-        live_btn.pack(side="right", padx=(8, 0))
-        _pill_btn(f_pad, "仅插入步骤", on_insert_only, fg=G_INK, bg=G_TONAL, hover_bg=G_HOVER, padx=14, pady=7).pack(side="right")
-        show_modal(dlg, min_w=540)
+        CanvasPillButton(footer, "取消", close_me, bg=C_BG, hover_bg=C_MUTED_BG, fg=C_SEC, border=C_BORDER, parent_bg=C_SUB, height=30, radius=15, padx=14).pack(side="left")
+        CanvasPillButton(footer, "发手机并等待回填", send_live, icon="phone", bg=C_BLUE, hover_bg=C_BLUE_HOVER, fg="#FFFFFF", parent_bg=C_SUB, height=30, radius=15, padx=16, bold=True).pack(side="right")
+        finalize_size()
 
-    # ---- 4. Variable / Encrypted Credential Quick Insert (Google White) ----
-    def open_var_dialog():
-        if state["modal_open"]:
-            return
-        pause_for_modal()
-        dlg, body, footer = create_google_modal(
-            "填入加密密码或全局变量",
-            "安全引用本地密码库中的账号/密码，避免流程明文泄露，并可立刻填入继续录制",
-        )
+    # ---- Assemble the 5 First-Class Anti-Aliased Tool Pills on the Bar ----
+    CanvasPillButton(
+        bar,
+        text="提取结果",
+        icon="extract",
+        command=open_extract_popover,
+        bg=C_CYAN_TINT,
+        hover_bg="#CFFAFE",
+        fg=C_CYAN_INK,
+        border=C_CYAN_BORDER,
+        height=32,
+        radius=16,
+        padx=11,
+        bold=True,
+    ).pack(side="left", padx=(0, 5))
 
-        style = ttk.Style()
-        style.theme_use("clam")
-        style.configure("G.TCombobox", fieldbackground=G_SURFACE, background=G_WHITE, foreground=G_INK, bordercolor=G_BORDER)
+    CanvasPillButton(
+        bar,
+        text="找图点",
+        icon="crop",
+        command=quick_image_click,
+        bg=C_BG,
+        hover_bg=C_MUTED_BG,
+        fg=C_INK,
+        icon_color=C_AMBER_INK,
+        border=C_BORDER,
+        height=32,
+        radius=16,
+        padx=10,
+    ).pack(side="left", padx=(0, 5))
 
-        vars_data: list[dict[str, Any]] = []
-        v_sel = tk.StringVar(value="正在加载...")
-        r1 = tk.Frame(body, bg=G_WHITE)
-        r1.pack(fill="x", pady=4)
-        tk.Label(r1, text="选择密码/变量:", fg=G_SEC, bg=G_WHITE, font=("Microsoft YaHei UI", 8, "bold"), width=13, anchor="w").pack(side="left")
-        v_combo = ttk.Combobox(r1, textvariable=v_sel, state="readonly", style="G.TCombobox", font=("Microsoft YaHei UI", 9))
-        v_combo.pack(side="left", fill="x", expand=True)
+    CanvasPillButton(
+        bar,
+        text="视觉巡检",
+        icon="eye",
+        command=open_vision_popover,
+        bg=C_BG,
+        hover_bg=C_MUTED_BG,
+        fg=C_INK,
+        icon_color=C_BLUE,
+        border=C_BORDER,
+        height=32,
+        radius=16,
+        padx=10,
+    ).pack(side="left", padx=(0, 5))
 
-        tgt_xy = make_target_xy_card(body, dlg, "填入目标框")
-        live_type = tk.BooleanVar(value=True)
-        tk.Checkbutton(body, text="插入后立即填入目标框（无缝继续录）", variable=live_type, bg=G_WHITE, fg=G_BLUE_INK, selectcolor=G_WHITE, activebackground=G_WHITE, font=("Microsoft YaHei UI", 8, "bold")).pack(anchor="w", pady=4)
+    CanvasPillButton(
+        bar,
+        text="用变量",
+        icon="pool",
+        command=lambda: open_data_var_popover(False),
+        bg=C_BG,
+        hover_bg=C_MUTED_BG,
+        fg=C_INK,
+        icon_color=C_GREEN_INK,
+        border=C_BORDER,
+        height=32,
+        radius=16,
+        padx=10,
+    ).pack(side="left", padx=(0, 5))
 
-        def load_vars():
+    CanvasPillButton(
+        bar,
+        text="手机协助",
+        icon="phone",
+        command=open_mobile_popover,
+        bg=C_BG,
+        hover_bg=C_MUTED_BG,
+        fg=C_INK,
+        icon_color=C_VIOLET_INK,
+        border=C_BORDER,
+        height=32,
+        radius=16,
+        padx=10,
+    ).pack(side="left")
+
+    _sep()
+
+    # Right playback controls: Undo, Pause/Resume, Done!
+    CanvasPillButton(
+        bar,
+        text="",
+        icon="undo",
+        command=lambda: post_bg("/api/tools/recorder/undo"),
+        bg=C_BG,
+        hover_bg=C_MUTED_BG,
+        fg=C_SEC,
+        height=32,
+        radius=16,
+        padx=7,
+        min_width=32,
+    ).pack(side="left", padx=(0, 4))
+
+    pause_btn = CanvasPillButton(
+        bar,
+        text="",
+        icon="pause",
+        command=lambda: post_bg("/api/tools/recorder/resume" if state["paused"] else "/api/tools/recorder/pause"),
+        bg=C_BG,
+        hover_bg=C_MUTED_BG,
+        fg=C_SEC,
+        height=32,
+        radius=16,
+        padx=7,
+        min_width=32,
+    )
+    pause_btn.pack(side="left", padx=(0, 6))
+
+    CanvasPillButton(
+        bar,
+        text="完成 ESC",
+        icon="check",
+        command=lambda: post_bg("/api/tools/recorder/stop", cb=lambda _r: root.quit()),
+        bg=C_BLUE,
+        hover_bg=C_BLUE_HOVER,
+        fg="#FFFFFF",
+        height=32,
+        radius=16,
+        padx=12,
+        bold=True,
+    ).pack(side="left")
+
+    # Apply Win11 rounded shadow + true WS_EX_NOACTIVATE (never closes target popups!)
+    root.update_idletasks()
+    w0 = outer.winfo_reqwidth()
+    root.geometry(f"{w0}x{pill_h}+{max(12, (sw - w0) // 2)}+12")
+    _apply_google_light_glass(root, alpha=0.98, no_activate=True)
+
+    # Background status polling
+    def poll_status():
+        def _fetch():
+            import httpx
             try:
-                ctx = _get_client().get("/api/tools/recorder/context-data", timeout=4.0).json()
-                vs = ctx.get("variables") or []
+                r = httpx.get(f"{api_base}/api/tools/recorder/status", timeout=1.5)
+                if r.status_code != 200:
+                    return
+                st = r.json()
+                if not st.get("recording"):
+                    root.after(0, root.quit)
+                    return
+
                 def _apply():
-                    vars_data.clear()
-                    vars_data.extend(vs)
-                    if not vars_data:
-                        v_combo["values"] = ["（请先在「设置 → 密码与变量」添加）"]
-                        v_sel.set("（请先在「设置 → 密码与变量」添加）")
-                        return
-                    v_combo["values"] = [f"{'🔒 ' if x['is_secret'] else ''}{x['key']}  ({x['template']})" for x in vars_data]
-                    v_combo.current(0)
+                    p = bool(st.get("paused"))
+                    state["paused"] = p
+                    state["blink"] = not state["blink"]
+                    cnt = int(st.get("step_count", 0))
+                    last = str(st.get("last_step", "") or "请操作目标窗口")
+                    scope = st.get("active_scope")
+                    lvars = st.get("live_vars") or {}
+
+                    count_lbl.config(text=f"{cnt} 步")
+                    if not state["modal_open"]:
+                        step_lbl.config(text=last[:16], fg=C_AMBER_INK if p else C_MUTED)
+
+                    dot_canvas.delete("all")
+                    if p:
+                        dot_canvas.create_image(0, 0, anchor="nw", image=dot_imgs["paused"])
+                    else:
+                        dot_canvas.create_image(0, 0, anchor="nw", image=dot_imgs["rec_on" if state["blink"] else "rec_dim"])
+                    pause_btn.configure_style(icon="play" if p else "pause")
+
+                    # Dynamic branch pill
+                    if scope and scope.get("branch") in ("then", "else"):
+                        is_else = scope["branch"] == "else"
+                        branch_pill.configure_style(
+                            text=("正常分支 · 退出" if is_else else "异常分支 · 退出"),
+                            bg=C_GREEN_TINT if is_else else C_AMBER_TINT,
+                            hover_bg="#DCFCE7" if is_else else "#FEF3C7",
+                            fg=C_GREEN_INK if is_else else C_AMBER_INK,
+                            border=C_GREEN_BORDER if is_else else C_AMBER_BORDER,
+                        )
+                        if not branch_pill.canvas.winfo_ismapped():
+                            branch_pill.pack(side="left", after=left_box, padx=(4, 0))
+                    else:
+                        if branch_pill.canvas.winfo_ismapped():
+                            branch_pill.pack_forget()
+
+                    # Dynamic extracted-vars pill
+                    if lvars:
+                        var_quick_pill.configure_style(text=f"已提 {len(lvars)} 项")
+                        if not var_quick_pill.canvas.winfo_ismapped():
+                            var_quick_pill.pack(side="left", after=left_box, padx=(4, 0))
+                    else:
+                        if var_quick_pill.canvas.winfo_ismapped():
+                            var_quick_pill.pack_forget()
+
+                    # Resize capsule width smoothly if dynamic pills toggled
+                    root.update_idletasks()
+                    nw = outer.winfo_reqwidth()
+                    if abs(nw - root.winfo_width()) > 6:
+                        root.geometry(f"{nw}x{pill_h}")
+
                 root.after(0, _apply)
             except Exception:
                 pass
-        threading.Thread(target=load_vars, daemon=True).start()
 
-        def on_close(_e=None):
-            dlg.destroy()
-            resume_after_modal()
+        threading.Thread(target=_fetch, daemon=True).start()
+        root.after(420, poll_status)
 
-        def on_submit():
-            idx = v_combo.current()
-            if not (0 <= idx < len(vars_data)):
-                on_close()
-                return
-            item = vars_data[idx]
-            step = {
-                "name": f"🔑 填入 {item['key']}",
-                "type": "text_input",
-                "params": {"text": item["template"], "mode": "auto", "click_x": tgt_xy["x"], "click_y": tgt_xy["y"]},
-            }
-            live_txt = str(item.get("raw_value") or "") if (live_type.get() and not item.get("is_secret")) else ""
-            dlg.destroy()
-            def _inject():
-                try:
-                    if live_txt:
-                        _restore_target_window()
-                    _get_client().post(
-                        "/api/tools/recorder/insert-step",
-                        json={"steps": [step], "live_type_text": live_txt, "live_click_x": tgt_xy["x"], "live_click_y": tgt_xy["y"]},
-                        timeout=10.0,
-                    )
-                finally:
-                    root.after(0, lambda: resume_after_modal(restore_win=not bool(live_txt)))
-            threading.Thread(target=_inject, daemon=True).start()
-
-        dlg.protocol("WM_DELETE_WINDOW", on_close)
-        dlg.bind("<Escape>", on_close)
-        f_pad = tk.Frame(footer, bg=G_SURFACE)
-        f_pad.pack(fill="x", padx=20, pady=12)
-        _pill_btn(f_pad, "取消", on_close, fg=G_SEC, bg=G_SURFACE, hover_bg=G_TONAL, padx=14, pady=6).pack(side="left")
-        _pill_btn(f_pad, "✓ 插入并继续录", on_submit, fg="#FFFFFF", bg=G_BLUE, hover_bg=G_BLUE_HOVER, padx=18, pady=7, bold=True).pack(side="right")
-        show_modal(dlg, min_w=520)
-
-    # ---- Google Material 3 White Floating Bar Action Buttons (ZERO focus stealing!) ----
-    _pill_btn(frame, "✂ 找图点", quick_image_click_now, fg=G_BLUE_INK, bg=G_BLUE_TINT, hover_bg="#D2E3FC", bold=True, padx=10, pady=6).pack(side="left", padx=2, pady=6)
-    _pill_btn(frame, "👁️ 视觉巡检", open_vision_patrol_dialog, fg=G_AMBER_INK, bg=G_AMBER_TINT, hover_bg="#FEEFC3", bold=True, padx=10, pady=6).pack(side="left", padx=2, pady=6)
-    _pill_btn(frame, "📦 数据池", open_pool_dialog, fg=G_GREEN_INK, bg=G_GREEN_TINT, hover_bg="#CEEAD6", bold=True, padx=10, pady=6).pack(side="left", padx=2, pady=6)
-    _pill_btn(frame, "📱 手机协助", open_approval_dialog, fg=G_PURPLE_INK, bg=G_PURPLE_TINT, hover_bg="#E9D2FD", bold=True, padx=10, pady=6).pack(side="left", padx=2, pady=6)
-    _pill_btn(frame, "🔑 变量", open_var_dialog, fg=G_SEC, bg=G_TONAL, hover_bg=G_HOVER, padx=9, pady=6).pack(side="left", padx=2, pady=6)
-
-    tk.Frame(frame, bg="#E8EAED", width=1).pack(side="left", fill="y", pady=9, padx=5)
-    _pill_btn(frame, "↶ 撤销", lambda: post_bg("/api/tools/recorder/undo"), fg=G_SEC, bg=G_WHITE, hover_bg=G_TONAL, padx=8, pady=6).pack(side="left", padx=1, pady=6)
-
-    _pill_btn(frame, "✓ 完成 ESC", lambda: post_bg("/api/tools/recorder/stop"), fg="#FFFFFF", bg=G_BLUE, hover_bg=G_BLUE_HOVER, bold=True, padx=12, pady=6).pack(side="right", padx=(3, 10), pady=6)
-    pause_btn = _pill_btn(frame, "暂停", lambda: post_bg("/api/tools/recorder/resume" if state["paused"] else "/api/tools/recorder/pause"), fg=G_INK, bg=G_TONAL, hover_bg=G_HOVER, padx=10, pady=6)
-    pause_btn.pack(side="right", padx=2, pady=6)
-
-    # PAINT IMMEDIATELY ON FRAME 1 (BEFORE ANY NETWORK CALL!) + APPLY WS_EX_NOACTIVATE!
-    refit_bar()
-    state["own_hwnd"] = _apply_google_light_glass(root, alpha=0.97, no_activate=True)
-    root.update()
-
-    def poll():
-        if not state["poll_busy"]:
-            state["poll_busy"] = True
-            def _fetch():
-                try:
-                    if not state["modal_open"]:
-                        try:
-                            fg = int(user32.GetForegroundWindow())
-                            if fg and fg != state.get("own_hwnd"):
-                                buf = ctypes.create_unicode_buffer(128)
-                                user32.GetWindowTextW(ctypes.c_void_p(fg), buf, 128)
-                                if buf.value and "AutoForge" not in buf.value:
-                                    state["last_target_hwnd"] = fg
-                        except Exception:
-                            pass
-
-                    data = _get_client().get("/api/tools/recorder/status").json()
-                    if not data.get("recording"):
-                        root.after(0, root.quit)
-                        return
-                    paused = bool(data.get("paused"))
-                    cnt = int(data.get("step_count", 0))
-                    last = str(data.get("last_step", ""))[:10]
-                    scope = data.get("active_scope")
-                    state["paused"] = paused
-                    state["blink"] = not state["blink"]
-                    if data.get("last_click_xy"):
-                        state["last_click_xy"] = data["last_click_xy"]
-
-                    def _ui():
-                        prefix = "暂停" if paused else "录制"
-                        info_lbl.config(text=f"{prefix}·{cnt}步" + (f" {last}" if last else ""))
-                        pause_btn.config(text="继续" if paused else "暂停")
-                        dot.config(fg="#F9AB00" if paused else ("#EA4335" if state["blink"] else "#FAD2CF"))
-                        frame.config(highlightbackground="#F9AB00" if paused else G_BORDER)
-
-                        prev_scope = state.get("active_scope")
-                        state["active_scope"] = scope
-                        if scope:
-                            b_lbl = scope.get("label") or ("异常分支" if scope.get("branch") == "then" else "正常分支")
-                            is_then = scope.get("branch") == "then"
-                            branch_btn.config(
-                                text=f"{'🟠' if is_then else '🟢'} {b_lbl} · 点此退出",
-                                fg=G_AMBER_INK if is_then else G_GREEN_INK,
-                                bg=G_AMBER_TINT if is_then else G_GREEN_TINT,
-                            )
-                            if not prev_scope:
-                                branch_frame.pack(side="left", before=info_lbl, padx=(0, 4))
-                                refit_bar()
-                        elif prev_scope:
-                            branch_frame.pack_forget()
-                            refit_bar()
-
-                    root.after(0, _ui)
-                except Exception:
-                    pass
-                finally:
-                    state["poll_busy"] = False
-            threading.Thread(target=_fetch, daemon=True).start()
-        root.after(550, poll)
-
-    root.after(120, poll)
+    root.after(300, poll_status)
     root.mainloop()
     try:
-        if state["client"]:
-            state["client"].close()
         root.destroy()
     except Exception:
         pass
 
 
-def main_toolbox_light(api_base: str, initial_wf_id: str = "") -> None:
-    """Clean Google White Material 3 Always-on-Top Floating Mini-Toolbox."""
+# ============================================================================
+# 3. Always-On-Top Floating Debug Toolbox (Anti-Aliased White Card)
+# ============================================================================
+
+def main_toolbox_light(api_base: str, initial_workflow_id: str = "") -> None:
+    """Clean white anti-aliased floating debug & quick-record toolbox."""
     ensure_dpi_aware()
     import tkinter as tk
-    from tkinter import ttk
 
     root = tk.Tk()
-    root.title("AutoForge 悬浮工具箱")
+    root.title("AutoForge 悬浮工具")
     root.overrideredirect(True)
     root.attributes("-topmost", True)
-    root.configure(bg=G_WHITE)
+    root.configure(bg=C_BG)
 
     sw = root.winfo_screenwidth()
-    tw, th = 336, 250
-    root.geometry(f"{tw}x{th}+{sw - tw - 20}+72")
+    sh = root.winfo_screenheight()
+    tw, th = 316, 178
+    root.geometry(f"{tw}x{th}+{sw - tw - 24}+{sh - th - 96}")
 
-    outer = tk.Frame(root, bg=G_WHITE, highlightbackground=G_BORDER, highlightthickness=1)
+    outer = tk.Frame(root, bg=C_BG, highlightbackground=C_BORDER, highlightthickness=1)
     outer.pack(fill="both", expand=True)
 
-    hdr = tk.Frame(outer, bg=G_SURFACE, height=34)
+    hdr = tk.Frame(outer, bg=C_SUB, padx=12, pady=8, cursor="fleur")
     hdr.pack(fill="x")
     drag = {"x": 0, "y": 0}
     hdr.bind("<Button-1>", lambda e: drag.update(x=e.x, y=e.y))
     hdr.bind("<B1-Motion>", lambda e: root.geometry(f"+{root.winfo_x() + e.x - drag['x']}+{root.winfo_y() + e.y - drag['y']}"))
 
-    status_dot = tk.Label(hdr, text="●", fg="#34A853", bg=G_SURFACE, font=("Segoe UI", 10, "bold"))
-    status_dot.pack(side="left", padx=(10, 4))
-    title_lbl = tk.Label(hdr, text="AutoForge 快捷工具箱", fg=G_INK, bg=G_SURFACE, font=("Microsoft YaHei UI", 9, "bold"))
-    title_lbl.pack(side="left")
-    title_lbl.bind("<Button-1>", lambda e: drag.update(x=e.x, y=e.y))
-    title_lbl.bind("<B1-Motion>", lambda e: root.geometry(f"+{root.winfo_x() + e.x - drag['x']}+{root.winfo_y() + e.y - drag['y']}"))
+    tk.Label(hdr, text="AutoForge 悬浮调试", fg=C_INK, bg=C_SUB, font=(UI_FONT, 9, "bold"), cursor="fleur").pack(side="left")
+    CanvasPillButton(hdr, "", root.quit, icon="close", bg=C_SUB, hover_bg=C_HOVER, fg=C_SEC, parent_bg=C_SUB, height=22, radius=11, padx=4, min_width=22).pack(side="right")
 
-    collapsed = {"val": False}
-    body = tk.Frame(outer, bg=G_WHITE)
-    body.pack(fill="both", expand=True, padx=10, pady=8)
+    tk.Frame(outer, bg=C_BORDER, height=1).pack(fill="x")
+    body = tk.Frame(outer, bg=C_BG, padx=12, pady=10)
+    body.pack(fill="both", expand=True)
 
-    def toggle_collapse():
-        collapsed["val"] = not collapsed["val"]
-        if collapsed["val"]:
-            body.pack_forget()
-            root.geometry(f"{tw}x34")
-        else:
-            body.pack(fill="both", expand=True, padx=10, pady=8)
-            root.geometry(f"{tw}x{th}")
+    st_lbl = tk.Label(body, text="状态：就绪", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8), anchor="w")
+    st_lbl.pack(fill="x", pady=(0, 8))
 
-    _pill_btn(hdr, "✕", root.quit, fg=G_SEC, bg=G_SURFACE, hover_bg=G_RED_TINT, padx=7, pady=2).pack(side="right")
-    _pill_btn(hdr, "—", toggle_collapse, fg=G_SEC, bg=G_SURFACE, hover_bg=G_TONAL, padx=7, pady=2).pack(side="right")
+    state = {"wf_id": initial_workflow_id, "run_id": "", "recording": False}
 
-    wf_var = tk.StringVar()
-    wf_map: dict[str, str] = {}
-    style = ttk.Style()
-    style.theme_use("clam")
-    style.configure("GT.TCombobox", fieldbackground=G_SURFACE, background=G_WHITE, foreground=G_INK, bordercolor=G_BORDER)
-    wf_combo = ttk.Combobox(body, textvariable=wf_var, state="readonly", style="GT.TCombobox", font=("Microsoft YaHei UI", 8))
-    wf_combo.pack(fill="x", pady=(0, 6))
-
-    live_lbl = tk.Label(body, text="状态：就绪", fg=G_BLUE_INK, bg=G_BLUE_TINT, font=("Microsoft YaHei UI", 8), anchor="w", padx=10, pady=6, wraplength=306, justify="left")
-    live_lbl.pack(fill="x", pady=(0, 8))
-
-    state: dict[str, Any] = {"run_id": "", "paused": False, "recording": False, "wf_id": initial_wf_id}
-
-    def selected_wf_id() -> str:
-        return wf_map.get(wf_var.get(), state["wf_id"])
-
-    def post_bg(path: str, payload: Optional[dict] = None, tip: str = ""):
-        if tip:
-            live_lbl.config(text=tip)
+    def post_bg(path: str, payload: Optional[dict] = None):
         def _go():
             import httpx
             try:
-                httpx.post(f"{api_base}{path}", json=payload or {}, timeout=120.0)
-            except Exception as e:
-                root.after(0, lambda: live_lbl.config(text=f"错误：{str(e)[:40]}", fg=G_RED_INK, bg=G_RED_TINT))
+                httpx.post(f"{api_base}{path}", json=payload or {}, timeout=4.0)
+            except Exception:
+                pass
         threading.Thread(target=_go, daemon=True).start()
 
-    r1 = tk.Frame(body, bg=G_WHITE)
-    r1.pack(fill="x", pady=2)
-    _pill_btn(r1, "▶ 运行流程", lambda: post_bg(f"/api/workflows/{selected_wf_id()}/run", {"debug_mode": True, "pause_on_error": True}, "启动执行..."), fg="#FFFFFF", bg=G_BLUE, hover_bg=G_BLUE_HOVER, bold=True, pady=5).pack(side="left", fill="x", expand=True, padx=(0, 3))
-    _pill_btn(r1, "▶+● 跑完衔接录", lambda: post_bg(f"/api/workflows/{selected_wf_id()}/run", {"then_record": True, "record_options": {"record_delays": True, "capture_thumbnails": True}}, "执行前置并衔接录制..."), fg=G_PURPLE_INK, bg=G_PURPLE_TINT, hover_bg="#E9D2FD", bold=True, pady=5).pack(side="left", fill="x", expand=True, padx=(3, 0))
+    row1 = tk.Frame(body, bg=C_BG)
+    row1.pack(fill="x", pady=(0, 6))
 
-    r2 = tk.Frame(body, bg=G_WHITE)
-    r2.pack(fill="x", pady=2)
-    _pill_btn(r2, "⏭ 单步", lambda: state["run_id"] and post_bg(f"/api/runs/{state['run_id']}/step-over"), fg=G_INK, bg=G_TONAL, hover_bg=G_HOVER, pady=4).pack(side="left", fill="x", expand=True, padx=(0, 2))
-    _pill_btn(r2, "↻ 重试", lambda: state["run_id"] and post_bg(f"/api/runs/{state['run_id']}/retry-step"), fg=G_AMBER_INK, bg=G_AMBER_TINT, hover_bg="#FEEFC3", pady=4).pack(side="left", fill="x", expand=True, padx=2)
-    pause_btn = _pill_btn(r2, "⏸ 暂停", lambda: state["run_id"] and post_bg(f"/api/runs/{state['run_id']}/{'resume' if state['paused'] else 'pause'}"), fg=G_INK, bg=G_TONAL, hover_bg=G_HOVER, pady=4)
-    pause_btn.pack(side="left", fill="x", expand=True, padx=2)
-    _pill_btn(r2, "⏹ 急停", lambda: post_bg("/api/runs/stop-all", tip="已发送紧急停止！"), fg=G_RED_INK, bg=G_RED_TINT, hover_bg="#FAD2CF", bold=True, pady=4).pack(side="left", fill="x", expand=True, padx=(2, 0))
+    CanvasPillButton(
+        row1,
+        "运行流程",
+        icon="play",
+        command=lambda: state["wf_id"] and post_bg(f"/api/workflows/{state['wf_id']}/run", {}),
+        bg=C_BLUE,
+        hover_bg=C_BLUE_HOVER,
+        fg="#FFFFFF",
+        height=30,
+        radius=15,
+        padx=14,
+        bold=True,
+    ).pack(side="left", padx=(0, 6))
 
-    r3 = tk.Frame(body, bg=G_WHITE)
-    r3.pack(fill="x", pady=2)
-    rec_btn = _pill_btn(r3, "● 开始录制", lambda: post_bg("/api/tools/recorder/stop") if state["recording"] else post_bg("/api/tools/recorder/start", {"record_delays": True, "capture_thumbnails": True, "target_workflow_id": selected_wf_id()}), fg=G_RED_INK, bg=G_RED_TINT, hover_bg="#FAD2CF", bold=True, pady=5)
-    rec_btn.pack(side="left", fill="x", expand=True, padx=(0, 3))
-    _pill_btn(r3, "主界面", lambda: threading.Thread(target=lambda: __import__("app.core.window_engine", fromlist=["activate_window"]).activate_window(title_pattern="AutoForge Studio", timeout_sec=1.5), daemon=True).start(), fg=G_BLUE_INK, bg=G_BLUE_TINT, hover_bg="#D2E3FC", pady=5).pack(side="left", fill="x", expand=True, padx=(3, 0))
+    CanvasPillButton(
+        row1,
+        "急停 F12",
+        icon="stop",
+        command=lambda: post_bg("/api/runs/stop-all"),
+        bg=C_RED_TINT,
+        hover_bg="#FEE2E2",
+        fg=C_RED_INK,
+        border=C_RED_BORDER,
+        height=30,
+        radius=15,
+        padx=12,
+        bold=True,
+    ).pack(side="left")
 
-    tk.Label(body, text="全局急停 F12 · 结束录制 ESC · 拖动顶栏可移位", fg=G_MUTED, bg=G_WHITE, font=("Microsoft YaHei UI", 7)).pack(anchor="w", pady=(5, 0))
+    row2 = tk.Frame(body, bg=C_BG)
+    row2.pack(fill="x")
+
+    rec_btn = CanvasPillButton(
+        row2,
+        "开始录制",
+        command=lambda: post_bg(
+            "/api/tools/recorder/stop" if state["recording"] else "/api/tools/recorder/start",
+            {} if state["recording"] else {"target_workflow_id": state["wf_id"], "show_pill": True},
+        ),
+        bg=C_SUB,
+        hover_bg=C_MUTED_BG,
+        fg=C_INK,
+        border=C_BORDER,
+        height=28,
+        radius=14,
+        padx=12,
+    )
+    rec_btn.pack(side="left", padx=(0, 6))
+
+    CanvasPillButton(
+        row2,
+        "单步",
+        command=lambda: state["run_id"] and post_bg(f"/api/runs/{state['run_id']}/step-over"),
+        bg=C_SUB,
+        hover_bg=C_MUTED_BG,
+        fg=C_SEC,
+        border=C_BORDER,
+        height=28,
+        radius=14,
+        padx=12,
+    ).pack(side="left")
 
     _apply_google_light_glass(root, alpha=0.97, no_activate=True)
 
-    def poll_state():
-        def _fetch():
+    def poll():
+        def _f():
             import httpx
             try:
-                data = httpx.get(f"{api_base}/api/tools/widget-state", timeout=1.5).json()
-                wfs = data.get("workflows", [])
-                active_runs = data.get("active_runs", [])
-                rec = data.get("recorder", {})
-                pend_apr = int(data.get("pending_approvals", 0))
+                ws = httpx.get(f"{api_base}/api/tools/widget-state", timeout=1.5).json()
+                wfs = ws.get("workflows") or []
+                if not state["wf_id"] and wfs:
+                    state["wf_id"] = wfs[0]["id"]
+                runs = ws.get("active_runs") or []
+                rec = ws.get("recorder") or {}
+                state["run_id"] = runs[0]["run_id"] if runs else ""
+                state["recording"] = bool(rec.get("recording"))
 
-                def _apply():
-                    labels = []
-                    wf_map.clear()
-                    for w in wfs:
-                        lbl = f"{w['name'][:22]}"
-                        wf_map[lbl] = w["id"]
-                        labels.append(lbl)
-                    wf_combo["values"] = labels
-                    if not wf_var.get() and labels:
-                        wf_var.set(next((k for k, v in wf_map.items() if v == state["wf_id"]), labels[0]))
-
-                    state["recording"] = bool(rec.get("recording"))
-                    rec_btn.config(text=f"■ 结束({rec.get('step_count', 0)}步)" if state["recording"] else "● 开始录制")
-
-                    if active_runs:
-                        ar = active_runs[0]
-                        state["run_id"] = ar["run_id"]
-                        state["paused"] = bool(ar.get("paused"))
-                        pause_btn.config(text="▶ 继续" if state["paused"] else "⏸ 暂停")
-                        reason = ar.get("paused_reason", "")
-                        if reason == "error":
-                            status_dot.config(fg="#EA4335")
-                            live_lbl.config(text=f"⚠ 出错暂停：{ar.get('last_error','')[:34]}", fg=G_RED_INK, bg=G_RED_TINT)
-                        elif reason == "approval":
-                            status_dot.config(fg=G_PURPLE_INK)
-                            live_lbl.config(text=f"📱 等待手机端确认 ({pend_apr}条待处理)...", fg=G_PURPLE_INK, bg=G_PURPLE_TINT)
-                        elif state["paused"]:
-                            status_dot.config(fg="#F9AB00")
-                            live_lbl.config(text=f"⏸ 已暂停：{ar.get('current_step_name','')}", fg=G_AMBER_INK, bg=G_AMBER_TINT)
-                        else:
-                            status_dot.config(fg=G_BLUE)
-                            live_lbl.config(text=f"▶ 执行中：{ar.get('current_step_name','')}", fg=G_BLUE_INK, bg=G_BLUE_TINT)
+                def _u():
+                    if runs:
+                        st_lbl.config(text=f"执行中：{runs[0].get('current_step_name', '')[:20]}", fg=C_BLUE_INK)
+                    elif state["recording"]:
+                        st_lbl.config(text=f"录制中：{rec.get('step_count', 0)} 步", fg=C_RED_INK)
                     else:
-                        state["run_id"] = ""
-                        state["paused"] = False
-                        pause_btn.config(text="⏸ 暂停")
-                        if state["recording"]:
-                            status_dot.config(fg="#EA4335")
-                            live_lbl.config(text=f"● 录制中 · 已捕获 {rec.get('step_count',0)} 步 (按 ESC 结束)", fg=G_RED_INK, bg=G_RED_TINT)
-                        else:
-                            status_dot.config(fg="#34A853")
-                            live_lbl.config(text="状态：就绪 · 随时开始录制或运行", fg=G_GREEN_INK, bg=G_GREEN_TINT)
-                root.after(0, _apply)
+                        st_lbl.config(text="状态：就绪 · 随时运行或录制", fg=C_SEC)
+                    rec_btn.configure_style(text="完成录制" if state["recording"] else "开始录制")
+
+                root.after(0, _u)
             except Exception:
                 pass
-        threading.Thread(target=_fetch, daemon=True).start()
-        root.after(600, poll_state)
 
-    root.after(150, poll_state)
+        threading.Thread(target=_f, daemon=True).start()
+        root.after(650, poll)
+
+    root.after(200, poll)
     root.mainloop()
     try:
         root.destroy()

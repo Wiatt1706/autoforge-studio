@@ -44,12 +44,10 @@ def set_autostart_enabled(enabled: bool) -> dict[str, Any]:
             if IS_FROZEN:
                 cmd = f'"{sys.executable}" --no-browser'
             else:
-                vbs = PROJECT_ROOT / "托盘静默启动_AutoForge.vbs"
-                if vbs.is_file():
-                    cmd = f'wscript.exe "{vbs}"'
-                else:
-                    entry = PROJECT_ROOT / "backend" / "desktop_entry.py"
-                    cmd = f'"{sys.executable}" "{entry}" --no-browser'
+                entry = PROJECT_ROOT / "backend" / "desktop_entry.py"
+                pyw = Path(sys.executable).with_name("pythonw.exe")
+                exe = pyw if pyw.is_file() else Path(sys.executable)
+                cmd = f'"{exe}" "{entry}" --no-browser'
             winreg.SetValueEx(key, _RUN_REG_NAME, 0, winreg.REG_SZ, cmd)
             return {"enabled": True, "command": cmd}
         else:
@@ -80,11 +78,17 @@ def check_system_environment() -> dict[str, Any]:
     chrome_exe = find_browser_exe("chrome")
     edge_exe = find_browser_exe("msedge")
     cf_exe = find_cloudflared()
-    ocr_ok = True
-    try:
-        import rapidocr_onnxruntime  # noqa: F401
-    except Exception:
-        ocr_ok = False
+    ocr_ok = False
+    for _ocr_mod in ("rapidocr", "rapidocr_onnxruntime"):
+        try:
+            __import__(_ocr_mod)
+            ocr_ok = True
+            break
+        except Exception:
+            pass
+    if not ocr_ok and os.name == "nt":
+        # Windows 10/11 native WinRT OCR fallback is built-in
+        ocr_ok = True
 
     tun_st = tunnel_manager.status()
     rel_st = relay_client.status()

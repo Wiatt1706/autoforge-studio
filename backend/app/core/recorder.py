@@ -247,6 +247,7 @@ class ActionRecorder:
         self._target_workflow_id: Optional[str] = None
         self._insert_after_step_id: Optional[str] = None
         self._active_scope: Optional[dict[str, str]] = None  # {"step_id": ..., "branch": "then"|"else", "label": ...}
+        self._live_vars: dict[str, str] = {}  # mid-recording extracted result variables {name: sample_value}
         self._on_change_cb: Optional[Any] = None
         self._on_finish_cb: Optional[Any] = None
 
@@ -312,6 +313,26 @@ class ActionRecorder:
         self._on_change_cb = on_change
         self._on_finish_cb = on_finish
 
+    def set_live_var(self, name: str, value: str) -> dict[str, str]:
+        with self._lock:
+            clean = str(name or "").strip()
+            if clean:
+                self._live_vars[clean] = str(value or "")
+            out = dict(self._live_vars)
+        self._notify_change()
+        return out
+
+    def match_live_var_for_text(self, text: str) -> Optional[str]:
+        """If pasted clipboard text matches a recently extracted variable, return that variable name."""
+        norm = str(text or "").strip()
+        if not norm:
+            return None
+        # Match most recently extracted variable first
+        for k, v in reversed(list(self._live_vars.items())):
+            if str(v or "").strip() == norm:
+                return k
+        return None
+
     def status(self) -> dict[str, Any]:
         with self._lock:
             target = self._target_list()
@@ -326,6 +347,7 @@ class ActionRecorder:
                 "last_step": last_name,
                 "last_click_xy": list(self._last_target_click_xy) if self._last_target_click_xy else None,
                 "active_scope": dict(self._active_scope) if self._active_scope else None,
+                "live_vars": dict(self._live_vars),
                 "recent_steps": [{"id": s["id"], "type": s["type"], "name": s["name"]} for s in target[-6:]],
                 "steps": list(self._steps),
                 "target_workflow_id": self._target_workflow_id,
@@ -364,6 +386,7 @@ class ActionRecorder:
                 return self.status()
             self._steps = []
             self._active_scope = None
+            self._live_vars = {}
             self._text_buffer = []
             self._text_before_uia = None
             self._ime_committed_text = None
@@ -880,6 +903,23 @@ class ActionRecorder:
                     if combo == "ctrl+v":
                         from app.core.input_engine import get_clipboard_text
                         pasted = get_clipboard_text()
+                        matched_var = self.match_live_var_for_text(pasted) if pasted else None
+                        if matched_var:
+                            step = WorkflowStep(
+                                id=new_id("step"),
+                                name=f"粘贴提取结果 {{{{{matched_var}}}}}",
+                                type="text_input",
+                                params={
+                                    "text": f"{{{{{matched_var}}}}}",
+                                    "mode": "auto",
+                                    "clear_before": False,
+                                    "press_enter": False,
+                                    "restore_clipboard": True,
+                                },
+                            )
+                            self._append_step(step, gap_ms=gap_ms)
+                            self._notify_change()
+                            return
                         if pasted and len(pasted) <= 4000:
                             step = WorkflowStep(
                                 id=new_id("step"),

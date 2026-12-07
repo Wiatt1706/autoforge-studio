@@ -1,35 +1,31 @@
-# AutoForge Studio — 桌面与网页自动化 · 个人数字员工工作台
+# AutoForge Studio — 桌面与网页自动化 · 数字员工工作台
 
-AutoForge Studio 是一套面向 Windows 平台的个人级全栈 RPA & 数字员工底座，深度融合 **可视化预设编辑器**、**动态 Python 脚本引擎**、**底层 Win32 拟真键鼠与防乱码输入框控制**、**Windows UIA 桌面控件树**、**OpenCV 图像匹配 + RapidOCR 离线中英文找字**、**Playwright 双模式真实网页控制（CDP 接管 + 持久化托管）**、**Cron/间隔/热键/Webhook 多维定时与外部触发** 以及 **大模型文本/视觉决策底座**。
+AutoForge Studio 是一款面向 Windows 的现代化桌面 + 网页自动化工作台与手机伴侣系统。主打**高保真所见即所得录制、录制中实时提取结果与数据复用、分支感知视觉巡检、零依赖远程手机协同与断点热重载调试**。
 
-## 快速启动
+## 两种极简启动方式
 
-```powershell
-# 一键启动引擎并在桌面应用窗口打开控制台（默认 http://127.0.0.1:18765）
-.\start.ps1
+### 方式 1：普通用户（推荐 · 零配置）
+直接前往官网下载 Windows 一键安装包（`.exe`）与 Android 伴侣端（`.apk`），**无需安装 Python 或任何环境**：
+- 官方网站：https://autoforge-studio-website.vercel.app
+- GitHub Releases：https://github.com/Wiatt1706/autoforge-studio/releases
 
-# 可选：一键以 CDP 调试模式启动可被接管的真实 Chrome（保留你的全部网站登录态）
-.\launch-chrome-cdp.ps1
+### 方式 2：源码运行（兼容 Python 3.10 ~ 3.14+）
+仓库根目录仅保留唯一启动入口，双击即可自动初始化虚拟环境并打开控制台：
+- **直接启动**：双击根目录 [`启动_AutoForge.bat`](./启动_AutoForge.bat)
+- **操控向日葵 / 管理员软件**：右键 [`启动_AutoForge.bat`](./启动_AutoForge.bat) →「以管理员身份运行」（或命令行运行 `启动_AutoForge.bat admin`）
+- **静默托盘运行**：命令行运行 `启动_AutoForge.bat tray`
+
+> **全局紧急停止热键**：任意任务运行中，按键盘 **`F12`**（或 **`Ctrl+Shift+F12`**）即可毫秒级强停所有操作。
+
+## 目录结构（精简清晰）
+
+```text
+autoforge-studio/
+├── 启动_AutoForge.bat    # 唯一一键启动入口（自动适配 Python 3.10 ~ 3.14+）
+├── backend/              # FastAPI 引擎、Win32 录制/回放、OCR/视觉、Playwright
+├── frontend/             # React + shadcn/ui + Tailwind 桌面控制台与手机 PWA
+├── mobile-app/           # Capacitor 原生 Android 伴侣客户端
+├── packaging/            # PyInstaller & Inno Setup 商业级打包配置
+├── scripts/              # 启动脚本、CDP 浏览器脚本与发布脚本
+└── docs/                 # 发布与运维文档
 ```
-
-> **紧急安全热键**：任务执行期间随时按键盘 **`F12`**（或 **`Ctrl+Shift+F12`**），或在桌面右下角悬浮监控浮窗中点击「停止」，即可毫秒级强停所有鼠标键盘与脚本任务。
-
-## 核心能力一览
-
-1. **双模式融合工作坊**
-   - **可视化预设编辑器**：内置 35+ 精选动作积木（键鼠操控、智能防乱码输入、窗口与 UIA、找图与 OCR、真实网页操控、条件分支 IF / 循环 LOOP、嵌入式 Python、AI 视觉决策），支持拖拽排序、单步实时调试、操作录制与「一键转为 Python 脚本」。
-   - **动态 Python 脚本模式**：集成 Monaco 专业代码编辑器 + `ctx.` 全套 SDK 智能提示补全，支持在写代码时直接一键屏幕取点/框选找图/网页拾取自动生成代码。
-2. **原生 Windows 屏幕拾取与操作录制**
-   - **十字准星放大镜取点器**：Per-Monitor DPI 感知，实时 15×15 放大镜 + RGB 取色，同时捕获绝对坐标、所属窗口相对坐标与 Windows UIA 控件属性。
-   - **区域框选找图工具**：冻结桌面拖拽框选，直接保存为 OpenCV 模板资产。
-   - **智能桌面录制器**：自动合并连续敲字为防乱码输入步骤、自动识别双击与拖拽、自动记录相对窗口坐标。
-3. **拟真键鼠与防输入法乱码输入框控制**
-   - 原生 Win32 `SendInput` + 虚拟多屏绝对坐标映射 + 三次贝塞尔曲线拟真轨迹。
-   - 独创三模输入：`human_unicode` / `unicode`（通过 `KEYEVENTF_UNICODE` 彻底无视中英文输入法状态）与 `clipboard`（备份剪贴板 → 极速粘贴 → 还原剪贴板）。
-4. **双模式真实网页自动化**
-   - **CDP 模式**：直连本机 Chrome/Edge（9222 端口），完整复用真实登录 Cookie、插件与标签页，支持实时网页高亮元素拾取器。
-   - **Persistent 模式**：独立持久化 Chrome/Edge 配置文件，后台无人值守定时跑任务不打扰日常浏览。
-5. **全天候定时与数字员工外部唤醒**
-   - 支持 Cron（含未来 5 次触发时间预览）、固定间隔、单次定时、全局快捷键启动（如 `ctrl+alt+1`）与防重入并发锁。
-   - 每个工作流自动分配独立加密 Webhook URL，支持外部系统、脚本或 AI Agent 通过 HTTP POST 传入 JSON 参数直接唤醒。
-   - 内置 OpenAI 兼容大模型底座（OpenAI / DeepSeek / Gemini / 本地 Ollama），提供 `ctx.ai.ask()` 决策与 `ctx.ai.see()` 截屏视觉定位。

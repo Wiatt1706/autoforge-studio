@@ -20,16 +20,148 @@ ensure_dpi_aware()
 
 _ocr_lock = threading.Lock()
 _ocr_instance: Any = None
+_ocr_backend: str = ""  # "rapidocr" | "rapidocr_onnxruntime" | "winrt"
 
 
 def _get_ocr():
-    global _ocr_instance
+    global _ocr_instance, _ocr_backend
     if _ocr_instance is None:
         with _ocr_lock:
             if _ocr_instance is None:
-                from rapidocr_onnxruntime import RapidOCR
-                _ocr_instance = RapidOCR()
+                # 1. Modern unified `rapidocr` (supports Python 3.10 ~ 3.14+)
+                try:
+                    from rapidocr import RapidOCR  # type: ignore
+                    _ocr_instance = RapidOCR()
+                    _ocr_backend = "rapidocr"
+                    return _ocr_instance
+                except Exception:
+                    pass
+                # 2. Legacy `rapidocr_onnxruntime` (existing Python <=3.12 environments)
+                try:
+                    from rapidocr_onnxruntime import RapidOCR  # type: ignore
+                    _ocr_instance = RapidOCR()
+                    _ocr_backend = "rapidocr_onnxruntime"
+                    return _ocr_instance
+                except Exception:
+                    pass
+                # 3. Zero-dependency Windows 10/11 built-in WinRT OCR fallback
+                _ocr_instance = "winrt"
+                _ocr_backend = "winrt"
     return _ocr_instance
+
+
+def _parse_ocr_entries(raw_out: Any) -> list[tuple[Any, str, float]]:
+    """Normalize outputs from both modern `rapidocr` (RapidOCROutput) and legacy `(result, elapse)`."""
+    if raw_out is None:
+        return []
+    # Modern rapidocr v2/v3 returns a RapidOCROutput object with .boxes / .txts / .scores
+    if hasattr(raw_out, "txts") and hasattr(raw_out, "boxes"):
+        boxes = getattr(raw_out, "boxes", None)
+        txts = getattr(raw_out, "txts", None)
+        scores = getattr(raw_out, "scores", None)
+        if txts is None or boxes is None:
+            return []
+        out: list[tuple[Any, str, float]] = []
+        n = min(len(boxes), len(txts))
+        for i in range(n):
+            sc = float(scores[i]) if scores is not None and i < len(scores) else 0.9
+            out.append((boxes[i], str(txts[i]), sc))
+        return out
+    # Legacy rapidocr_onnxruntime returns (list_of_entries, elapse)
+    result = raw_out[0] if isinstance(raw_out, tuple) and len(raw_out) >= 1 else raw_out
+    if not result:
+        return []
+    out2: list[tuple[Any, str, float]] = []
+    for entry in result:
+        if isinstance(entry, (list, tuple)) and len(entry) >= 3:
+            out2.append((entry[0], str(entry[1]), float(entry[2])))
+    return out2
+
+
+def _winrt_ocr_fallback(bgr: np.ndarray, ox: int, oy: int) -> list[dict[str, Any]]:
+    """Zero-dependency Windows 10/11 native WinRT OCR fallback (used only if rapidocr is unavailable)."""
+    import json
+    import subprocess
+    import tempfile
+
+    tmp = Path(tempfile.gettempdir()) / f"autoforge_winocr_{int(time.time() * 1000)}.png"
+    try:
+        _save_image_unicode(tmp, bgr)
+        ps = (
+            "$ErrorActionPreference='Stop';"
+            "Add-Type -AssemblyName System.Runtime.WindowsRuntime;"
+            "$asTaskGeneric=([System.WindowsRuntimeSystemExtensions].GetMethods()|Where-Object{$_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'})[0];"
+            "function Await($op,$t){$m=$asTaskGeneric.MakeGenericMethod($t);$task=$m.Invoke($null,@($op));$task.Wait();$task.Result}"
+            "[Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime]|Out-Null;"
+            "[Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime]|Out-Null;"
+            "[Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]|Out-Null;"
+            f"$file=Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('{str(tmp)}')) ([Windows.Storage.StorageFile]);"
+            "$stream=Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream]);"
+            "$dec=Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder]);"
+            "$bmp=Await ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap]);"
+            "$eng=[Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages();"
+            "$res=Await ($eng.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult]);"
+            "$lines=@();foreach($l in $res.Lines){$x1=99999;$y1=99999;$x2=0;$y2=0;foreach($w in $l.Words){$r=$w.BoundingRect;if($r.X -lt $x1){$x1=$r.X};if($r.Y -lt $y1){$y1=$r.Y};if(($r.X+$r.Width) -gt $x2){$x2=$r.X+$r.Width};if(($r.Y+$r.Height) -gt $y2){$y2=$r.Y+$r.Height}};$lines+=@{text=$l.Text;left=[int]$x1;top=[int]$y1;width=[int]([Math]::Max(1,$x2-$x1));height=[int]([Math]::Max(1,$y2-$y1))}};"
+            "$lines|ConvertTo-Json -Compress"
+        )
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return []
+        parsed = json.loads(proc.stdout.strip())
+        if isinstance(parsed, dict):
+            parsed = [parsed]
+        items: list[dict[str, Any]] = []
+        for it in parsed:
+            txt = str(it.get("text", "")).strip()
+            if not txt:
+                continue
+            l = int(it.get("left", 0))
+            t = int(it.get("top", 0))
+            w = max(1, int(it.get("width", 1)))
+            h = max(1, int(it.get("height", 1)))
+            items.append(
+                {
+                    "text": txt,
+                    "confidence": 0.9,
+                    "left": ox + l,
+                    "top": oy + t,
+                    "width": w,
+                    "height": h,
+                    "cx": ox + l + w // 2,
+                    "cy": oy + t + h // 2,
+                }
+            )
+        return items
+    except Exception:
+        return []
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
+def clean_extracted_text(text: str, mode: str = "trim") -> str:
+    """Apply friendly post-processing to OCR / web / clipboard extracted results."""
+    s = str(text or "")
+    if mode == "raw":
+        return s
+    if mode == "single_line":
+        return " ".join(s.split()).strip()
+    if mode == "digits":
+        m = re.findall(r"[-+]?\d+(?:\.\d+)?", s)
+        return "".join(m) if len(m) == 1 else " ".join(m)
+    if mode == "alnum":
+        m = re.findall(r"[A-Za-z0-9_-]+", s)
+        return " ".join(m).strip()
+    return s.strip()
 
 
 def _read_image_unicode(path: Path) -> np.ndarray:
@@ -303,7 +435,7 @@ class VisionEngine:
         found["clicked_y"] = ty
         return found
 
-    # ---- RapidOCR Text Detection ----
+    # ---- RapidOCR / Windows Native OCR Text Detection ----
     def scan_ocr(
         self,
         region: Optional[dict[str, int]] = None,
@@ -313,16 +445,18 @@ class VisionEngine:
         self._check_stop()
         bgr, ox, oy = capture_screen(region=region, window_title=window_title)
         ocr = _get_ocr()
-        result, _ = ocr(bgr)
+        if ocr == "winrt":
+            return _winrt_ocr_fallback(bgr, ox, oy)
+        raw_out = ocr(bgr)
+        entries = _parse_ocr_entries(raw_out)
         items: list[dict[str, Any]] = []
-        if not result:
+        if not entries:
             return items
-        for entry in result:
-            box, text, score = entry[0], str(entry[1]), float(entry[2])
+        for box, text, score in entries:
             if score < min_confidence:
                 continue
-            xs = [int(round(p[0])) for p in box]
-            ys = [int(round(p[1])) for p in box]
+            xs = [int(round(float(p[0]))) for p in box]
+            ys = [int(round(float(p[1]))) for p in box]
             left, right = min(xs), max(xs)
             top, bottom = min(ys), max(ys)
             items.append(
@@ -345,9 +479,11 @@ class VisionEngine:
         window_title: str = "",
         separator: str = "\n",
         min_confidence: float = 0.45,
+        clean_mode: str = "trim",
     ) -> str:
         items = self.scan_ocr(region=region, window_title=window_title, min_confidence=min_confidence)
-        return separator.join(i["text"] for i in items)
+        raw = separator.join(i["text"] for i in items)
+        return clean_extracted_text(raw, clean_mode)
 
     def find_text(
         self,

@@ -99,8 +99,8 @@ for _dll_name in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msv
             binaries.append((str(_cand), "."))
             break
 
-# Collect RapidOCR + ONNX Runtime models & binaries
-for pkg_name in ("rapidocr_onnxruntime", "onnxruntime"):
+# Collect RapidOCR (both modern unified `rapidocr` and legacy `rapidocr_onnxruntime`) + ONNX Runtime
+for pkg_name in ("rapidocr", "rapidocr_onnxruntime", "onnxruntime"):
     try:
         d, b, h = collect_all(pkg_name)
         datas += d

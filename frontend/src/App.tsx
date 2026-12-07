@@ -30,6 +30,8 @@ import {
   Download,
 } from 'lucide-react'
 import { api, createEventSocket } from './api/client'
+import { AutoForgeLogoMark } from './components/ui/BrandIcons'
+import { TooltipProvider } from './components/ui/tooltip'
 import type {
   ApprovalItem,
   BlueprintCase,
@@ -508,16 +510,17 @@ function DesktopStudioApp() {
   }
 
   return (
-    <div className="h-screen w-screen flex af-ambient-bg text-[#202124] overflow-hidden select-none">
-      {/* Left Navigation Sidebar — Google Workspace Light Minimalism */}
-      <aside className="w-[224px] shrink-0 border-r border-slate-200/80 bg-white/90 backdrop-blur-xl flex flex-col">
-        <div className="h-14 px-4 border-b border-slate-100 flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-xl bg-[#1a73e8] flex items-center justify-center shadow-[0_2px_10px_rgba(26,115,232,0.28)] af-on-color">
-            <Cpu className="w-4 h-4 text-white" />
+    <TooltipProvider delayDuration={250}>
+    <div className="h-screen w-screen flex bg-[#fafafa] text-[#18181b] overflow-hidden select-none">
+      {/* Left Navigation Sidebar — shadcn / Google Workspace Daylight */}
+      <aside className="w-[216px] shrink-0 border-r border-[#e4e4e7] bg-white flex flex-col">
+        <div className="h-14 px-4 border-b border-[#f4f4f5] flex items-center gap-2.5">
+          <div className="w-8 h-8 rounded-lg bg-[#18181b] flex items-center justify-center shadow-xs af-on-color">
+            <AutoForgeLogoMark className="w-4.5 h-4.5 text-white" />
           </div>
           <div className="min-w-0">
-            <div className="text-[14px] font-semibold tracking-tight text-[#202124] leading-none">AutoForge</div>
-            <div className="text-[10px] font-mono text-[#5f6368] mt-1 tracking-wide">STUDIO · v{APP_VERSION}</div>
+            <div className="text-[14px] font-semibold tracking-tight text-[#18181b] leading-none">AutoForge</div>
+            <div className="text-[10px] font-mono text-[#71717a] mt-1 tracking-wide">STUDIO · v{APP_VERSION}</div>
           </div>
         </div>
 
@@ -706,7 +709,7 @@ function DesktopStudioApp() {
           <div className="px-5 py-2 bg-[#fef7e0] border-b border-[#fdd663] text-xs text-[#b06000] flex items-center justify-between gap-3">
             <span>
               当前后端运行在隔离桌面会话中（无法捕获真实键鼠）。请在 Windows 桌面双击{' '}
-              <code className="px-1.5 py-0.5 rounded bg-white border border-[#fdd663] font-mono text-[#b06000]">双击启动_AutoForge.bat</code> 启动服务。
+              <code className="px-1.5 py-0.5 rounded bg-white border border-[#fdd663] font-mono text-[#b06000]">启动_AutoForge.bat</code> 启动服务。
             </span>
           </div>
         )}
@@ -859,7 +862,7 @@ function DesktopStudioApp() {
                 title={
                   isAdmin
                     ? '当前以管理员权限运行，可直接操控向日葵、ToDesk 等高权限窗口'
-                    : '当前为标准用户权限；如需自动化向日葵等管理员软件，请使用「管理员身份启动_AutoForge.bat」'
+                    : '当前为标准用户权限；如需自动化向日葵等管理员软件，请右键「启动_AutoForge.bat」以管理员身份运行'
                 }
               >
                 {isAdmin ? '权限: 管理员 ✓' : '权限: 标准（操向日葵建议管理员启动）'}
@@ -1159,5 +1162,6 @@ function DesktopStudioApp() {
         ))}
       </div>
     </div>
+    </TooltipProvider>
   )
 }
