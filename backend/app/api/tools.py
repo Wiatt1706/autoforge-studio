@@ -183,21 +183,26 @@ class RecorderApplyFeedbackReq(BaseModel):
 
 
 class RecorderLiveExtractReq(BaseModel):
-    mode: str = "ocr_region"  # ocr_region | web_element | clipboard
+    mode: str = "ocr_region"  # ocr_region | web_element | uia_element | clipboard
     region: Optional[dict[str, int]] = None
     window_title: str = ""
     cdp_url: str = "http://127.0.0.1:9222"
     clean_mode: str = "trim"  # trim | single_line | digits | alnum | raw
     send_copy: bool = False
+    point: Optional[dict[str, int]] = None  # optional pre-picked {x, y} from in-process picker
 
 
 class RecorderCommitExtractReq(BaseModel):
-    mode: str = "ocr_region"  # ocr_region | web_element | clipboard
+    mode: str = "ocr_region"  # ocr_region | web_element | uia_element | clipboard
     var_name: str = "result_1"
     live_text: str = ""
     clean_mode: str = "trim"
     region: Optional[dict[str, int]] = None
     window_title: str = ""
+    process_name: str = ""
+    control_name: str = ""
+    automation_id: str = ""
+    control_type: str = ""
     selector: str = ""
     extract_type: str = "inner_text"
     send_copy: bool = False
@@ -267,21 +272,83 @@ def recorder_live_extract(req: RecorderLiveExtractReq):
         )
         return {"ok": True, "mode": "ocr_region", "text": txt, "region": req.region}
 
-    if req.mode == "web_element":
-        picked = pick_web_element_over_cdp(cdp_url=req.cdp_url)
-        if picked.get("cancelled"):
-            return {"ok": False, "cancelled": True, "text": ""}
-        raw_val = picked.get("value") or picked.get("text") or ""
-        tag = str(picked.get("tag") or "").lower()
-        ex_type = "value" if tag in ("input", "textarea") and picked.get("value") else "inner_text"
+    if req.mode in ("web_element", "uia_element"):
+        # 1. If CDP is already live and mode is web_element (and no pre-picked point), use Playwright DOM picker!
+        if req.mode == "web_element" and not req.point:
+            cdp_st = check_cdp_status(req.cdp_url)
+            if cdp_st.get("connected"):
+                picked = pick_web_element_over_cdp(cdp_url=req.cdp_url)
+                if picked.get("cancelled"):
+                    return {"ok": False, "cancelled": True, "text": ""}
+                raw_val = picked.get("value") or picked.get("text") or ""
+                tag = str(picked.get("tag") or "").lower()
+                ex_type = "value" if tag in ("input", "textarea") and picked.get("value") else "inner_text"
+                cleaned = clean_extracted_text(str(raw_val), req.clean_mode)
+                return {
+                    "ok": True,
+                    "mode": "web_element",
+                    "via": "cdp",
+                    "text": cleaned,
+                    "selector": picked.get("selector", ""),
+                    "extract_type": ex_type,
+                    "tag": tag,
+                }
+
+        # 2. Zero-CDP Hybrid Universal Picker (works on regular Chrome/Edge/360/Electron/Desktop with ZERO CDP flags!)
+        from app.core.window_engine import UIAEngine, get_window_at_point
+        if req.point and "x" in req.point and "y" in req.point:
+            px, py = int(req.point["x"]), int(req.point["y"])
+            win = get_window_at_point(px, py)
+            uia_info = {}
+            try:
+                uia_info = UIAEngine().control_from_point(px, py)
+            except Exception:
+                uia_info = {}
+        else:
+            picked_pt = run_pick_point_subprocess()
+            if picked_pt.get("cancelled"):
+                return {"ok": False, "cancelled": True, "text": ""}
+            px, py = int(picked_pt.get("x", 0)), int(picked_pt.get("y", 0))
+            win = picked_pt.get("window") or get_window_at_point(px, py)
+            uia_info = picked_pt.get("uia") or {}
+
+        rect = uia_info.get("rect") or {}
+        rw = int(rect.get("width", 0) or 0)
+        rh = int(rect.get("height", 0) or 0)
+        elem_region = (
+            {"left": int(rect.get("left", px - 60)), "top": int(rect.get("top", py - 20)), "width": rw, "height": rh}
+            if 10 <= rw <= 1600 and 8 <= rh <= 900
+            else {"left": max(0, px - 120), "top": max(0, py - 26), "width": 240, "height": 52}
+        )
+        raw_val = (uia_info.get("value") or uia_info.get("name") or "").strip()
+        # Fallback to RapidOCR on the element's bounding rect if UIA didn't expose inner text
+        used_ocr = False
+        if not raw_val:
+            try:
+                vis = VisionEngine()
+                raw_val = vis.read_text(region=elem_region, clean_mode="raw")
+                used_ocr = True
+            except Exception:
+                raw_val = ""
         cleaned = clean_extracted_text(str(raw_val), req.clean_mode)
+        aid = str(uia_info.get("automation_id") or "").strip()
+        cname = str(uia_info.get("name") or "").strip()
+        ctype = str(uia_info.get("control_type") or "").strip()
+        # Use UIA step if we have a stable automation_id or non-text value control; otherwise OCR on element bounding box is even more resilient when dynamic values change!
+        has_stable_uia = bool(aid) or (ctype in ("EditControl", "DocumentControl", "ComboBoxControl") and bool(cname))
+        effective_mode = "uia_element" if (has_stable_uia and not used_ocr) else "ocr_region"
         return {
             "ok": True,
-            "mode": "web_element",
+            "mode": effective_mode,
+            "via": "uia" if effective_mode == "uia_element" else "uia_region_ocr",
             "text": cleaned,
-            "selector": picked.get("selector", ""),
-            "extract_type": ex_type,
-            "tag": tag,
+            "region": elem_region,
+            "window_title": (win.get("title") or "") if win else "",
+            "process_name": (win.get("process") or "") if win else "",
+            "control_name": cname,
+            "automation_id": aid,
+            "control_type": ctype,
+            "label": aid or cname or ctype or "网页元素",
         }
 
     if req.mode == "clipboard":
@@ -320,6 +387,25 @@ def recorder_commit_extract(req: RecorderCommitExtractReq):
                     "window_title": req.window_title,
                     "save_to": vname,
                     "clean_mode": req.clean_mode,
+                    "copy_to_clipboard": req.copy_to_clipboard,
+                },
+            }
+        )
+    elif req.mode == "uia_element":
+        steps_to_add.append(
+            {
+                "name": f"提取网页/控件内容 → {{{{{vname}}}}}" + (f" ({preview_short})" if preview_short else ""),
+                "type": "uia_get_text",
+                "comment": "免 CDP 原生元素读取（支持普通 Chrome/Edge/桌面软件，失败时自动降级到区域 OCR）",
+                "params": {
+                    "window_title": req.window_title,
+                    "process_name": req.process_name,
+                    "control_name": req.control_name,
+                    "automation_id": req.automation_id,
+                    "control_type": req.control_type,
+                    "fallback_region": req.region,
+                    "clean_mode": req.clean_mode,
+                    "save_to": vname,
                     "copy_to_clipboard": req.copy_to_clipboard,
                 },
             }

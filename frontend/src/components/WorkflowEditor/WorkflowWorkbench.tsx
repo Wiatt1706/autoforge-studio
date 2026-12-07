@@ -41,8 +41,6 @@ import {
   GitBranch,
   Repeat,
   ChevronRight,
-  Crosshair,
-  Crop,
 } from 'lucide-react'
 import { api } from '../../api/client'
 import { ACTION_MAP, createNewStep } from '../../constants/actions'
@@ -54,6 +52,7 @@ import { Button } from '../ui/button'
 import { Badge } from '../ui/badge'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
 import { Switch } from '../ui/switch'
+import { SimpleSelect } from '../ui/select'
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip'
 import { getStepVisualMeta } from '../ui/BrandIcons'
 import { cn } from '../../lib/utils'
@@ -179,7 +178,6 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     use_relative_coords: false,
     capture_thumbnails: true,
   })
-  const [quickBusy, setQuickBusy] = useState('')
   const dragIdxRef = useRef<number | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
@@ -459,51 +457,6 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     setShowInspector(true)
   }
 
-  const handleQuickPickClick = async () => {
-    if (!draft) return
-    setQuickBusy('pick')
-    onNotify('请左键点击屏幕目标位置，将直接生成「鼠标点击」步骤', 'info')
-    try {
-      const res = await api.pickPoint()
-      if (!res.cancelled) {
-        const ns = createNewStep('mouse_click')
-        const wTitle = res.window?.title || ''
-        ns.name = `点击${wTitle ? `「${wTitle.slice(0, 14)}」` : ''} (${res.x}, ${res.y})`
-        ns.params = { ...ns.params, x: res.x, y: res.y, window_title: wTitle, rel_x: res.rel_x ?? 0, rel_y: res.rel_y ?? 0 }
-        patchDraft({ steps: [...draft.steps, ns] })
-        setSelectedStepId(ns.id)
-        setShowInspector(true)
-        onNotify(`已添加点击步骤 (${res.x}, ${res.y})`, 'success')
-      }
-    } catch (e: any) {
-      onNotify(e.message, 'error')
-    } finally {
-      setQuickBusy('')
-    }
-  }
-
-  const handleQuickCropImageClick = async () => {
-    if (!draft) return
-    setQuickBusy('crop')
-    onNotify('请拖拽框选屏幕图标/按钮，将保存模板并生成「找图点击」步骤', 'info')
-    try {
-      const res = await api.cropRegion(true, '')
-      if (!res.cancelled && res.filename) {
-        const ns = createNewStep('image_click')
-        ns.name = `找图点击「${res.filename.replace('.png', '')}」`
-        ns.params = { ...ns.params, template: res.filename }
-        patchDraft({ steps: [...draft.steps, ns] })
-        setSelectedStepId(ns.id)
-        setShowInspector(true)
-        onNotify(`已创建找图点击：${res.filename}`, 'success')
-      }
-    } catch (e: any) {
-      onNotify(e.message, 'error')
-    } finally {
-      setQuickBusy('')
-    }
-  }
-
   const toggleRecording = async (discard = false) => {
     if (!draft) return
     if (!recording) {
@@ -648,7 +601,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
       part.startsWith('{{') && part.endsWith('}}') ? (
         <span
           key={i}
-          className="inline-flex items-center px-1.5 py-0.2 mx-0.5 rounded bg-[#eff6ff] border border-[#bfdbfe] text-[#1d4ed8] font-mono text-[10.5px] font-medium"
+          className="inline-flex items-center px-1.5 py-0.5 mx-0.5 rounded-md bg-[#eff6ff] text-[#1d4ed8] font-mono text-[10.5px] font-medium"
         >
           {part}
         </span>
@@ -689,18 +642,18 @@ export const WorkflowWorkbench: React.FC<Props> = ({
             setShowInspector(true)
           }}
           className={cn(
-            'group relative flex items-center gap-3 px-3 py-2.5 rounded-xl border bg-white cursor-pointer transition-all duration-150',
+            'group relative flex items-center gap-3.5 px-4 py-3 rounded-2xl bg-white cursor-pointer transition-all duration-150',
             stName === 'running'
-              ? 'border-[#1a73e8] bg-[#eff6ff]/60 shadow-[0_0_0_3px_rgba(26,115,232,0.12)]'
+              ? 'bg-[#eff6ff]/70 ring-2 ring-[#2563eb]/40 shadow-[0_4px_16px_-4px_rgba(37,99,235,0.2)]'
               : stName === 'error' || stName === 'error_paused'
-              ? 'border-[#f87171] bg-[#fef2f2]'
+              ? 'bg-[#fef2f2] ring-1 ring-[#f87171]'
               : stName === 'paused'
-              ? 'border-[#fbbf24] bg-[#fffbeb]'
+              ? 'bg-[#fffbeb] ring-1 ring-[#fbbf24]'
               : stName === 'waiting_approval'
-              ? 'border-[#c084fc] bg-[#faf5ff]'
+              ? 'bg-[#faf5ff] ring-1 ring-[#c084fc]'
               : isSelected
-              ? 'border-[#1a73e8] shadow-[0_2px_10px_-2px_rgba(26,115,232,0.16)] ring-1 ring-[#1a73e8]/15'
-              : 'border-[#e4e4e7] hover:border-[#d4d4d8] hover:shadow-[0_2px_8px_rgba(0,0,0,0.03)]',
+              ? 'ring-2 ring-[#2563eb]/35 shadow-[0_6px_20px_-6px_rgba(37,99,235,0.18)]'
+              : 'shadow-[0_1px_3px_rgba(15,23,42,0.045)] hover:shadow-[0_6px_18px_-6px_rgba(15,23,42,0.1)]',
             !step.enabled && 'opacity-45'
           )}
         >
@@ -989,7 +942,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
               trigger={
                 <button
                   type="button"
-                  className="opacity-0 group-hover/ins:opacity-100 focus:opacity-100 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white border border-[#e4e4e7] hover:border-[#1a73e8] text-[10.5px] text-[#71717a] hover:text-[#1a73e8] shadow-xs transition"
+                  className="opacity-0 group-hover/ins:opacity-100 focus:opacity-100 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white text-[10.5px] text-[#71717a] hover:text-[#2563eb] shadow-sm ring-1 ring-slate-200/80 hover:ring-[#2563eb]/40 transition"
                 >
                   <Plus className="w-2.5 h-2.5" /> 在此处插入
                 </button>
@@ -1010,18 +963,18 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   const hasLongWait = draft?.steps.some((s) => s.type === 'wait' && !s.params?.smart_wait && Number(s.params?.ms || 0) >= 800)
 
   return (
-    <div className="h-full flex min-h-0 bg-[#fafafa]">
-      {/* Column 1: Collapsible Workflow List (responsive: hidden below lg unless toggled) */}
+    <div className="h-full flex min-h-0 bg-[#f5f6f8]">
+      {/* Column 1: Airy Borderless Workflow List (responsive: hidden below lg unless toggled) */}
       {showLeftList && (
-        <aside className="hidden lg:flex w-60 shrink-0 border-r border-[#e4e4e7] bg-white flex-col">
-          <div className="p-3 border-b border-[#f4f4f5] space-y-2.5">
+        <aside className="hidden lg:flex w-64 shrink-0 bg-white/85 backdrop-blur-md shadow-[1px_0_0_rgba(15,23,42,0.04)] flex-col">
+          <div className="px-4 pt-4 pb-3 space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-semibold tracking-wider text-[#71717a]">我的流程 ({workflows.length})</span>
-              <div className="flex items-center gap-0.5">
+              <div className="flex items-center gap-1">
                 {onOpenBlueprints && (
                   <Tooltip>
                     <TooltipTrigger asChild>
-                      <button onClick={onOpenBlueprints} className="p-1.5 rounded-md text-[#71717a] hover:bg-[#f4f4f5] hover:text-[#1a73e8] transition">
+                      <button onClick={onOpenBlueprints} className="p-1.5 rounded-lg text-[#71717a] hover:bg-[#f4f5f7] hover:text-[#2563eb] transition">
                         <BookOpenCheck className="w-3.5 h-3.5" />
                       </button>
                     </TooltipTrigger>
@@ -1030,7 +983,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 )}
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <button onClick={() => fileInputRef.current?.click()} className="p-1.5 rounded-md text-[#71717a] hover:bg-[#f4f4f5] hover:text-[#18181b] transition">
+                    <button onClick={() => fileInputRef.current?.click()} className="p-1.5 rounded-lg text-[#71717a] hover:bg-[#f4f5f7] hover:text-[#18181b] transition">
                       <Upload className="w-3.5 h-3.5" />
                     </button>
                   </TooltipTrigger>
@@ -1040,25 +993,25 @@ export const WorkflowWorkbench: React.FC<Props> = ({
               <input ref={fileInputRef} type="file" accept=".json" className="hidden" onChange={handleImportJson} />
             </div>
             <div className="relative">
-              <Search className="w-3.5 h-3.5 text-[#a1a1aa] absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <Search className="w-3.5 h-3.5 text-[#a1a1aa] absolute left-3 top-1/2 -translate-y-1/2" />
               <input
-                className="w-full h-8 pl-8 pr-2.5 rounded-lg border border-[#e4e4e7] bg-[#fafafa] focus:bg-white text-xs text-[#18181b] placeholder:text-[#a1a1aa] focus:outline-none focus:border-[#1a73e8]"
+                className="w-full h-9 pl-8.5 pr-3 rounded-xl bg-[#f4f5f7] focus:bg-white text-xs text-[#18181b] placeholder:text-[#a1a1aa] focus:outline-none focus:ring-2 focus:ring-[#2563eb]/20 transition"
                 placeholder="搜索流程..."
                 value={wfSearch}
                 onChange={(e) => setWfSearch(e.target.value)}
               />
             </div>
-            <div className="grid grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-2 gap-2">
               <Button variant="brand" size="sm" onClick={() => handleCreateWorkflow('steps')} className="w-full">
                 <Plus className="w-3.5 h-3.5" /> 新建流程
               </Button>
-              <Button variant="outline" size="sm" onClick={() => handleCreateWorkflow('script')} className="w-full">
+              <Button variant="secondary" size="sm" onClick={() => handleCreateWorkflow('script')} className="w-full">
                 <Code2 className="w-3.5 h-3.5 text-[#6d28d9]" /> 脚本
               </Button>
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-2 space-y-1">
+          <div className="flex-1 overflow-y-auto px-3 pb-3 space-y-1">
             {filteredWorkflows.map((w) => {
               const active = draft?.id === w.id
               return (
@@ -1066,10 +1019,10 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                   key={w.id}
                   onClick={() => onSelect(w.id)}
                   className={cn(
-                    'group px-2.5 py-2 rounded-lg border cursor-pointer transition-colors',
+                    'group px-3 py-2.5 rounded-xl cursor-pointer transition-all',
                     active
-                      ? 'bg-[#eff6ff] border-[#bfdbfe] text-[#1d4ed8]'
-                      : 'bg-transparent border-transparent hover:bg-[#f4f4f5] text-[#27272a]'
+                      ? 'bg-[#eff6ff] text-[#1d4ed8] shadow-[inset_0_0_0_1px_rgba(37,99,235,0.15)]'
+                      : 'bg-transparent hover:bg-[#f4f5f7] text-[#27272a]'
                   )}
                 >
                   <div className="flex items-center justify-between gap-1.5">
@@ -1126,9 +1079,9 @@ export const WorkflowWorkbench: React.FC<Props> = ({
         </div>
       ) : (
         <div className="flex-1 flex flex-col min-w-0 min-h-0">
-          {/* Top Unified Header Bar — Clean, Uncluttered, Responsive */}
-          <div className="px-4 py-2 border-b border-[#e4e4e7] bg-white flex items-center justify-between gap-2 flex-wrap">
-            <div className="flex items-center gap-2 min-w-0 flex-1">
+          {/* Top Unified Header Bar — Airy Borderless Whitespace, Spacious Ergonomics */}
+          <div className="px-5 py-3 bg-white/95 backdrop-blur-md shadow-[0_1px_0_rgba(15,23,42,0.04)] flex items-center justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button
@@ -1143,31 +1096,28 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 <TooltipContent>{showLeftList ? '收起流程列表' : '展开流程列表'}</TooltipContent>
               </Tooltip>
 
-              {/* Responsive workflow dropdown on screens < lg */}
-              <select
-                className="lg:hidden h-8 rounded-lg border border-[#e4e4e7] bg-[#fafafa] px-2 text-xs font-medium text-[#18181b] max-w-[160px]"
-                value={draft.id}
-                onChange={(e) => onSelect(e.target.value)}
-              >
-                {workflows.map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.name}
-                  </option>
-                ))}
-              </select>
+              {/* Responsive workflow dropdown on screens < lg (shadcn Select!) */}
+              <div className="lg:hidden w-40">
+                <SimpleSelect
+                  className="h-8 text-xs font-medium"
+                  value={draft.id}
+                  onValueChange={onSelect}
+                  options={workflows.map((w) => ({ value: w.id, label: w.name }))}
+                />
+              </div>
 
               <input
-                className="bg-transparent text-[14.5px] font-semibold text-[#18181b] focus:outline-none focus:bg-[#fafafa] rounded-lg px-2 py-1 min-w-[140px] max-w-xs border border-transparent focus:border-[#1a73e8] transition"
+                className="bg-transparent text-[15px] font-semibold text-[#18181b] focus:outline-none focus:bg-[#f4f5f7] rounded-xl px-2.5 py-1.5 min-w-[140px] max-w-xs transition"
                 value={draft.name}
                 onChange={(e) => patchDraft({ name: e.target.value })}
               />
 
-              <div className="inline-flex items-center p-0.5 rounded-lg bg-[#f4f4f5] border border-[#e4e4e7]/70 shrink-0">
+              <div className="inline-flex items-center p-1 rounded-xl bg-[#f4f5f7] shrink-0">
                 <button
                   onClick={() => patchDraft({ mode: 'steps' })}
                   className={cn(
-                    'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition',
-                    draft.mode === 'steps' ? 'bg-white text-[#18181b] shadow-xs' : 'text-[#71717a] hover:text-[#18181b]'
+                    'inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium transition',
+                    draft.mode === 'steps' ? 'bg-white text-[#18181b] shadow-sm' : 'text-[#71717a] hover:text-[#18181b]'
                   )}
                 >
                   <Layers className="w-3.5 h-3.5" /> 步骤流
@@ -1175,8 +1125,8 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 <button
                   onClick={() => patchDraft({ mode: 'script' })}
                   className={cn(
-                    'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition',
-                    draft.mode === 'script' ? 'bg-white text-[#18181b] shadow-xs' : 'text-[#71717a] hover:text-[#18181b]'
+                    'inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium transition',
+                    draft.mode === 'script' ? 'bg-white text-[#18181b] shadow-sm' : 'text-[#71717a] hover:text-[#18181b]'
                   )}
                 >
                   <Code2 className="w-3.5 h-3.5" /> 代码
@@ -1186,8 +1136,8 @@ export const WorkflowWorkbench: React.FC<Props> = ({
               {dirty && <Badge variant="amber">未保存</Badge>}
             </div>
 
-            {/* Right Execution & Utility Actions */}
-            <div className="flex items-center gap-1.5 flex-wrap">
+            {/* Right Execution & Utility Actions — Clean Breathing Space, Zero Harsh Vertical Lines */}
+            <div className="flex items-center gap-2 flex-wrap">
               {draft.mode === 'steps' && (
                 <Tooltip>
                   <TooltipTrigger asChild>
@@ -1219,9 +1169,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 )}
               </Button>
 
-              <div className="h-4 w-px bg-[#e4e4e7] mx-0.5" />
-
-              <Button variant="outline" size="sm" onClick={handleSave} disabled={saving}>
+              <Button variant="secondary" size="sm" onClick={handleSave} disabled={saving} className="ml-1">
                 {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} 保存
               </Button>
               {draft.mode === 'steps' && (
@@ -1229,7 +1177,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                   variant="outline"
                   size="sm"
                   onClick={() => launchRun({ debug_mode: true, pause_on_error: true })}
-                  title="断点调试运行：遇断点或报错冻结现场，修改后可原地重试"
+                  title="调试运行：自动收起主窗变成悬浮调试条，人工动键鼠即刻断点，支持接管续录"
                 >
                   <Bug className="w-3.5 h-3.5 text-[#b45309]" /> 调试
                 </Button>
@@ -1241,7 +1189,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <Button variant="ghost" size="iconSm" onClick={() => setShowInspector((v) => !v)}>
-                      <PanelRight className={cn('w-4 h-4', showInspector && 'text-[#1a73e8]')} />
+                      <PanelRight className={cn('w-4 h-4', showInspector && 'text-[#2563eb]')} />
                     </Button>
                   </TooltipTrigger>
                   <TooltipContent>{showInspector ? '收起右侧属性面板' : '展开右侧属性面板'}</TooltipContent>
@@ -1250,19 +1198,19 @@ export const WorkflowWorkbench: React.FC<Props> = ({
             </div>
           </div>
 
-          {/* Live Interactive Debugger Control Ribbon */}
+          {/* Live Interactive Debugger Control Ribbon (includes Human-Intervention Pause + Takeover Recording!) */}
           {isCurrentWfRunning && activeRun && (
             <div
               className={cn(
-                'px-4 py-2 border-b flex items-center justify-between gap-3 flex-wrap',
+                'px-5 py-2.5 flex items-center justify-between gap-3 flex-wrap',
                 activeRun.paused_reason === 'error'
-                  ? 'bg-[#fef2f2] border-[#fecaca]'
+                  ? 'bg-[#fef2f2]'
                   : activeRun.paused
-                  ? 'bg-[#fffbeb] border-[#fde68a]'
-                  : 'bg-[#eff6ff] border-[#bfdbfe]'
+                  ? 'bg-[#fffbeb]'
+                  : 'bg-[#eff6ff]'
               )}
             >
-              <div className="flex items-center gap-2 text-xs min-w-0">
+              <div className="flex items-center gap-2.5 text-xs min-w-0">
                 <span
                   className={cn(
                     'w-2 h-2 rounded-full shrink-0',
@@ -1270,12 +1218,14 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                       ? 'bg-[#dc2626]'
                       : activeRun.paused
                       ? 'bg-[#f59e0b]'
-                      : 'bg-[#1a73e8] animate-ping'
+                      : 'bg-[#2563eb] animate-ping'
                   )}
                 />
                 <span className="font-semibold text-[#18181b] truncate">
                   {activeRun.paused_reason === 'error'
-                    ? `出错冻结于「${activeRun.current_step_name}」— 右侧修改保存后点击「重试当前步」`
+                    ? `出错冻结于「${activeRun.current_step_name}」— 右侧修改保存后点「重试」或直接「接管续录」`
+                    : activeRun.paused_reason === 'human_intervention'
+                    ? `✋ 检测到人工操作键鼠，已自动断点在「${activeRun.current_step_name}」`
                     : activeRun.paused_reason === 'approval'
                     ? `挂起等待手机协助「${activeRun.current_step_name}」...`
                     : activeRun.paused
@@ -1283,9 +1233,19 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                     : `正在执行「${activeRun.current_step_name}」`}
                 </span>
               </div>
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
                 {activeRun.paused ? (
                   <>
+                    <Button
+                      variant="brand"
+                      size="xs"
+                      onClick={async () => {
+                        await api.takeoverRecordRun(activeRun.run_id)
+                        onNotify('已接管当前步骤并进入续录模式，按 ESC 自动插回流程', 'success')
+                      }}
+                    >
+                      <CircleDot className="w-3 h-3" /> 接管续录
+                    </Button>
                     <Button
                       variant="default"
                       size="xs"
@@ -1299,7 +1259,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                     <Button variant="outline" size="xs" onClick={() => api.stepOverRun(activeRun.run_id)}>
                       <StepForward className="w-3 h-3" /> 单步
                     </Button>
-                    <Button variant="brand" size="xs" onClick={() => api.resumeRun(activeRun.run_id)}>
+                    <Button variant="tonalBlue" size="xs" onClick={() => api.resumeRun(activeRun.run_id)}>
                       <Play className="w-3 h-3 fill-current" /> 继续
                     </Button>
                     <Button variant="outline" size="xs" onClick={() => api.skipStepRun(activeRun.run_id)}>
@@ -1339,11 +1299,11 @@ export const WorkflowWorkbench: React.FC<Props> = ({
             </div>
           ) : (
             <div className="flex-1 flex min-h-0 relative">
-              {/* Center Spacious Step-Flow Canvas */}
-              <div className="flex-1 flex flex-col min-w-0 bg-[#fafafa]">
-                {/* Primary Recording & Flow Action Bar */}
-                <div className="px-4 py-2.5 border-b border-[#e4e4e7] bg-white/85 backdrop-blur-md space-y-2">
-                  <div className="flex items-center gap-2 flex-wrap">
+              {/* Center Spacious Step-Flow Canvas — Airy Borderless Whitespace */}
+              <div className="flex-1 flex flex-col min-w-0 bg-[#f5f6f8]">
+                {/* Primary Recording & Flow Action Bar (Removed redundant 取点/找图 buttons!) */}
+                <div className="px-6 py-3 bg-white/75 backdrop-blur-md space-y-2.5">
+                  <div className="flex items-center gap-2.5 flex-wrap">
                     <Button
                       variant={recording ? 'record' : 'recordSoft'}
                       size="sm"
@@ -1387,7 +1347,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                       </Button>
                     )}
 
-                    {/* On-demand shadcn Action Popover (replaces permanent wasted sidebar!) */}
+                    {/* On-demand shadcn Action Popover */}
                     <ActionPickerPopover
                       title="向流程末尾插入步骤"
                       onSelect={(t) => insertStepAt(t)}
@@ -1397,18 +1357,6 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                         </Button>
                       }
                     />
-
-                    {/* Quick screen pickers */}
-                    <div className="hidden sm:flex items-center gap-1">
-                      <Button variant="ghost" size="sm" onClick={handleQuickPickClick} disabled={!!quickBusy}>
-                        {quickBusy === 'pick' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Crosshair className="w-3.5 h-3.5 text-[#1a73e8]" />}
-                        取点
-                      </Button>
-                      <Button variant="ghost" size="sm" onClick={handleQuickCropImageClick} disabled={!!quickBusy}>
-                        {quickBusy === 'crop' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Crop className="w-3.5 h-3.5 text-[#b45309]" />}
-                        找图
-                      </Button>
-                    </div>
 
                     {/* Smart wait compressor (appears only when helpful) */}
                     {hasLongWait && (
@@ -1627,7 +1575,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                             }}
                             className={cn(
                               'px-3 py-2 rounded-xl border text-xs flex items-start gap-2.5 transition',
-                              iss.step_id && 'cursor-pointer hover:shadow-xs',
+                              iss.step_id && 'cursor-pointer hover:shadow-sm',
                               iss.severity === 'error'
                                 ? 'bg-[#fef2f2] border-[#fecaca] text-[#991b1b]'
                                 : iss.severity === 'warning'
@@ -1792,14 +1740,15 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 <div className="grid grid-cols-2 gap-3 pt-1">
                   <div>
                     <label className="af-label">默认浏览器模式</label>
-                    <select
-                      className="af-input text-xs"
+                    <SimpleSelect
+                      className="text-xs"
                       value={draft.settings.browser_mode}
-                      onChange={(e) => patchDraft({ settings: { ...draft.settings, browser_mode: e.target.value as any } })}
-                    >
-                      <option value="cdp">CDP 接管本机浏览器</option>
-                      <option value="persistent">独立持久化浏览器</option>
-                    </select>
+                      onValueChange={(v) => patchDraft({ settings: { ...draft.settings, browser_mode: v as any } })}
+                      options={[
+                        { value: 'cdp', label: 'CDP 智能接管本机浏览器' },
+                        { value: 'persistent', label: '独立持久化浏览器' },
+                      ]}
+                    />
                   </div>
                   <div>
                     <label className="af-label">CDP 调试地址</label>
@@ -1811,42 +1760,45 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-3 gap-3 pt-2 border-t border-[#e4e4e7]">
+                <div className="grid grid-cols-3 gap-3 pt-3">
                   <div>
                     <label className="af-label">并发通道（防撞车）</label>
-                    <select
-                      className="af-input text-xs"
+                    <SimpleSelect
+                      className="text-xs"
                       value={draft.settings.concurrency_mode || 'auto'}
-                      onChange={(e) => patchDraft({ settings: { ...draft.settings, concurrency_mode: e.target.value as any } })}
-                    >
-                      <option value="auto">智能识别（推荐）</option>
-                      <option value="exclusive_desktop">独占桌面键鼠</option>
-                      <option value="parallel_background">后台安全并发</option>
-                    </select>
+                      onValueChange={(v) => patchDraft({ settings: { ...draft.settings, concurrency_mode: v as any } })}
+                      options={[
+                        { value: 'auto', label: '智能识别（推荐）' },
+                        { value: 'exclusive_desktop', label: '独占桌面键鼠' },
+                        { value: 'parallel_background', label: '后台安全并发' },
+                      ]}
+                    />
                   </div>
                   <div>
                     <label className="af-label">排队优先级</label>
-                    <select
-                      className="af-input text-xs"
-                      value={draft.settings.priority ?? 5}
-                      onChange={(e) => patchDraft({ settings: { ...draft.settings, priority: Number(e.target.value) } })}
-                    >
-                      <option value={1}>P1 紧急最高优</option>
-                      <option value={3}>P3 高优先级</option>
-                      <option value={5}>P5 普通（默认）</option>
-                      <option value={8}>P8 低优后台</option>
-                    </select>
+                    <SimpleSelect
+                      className="text-xs"
+                      value={String(draft.settings.priority ?? 5)}
+                      onValueChange={(v) => patchDraft({ settings: { ...draft.settings, priority: Number(v) } })}
+                      options={[
+                        { value: '1', label: 'P1 紧急最高优' },
+                        { value: '3', label: 'P3 高优先级' },
+                        { value: '5', label: 'P5 普通（默认）' },
+                        { value: '8', label: 'P8 低优后台' },
+                      ]}
+                    />
                   </div>
                   <div>
                     <label className="af-label">桌面繁忙策略</label>
-                    <select
-                      className="af-input text-xs"
+                    <SimpleSelect
+                      className="text-xs"
                       value={draft.settings.on_conflict || 'queue'}
-                      onChange={(e) => patchDraft({ settings: { ...draft.settings, on_conflict: e.target.value as any } })}
-                    >
-                      <option value="queue">自动排队等待接力</option>
-                      <option value="skip">冲突直接跳过</option>
-                    </select>
+                      onValueChange={(v) => patchDraft({ settings: { ...draft.settings, on_conflict: v as any } })}
+                      options={[
+                        { value: 'queue', label: '自动排队等待接力' },
+                        { value: 'skip', label: '冲突直接跳过' },
+                      ]}
+                    />
                   </div>
                 </div>
               </div>

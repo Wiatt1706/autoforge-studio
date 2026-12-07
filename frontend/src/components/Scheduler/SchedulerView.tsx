@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { Clock, Plus, Trash2, Power, Calendar, CheckCircle2, AlertCircle, Play } from 'lucide-react'
 import { api } from '../../api/client'
 import type { Schedule, Workflow } from '../../types'
+import { SimpleSelect } from '../ui/select'
 
 interface Props {
   schedules: Schedule[]
@@ -118,13 +119,15 @@ export const SchedulerView: React.FC<Props> = ({ schedules, workflows, onRefresh
 
           <div>
             <label className="af-label">触发目标工作流 / 脚本</label>
-            <select className="af-input" value={workflowId} onChange={(e) => setWorkflowId(e.target.value)}>
-              {workflows.map((w) => (
-                <option key={w.id} value={w.id}>
-                  {w.name} ({w.mode === 'script' ? 'Python脚本' : `${w.steps.length}步`})
-                </option>
-              ))}
-            </select>
+            <SimpleSelect
+              value={workflowId}
+              onValueChange={setWorkflowId}
+              placeholder="请选择要定时执行的流程..."
+              options={workflows.map((w) => ({
+                value: w.id,
+                label: `${w.name} (${w.mode === 'script' ? 'Python脚本' : `${w.steps.length}步`})`,
+              }))}
+            />
           </div>
 
           <div>

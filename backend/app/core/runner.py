@@ -13,7 +13,9 @@ from app.config import SERVER_PORT, THUMBNAILS_DIR
 from app.core.ai_bridge import AIBridge
 from app.core.approval_engine import approval_manager
 from app.core.input_engine import (
+    HumanInterventionGuard,
     InputEngine,
+    REMOTE_DESKTOP_PROCESSES,
     get_clipboard_text,
     get_cursor_pos,
     is_remote_desktop_foreground,
@@ -25,13 +27,25 @@ from app.core.recorder import recorder
 from app.core.script_sdk import ExecutionContext
 from app.core.vision_engine import VisionEngine, capture_to_file
 from app.core.web_engine import WebSession
-from app.core.window_engine import UIAEngine, activate_window, find_window, resolve_coords, wait_window
+from app.core.window_engine import (
+    UIAEngine,
+    activate_window,
+    find_window,
+    minimize_studio_windows,
+    resolve_coords,
+    restore_studio_windows,
+    wait_window,
+)
 from app.database import db, utc_now_iso
 from app.models import Workflow, WorkflowSettings, WorkflowStep
 
 
 class StopRequestedError(Exception):
     """Raised immediately when emergency stop (F12 / API / HUD) is triggered."""
+
+
+class TakeoverRecordError(Exception):
+    """Raised cleanly when user chooses mid-run/mid-debug Takeover & Continue Recording."""
 
 
 class SkipRemainingError(Exception):
@@ -204,17 +218,28 @@ class ActiveRunHandle:
         # Live interactive debugger state
         self.step_over_once = False
         self.debug_action: str = "continue"  # continue | step_over | retry | skip
-        self.paused_reason: str = ""  # "" | "manual" | "breakpoint" | "step_over" | "error" | "approval"
+        self.paused_reason: str = ""  # "" | "manual" | "breakpoint" | "step_over" | "error" | "approval" | "human_intervention"
         self.current_step_id: str = ""
         self.current_step_name: str = ""
+        self.step_index: int = 0
+        self.step_total: int = 0
         self.last_error: str = ""
         self.step_states: dict[str, dict[str, Any]] = {}
         self.live_vars: dict[str, Any] = {}
 
         self.hud: Optional[RuntimeHUDProcess] = None
+        self.human_guard: Optional[HumanInterventionGuard] = None
+        self.minimized_studio_hwnds: list[int] = []
+        self.takeover_record_requested: bool = False
+        self.takeover_after_step_id: str = ""
         self.started_at = time.time()
 
+    def _progress_str(self) -> str:
+        return f"{self.step_index}/{self.step_total}" if self.step_total > 0 else ""
+
     def check_stop(self) -> None:
+        if self.takeover_record_requested:
+            raise TakeoverRecordError("已切换为接管续录模式")
         if self.stop_event.is_set():
             raise StopRequestedError("任务已被紧急停止")
         if self.failsafe_corner:
@@ -223,12 +248,14 @@ class ActiveRunHandle:
                 self.stop_event.set()
                 raise StopRequestedError("触发左上角安全防线 (0,0)，任务紧急停止")
         while not self.pause_event.is_set():
+            if self.takeover_record_requested:
+                raise TakeoverRecordError("已切换为接管续录模式")
             if self.stop_event.is_set():
                 raise StopRequestedError("任务在暂停期间被停止")
             time.sleep(0.06)
 
     def pause_and_wait_debug(self, reason: str, step_id: str, step_name: str, error_msg: str = "", vars_snapshot: Optional[dict[str, Any]] = None) -> str:
-        """Suspend execution in-place while keeping live browser & variables intact until user Resume / Step / Retry / Skip / Stop."""
+        """Suspend execution in-place while keeping live browser & variables intact until user Resume / Step / Retry / Skip / Takeover / Stop."""
         self.paused_reason = reason
         self.current_step_id = step_id
         self.current_step_name = step_name
@@ -244,8 +271,12 @@ class ActiveRunHandle:
             "error": error_msg,
         }
         if self.hud:
-            lbl = f"出错暂停: {step_name}" if reason == "error" else f"断点暂停: {step_name}"
-            self.hud.update(lbl, paused=True)
+            lbl = (
+                f"出错暂停: {step_name}"
+                if reason == "error"
+                else (f"人工接管暂停: {step_name}" if reason == "human_intervention" else f"断点暂停: {step_name}")
+            )
+            self.hud.update(lbl, self._progress_str(), paused=True, reason=reason, step_id=step_id)
 
         broadcaster.emit(
             "debug_paused",
@@ -261,6 +292,8 @@ class ActiveRunHandle:
         )
 
         while not self.pause_event.is_set():
+            if self.takeover_record_requested:
+                raise TakeoverRecordError("已切换为接管续录模式")
             if self.stop_event.is_set():
                 raise StopRequestedError("调试已停止")
             time.sleep(0.06)
@@ -268,38 +301,85 @@ class ActiveRunHandle:
         self.paused_reason = ""
         return self.debug_action
 
+    def request_human_pause(self, detail: str = "检测到人工操作键鼠") -> None:
+        """Triggered immediately by HumanInterventionGuard when user physically touches mouse/keyboard."""
+        if not self.pause_event.is_set() or self.stop_event.is_set() or self.takeover_record_requested:
+            return
+        self.paused_reason = "human_intervention"
+        self.last_error = detail
+        self.pause_event.clear()
+        sid = self.current_step_id
+        sname = self.current_step_name or "当前步骤"
+        if sid:
+            self.step_states[sid] = {"status": "paused", "reason": "human_intervention", "error": detail}
+        if self.hud:
+            self.hud.update(f"✋ {detail} · 停在「{sname}」", self._progress_str(), paused=True, reason="human_intervention", step_id=sid)
+        db.add_run_log(self.run_id, "warn", f"✋ {detail}，已自动断点暂停在「{sname}」——可点浮窗「继续」或「接管续录」", step_id=sid or None, step_name=sname)
+        broadcaster.emit(
+            "debug_paused",
+            {
+                "run_id": self.run_id,
+                "workflow_id": self.workflow_id,
+                "step_id": sid,
+                "step_name": sname,
+                "reason": "human_intervention",
+                "error": detail,
+                "variables": self.live_vars,
+            },
+        )
+
+    def request_takeover_record(self) -> bool:
+        """Stop execution cleanly right here and hand off directly into Recorder Pill inserting after current step!"""
+        self.takeover_after_step_id = self.current_step_id or ""
+        self.takeover_record_requested = True
+        self.pause_event.set()
+        broadcaster.emit("run_status", {"run_id": self.run_id, "status": "takeover_record"})
+        return True
+
+    def restore_studio(self) -> None:
+        restore_studio_windows(self.minimized_studio_hwnds)
+        self.minimized_studio_hwnds = []
+
     def pause(self) -> None:
         self.paused_reason = "manual"
         self.pause_event.clear()
         if self.hud:
-            self.hud.update("已暂停（点击继续恢复）", paused=True)
+            self.hud.update(f"已暂停: {self.current_step_name or '等待继续'}", self._progress_str(), paused=True, reason="manual", step_id=self.current_step_id)
         broadcaster.emit("run_status", {"run_id": self.run_id, "status": "paused"})
 
     def resume(self) -> None:
         self.step_over_once = False
         self.debug_action = "continue"
         self.paused_reason = ""
+        if self.human_guard:
+            self.human_guard.arm_grace(0.75)
         self.pause_event.set()
         if self.hud:
-            self.hud.update("恢复执行...", paused=False)
+            self.hud.update(self.current_step_name or "恢复执行...", self._progress_str(), paused=False, reason="running", step_id=self.current_step_id)
         broadcaster.emit("run_status", {"run_id": self.run_id, "status": "running"})
 
     def step_over(self) -> None:
         self.step_over_once = True
         self.debug_action = "step_over"
         self.paused_reason = ""
+        if self.human_guard:
+            self.human_guard.arm_grace(0.75)
         self.pause_event.set()
         broadcaster.emit("run_status", {"run_id": self.run_id, "status": "running"})
 
     def retry_current(self) -> None:
         self.debug_action = "retry"
         self.paused_reason = ""
+        if self.human_guard:
+            self.human_guard.arm_grace(0.75)
         self.pause_event.set()
         broadcaster.emit("run_status", {"run_id": self.run_id, "status": "running"})
 
     def skip_current(self) -> None:
         self.debug_action = "skip"
         self.paused_reason = ""
+        if self.human_guard:
+            self.human_guard.arm_grace(0.75)
         self.pause_event.set()
         broadcaster.emit("run_status", {"run_id": self.run_id, "status": "running"})
 
@@ -584,6 +664,20 @@ class WorkflowRunner:
             return True
         return False
 
+    def takeover_record_run(self, run_id: str) -> bool:
+        h = self._get(run_id)
+        if h:
+            return h.request_takeover_record()
+        return False
+
+    def restore_studio_for_run(self, run_id: str) -> bool:
+        h = self._get(run_id)
+        if h:
+            h.restore_studio()
+            return True
+        restore_studio_windows()
+        return True
+
     def stop_all(self) -> int:
         with self._lock:
             count = len(self._active_runs) + len(self._desktop_queue) + len(self._background_queue)
@@ -796,7 +890,27 @@ class WorkflowRunner:
         mode_desc = "断点调试" if handle.debug_mode else ("衔接录制前置回放" if then_record else "正常执行")
         emit_log(f"开始{mode_desc}「{workflow.name}」")
 
-        if settings.show_hud:
+        is_desktop_lane = self._run_lanes.get(run_id, "exclusive_desktop") == "exclusive_desktop"
+        # Check if first step intentionally targets a browser tab inside the AutoForge Studio window
+        first_enabled = next((s for s in (workflow.steps or []) if s.enabled), None)
+        first_uses_studio_host = bool(
+            first_enabled and (first_enabled.params or {}).get("allow_studio_host")
+        )
+        if is_desktop_lane:
+            # Auto-minimize Studio window into sleek Top-Center Floating Debug Pill so target apps are unobstructed!
+            if not first_uses_studio_host:
+                handle.minimized_studio_hwnds = minimize_studio_windows()
+                if handle.minimized_studio_hwnds:
+                    time.sleep(0.18)
+            if settings.show_hud or handle.debug_mode:
+                handle.hud = RuntimeHUDProcess(workflow.name, f"http://127.0.0.1:{SERVER_PORT}", run_id)
+            # Arm physical human intervention auto-breakpoint guard!
+            handle.human_guard = HumanInterventionGuard(
+                on_intervene=lambda _k, detail: handle.request_human_pause(detail),
+                is_paused_fn=lambda: not handle.pause_event.is_set(),
+            )
+            handle.human_guard.start()
+        elif settings.show_hud:
             handle.hud = RuntimeHUDProcess(workflow.name, f"http://127.0.0.1:{SERVER_PORT}", run_id)
 
         inp = InputEngine(human_like=settings.human_like, mouse_speed=settings.mouse_speed, stop_checker=handle.check_stop)
@@ -918,6 +1032,39 @@ class WorkflowRunner:
                 emit_log("保持浏览器窗口开启供衔接录制，结束录制 (ESC) 后将自动回收会话...", "info")
                 while recorder.is_recording and not handle.stop_event.is_set():
                     time.sleep(0.25)
+        except TakeoverRecordError:
+            status = "stopped"
+            err_msg = "人工接管并无缝进入续录模式"
+            emit_log("已由人工接管，正在从当前步骤后自动衔接续录（按 ESC 完成并自动插入）...", "success")
+            if handle.human_guard:
+                handle.human_guard.stop()
+                handle.human_guard = None
+            if handle.hud:
+                handle.hud.close()
+                handle.hud = None
+            after_id = handle.takeover_after_step_id or last_ran_step_id
+            broadcaster.emit(
+                "replay_ready_for_record",
+                {
+                    "workflow_id": workflow.id,
+                    "insert_after_step_id": after_id,
+                    "completed_steps": completed_count,
+                },
+            )
+            time.sleep(0.25)
+            recorder.start(
+                record_delays=bool(record_options.get("record_delays", True)),
+                min_delay_ms=int(record_options.get("min_delay_ms", 400)),
+                delay_mode=str(record_options.get("delay_mode", "wait_step")),
+                auto_window_activate=bool(record_options.get("auto_window_activate", True)),
+                use_relative_coords=bool(record_options.get("use_relative_coords", False)),
+                capture_thumbnails=bool(record_options.get("capture_thumbnails", True)),
+                ignore_studio=True,
+                target_workflow_id=workflow.id,
+                insert_after_step_id=after_id,
+            )
+            from app.core.overlay_tools import toolbox_manager
+            toolbox_manager.open_recorder_pill()
         except SkipRemainingError as e:
             status = "completed"
             emit_log(f"提前结束当前流程: {e}", "warn")
@@ -938,9 +1085,15 @@ class WorkflowRunner:
                 except Exception:
                     pass
         finally:
+            if handle.human_guard:
+                handle.human_guard.stop()
+                handle.human_guard = None
             web.close()
             if handle.hud:
                 handle.hud.close()
+            if handle.minimized_studio_hwnds and not then_record and not handle.takeover_record_requested:
+                restore_studio_windows(handle.minimized_studio_hwnds)
+                handle.minimized_studio_hwnds = []
             dur_ms = int((time.perf_counter() - t0) * 1000)
             db.update_run(
                 run_id,
@@ -1014,9 +1167,11 @@ class WorkflowRunner:
                     handle.current_step_name = live_step.name
                     handle.step_states[live_step.id] = {"status": "running"}
                     if depth == 0:
+                        handle.step_index = idx
+                        handle.step_total = total
                         db.update_run(handle.run_id, current_step=live_step.name, completed_steps=completed)
                         if handle.hud:
-                            handle.hud.update(live_step.name, f"{idx}/{total}")
+                            handle.hud.update(live_step.name, f"{idx}/{total}", paused=False, reason="running", step_id=live_step.id)
                     broadcaster.emit(
                         "step_started",
                         {
@@ -1076,7 +1231,7 @@ class WorkflowRunner:
                                 },
                             )
                         break
-                    except (StopRequestedError, SkipRemainingError):
+                    except (StopRequestedError, SkipRemainingError, TakeoverRecordError):
                         raise
                     except Exception as e:
                         last_err = e
@@ -1227,7 +1382,46 @@ class WorkflowRunner:
                 relative_to_window=use_rel,
             )
             if p.get("activate_window") and p.get("window_title"):
-                activate_window(title_pattern=str(p["window_title"]), timeout_sec=3.0)
+                activate_window(
+                    title_pattern=str(p["window_title"]),
+                    timeout_sec=3.0,
+                    allow_studio_host=bool(p.get("allow_studio_host", False)),
+                )
+
+            # Smart Browser Tab Click: prefer exact UIA TabItem match (immune to tab reordering!), fallback to (x, y)
+            tab_name = str(p.get("tab_name") or "").strip()
+            if tab_name:
+                proc_pat = str(p.get("process_pattern") or "").strip()
+                try:
+                    if proc_pat:
+                        activate_window(process_pattern=proc_pat, timeout_sec=2.5, allow_studio_host=True)
+                        ctx.sleep(0.10)
+                    ctx.uia.click_control(
+                        process_name=proc_pat,
+                        control_name=tab_name,
+                        control_type="TabItemControl",
+                        timeout_sec=1.8,
+                        button=str(p.get("button", "left")),
+                        clicks=int(p.get("clicks", 1)),
+                        input_engine=ctx._input_engine,
+                    )
+                    return {"tab_clicked": tab_name, "via": "uia"}
+                except Exception:
+                    # Gracefully fall back to recorded coordinates if tab title changed
+                    pass
+
+            # Pre-click visual readiness guard (especially vital for Remote Desktop / slow app loading!)
+            patch_file = p.get("ready_patch")
+            if patch_file and (THUMBNAILS_DIR / str(patch_file)).is_file() and getattr(settings, "smart_pacing", True):
+                self._wait_click_target_ready(
+                    patch_path=str(THUMBNAILS_DIR / str(patch_file)),
+                    tx=x + int(p.get("offset_x", 0)),
+                    ty=y + int(p.get("offset_y", 0)),
+                    ctx=ctx,
+                    log_fn=log_fn,
+                    step=step,
+                )
+
             return ctx._input_engine.click(
                 x + int(p.get("offset_x", 0)),
                 y + int(p.get("offset_y", 0)),
@@ -1325,6 +1519,7 @@ class WorkflowRunner:
                 timeout_sec=float(p.get("timeout_sec", 5.0)),
                 maximize=bool(p.get("maximize", False)),
                 move_rect=move_rect,
+                allow_studio_host=bool(p.get("allow_studio_host", False)),
             )
 
         if t == "window_wait":
@@ -1370,17 +1565,30 @@ class WorkflowRunner:
             )
 
         if t == "uia_get_text":
-            val = ctx.uia.get_text(
-                window_title=str(p.get("window_title", "")),
-                process_name=str(p.get("process_name", "")),
-                control_name=str(p.get("control_name", "")),
-                automation_id=str(p.get("automation_id", "")),
-                control_type=str(p.get("control_type", "")),
-                index=int(p.get("index", 0)),
-                timeout_sec=float(p.get("timeout_sec", 5.0)),
-            )
+            from app.core.vision_engine import clean_extracted_text
+            val = ""
+            try:
+                val = ctx.uia.get_text(
+                    window_title=str(p.get("window_title", "")),
+                    process_name=str(p.get("process_name", "")),
+                    control_name=str(p.get("control_name", "")),
+                    automation_id=str(p.get("automation_id", "")),
+                    control_type=str(p.get("control_type", "")),
+                    index=int(p.get("index", 0)),
+                    timeout_sec=float(p.get("timeout_sec", 4.0)),
+                )
+            except Exception:
+                if p.get("fallback_region"):
+                    log_fn("UIA 未直接命中控件，已自动降级为原位置区域 OCR 提取", "warn", step.id, step.name)
+                    val = ctx.vision.read_text(region=p["fallback_region"], clean_mode="raw")
+                else:
+                    raise
+            if p.get("clean_mode"):
+                val = clean_extracted_text(str(val), str(p["clean_mode"]))
             if p.get("save_to"):
                 ctx.vars[str(p["save_to"])] = val
+            if p.get("copy_to_clipboard") and val:
+                set_clipboard_text(str(val))
             return val
 
         # ---- 4. Vision & OCR ----
@@ -1791,6 +1999,100 @@ class WorkflowRunner:
 
         raise ValueError(f"不支持的步骤类型: {t}")
 
+    def _wait_click_target_ready(
+        self,
+        patch_path: str,
+        tx: int,
+        ty: int,
+        ctx: ExecutionContext,
+        log_fn: Callable[..., None],
+        step: WorkflowStep,
+    ) -> None:
+        """
+        Zero-overhead pre-click readiness check (<8ms when already loaded):
+        - If the recorded visual anchor at (tx, ty) is already visible (max_val >= 0.78), returns IMMEDIATELY.
+        - If NOT visible yet (e.g. Remote Desktop / slow web page still rendering), patiently waits
+          up to 7.5s on Remote Desktop (or 2.8s on local apps) until either the visual target appears
+          OR the screen settles cleanly after loading!
+        """
+        try:
+            import cv2
+            import mss
+            import numpy as np_arr
+
+            tpl = cv2.imread(patch_path, cv2.IMREAD_COLOR)
+            if tpl is None or tpl.size == 0:
+                return
+            th, tw = tpl.shape[:2]
+            roi = {
+                "left": int(tx) - max(96, tw),
+                "top": int(ty) - max(72, th),
+                "width": max(192, tw * 2),
+                "height": max(144, th * 2),
+            }
+            with mss.mss() as sct:
+                shot = sct.grab(roi)
+                bgr = np_arr.frombuffer(shot.bgra, dtype=np_arr.uint8).reshape(shot.height, shot.width, 4)[:, :, :3]
+                if bgr.shape[0] < th or bgr.shape[1] < tw:
+                    return
+                res = cv2.matchTemplate(bgr, tpl, cv2.TM_CCOEFF_NORMED)
+                _, max_val, _, _ = cv2.minMaxLoc(res)
+                if max_val >= 0.78:
+                    return  # Already visible -> 0ms overhead!
+
+                remote_fg = is_remote_desktop_foreground()
+                max_wait_s = 7.5 if remote_fg else 2.8
+                t0 = time.perf_counter()
+                deadline = t0 + max_wait_s
+                log_fn(
+                    f"⏳ 检测到目标区域尚未渲染就绪（匹配度 {max_val:.2f}{' · 远程桌面加载中' if remote_fg else ''}），自动等待画面呈现...",
+                    "info",
+                    step.id,
+                    step.name,
+                )
+                prev_gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+                stable_hits = 0
+                while time.perf_counter() < deadline:
+                    ctx.sleep(0.16)
+                    shot = sct.grab(roi)
+                    bgr = np_arr.frombuffer(shot.bgra, dtype=np_arr.uint8).reshape(shot.height, shot.width, 4)[:, :, :3]
+                    res = cv2.matchTemplate(bgr, tpl, cv2.TM_CCOEFF_NORMED)
+                    _, max_val, _, _ = cv2.minMaxLoc(res)
+                    if max_val >= 0.78:
+                        ms = int((time.perf_counter() - t0) * 1000)
+                        log_fn(f"✓ 目标控件已加载就绪 ({ms}ms，匹配度 {max_val:.2f})", "success", step.id, step.name)
+                        return
+                    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+                    # Check both mean diff and blank/solid loading state
+                    diff = float(np_arr.mean(cv2.absdiff(gray, prev_gray)))
+                    is_blank = float(np_arr.std(gray)) < 8.0
+                    prev_gray = gray
+                    if diff < 1.0 and not is_blank:
+                        stable_hits += 1
+                    else:
+                        stable_hits = 0
+                    # On local non-RD dynamic UIs, don't stall past 1.6s if screen isn't blank/changing
+                    if not remote_fg and stable_hits >= 6 and (time.perf_counter() - t0) >= 1.4:
+                        return
+        except Exception:
+            return
+
+    @staticmethod
+    def _tile_max_diff(prev_small: Any, cur_small: Any) -> tuple[float, float, float]:
+        """Compute (global_mean_diff, max_tile_diff, frame_std) over an 8x6 grid so small spinners ARE detected!"""
+        import cv2
+        import numpy as np_arr
+
+        absd = cv2.absdiff(cur_small, prev_small)
+        mean_d = float(np_arr.mean(absd))
+        h, w = absd.shape[:2]
+        gh, gw = max(1, h // 6), max(1, w // 8)
+        cropped = absd[: gh * 6, : gw * 8].reshape(6, gh, 8, gw)
+        tile_means = cropped.mean(axis=(1, 3))
+        max_tile = float(tile_means.max())
+        std_val = float(np_arr.std(cur_small))
+        return mean_d, max_tile, std_val
+
     def _execute_smart_wait(
         self,
         p: dict[str, Any],
@@ -1801,18 +2103,24 @@ class WorkflowRunner:
         step: WorkflowStep,
     ) -> dict[str, Any]:
         """
-        Smart Adaptive Wait — eliminates redundant human daydreaming gaps while patiently waiting
-        for slow pages, lagging apps, or remote desktop windows to actually become ready!
+        Remote-Desktop-Aware Adaptive Smart Wait:
+        - Eliminates redundant daydreaming when the next UI target is ALREADY ready.
+        - Patiently waits through Remote Desktop (向日葵/ToDesk/RDP) loading screens, black frames,
+          progressive redraws, and localized loading spinners (via 8x6 tile max-diff + visual anchor matching)!
         """
         t0 = time.perf_counter()
-        floor_ms = max(120, int(p.get("min_ms") or 240))
-        idle_cap_ms = max(floor_ms, int(p.get("idle_cap_ms") or 1400))
-        max_wait_ms = max(raw_ms, int(p.get("max_wait_ms") or 10000))
+        remote_fg = is_remote_desktop_foreground()
+        next_proc = str((next_step.params or {}).get("process_pattern") or "").lower() if next_step else ""
+        is_remote = remote_fg or any(rp in next_proc for rp in REMOTE_DESKTOP_PROCESSES)
+
+        floor_ms = max(220 if is_remote else 140, int(p.get("min_ms") or (360 if is_remote else 240)))
+        idle_cap_ms = max(floor_ms, int(p.get("idle_cap_ms") or (3200 if is_remote else 1600)))
+        max_wait_ms = max(int(raw_ms * (1.6 if is_remote else 1.2)), int(p.get("max_wait_ms") or (14000 if is_remote else 10000)))
 
         ctx.sleep(floor_ms / 1000.0)
 
         reason = "settled"
-        # 1. Lookahead Strategy A: Next step activates/waits for a window -> fire the instant it appears!
+        # 1. Lookahead Strategy A: Next step activates/waits for a window -> fire once window appears (and settles on RD)!
         if next_step and next_step.type in ("window_activate", "window_wait"):
             np = next_step.params or {}
             tp = str(np.get("title_pattern") or "")
@@ -1820,18 +2128,18 @@ class WorkflowRunner:
             if tp or pp:
                 deadline = t0 + max_wait_ms / 1000.0
                 while time.perf_counter() < deadline:
-                    if find_window(title_pattern=tp, process_pattern=pp):
-                        ctx.sleep(0.22)
+                    if find_window(title_pattern=tp, process_pattern=pp, allow_studio_host=bool(np.get("allow_studio_host", False))):
+                        ctx.sleep(0.45 if is_remote else 0.22)
                         reason = "window_ready"
                         break
-                    ctx.sleep(0.12)
+                    ctx.sleep(0.14)
                 elapsed = int((time.perf_counter() - t0) * 1000)
                 saved = max(0, raw_ms - elapsed)
                 if saved > 300:
-                    log_fn(f"⚡ 智能浓缩等待：目标窗口已就绪 ({elapsed}ms，原录 {raw_ms}ms，省时 {saved/1000:.1f}s)", "success", step.id, step.name)
+                    log_fn(f"⚡ 智能等待：目标窗口已就绪 ({elapsed}ms，原录 {raw_ms}ms，省时 {saved/1000:.1f}s)", "success", step.id, step.name)
                 return {"slept_ms": elapsed, "smart": True, "reason": reason, "saved_ms": saved}
 
-        # 2. Lookahead Strategy B: Next click step has a clean visual ready_patch -> match local ROI (<8ms)!
+        # 2. Lookahead Strategy B: Next click step has a visual ready_patch -> match local ROI + respect Remote Desktop loading!
         if next_step and next_step.type == "mouse_click":
             np = next_step.params or {}
             patch_file = np.get("ready_patch")
@@ -1845,10 +2153,16 @@ class WorkflowRunner:
 
                     tpl = cv2.imread(str(THUMBNAILS_DIR / str(patch_file)), cv2.IMREAD_COLOR)
                     if tpl is not None and tpl.size > 0:
-                        roi = {"left": int(tx) - 96, "top": int(ty) - 72, "width": 192, "height": 144}
-                        # Don't hang forever if dynamic pixels changed — wait up to min(max_wait_ms, max(raw_ms, 5000))
-                        # while screen is changing, or up to idle_cap_ms if screen is completely static!
+                        th, tw = tpl.shape[:2]
+                        roi = {
+                            "left": int(tx) - max(96, tw),
+                            "top": int(ty) - max(72, th),
+                            "width": max(192, tw * 2),
+                            "height": max(144, th * 2),
+                        }
                         deadline = t0 + max_wait_ms / 1000.0
+                        # For Remote Desktop, NEVER give up before recorded raw_ms if the target anchor hasn't rendered yet!
+                        fallback_min_ms = max(idle_cap_ms, min(raw_ms, 8000)) if is_remote else idle_cap_ms
                         prev_gray = None
                         stable_hits = 0
                         with mss.mss() as sct:
@@ -1857,57 +2171,63 @@ class WorkflowRunner:
                                 bgr = np_arr.frombuffer(shot.bgra, dtype=np_arr.uint8).reshape(shot.height, shot.width, 4)[:, :, :3]
                                 res = cv2.matchTemplate(bgr, tpl, cv2.TM_CCOEFF_NORMED)
                                 _, max_val, _, _ = cv2.minMaxLoc(res)
-                                if max_val >= 0.84:
+                                if max_val >= 0.80:
                                     reason = f"visual_anchor_ready({max_val:.2f})"
                                     break
                                 gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+                                is_blank = float(np_arr.std(gray)) < 8.5
                                 if prev_gray is not None:
                                     mad = float(np_arr.mean(cv2.absdiff(gray, prev_gray)))
-                                    if mad < 1.5:
+                                    if mad < 1.0 and not is_blank:
                                         stable_hits += 1
                                     else:
                                         stable_hits = 0
                                 prev_gray = gray
-                                if stable_hits >= 4 and (time.perf_counter() - t0) * 1000 >= idle_cap_ms:
+                                elapsed_now = (time.perf_counter() - t0) * 1000
+                                if stable_hits >= (6 if is_remote else 4) and elapsed_now >= fallback_min_ms:
                                     reason = "roi_stable_cap"
                                     break
-                                ctx.sleep(0.14)
+                                ctx.sleep(0.16)
                         elapsed = int((time.perf_counter() - t0) * 1000)
                         saved = max(0, raw_ms - elapsed)
                         if saved > 300:
-                            log_fn(f"⚡ 智能浓缩等待：目标控件已就绪 ({elapsed}ms，原录 {raw_ms}ms，省时 {saved/1000:.1f}s)", "success", step.id, step.name)
+                            log_fn(f"⚡ 智能等待：目标控件已就绪 ({elapsed}ms，原录 {raw_ms}ms，省时 {saved/1000:.1f}s)", "success", step.id, step.name)
                         return {"slept_ms": elapsed, "smart": True, "reason": reason, "saved_ms": saved}
                 except Exception:
                     pass
 
-        # 3. General Strategy C: Full-screen frame stability polling (loading changes vs idle daydreaming!)
+        # 3. General Strategy C: Tile-level (8x6) frame stability + blank-screen guard (catches RD loading & spinners!)
         try:
             import cv2
             import mss
             import numpy as np_arr
 
             deadline = t0 + max_wait_ms / 1000.0
+            # On Remote Desktop without visual anchor, honor at least min(raw_ms, 2400ms) so static loading splash doesn't fool us
+            rd_min_ms = min(raw_ms, 2400) if is_remote else floor_ms
             prev_small = None
             stable_frames = 0
+            needed_stable = 4 if is_remote else 3
             with mss.mss() as sct:
                 mon = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
                 while time.perf_counter() < deadline:
                     shot = sct.grab(mon)
                     arr = np_arr.frombuffer(shot.bgra, dtype=np_arr.uint8).reshape(shot.height, shot.width, 4)[:, :, :3]
-                    small = cv2.resize(cv2.cvtColor(arr, cv2.COLOR_BGR2GRAY), (240, 135))
+                    small = cv2.resize(cv2.cvtColor(arr, cv2.COLOR_BGR2GRAY), (240, 144))
                     if prev_small is not None:
-                        diff = float(np_arr.mean(cv2.absdiff(small, prev_small)))
-                        if diff <= 1.8:
+                        mean_d, max_tile, std_val = self._tile_max_diff(prev_small, small)
+                        is_loading_blank = std_val < 9.0
+                        # Both whole-screen mean AND every 8x6 tile must be calm (catches small loading spinners!)
+                        if mean_d <= 1.2 and max_tile <= 4.0 and not is_loading_blank:
                             stable_frames += 1
-                            if stable_frames >= 2:
-                                reason = "screen_stable"
+                            if stable_frames >= needed_stable and (time.perf_counter() - t0) * 1000 >= rd_min_ms:
+                                reason = "screen_tiles_stable"
                                 break
                         else:
                             stable_frames = 0
                     prev_small = small
                     ctx.sleep(0.20)
         except Exception:
-            # Non-interactive / headless environment fallback: cap daydreaming cleanly
             rem = max(0, min(raw_ms, idle_cap_ms) - int((time.perf_counter() - t0) * 1000))
             if rem > 0:
                 ctx.sleep(rem / 1000.0)
@@ -1916,7 +2236,7 @@ class WorkflowRunner:
         elapsed = int((time.perf_counter() - t0) * 1000)
         saved = max(0, raw_ms - elapsed)
         if saved > 300:
-            log_fn(f"⚡ 智能浓缩等待：画面已稳定就绪 ({elapsed}ms，原录 {raw_ms}ms，省时 {saved/1000:.1f}s)", "success", step.id, step.name)
+            log_fn(f"⚡ 智能等待：画面已稳定就绪 ({elapsed}ms，原录 {raw_ms}ms，省时 {saved/1000:.1f}s)", "success", step.id, step.name)
         return {"slept_ms": elapsed, "smart": True, "reason": reason, "saved_ms": saved}
 
 

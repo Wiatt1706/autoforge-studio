@@ -1,96 +1,195 @@
-"""Generate crisp brand icons & commercial Inno Setup installer bitmaps using Pillow."""
+"""Generate Apple/Google-grade flagship brand icons, Android adaptive icons & Inno Setup bitmaps."""
 from __future__ import annotations
 
+import math
 from pathlib import Path
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
+
+
+def _make_squircle_mask(sz: int, pad: int, power: float = 4.8) -> Image.Image:
+    """True Apple-style continuous superellipse (squircle) alpha mask with razor-crisp AA edge."""
+    mask = Image.new("L", (sz, sz), 0)
+    cx = cy = (sz - 1) / 2.0
+    rx = ry = (sz / 2.0) - pad
+    px = mask.load()
+    inv_rx = 1.0 / max(1.0, rx)
+    inv_ry = 1.0 / max(1.0, ry)
+    for y in range(sz):
+        dy = abs((y - cy) * inv_ry)
+        dy_p = dy ** power
+        for x in range(sz):
+            dx = abs((x - cx) * inv_rx)
+            val = (dx ** power) + dy_p
+            if val <= 0.985:
+                px[x, y] = 255
+            elif val < 1.015:
+                t = max(0.0, min(1.0, (1.015 - val) / 0.030))
+                px[x, y] = int(round(255 * t))
+    return mask
+
+
+def _draw_prism_a_glyph(canvas: Image.Image, scale_box: float = 1.0) -> None:
+    """
+    Draw the sculpted AutoForge Prism 'A' emblem:
+    - Seamless unified pure porcelain-white geometric 'A' chevron (Apple precision symmetry)
+    - Luminous sky-blue -> royal-cobalt kinetic forward prism nestled cleanly inside
+    """
+    sz = canvas.width
+    s = (sz / 1024.0) * scale_box
+    ox = (sz - 1024.0 * s) / 2.0
+    oy = (sz - 1024.0 * s) / 2.0
+
+    def pt(x: float, y: float) -> tuple[float, float]:
+        return (ox + x * s, oy + y * s)
+
+    # Single unified symmetric 'A' arch polygon with tangent circular crown
+    # Crown center (512, 236), radius 46 -> left tangent ~(469, 218), right tangent ~(555, 218)
+    crown_cx, crown_cy = pt(512, 240)
+    crown_r = 45 * s
+    arch_poly = [
+        pt(470, 224),
+        pt(554, 224),
+        pt(786, 788),
+        pt(676, 788),
+        pt(512, 376),
+        pt(348, 788),
+        pt(238, 788),
+    ]
+
+    # Soft ambient Apple depth drop shadow
+    sh_layer = Image.new("RGBA", (sz, sz), (0, 0, 0, 0))
+    sh_draw = ImageDraw.Draw(sh_layer)
+    sh_off = 18 * s
+    sh_draw.polygon([(x, y + sh_off) for x, y in arch_poly], fill=(4, 10, 28, 120))
+    sh_draw.ellipse(
+        [crown_cx - crown_r, crown_cy - crown_r + sh_off, crown_cx + crown_r, crown_cy + crown_r + sh_off],
+        fill=(4, 10, 28, 120),
+    )
+    sh_layer = sh_layer.filter(ImageFilter.GaussianBlur(radius=max(2, int(24 * s))))
+    canvas.alpha_composite(sh_layer)
+
+    # Unified seamless crisp porcelain-white 'A' chevron
+    fg = Image.new("RGBA", (sz, sz), (0, 0, 0, 0))
+    d = ImageDraw.Draw(fg)
+    d.polygon(arch_poly, fill=(255, 255, 255, 255))
+    d.ellipse([crown_cx - crown_r, crown_cy - crown_r, crown_cx + crown_r, crown_cy + crown_r], fill=(255, 255, 255, 255))
+
+    # Subtle ambient glow behind the kinetic cobalt-sky automation prism
+    prism_glow = Image.new("RGBA", (sz, sz), (0, 0, 0, 0))
+    pg = ImageDraw.Draw(prism_glow)
+    prism_pts = [
+        pt(424, 594),
+        pt(568, 594),
+        pt(622, 654),
+        pt(568, 714),
+        pt(424, 714),
+        pt(468, 654),
+    ]
+    pg.polygon(prism_pts, fill=(56, 189, 248, 130))
+    prism_glow = prism_glow.filter(ImageFilter.GaussianBlur(radius=max(2, int(28 * s))))
+    canvas.alpha_composite(prism_glow)
+    canvas.alpha_composite(fg)
+
+    # Crisp dual-facet jewel kinetic arrow-bar (Sky Highlight top / Royal Blue base)
+    d2 = ImageDraw.Draw(canvas)
+    upper_facet = [
+        pt(424, 596),
+        pt(566, 596),
+        pt(618, 654),
+        pt(466, 654),
+    ]
+    lower_facet = [
+        pt(466, 654),
+        pt(618, 654),
+        pt(566, 712),
+        pt(424, 712),
+    ]
+    d2.polygon(upper_facet, fill=(125, 211, 252, 255))  # Luminous Sky Highlight
+    d2.polygon(lower_facet, fill=(37, 99, 235, 255))    # Precision Royal Blue
 
 
 def draw_brand_icon(size: int = 512) -> Image.Image:
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
+    """Render flagship 2x-supersampled Apple-squircle + Prism 'A' icon."""
+    hi = size * 2
+    img = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
 
-    pad = int(size * 0.04)
-    radius = int(size * 0.22)
-    draw.rounded_rectangle([pad, pad, size - pad, size - pad], radius=radius, fill=(10, 15, 28, 255))
+    # Rich deep sapphire-obsidian radial gradient canvas
+    bg = Image.new("RGBA", (hi, hi), (12, 18, 34, 255))
+    bpx = bg.load()
+    cx_g, cy_g = hi * 0.30, hi * 0.16
+    cx_b, cy_b = hi * 0.78, hi * 0.88
+    max_d = hi * 0.95
+    for y in range(hi):
+        ty = y / float(hi)
+        dy1 = (y - cy_g) / max_d
+        dy2 = (y - cy_b) / max_d
+        for x in range(hi):
+            dx1 = (x - cx_g) / max_d
+            dx2 = (x - cx_b) / max_d
+            g1 = max(0.0, 1.0 - math.hypot(dx1, dy1) * 1.15) ** 2.1
+            g2 = max(0.0, 1.0 - math.hypot(dx2, dy2) * 1.10) ** 2.0
+            r = int(min(255, 11 + 14 * (1 - ty) + 28 * g1 + 18 * g2))
+            g = int(min(255, 18 + 22 * (1 - ty) + 74 * g1 + 52 * g2))
+            b = int(min(255, 38 + 42 * (1 - ty) + 178 * g1 + 128 * g2))
+            bpx[x, y] = (r, g, b, 255)
 
-    for step in range(28, 0, -1):
-        ratio = step / 28.0
-        r = int(size * 0.44 * ratio)
-        cx, cy = int(size * 0.50), int(size * 0.48)
-        alpha = int(12 * (1.0 - ratio) + 4)
-        draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(56, 189, 248, alpha))
+    pad = int(hi * 0.045)
+    sq_mask = _make_squircle_mask(hi, pad=pad, power=4.6)
 
-    border_w = max(2, int(size * 0.018))
-    draw.rounded_rectangle(
-        [pad, pad, size - pad, size - pad],
-        radius=radius,
-        outline=(56, 189, 248, 140),
-        width=border_w,
-    )
+    # Subtle Apple glass inner rim sheen
+    inner_mask = _make_squircle_mask(hi, pad=pad + max(3, int(hi * 0.008)), power=4.6)
+    rim = Image.new("RGBA", (hi, hi), (255, 255, 255, 0))
+    rpx = rim.load()
+    sm = sq_mask.load()
+    im = inner_mask.load()
+    for y in range(hi):
+        top_falloff = max(0.18, 1.0 - (y / float(hi)) * 1.2)
+        for x in range(hi):
+            diff = max(0, sm[x, y] - im[x, y])
+            if diff > 0:
+                rpx[x, y] = (255, 255, 255, int(diff * 0.26 * top_falloff))
 
-    s = size / 512.0
-    bolt = [
-        (286 * s, 92 * s),
-        (146 * s, 282 * s),
-        (246 * s, 282 * s),
-        (222 * s, 420 * s),
-        (368 * s, 224 * s),
-        (268 * s, 224 * s),
-    ]
-    draw.polygon(bolt, fill=(56, 189, 248, 255))
-    inner_bolt = [
-        (276 * s, 128 * s),
-        (178 * s, 264 * s),
-        (264 * s, 264 * s),
-        (244 * s, 382 * s),
-        (338 * s, 242 * s),
-        (252 * s, 242 * s),
-    ]
-    draw.polygon(inner_bolt, fill=(224, 242, 254, 255))
+    bg.putalpha(sq_mask)
+    img.alpha_composite(bg)
+    img.alpha_composite(rim)
 
-    dot_r = int(22 * s)
-    dx, dy = int(388 * s), int(124 * s)
-    draw.ellipse([dx - dot_r, dy - dot_r, dx + dot_r, dy + dot_r], fill=(52, 211, 153, 255))
-    return img
+    _draw_prism_a_glyph(img, scale_box=0.92)
+    return img.resize((size, size), Image.Resampling.LANCZOS)
+
+
+def draw_android_adaptive_foreground(size: int = 512) -> Image.Image:
+    """Android Adaptive Icon foreground with 66% safe-zone centering (never clipped by circle/squircle masks!)."""
+    hi = size * 2
+    img = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
+    _draw_prism_a_glyph(img, scale_box=0.68)
+    return img.resize((size, size), Image.Resampling.LANCZOS)
 
 
 def draw_wizard_banner(icon_512: Image.Image) -> Image.Image:
-    """164x314 sleek dark obsidian vertical banner for Inno Setup modern wizard."""
+    """164x314 refined Apple/Google minimalist installer sidebar banner."""
     w, h = 164, 314
-    bg = Image.new("RGBA", (w, h), (9, 14, 26, 255))
+    bg = Image.new("RGBA", (w, h), (15, 23, 42, 255))
     draw = ImageDraw.Draw(bg)
 
-    # Subtle vertical ambient gradient glow
     for y in range(h):
         t = y / float(h)
-        r = int(9 + 10 * (1 - t))
-        g = int(14 + 22 * (1 - t) * (1 - t))
-        b = int(26 + 38 * (1 - t))
+        r = int(12 + 12 * (1 - t))
+        g = int(20 + 26 * (1 - t) * (1 - t))
+        b = int(42 + 56 * (1 - t))
         draw.line([(0, y), (w, y)], fill=(r, g, b, 255))
 
-    # Subtle geometric grid lines
-    for gx in range(0, w, 24):
-        draw.line([(gx, 0), (gx, h)], fill=(56, 189, 248, 16))
-    for gy in range(0, h, 24):
-        draw.line([(0, gy), (w, gy)], fill=(56, 189, 248, 16))
+    # Centered flagship squircle emblem
+    emblem = icon_512.resize((88, 88), Image.Resampling.LANCZOS)
+    bg.alpha_composite(emblem, ((w - 88) // 2, 82))
 
-    # Right hairline accent
-    draw.line([(w - 1, 0), (w - 1, h)], fill=(56, 189, 248, 90))
-
-    # Centered brand emblem
-    emblem = icon_512.resize((84, 84), Image.Resampling.LANCZOS)
-    bg.alpha_composite(emblem, ((w - 84) // 2, 72))
-
-    # Decorative minimal pill bars below logo
-    draw.rounded_rectangle([32, 180, w - 32, 186], radius=3, fill=(56, 189, 248, 200))
-    draw.rounded_rectangle([46, 198, w - 46, 202], radius=2, fill=(148, 163, 184, 130))
-    draw.rounded_rectangle([54, 210, w - 54, 214], radius=2, fill=(148, 163, 184, 80))
-
+    # Minimal refined accent indicator
+    draw.rounded_rectangle([54, 192, w - 54, 196], radius=2, fill=(96, 165, 250, 220))
+    draw.rounded_rectangle([64, 206, w - 64, 209], radius=1, fill=(148, 163, 184, 110))
     return bg.convert("RGB")
 
 
 def draw_wizard_small(icon_512: Image.Image) -> Image.Image:
-    """55x58 crisp small header icon replacing Inno Setup's default blue box."""
+    """55x58 crisp small header icon for Inno Setup."""
     w, h = 55, 58
     bg = Image.new("RGBA", (w, h), (255, 255, 255, 255))
     emblem = icon_512.resize((52, 52), Image.Resampling.LANCZOS)
@@ -144,10 +243,12 @@ def main() -> None:
     pkg_dir.mkdir(parents=True, exist_ok=True)
     mobile_assets = root / "mobile-app" / "assets"
     mobile_assets.mkdir(parents=True, exist_ok=True)
+    fe_public = root / "frontend" / "public"
+    fe_public.mkdir(parents=True, exist_ok=True)
 
     cfg_text = (root / "backend" / "app" / "config.py").read_text(encoding="utf-8")
     m = re.search(r'APP_VERSION\s*=\s*"([^"]+)"', cfg_text)
-    version = m.group(1) if m else "2.2.1"
+    version = m.group(1) if m else "2.5.0"
 
     icon_512 = draw_brand_icon(512)
     ico_path = pkg_dir / "autoforge.ico"
@@ -156,16 +257,14 @@ def main() -> None:
         format="ICO",
         sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
     )
-    png_path = mobile_assets / "ic_launcher.png"
-    icon_512.save(png_path, format="PNG")
-
-    banner_path = pkg_dir / "wizard_banner.bmp"
-    draw_wizard_banner(icon_512).save(banner_path, format="BMP")
-    small_path = pkg_dir / "wizard_small.bmp"
-    draw_wizard_small(icon_512).save(small_path, format="BMP")
+    icon_512.save(mobile_assets / "ic_launcher.png", format="PNG")
+    draw_android_adaptive_foreground(512).save(mobile_assets / "ic_launcher_foreground.png", format="PNG")
+    icon_512.save(fe_public / "icon-512.png", format="PNG")
+    icon_512.resize((192, 192), Image.Resampling.LANCZOS).save(fe_public / "icon-192.png", format="PNG")
+    draw_wizard_banner(icon_512).save(pkg_dir / "wizard_sidebar.bmp", format="BMP")
+    draw_wizard_small(icon_512).save(pkg_dir / "wizard_small.bmp", format="BMP")
     write_pe_version_info(pkg_dir, version)
-
-    print(f"Generated brand assets & version_info.txt for v{version}")
+    print(f"Generated Apple/Google flagship icons & version_info.txt for v{version}")
 
 
 if __name__ == "__main__":

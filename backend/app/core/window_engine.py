@@ -160,6 +160,7 @@ def find_window(
     title_pattern: str = "",
     process_pattern: str = "",
     hwnd: Optional[int] = None,
+    allow_studio_host: bool = False,
 ) -> Optional[dict[str, Any]]:
     all_wins = list_windows(include_empty_title=bool(process_pattern or hwnd))
     if hwnd:
@@ -171,19 +172,39 @@ def find_window(
     tp = (title_pattern or "").strip()
     pp = (process_pattern or "").strip()
 
-    # Exclude AutoForge's own browser studio window when matching generic browser processes
-    def _not_autoforge_studio(w: dict[str, Any]) -> bool:
+    # Never pick AutoForge's own floating overlays (pill / HUD / cropper)
+    try:
+        from app.core.overlay_tools import get_active_overlay_pids
+        overlay_pids = get_active_overlay_pids()
+    except Exception:
+        overlay_pids = set()
+
+    def _not_overlay(w: dict[str, Any]) -> bool:
+        if overlay_pids and w.get("pid") in overlay_pids:
+            return False
         t = w.get("title") or ""
-        return "AutoForge Studio" not in t and "AutoForge 录制" not in t
+        return "AutoForge 录制" not in t and "AutoForge 运行" not in t and "AutoForge 悬浮" not in t
+
+    # Exclude AutoForge's own browser studio window when matching generic browser processes (unless explicitly allowed)
+    def _not_autoforge_studio(w: dict[str, Any]) -> bool:
+        if not _not_overlay(w):
+            return False
+        if allow_studio_host:
+            return True
+        t = w.get("title") or ""
+        return "AutoForge Studio" not in t
 
     # Tier 1: Both title_pattern and process_pattern match (regex or safe substring)
     tier1 = [
         w for w in all_wins
-        if _safe_pattern_match(tp, w["title"]) and _safe_pattern_match(pp, w["process"])
+        if _not_overlay(w) and _safe_pattern_match(tp, w["title"]) and _safe_pattern_match(pp, w["process"])
     ]
     if tier1:
-        tier1.sort(key=_win_rank_key, reverse=True)
-        return tier1[0]
+        # Prefer non-Studio window first if multiple match
+        non_studio = [w for w in tier1 if "AutoForge Studio" not in (w.get("title") or "")]
+        pool = non_studio if (non_studio and not allow_studio_host) else tier1
+        pool.sort(key=_win_rank_key, reverse=True)
+        return pool[0]
 
     # Tier 2: App suffix fallback (e.g. browser tab changed from '百度 - Google Chrome' to '首页 - Google Chrome')
     suffix = _extract_app_suffix(tp)
@@ -226,6 +247,49 @@ def find_window(
     return None
 
 
+def minimize_studio_windows() -> list[int]:
+    """Minimize AutoForge Studio desktop/browser window(s) before running/debugging so target apps are unobstructed."""
+    SW_MINIMIZE = 6
+    minimized: list[int] = []
+    try:
+        from app.core.overlay_tools import get_active_overlay_pids
+        overlay_pids = get_active_overlay_pids()
+    except Exception:
+        overlay_pids = set()
+    try:
+        for w in list_windows(include_empty_title=False):
+            if w.get("pid") in overlay_pids:
+                continue
+            title = w.get("title") or ""
+            if "AutoForge Studio" in title and not w.get("minimized"):
+                hwnd = int(w["hwnd"])
+                user32.ShowWindow(wintypes.HWND(hwnd), SW_MINIMIZE)
+                minimized.append(hwnd)
+    except Exception:
+        pass
+    return minimized
+
+
+def restore_studio_windows(hwnds: Optional[list[int]] = None) -> None:
+    """Restore previously minimized AutoForge Studio window(s) cleanly."""
+    targets = list(hwnds or [])
+    if not targets:
+        try:
+            for w in list_windows(include_empty_title=False):
+                if "AutoForge Studio" in (w.get("title") or ""):
+                    targets.append(int(w["hwnd"]))
+        except Exception:
+            pass
+    for h in targets:
+        try:
+            if user32.IsWindow(wintypes.HWND(h)):
+                if user32.IsIconic(wintypes.HWND(h)):
+                    user32.ShowWindow(wintypes.HWND(h), SW_RESTORE)
+                user32.SetForegroundWindow(wintypes.HWND(h))
+        except Exception:
+            pass
+
+
 class POINT(ctypes.Structure):
     _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
 
@@ -263,11 +327,17 @@ def activate_window(
     timeout_sec: float = 5.0,
     maximize: bool = False,
     move_rect: Optional[tuple[int, int, int, int]] = None,
+    allow_studio_host: bool = False,
 ) -> dict[str, Any]:
     deadline = time.time() + max(0.2, timeout_sec)
     target = None
     while time.time() <= deadline:
-        target = find_window(title_pattern=title_pattern, process_pattern=process_pattern, hwnd=hwnd)
+        target = find_window(
+            title_pattern=title_pattern,
+            process_pattern=process_pattern,
+            hwnd=hwnd,
+            allow_studio_host=allow_studio_host,
+        )
         if target:
             break
         time.sleep(0.15)

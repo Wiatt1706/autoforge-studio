@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { Shield, KeyRound, Plus, Trash2, Sparkles, Save, CheckCircle2, Loader2, Sliders, Copy, AlertTriangle, RefreshCw, Power, Flame } from 'lucide-react'
 import { api } from '../../api/client'
 import type { EnvCheckResult, GlobalConfig, VariableItem } from '../../types'
+import { SimpleSelect } from '../ui/select'
 
 interface Props {
   onNotify: (msg: string, level?: 'info' | 'success' | 'warn' | 'error') => void
@@ -321,14 +322,19 @@ export const VaultView: React.FC<Props> = ({ onNotify }) => {
                 <div className="grid grid-cols-3 gap-2">
                   <div>
                     <label className="af-label">审批手机推送通道</label>
-                    <select className="af-input text-xs" value={cfg.notify_webhook_type || 'generic'} onChange={(e) => setCfg({ ...cfg, notify_webhook_type: e.target.value as any })}>
-                      <option value="bark">iOS Bark 强提醒</option>
-                      <option value="feishu">飞书机器人</option>
-                      <option value="dingtalk">钉钉机器人</option>
-                      <option value="wecom">企业微信机器人</option>
-                      <option value="ntfy">ntfy.sh</option>
-                      <option value="generic">通用 Webhook JSON</option>
-                    </select>
+                    <SimpleSelect
+                      className="text-xs"
+                      value={cfg.notify_webhook_type || 'generic'}
+                      onValueChange={(v) => setCfg({ ...cfg, notify_webhook_type: v as any })}
+                      options={[
+                        { value: 'bark', label: 'iOS Bark 强提醒' },
+                        { value: 'feishu', label: '飞书机器人' },
+                        { value: 'dingtalk', label: '钉钉机器人' },
+                        { value: 'wecom', label: '企业微信机器人' },
+                        { value: 'ntfy', label: 'ntfy.sh' },
+                        { value: 'generic', label: '通用 Webhook JSON' },
+                      ]}
+                    />
                   </div>
                   <div className="col-span-2">
                     <label className="af-label">推送通知 URL（遇验证码审批自动响铃推送手机）</label>

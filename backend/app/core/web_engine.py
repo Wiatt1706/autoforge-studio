@@ -255,16 +255,30 @@ class WebSession:
         if use_mode == "cdp":
             st = check_cdp_status(use_cdp)
             if not st["connected"]:
-                raise RuntimeError(
-                    f"无法连接到本机浏览器 CDP ({use_cdp})。请在「视觉与拾取实验室」一键以调试模式启动 Chrome/Edge，或切换到「独立持久化浏览器」模式。"
-                )
-            self._browser = self._pw.chromium.connect_over_cdp(use_cdp)
-            contexts = self._browser.contexts
-            self._context = contexts[0] if contexts else self._browser.new_context()
-            pages = self._context.pages
-            self._page = pages[-1] if pages else self._context.new_page()
-            self._active_mode = "cdp"
-        else:
+                # Smart Auto-CDP: automatically launch Chrome/Edge with CDP debugging port instead of failing!
+                try:
+                    import urllib.parse
+                    parsed = urllib.parse.urlparse(use_cdp)
+                    cdp_port = int(parsed.port or 9222)
+                    st = launch_browser_with_cdp(
+                        channel=use_channel,
+                        port=cdp_port,
+                        use_dedicated_profile=True,
+                        start_url="",
+                    )
+                except Exception:
+                    st = {"connected": False}
+            if st.get("connected"):
+                self._browser = self._pw.chromium.connect_over_cdp(use_cdp)
+                contexts = self._browser.contexts
+                self._context = contexts[0] if contexts else self._browser.new_context()
+                pages = self._context.pages
+                self._page = pages[-1] if pages else self._context.new_page()
+                self._active_mode = "cdp"
+            else:
+                # Graceful fallback to persistent Playwright Chrome so workflows NEVER crash on missing CDP!
+                use_mode = "persistent"
+        if use_mode != "cdp":
             prof_dir = BROWSER_PROFILE_DIR / profile_name
             prof_dir.mkdir(parents=True, exist_ok=True)
             launch_kwargs: dict[str, Any] = {

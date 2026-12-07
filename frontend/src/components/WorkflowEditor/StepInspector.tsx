@@ -22,6 +22,7 @@ import { api } from '../../api/client'
 import type { DataPool, StepExecState, TemplateAsset, WindowInfo, Workflow, WorkflowSettings, WorkflowStep } from '../../types'
 import { Switch } from '../ui/switch'
 import { Button } from '../ui/button'
+import { SimpleSelect } from '../ui/select'
 import { getStepVisualMeta } from '../ui/BrandIcons'
 import { cn } from '../../lib/utils'
 
@@ -498,15 +499,20 @@ export const StepInspector: React.FC<Props> = ({
               <label className="af-label">给手机客户端的提示说明</label>
               <textarea rows={2} className="af-input text-xs" value={p.prompt ?? ''} onChange={(e) => updateParam('prompt', e.target.value)} />
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-2.5">
               <div>
                 <label className="af-label">客户端反馈形式</label>
-                <select className="af-input text-xs" value={p.approval_type || 'text_input'} onChange={(e) => updateParam('approval_type', e.target.value)}>
-                  <option value="text_input">文本回复并反写输入框</option>
-                  <option value="click_point">手机直接点图回传坐标</option>
-                  <option value="confirm">确认批准 / 拒绝</option>
-                  <option value="choice">自定义按钮多选</option>
-                </select>
+                <SimpleSelect
+                  className="text-xs"
+                  value={p.approval_type || 'text_input'}
+                  onValueChange={(v) => updateParam('approval_type', v)}
+                  options={[
+                    { value: 'text_input', label: '文本回复并反写输入框' },
+                    { value: 'click_point', label: '手机直接点图回传坐标' },
+                    { value: 'confirm', label: '确认批准 / 拒绝' },
+                    { value: 'choice', label: '自定义按钮多选' },
+                  ]}
+                />
               </div>
               <div>
                 <label className="af-label">反馈存入变量名</label>
@@ -521,13 +527,18 @@ export const StepInspector: React.FC<Props> = ({
             )}
             <div>
               <label className="af-label">发给手机端的截图范围</label>
-              <select className="af-input text-xs" value={p.capture_mode || 'region'} onChange={(e) => updateParam('capture_mode', e.target.value)}>
-                <option value="region">自定义屏幕框选区域（推荐，清晰精准）</option>
-                <option value="full_screen">整个桌面屏幕</option>
-                <option value="web_selector">网页元素选择器（CDP 浏览器专用）</option>
-                <option value="window">指定桌面窗口</option>
-                <option value="none">不附带截图</option>
-              </select>
+              <SimpleSelect
+                className="text-xs"
+                value={p.capture_mode || 'region'}
+                onValueChange={(v) => updateParam('capture_mode', v)}
+                options={[
+                  { value: 'region', label: '自定义屏幕框选区域（推荐，清晰精准）' },
+                  { value: 'full_screen', label: '整个桌面屏幕' },
+                  { value: 'web_selector', label: '网页元素选择器（CDP 浏览器专用）' },
+                  { value: 'window', label: '指定桌面窗口' },
+                  { value: 'none', label: '不附带截图' },
+                ]}
+              />
             </div>
             {p.capture_mode === 'web_selector' && (
               <div className="space-y-1.5">
@@ -633,11 +644,16 @@ export const StepInspector: React.FC<Props> = ({
               <div><label className="af-label">等待超时(秒)</label><input type="number" className="af-input font-mono text-xs" value={p.timeout_sec ?? 300} onChange={(e) => updateParam('timeout_sec', Number(e.target.value))} /></div>
               <div>
                 <label className="af-label">拒绝时策略</label>
-                <select className="af-input text-xs" value={p.on_reject || 'fail'} onChange={(e) => updateParam('on_reject', e.target.value)}>
-                  <option value="fail">终止报错</option>
-                  <option value="skip_remaining">结束本轮</option>
-                  <option value="continue">继续执行</option>
-                </select>
+                <SimpleSelect
+                  className="text-xs"
+                  value={p.on_reject || 'fail'}
+                  onValueChange={(v) => updateParam('on_reject', v)}
+                  options={[
+                    { value: 'fail', label: '终止报错' },
+                    { value: 'skip_remaining', label: '结束本轮' },
+                    { value: 'continue', label: '继续执行' },
+                  ]}
+                />
               </div>
             </div>
           </div>
@@ -654,26 +670,35 @@ export const StepInspector: React.FC<Props> = ({
             </div>
             <div>
               <label className="af-label">选择数据池</label>
-              <select className="af-input text-xs" value={p.pool_name || ''} onChange={(e) => updateParam('pool_name', e.target.value)}>
-                <option value="">-- 请选择配置数据池 --</option>
-                {pools.map((pl) => (
-                  <option key={pl.id} value={pl.name}>
-                    {pl.name} [{pl.mode === 'consume_once' ? '用完即消' : pl.mode === 'cycle' ? '循环' : '随机'} · 余 {pl.available_count} 条]
-                  </option>
-                ))}
-              </select>
+              <SimpleSelect
+                className="text-xs"
+                value={p.pool_name || ''}
+                onValueChange={(v) => updateParam('pool_name', v)}
+                options={[
+                  { value: '', label: '-- 请选择配置数据池 --' },
+                  ...pools.map((pl) => ({
+                    value: pl.name,
+                    label: `${pl.name} [${pl.mode === 'consume_once' ? '用完即消' : pl.mode === 'cycle' ? '循环' : '随机'} · 余 ${pl.available_count} 条]`,
+                  })),
+                ]}
+              />
             </div>
             {step.type === 'pool_pop' ? (
               <>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-2 gap-2.5">
                   <div><label className="af-label">取出存入变量名</label><input className="af-input font-mono text-xs" value={p.save_to ?? 'pool_item'} onChange={(e) => updateParam('save_to', e.target.value)} /></div>
                   <div>
                     <label className="af-label">池空时动作</label>
-                    <select className="af-input text-xs" value={p.on_empty || 'skip_remaining'} onChange={(e) => updateParam('on_empty', e.target.value)}>
-                      <option value="skip_remaining">优雅结束流程</option>
-                      <option value="continue">置空继续</option>
-                      <option value="fail">报错终止</option>
-                    </select>
+                    <SimpleSelect
+                      className="text-xs"
+                      value={p.on_empty || 'skip_remaining'}
+                      onValueChange={(v) => updateParam('on_empty', v)}
+                      options={[
+                        { value: 'skip_remaining', label: '优雅结束流程' },
+                        { value: 'continue', label: '置空继续' },
+                        { value: 'fail', label: '报错终止' },
+                      ]}
+                    />
                   </div>
                 </div>
                 <div className="text-[11px] text-slate-400 bg-obsidian-950/70 p-2 rounded border border-slate-800">
@@ -718,9 +743,16 @@ export const StepInspector: React.FC<Props> = ({
               <div className="grid grid-cols-3 gap-2">
                 <div>
                   <label className="af-label">按键</label>
-                  <select className="af-input" value={p.button || 'left'} onChange={(e) => updateParam('button', e.target.value)}>
-                    <option value="left">左键</option><option value="right">右键</option><option value="middle">中键</option>
-                  </select>
+                  <SimpleSelect
+                    className="text-xs"
+                    value={p.button || 'left'}
+                    onValueChange={(v) => updateParam('button', v)}
+                    options={[
+                      { value: 'left', label: '左键' },
+                      { value: 'right', label: '右键' },
+                      { value: 'middle', label: '中键' },
+                    ]}
+                  />
                 </div>
                 <div><label className="af-label">次数</label><input type="number" min={1} max={5} className="af-input font-mono" value={p.clicks ?? 1} onChange={(e) => updateParam('clicks', Number(e.target.value))} /></div>
                 <div><label className="af-label">抖动(px)</label><input type="number" min={0} max={30} className="af-input font-mono" value={p.jitter_px ?? 0} onChange={(e) => updateParam('jitter_px', Number(e.target.value))} /></div>
@@ -787,14 +819,19 @@ export const StepInspector: React.FC<Props> = ({
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="af-label">输入引擎模式（支持向日葵等远程桌面）</label>
-                <select className="af-input text-xs" value={p.mode || 'auto'} onChange={(e) => updateParam('mode', e.target.value)}>
-                  <option value="auto">智能自适应（推荐：远程桌面自动切硬件扫描码）</option>
-                  <option value="hardware_scancode">硬件扫描码直打（专治向日葵/ToDesk/远程锁屏）</option>
-                  <option value="remote_paste">远程同步粘贴（专治向日葵/ToDesk 远程中文）</option>
-                  <option value="human_unicode">拟真 Unicode（本地防输入法乱码）</option>
-                  <option value="unicode">极速 Unicode（本地防输入法乱码）</option>
-                  <option value="clipboard">剪贴板粘贴（大段秒输）</option>
-                </select>
+                <SimpleSelect
+                  className="text-xs"
+                  value={p.mode || 'auto'}
+                  onValueChange={(v) => updateParam('mode', v)}
+                  options={[
+                    { value: 'auto', label: '智能自适应（推荐：远控自动切扫描码）' },
+                    { value: 'hardware_scancode', label: '硬件扫描码直打（向日葵/ToDesk/锁屏）' },
+                    { value: 'remote_paste', label: '远程同步粘贴（向日葵/ToDesk 中文）' },
+                    { value: 'human_unicode', label: '拟真 Unicode（本地防输入法乱码）' },
+                    { value: 'unicode', label: '极速 Unicode（本地防输入法乱码）' },
+                    { value: 'clipboard', label: '剪贴板粘贴（大段秒输）' },
+                  ]}
+                />
               </div>
               <div><label className="af-label">字符间隔(ms)</label><input type="number" className="af-input font-mono" value={p.char_delay_ms ?? 22} onChange={(e) => updateParam('char_delay_ms', Number(e.target.value))} /></div>
             </div>
@@ -821,13 +858,18 @@ export const StepInspector: React.FC<Props> = ({
             <div><label className="af-label">保存到变量名</label><input className="af-input font-mono" value={p.save_to ?? 'clip_text'} onChange={(e) => updateParam('save_to', e.target.value)} /></div>
             <div>
               <label className="af-label">结果清洗规则</label>
-              <select className="af-input text-xs" value={p.clean_mode || 'trim'} onChange={(e) => updateParam('clean_mode', e.target.value)}>
-                <option value="trim">去除首尾空格（推荐）</option>
-                <option value="single_line">合并换行为单行</option>
-                <option value="digits">仅提取数字/金额</option>
-                <option value="alnum">仅提取编号/字母数字</option>
-                <option value="raw">保留原始内容</option>
-              </select>
+              <SimpleSelect
+                className="text-xs"
+                value={p.clean_mode || 'trim'}
+                onValueChange={(v) => updateParam('clean_mode', v)}
+                options={[
+                  { value: 'trim', label: '去除首尾空格（推荐）' },
+                  { value: 'single_line', label: '合并换行为单行' },
+                  { value: 'digits', label: '仅提取数字/金额' },
+                  { value: 'alnum', label: '仅提取编号/字母数字' },
+                  { value: 'raw', label: '保留原始内容' },
+                ]}
+              />
             </div>
           </div>
         )}
@@ -851,7 +893,15 @@ export const StepInspector: React.FC<Props> = ({
               ) : (
                 <div>
                   <label className="af-label">等待状态</label>
-                  <select className="af-input" value={p.state || 'appear'} onChange={(e) => updateParam('state', e.target.value)}><option value="appear">出现</option><option value="close">关闭</option></select>
+                  <SimpleSelect
+                    className="text-xs"
+                    value={p.state || 'appear'}
+                    onValueChange={(v) => updateParam('state', v)}
+                    options={[
+                      { value: 'appear', label: '出现' },
+                      { value: 'close', label: '关闭' },
+                    ]}
+                  />
                 </div>
               )}
             </div>
@@ -880,11 +930,16 @@ export const StepInspector: React.FC<Props> = ({
             <button onClick={() => handleCropTemplate(true)} disabled={!!busyTool} className="w-full af-btn-primary py-2 text-xs"><Crop className="w-4 h-4" /> 框选屏幕区域保存为找图模板</button>
             <div>
               <label className="af-label">选择模板图像</label>
-              <select className="af-input text-xs" value={p.template || ''} onChange={(e) => updateParam('template', e.target.value)}>
-                <option value="">-- 请选择或框选新建模板 --</option>
-                {templates.map((t) => <option key={t.id} value={t.filename}>{t.name} ({t.width}×{t.height})</option>)}
-              </select>
-              {p.template && <div className="mt-2 p-2 bg-obsidian-950 rounded-lg border border-slate-800 flex justify-center"><img src={`/media/templates/${p.template}`} alt="template" className="max-h-24 object-contain rounded" /></div>}
+              <SimpleSelect
+                className="text-xs"
+                value={p.template || ''}
+                onValueChange={(v) => updateParam('template', v)}
+                options={[
+                  { value: '', label: '-- 请选择或框选新建模板 --' },
+                  ...templates.map((t) => ({ value: t.filename, label: `${t.name} (${t.width}×${t.height})` })),
+                ]}
+              />
+              {p.template && <div className="mt-2 p-2 bg-[#f4f5f7] rounded-xl flex justify-center"><img src={`/media/templates/${p.template}`} alt="template" className="max-h-24 object-contain rounded" /></div>}
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div><label className="af-label">相似度</label><input type="number" step="0.02" min={0.4} max={0.99} className="af-input font-mono" value={p.confidence ?? 0.82} onChange={(e) => updateParam('confidence', Number(e.target.value))} /></div>
@@ -928,13 +983,18 @@ export const StepInspector: React.FC<Props> = ({
                 <div><label className="af-label">识别文字存入变量</label><input className="af-input font-mono" value={p.save_to ?? 'screen_text'} onChange={(e) => updateParam('save_to', e.target.value)} /></div>
                 <div>
                   <label className="af-label">结果清洗规则</label>
-                  <select className="af-input text-xs" value={p.clean_mode || 'trim'} onChange={(e) => updateParam('clean_mode', e.target.value)}>
-                    <option value="trim">去除首尾空格（推荐）</option>
-                    <option value="single_line">合并换行为单行</option>
-                    <option value="digits">仅提取数字/金额</option>
-                    <option value="alnum">仅提取编号/字母数字</option>
-                    <option value="raw">保留原始内容</option>
-                  </select>
+                  <SimpleSelect
+                    className="text-xs"
+                    value={p.clean_mode || 'trim'}
+                    onValueChange={(v) => updateParam('clean_mode', v)}
+                    options={[
+                      { value: 'trim', label: '去除首尾空格（推荐）' },
+                      { value: 'single_line', label: '合并换行为单行' },
+                      { value: 'digits', label: '仅提取数字/金额' },
+                      { value: 'alnum', label: '仅提取编号/字母数字' },
+                      { value: 'raw', label: '保留原始内容' },
+                    ]}
+                  />
                 </div>
                 <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#fafafa] border border-[#e4e4e7] text-xs text-[#27272a]">
                   <span>提取后同步复制到剪贴板</span>
@@ -957,16 +1017,32 @@ export const StepInspector: React.FC<Props> = ({
           <div className="space-y-3">
             <div>
               <label className="af-label">浏览器控制模式</label>
-              <select className="af-input" value={p.mode || 'cdp'} onChange={(e) => updateParam('mode', e.target.value)}>
-                <option value="cdp">接管本机 Chrome/Edge (CDP，保留登录态)</option>
-                <option value="persistent">独立持久化浏览器 (Playwright)</option>
-              </select>
+              <SimpleSelect
+                className="text-xs"
+                value={p.mode || 'cdp'}
+                onValueChange={(v) => updateParam('mode', v)}
+                options={[
+                  { value: 'cdp', label: '智能接管本机 Chrome/Edge (CDP，保留登录态)' },
+                  { value: 'persistent', label: '独立持久化浏览器 (Playwright)' },
+                ]}
+              />
             </div>
             {p.mode === 'cdp' ? (
               <div><label className="af-label">CDP 调试地址</label><input className="af-input font-mono text-xs" value={p.cdp_url ?? 'http://127.0.0.1:9222'} onChange={(e) => updateParam('cdp_url', e.target.value)} /></div>
             ) : (
-              <div className="grid grid-cols-2 gap-2">
-                <div><label className="af-label">内核</label><select className="af-input" value={p.channel || 'chrome'} onChange={(e) => updateParam('channel', e.target.value)}><option value="chrome">Chrome</option><option value="msedge">Edge</option></select></div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="af-label">内核</label>
+                  <SimpleSelect
+                    className="text-xs"
+                    value={p.channel || 'chrome'}
+                    onValueChange={(v) => updateParam('channel', v)}
+                    options={[
+                      { value: 'chrome', label: 'Chrome' },
+                      { value: 'msedge', label: 'Edge' },
+                    ]}
+                  />
+                </div>
                 <div className="flex items-end pb-1.5"><label className="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" checked={!!p.headless} onChange={(e) => updateParam('headless', e.target.checked)} /> 无头模式</label></div>
               </div>
             )}
@@ -976,7 +1052,19 @@ export const StepInspector: React.FC<Props> = ({
         {step.type === 'web_goto' && (
           <div className="space-y-3">
             <div><label className="af-label">目标网址 URL</label><input className="af-input font-mono text-xs" value={p.url ?? ''} onChange={(e) => updateParam('url', e.target.value)} /></div>
-            <div><label className="af-label">等待条件</label><select className="af-input" value={p.wait_until || 'domcontentloaded'} onChange={(e) => updateParam('wait_until', e.target.value)}><option value="domcontentloaded">DOM 就绪</option><option value="load">完全加载</option><option value="networkidle">网络空闲</option></select></div>
+            <div>
+              <label className="af-label">等待条件</label>
+              <SimpleSelect
+                className="text-xs"
+                value={p.wait_until || 'domcontentloaded'}
+                onValueChange={(v) => updateParam('wait_until', v)}
+                options={[
+                  { value: 'domcontentloaded', label: 'DOM 就绪' },
+                  { value: 'load', label: '完全加载' },
+                  { value: 'networkidle', label: '网络空闲' },
+                ]}
+              />
+            </div>
           </div>
         )}
 
@@ -991,8 +1079,20 @@ export const StepInspector: React.FC<Props> = ({
               <>
                 {renderDynamicDataBar('text')}
                 <div><label className="af-label">填写文本（支持直接输入或点击上方绑定数据池/验证码）</label><textarea rows={3} className="af-input font-mono text-xs" value={p.text ?? ''} onChange={(e) => updateParam('text', e.target.value)} /></div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div><label className="af-label">方式</label><select className="af-input" value={p.input_mode || 'fill'} onChange={(e) => updateParam('input_mode', e.target.value)}><option value="fill">Fill 直接填值</option><option value="type">Type 拟真逐字</option><option value="paste">Paste 粘贴</option></select></div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="af-label">方式</label>
+                    <SimpleSelect
+                      className="text-xs"
+                      value={p.input_mode || 'fill'}
+                      onValueChange={(v) => updateParam('input_mode', v)}
+                      options={[
+                        { value: 'fill', label: 'Fill 直接填值' },
+                        { value: 'type', label: 'Type 拟真逐字' },
+                        { value: 'paste', label: 'Paste 粘贴' },
+                      ]}
+                    />
+                  </div>
                   <div><label className="af-label">间隔(ms)</label><input type="number" className="af-input font-mono" value={p.delay_ms ?? 35} onChange={(e) => updateParam('delay_ms', Number(e.target.value))} /></div>
                 </div>
                 <div className="flex gap-4 text-xs text-slate-300">
@@ -1003,19 +1103,38 @@ export const StepInspector: React.FC<Props> = ({
             )}
             {step.type === 'web_extract' && (
               <div className="space-y-2.5">
-                <div className="grid grid-cols-2 gap-2">
-                  <div><label className="af-label">提取类型</label><select className="af-input text-xs" value={p.extract_type || 'inner_text'} onChange={(e) => updateParam('extract_type', e.target.value)}><option value="inner_text">元素文本</option><option value="all_texts">全部列表</option><option value="value">输入框值</option><option value="attr">元素属性</option><option value="html">HTML</option></select></div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="af-label">提取类型</label>
+                    <SimpleSelect
+                      className="text-xs"
+                      value={p.extract_type || 'inner_text'}
+                      onValueChange={(v) => updateParam('extract_type', v)}
+                      options={[
+                        { value: 'inner_text', label: '元素文本' },
+                        { value: 'all_texts', label: '全部列表' },
+                        { value: 'value', label: '输入框值' },
+                        { value: 'attr', label: '元素属性' },
+                        { value: 'html', label: 'HTML' },
+                      ]}
+                    />
+                  </div>
                   <div><label className="af-label">存入变量</label><input className="af-input font-mono text-xs" value={p.save_to ?? 'web_data'} onChange={(e) => updateParam('save_to', e.target.value)} /></div>
                 </div>
                 <div>
                   <label className="af-label">结果清洗规则</label>
-                  <select className="af-input text-xs" value={p.clean_mode || 'trim'} onChange={(e) => updateParam('clean_mode', e.target.value)}>
-                    <option value="trim">去除首尾空格（推荐）</option>
-                    <option value="single_line">合并换行为单行</option>
-                    <option value="digits">仅提取数字/金额</option>
-                    <option value="alnum">仅提取编号/字母数字</option>
-                    <option value="raw">保留原始内容</option>
-                  </select>
+                  <SimpleSelect
+                    className="text-xs"
+                    value={p.clean_mode || 'trim'}
+                    onValueChange={(v) => updateParam('clean_mode', v)}
+                    options={[
+                      { value: 'trim', label: '去除首尾空格（推荐）' },
+                      { value: 'single_line', label: '合并换行为单行' },
+                      { value: 'digits', label: '仅提取数字/金额' },
+                      { value: 'alnum', label: '仅提取编号/字母数字' },
+                      { value: 'raw', label: '保留原始内容' },
+                    ]}
+                  />
                 </div>
                 <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#fafafa] border border-[#e4e4e7] text-xs text-[#27272a]">
                   <span>提取后同步复制到剪贴板</span>
@@ -1252,7 +1371,19 @@ export const StepInspector: React.FC<Props> = ({
 
         {step.type === 'loop' && (
           <div className="space-y-3">
-            <div><label className="af-label">循环模式</label><select className="af-input" value={p.loop_mode || 'times'} onChange={(e) => updateParam('loop_mode', e.target.value)}><option value="times">固定次数</option><option value="for_each">遍历列表</option><option value="while">While 条件</option></select></div>
+            <div>
+              <label className="af-label">循环模式</label>
+              <SimpleSelect
+                className="text-xs"
+                value={p.loop_mode || 'times'}
+                onValueChange={(v) => updateParam('loop_mode', v)}
+                options={[
+                  { value: 'times', label: '固定次数' },
+                  { value: 'for_each', label: '遍历列表' },
+                  { value: 'while', label: 'While 条件' },
+                ]}
+              />
+            </div>
             {p.loop_mode === 'for_each' ? (
               <div className="grid grid-cols-2 gap-2">
                 <div><label className="af-label">列表变量</label><input className="af-input font-mono" value={p.items ?? ''} onChange={(e) => updateParam('items', e.target.value)} /></div>
@@ -1269,7 +1400,17 @@ export const StepInspector: React.FC<Props> = ({
         {step.type === 'http_request' && (
           <div className="space-y-3">
             <div className="grid grid-cols-3 gap-2">
-              <select className="af-input font-mono" value={p.method || 'GET'} onChange={(e) => updateParam('method', e.target.value)}><option>GET</option><option>POST</option><option>PUT</option><option>DELETE</option></select>
+              <SimpleSelect
+                className="font-mono text-xs"
+                value={p.method || 'GET'}
+                onValueChange={(v) => updateParam('method', v)}
+                options={[
+                  { value: 'GET', label: 'GET' },
+                  { value: 'POST', label: 'POST' },
+                  { value: 'PUT', label: 'PUT' },
+                  { value: 'DELETE', label: 'DELETE' },
+                ]}
+              />
               <input className="af-input col-span-2 font-mono text-xs" value={p.url ?? ''} onChange={(e) => updateParam('url', e.target.value)} />
             </div>
             <div><label className="af-label">Headers JSON</label><textarea rows={2} className="af-input font-mono text-xs" value={typeof p.headers === 'string' ? p.headers : JSON.stringify(p.headers || {})} onChange={(e) => updateParam('headers', e.target.value)} /></div>
@@ -1280,7 +1421,18 @@ export const StepInspector: React.FC<Props> = ({
 
         {step.type === 'call_workflow' && (
           <div className="space-y-3">
-            <div><label className="af-label">子流程</label><select className="af-input" value={p.workflow_id || ''} onChange={(e) => updateParam('workflow_id', e.target.value)}><option value="">-- 选择 --</option>{allWorkflows.filter((w) => w.id !== workflow.id).map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}</select></div>
+            <div>
+              <label className="af-label">子流程</label>
+              <SimpleSelect
+                className="text-xs"
+                value={p.workflow_id || ''}
+                onValueChange={(v) => updateParam('workflow_id', v)}
+                options={[
+                  { value: '', label: '-- 选择 --' },
+                  ...allWorkflows.filter((w) => w.id !== workflow.id).map((w) => ({ value: w.id, label: w.name })),
+                ]}
+              />
+            </div>
             <div><label className="af-label">传参 JSON</label><textarea rows={2} className="af-input font-mono text-xs" value={typeof p.variables === 'string' ? p.variables : JSON.stringify(p.variables || {})} onChange={(e) => updateParam('variables', e.target.value)} /></div>
           </div>
         )}
@@ -1288,7 +1440,19 @@ export const StepInspector: React.FC<Props> = ({
         {step.type === 'log_message' && (
           <div className="space-y-2">
             <div><label className="af-label">日志内容</label><input className="af-input" value={p.message ?? ''} onChange={(e) => updateParam('message', e.target.value)} /></div>
-            <div><label className="af-label">级别</label><select className="af-input" value={p.level || 'info'} onChange={(e) => updateParam('level', e.target.value)}><option value="info">Info</option><option value="success">Success</option><option value="warn">Warning</option></select></div>
+            <div>
+              <label className="af-label">级别</label>
+              <SimpleSelect
+                className="text-xs"
+                value={p.level || 'info'}
+                onValueChange={(v) => updateParam('level', v)}
+                options={[
+                  { value: 'info', label: 'Info' },
+                  { value: 'success', label: 'Success' },
+                  { value: 'warn', label: 'Warning' },
+                ]}
+              />
+            </div>
           </div>
         )}
 
@@ -1329,11 +1493,16 @@ export const StepInspector: React.FC<Props> = ({
               </div>
               <div>
                 <label className="af-label">出错时策略</label>
-                <select className="af-input text-xs" value={step.on_error} onChange={(e) => onChange({ ...step, on_error: e.target.value as any })}>
-                  <option value="fail">终止或调试暂停</option>
-                  <option value="continue">忽略错误继续</option>
-                  <option value="skip_remaining">优雅结束本轮</option>
-                </select>
+                <SimpleSelect
+                  className="text-xs"
+                  value={step.on_error}
+                  onValueChange={(v) => onChange({ ...step, on_error: v as any })}
+                  options={[
+                    { value: 'fail', label: '终止或调试暂停' },
+                    { value: 'continue', label: '忽略错误继续' },
+                    { value: 'skip_remaining', label: '优雅结束本轮' },
+                  ]}
+                />
               </div>
             </div>
           )}

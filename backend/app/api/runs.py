@@ -90,6 +90,16 @@ def skip_step_run(run_id: str):
     return {"ok": runner.skip_step_run(run_id)}
 
 
+@router.post("/{run_id}/takeover-record")
+def takeover_record_run(run_id: str):
+    return {"ok": runner.takeover_record_run(run_id)}
+
+
+@router.post("/{run_id}/restore-studio")
+def restore_studio_for_run(run_id: str):
+    return {"ok": runner.restore_studio_for_run(run_id)}
+
+
 @router.post("/{run_id}/cancel-queue")
 def cancel_queued_run(run_id: str):
     return {"ok": runner.cancel_queued(run_id)}

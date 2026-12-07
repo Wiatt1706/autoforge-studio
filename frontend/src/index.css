@@ -76,48 +76,48 @@
   @apply bg-white/85 backdrop-blur-xl border-slate-200/80;
 }
 
-/* Clean Google Material 3 Elevated Surface Card */
+/* Airy Borderless Apple/Google Elevated Surface Card (去线留白) */
 .af-card {
-  @apply bg-white/95 backdrop-blur-md border border-slate-200/90 rounded-2xl shadow-glass transition-all duration-150;
+  @apply bg-white rounded-2xl shadow-[0_2px_14px_rgba(15,23,42,0.045)] transition-all duration-150;
 }
 
 .af-card-interactive {
-  @apply af-card hover:bg-white hover:border-blue-300/80 hover:shadow-[0_6px_22px_-4px_rgba(26,115,232,0.12)];
+  @apply af-card hover:bg-white hover:shadow-[0_10px_28px_-8px_rgba(37,99,235,0.14)];
 }
 
-/* Quiet tonal sub-surface */
+/* Quiet tonal sub-surface (no harsh lines) */
 .af-subcard {
-  @apply bg-slate-50/90 border border-slate-200/75 rounded-xl;
+  @apply bg-[#f4f5f7] rounded-xl;
 }
 
-/* Elevated Google Dialog Sheet */
+/* Elevated Apple/Google Dialog Sheet */
 .af-modal {
-  @apply bg-white/[0.98] backdrop-blur-2xl border border-slate-200/90 rounded-3xl shadow-glass-lg;
+  @apply bg-white/[0.98] backdrop-blur-2xl rounded-3xl shadow-[0_24px_64px_-16px_rgba(15,23,42,0.18),0_0_0_1px_rgba(15,23,42,0.05)];
 }
 
-/* Google Material 3 Outlined Input */
+/* Tonal Borderless Input (glows crisp white on focus) */
 .af-input {
-  @apply w-full bg-white border border-slate-300/90 hover:border-slate-400 rounded-xl px-3.5 py-2 text-[13px] text-[#202124] placeholder-slate-400 focus:outline-none focus:border-[#1a73e8] focus:ring-2 focus:ring-[#1a73e8]/15 transition duration-150;
+  @apply w-full bg-[#f4f5f7] hover:bg-[#eceef2] focus:bg-white rounded-xl px-3.5 py-2 text-[13px] text-[#18181b] placeholder-[#a1a1aa] focus:outline-none focus:ring-2 focus:ring-[#2563eb]/20 transition duration-150;
 }
 
-/* Signature Google Blue Primary CTA */
+/* Signature Brand Blue Primary CTA */
 .af-btn-primary {
-  @apply inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full text-[13px] font-medium bg-[#1a73e8] hover:bg-[#1557b0] text-white shadow-btn-primary transition duration-150 active:scale-[0.98] disabled:opacity-45 disabled:pointer-events-none;
+  @apply inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-[13px] font-medium bg-[#2563eb] hover:bg-[#1d4ed8] text-white shadow-[0_2px_8px_rgba(37,99,235,0.28)] transition duration-150 active:scale-[0.98] disabled:opacity-45 disabled:pointer-events-none;
 }
 
-/* Google Tonal / Outlined Secondary Action */
+/* Airy Tonal Secondary Action */
 .af-btn-secondary {
-  @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-full text-[13px] font-medium bg-white hover:bg-[#f1f3f4] text-[#3c4043] border border-slate-300/90 hover:border-slate-300 transition duration-150 active:scale-[0.98] disabled:opacity-45 disabled:pointer-events-none;
+  @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-[13px] font-medium bg-[#f4f5f7] hover:bg-[#e7e9ee] text-[#27272a] transition duration-150 active:scale-[0.98] disabled:opacity-45 disabled:pointer-events-none;
 }
 
 /* Clean Ghost Toolbar Button */
 .af-btn-ghost {
-  @apply inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-medium text-[#5f6368] hover:text-[#202124] hover:bg-[#f1f3f4] transition duration-150 active:scale-[0.98] disabled:opacity-40;
+  @apply inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium text-[#52525b] hover:text-[#18181b] hover:bg-[#f4f5f7] transition duration-150 active:scale-[0.98] disabled:opacity-40;
 }
 
 /* Tonal Coral Danger Button */
 .af-btn-danger {
-  @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-full text-[13px] font-medium bg-[#fce8e6] hover:bg-[#fad2cf] text-[#c5221f] border border-[#f6aea9] transition duration-150 active:scale-[0.98] disabled:opacity-45;
+  @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-[13px] font-medium bg-[#fef2f2] hover:bg-[#fee2e2] text-[#dc2626] transition duration-150 active:scale-[0.98] disabled:opacity-45;
 }
 
 /* Google Material 3 Segmented Pill Bar */

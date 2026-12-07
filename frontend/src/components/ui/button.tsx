@@ -4,12 +4,12 @@ import { cva, type VariantProps } from 'class-variance-authority'
 import { cn } from '../../lib/utils'
 
 const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg text-[13px] font-medium transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1a73e8]/30 focus-visible:ring-offset-1 disabled:pointer-events-none disabled:opacity-45 active:scale-[0.985] select-none',
+  'inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg text-[13px] font-medium leading-none transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1a73e8]/30 focus-visible:ring-offset-1 disabled:pointer-events-none disabled:opacity-45 active:scale-[0.985] select-none',
   {
     variants: {
       variant: {
-        default: 'bg-[#18181b] text-white af-on-color shadow-xs hover:bg-[#27272a]',
-        brand: 'bg-[#1a73e8] text-white af-on-color shadow-[0_1px_2px_rgba(26,115,232,0.28)] hover:bg-[#1557b0]',
+        default: 'bg-[#18181b] text-white af-on-color shadow-sm hover:bg-[#27272a]',
+        brand: 'bg-[#1a73e8] text-white af-on-color shadow-[0_1px_3px_rgba(26,115,232,0.28)] hover:bg-[#1557b0]',
         record: 'bg-[#dc2626] text-white af-on-color shadow-[0_1px_3px_rgba(220,38,38,0.3)] hover:bg-[#b91c1c]',
         recordSoft: 'bg-[#fef2f2] text-[#dc2626] border border-[#fecaca] hover:bg-[#fee2e2]',
         secondary: 'bg-[#f4f4f5] text-[#18181b] hover:bg-[#e4e4e7]',
@@ -19,10 +19,10 @@ const buttonVariants = cva(
         tonalBlue: 'bg-[#eff6ff] text-[#1d4ed8] border border-[#bfdbfe] hover:bg-[#dbeafe]',
       },
       size: {
-        default: 'h-8.5 px-3.5 py-1.5',
-        sm: 'h-7.5 px-2.5 text-xs',
-        xs: 'h-6.5 px-2 text-[11.5px] rounded-md',
-        lg: 'h-10 px-4 text-sm rounded-xl',
+        default: 'h-9 px-4 py-2',
+        sm: 'h-8 px-3 py-1.5 text-xs',
+        xs: 'h-7 px-2.5 py-1 text-[11.5px] rounded-md',
+        lg: 'h-10 px-5 py-2.5 text-sm rounded-xl',
         icon: 'h-8 w-8 p-0',
         iconSm: 'h-7 w-7 p-0 rounded-md',
       },

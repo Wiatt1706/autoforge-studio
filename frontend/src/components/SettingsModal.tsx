@@ -33,6 +33,7 @@ import type {
 import { Button } from './ui/button'
 import { Badge } from './ui/badge'
 import { Switch } from './ui/switch'
+import { SimpleSelect } from './ui/select'
 import { cn } from '../lib/utils'
 
 export type SettingsSection = 'general' | 'network' | 'vault' | 'ai' | 'updates'
@@ -486,18 +487,19 @@ export const SettingsModal: React.FC<Props> = ({
                     <div className="grid grid-cols-3 gap-2.5">
                       <div>
                         <label className="af-label">通道类型</label>
-                        <select
-                          className="af-input text-xs"
+                        <SimpleSelect
+                          className="h-9 text-xs"
                           value={cfg.notify_webhook_type || 'generic'}
-                          onChange={(e) => setCfg({ ...cfg, notify_webhook_type: e.target.value as any })}
-                        >
-                          <option value="bark">iOS Bark</option>
-                          <option value="feishu">飞书机器人</option>
-                          <option value="dingtalk">钉钉机器人</option>
-                          <option value="wecom">企业微信</option>
-                          <option value="ntfy">ntfy.sh</option>
-                          <option value="generic">通用 Webhook</option>
-                        </select>
+                          onValueChange={(v) => setCfg({ ...cfg, notify_webhook_type: v as any })}
+                          options={[
+                            { value: 'bark', label: 'iOS Bark' },
+                            { value: 'feishu', label: '飞书机器人' },
+                            { value: 'dingtalk', label: '钉钉机器人' },
+                            { value: 'wecom', label: '企业微信' },
+                            { value: 'ntfy', label: 'ntfy.sh' },
+                            { value: 'generic', label: '通用 Webhook' },
+                          ]}
+                        />
                       </div>
                       <div className="col-span-2">
                         <label className="af-label">推送地址 URL</label>

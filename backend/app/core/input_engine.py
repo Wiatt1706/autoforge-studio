@@ -225,7 +225,18 @@ def get_virtual_screen_bounds() -> tuple[int, int, int, int]:
     return int(vx), int(vy), int(vw), int(vh)
 
 
+AUTOFORGE_SYNTHETIC_TAG = 0xAF0F6E01
+_last_synthetic_ts: float = 0.0
+
+
 def _send_inputs(*inputs: INPUT) -> None:
+    global _last_synthetic_ts
+    for inp in inputs:
+        if inp.type == INPUT_MOUSE:
+            inp.union.mi.dwExtraInfo = AUTOFORGE_SYNTHETIC_TAG
+        elif inp.type == INPUT_KEYBOARD:
+            inp.union.ki.dwExtraInfo = AUTOFORGE_SYNTHETIC_TAG
+    _last_synthetic_ts = time.monotonic()
     arr = (INPUT * len(inputs))(*inputs)
     user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
 
@@ -719,3 +730,130 @@ class InputEngine:
         if press_enter:
             self._sleep(0.09 if remote_fg else 0.06)
             self.key_press("enter")
+
+
+class HumanInterventionGuard:
+    """
+    Kernel-hook (WH_MOUSE_LL / WH_KEYBOARD_LL) Physical Human Intervention Detector.
+    - Filters out ALL synthetic/injected inputs (`LLMHF_INJECTED`, `LLKHF_INJECTED`, and `AUTOFORGE_SYNTHETIC_TAG`)
+      so AutoForge's own mouse/keyboard automation produces ZERO false positives.
+    - Ignores clicks inside AutoForge's own floating HUD/overlays (`get_active_overlay_pids()`) and F12 emergency stop.
+    - Immediately invokes `on_intervene(kind, detail)` when the user physically clicks, presses a key, or deliberately moves the mouse.
+    """
+
+    def __init__(
+        self,
+        on_intervene: Callable[[str, str], None],
+        is_paused_fn: Callable[[], bool],
+        move_threshold_px: int = 58,
+    ) -> None:
+        self._on_intervene = on_intervene
+        self._is_paused_fn = is_paused_fn
+        self._move_threshold_px = move_threshold_px
+        self._m_listener: Optional[object] = None
+        self._k_listener: Optional[object] = None
+        self._active = False
+        self._grace_until = 0.0
+        self._move_anchor: Optional[tuple[int, int, float]] = None
+
+    def arm_grace(self, seconds: float = 0.70) -> None:
+        self._grace_until = time.monotonic() + seconds
+        self._move_anchor = None
+
+    @staticmethod
+    def _is_point_on_overlay(x: int, y: int) -> bool:
+        try:
+            from app.core.overlay_tools import get_active_overlay_pids
+            pids = get_active_overlay_pids()
+            if not pids:
+                return False
+            hwnd = user32.WindowFromPoint(POINT(int(x), int(y)))
+            if not hwnd:
+                return False
+            root = user32.GetAncestor(hwnd, 2) or hwnd
+            pid = wintypes.DWORD(0)
+            user32.GetWindowThreadProcessId(root, ctypes.byref(pid))
+            return int(pid.value) in pids
+        except Exception:
+            return False
+
+    def start(self) -> None:
+        if self._active:
+            return
+        self._active = True
+        self.arm_grace(0.85)
+        try:
+            from pynput import keyboard as _kb, mouse as _ms
+
+            WM_MOUSEMOVE = 0x0200
+            WM_LBUTTONDOWN = 0x0201
+            WM_RBUTTONDOWN = 0x0204
+            WM_MBUTTONDOWN = 0x0207
+            WM_KEYDOWN = 0x0100
+            WM_SYSKEYDOWN = 0x0104
+            LLMHF_INJECTED = 0x00000001
+            LLKHF_INJECTED = 0x00000010
+            VK_F12 = 0x7B
+
+            def _mouse_filter(msg: int, data) -> bool:
+                if not self._active or self._is_paused_fn():
+                    self._move_anchor = None
+                    return True
+                now = time.monotonic()
+                if now < self._grace_until:
+                    return True
+                flags = int(getattr(data, "flags", 0))
+                extra = int(getattr(data, "dwExtraInfo", 0))
+                if (flags & LLMHF_INJECTED) or extra == AUTOFORGE_SYNTHETIC_TAG:
+                    return True
+                pt = getattr(data, "pt", None)
+                px = int(pt.x) if pt else 0
+                py = int(pt.y) if pt else 0
+                if msg in (WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN):
+                    if not self._is_point_on_overlay(px, py):
+                        self._move_anchor = None
+                        self._on_intervene("mouse_click", "检测到人工点击鼠标")
+                elif msg == WM_MOUSEMOVE:
+                    # Only react when mouse moves intentionally far outside overlay
+                    if self._move_anchor is None or (now - self._move_anchor[2]) > 0.32:
+                        self._move_anchor = (px, py, now)
+                    else:
+                        dist = math.hypot(px - self._move_anchor[0], py - self._move_anchor[1])
+                        if dist >= self._move_threshold_px and not self._is_point_on_overlay(px, py):
+                            self._move_anchor = None
+                            self._on_intervene("mouse_move", "检测到人工移动鼠标")
+                return True
+
+            def _key_filter(msg: int, data) -> bool:
+                if not self._active or self._is_paused_fn():
+                    return True
+                if time.monotonic() < self._grace_until:
+                    return True
+                flags = int(getattr(data, "flags", 0))
+                extra = int(getattr(data, "dwExtraInfo", 0))
+                vk = int(getattr(data, "vkCode", 0))
+                if (flags & LLKHF_INJECTED) or extra == AUTOFORGE_SYNTHETIC_TAG:
+                    return True
+                if vk == VK_F12:
+                    return True
+                if msg in (WM_KEYDOWN, WM_SYSKEYDOWN):
+                    self._on_intervene("key_press", "检测到人工键盘操作")
+                return True
+
+            self._m_listener = _ms.Listener(win32_event_filter=_mouse_filter)
+            self._k_listener = _kb.Listener(win32_event_filter=_key_filter)
+            self._m_listener.start()
+            self._k_listener.start()
+        except Exception:
+            self._active = False
+
+    def stop(self) -> None:
+        self._active = False
+        for attr in ("_m_listener", "_k_listener"):
+            lst = getattr(self, attr, None)
+            if lst is not None:
+                try:
+                    lst.stop()
+                except Exception:
+                    pass
+                setattr(self, attr, None)

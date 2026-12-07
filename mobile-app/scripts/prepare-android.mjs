@@ -47,7 +47,7 @@ fs.writeFileSync(
   'utf8'
 )
 
-// 2. Write crisp monochrome vector notification icon (res/drawable/ic_stat_autoforge.xml)
+// 2. Write crisp monochrome Prism-A vector notification icon (res/drawable/ic_stat_autoforge.xml)
 const drawableDir = path.join(resDir, 'drawable')
 fs.mkdirSync(drawableDir, { recursive: true })
 fs.writeFileSync(
@@ -60,14 +60,15 @@ fs.writeFileSync(
     android:viewportHeight="24">
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M13.5,2L4.5,13.5H11.2L9.8,22L19.5,10.2H12.8L13.5,2Z" />
+        android:pathData="M11.1,4.5L5.1,19.5H7.7L12,8.6L16.3,19.5H18.9L12.9,4.5H11.1ZM10.1,13.6H13.9L15.1,15.3L13.5,17H9.6L10.8,15.3L10.1,13.6Z" />
 </vector>
 `,
   'utf8'
 )
 
-// 3. Copy brand launcher PNG icon into mipmap folders (if available)
+// 3. Copy brand launcher PNG icon + safe-zone adaptive foreground into mipmap folders
 const srcLauncher = path.join(mobileRoot, 'assets', 'ic_launcher.png')
+const srcForeground = path.join(mobileRoot, 'assets', 'ic_launcher_foreground.png')
 if (fs.existsSync(srcLauncher)) {
   const mipmaps = ['mipmap-mdpi', 'mipmap-hdpi', 'mipmap-xhdpi', 'mipmap-xxhdpi', 'mipmap-xxxhdpi']
   for (const mm of mipmaps) {
@@ -75,18 +76,18 @@ if (fs.existsSync(srcLauncher)) {
     if (fs.existsSync(targetDir)) {
       fs.copyFileSync(srcLauncher, path.join(targetDir, 'ic_launcher.png'))
       fs.copyFileSync(srcLauncher, path.join(targetDir, 'ic_launcher_round.png'))
-      fs.copyFileSync(srcLauncher, path.join(targetDir, 'ic_launcher_foreground.png'))
+      fs.copyFileSync(fs.existsSync(srcForeground) ? srcForeground : srcLauncher, path.join(targetDir, 'ic_launcher_foreground.png'))
     }
   }
-  console.log('Applied brand launcher icons to Android mipmap folders.')
+  console.log('Applied flagship Apple/Google brand launcher icons to Android mipmap folders.')
 }
 
-// 3b. Dark obsidian background for Android adaptive icon
+// 3b. Deep sapphire-obsidian background for Android adaptive icon
 const bgColorPath = path.join(resDir, 'values', 'ic_launcher_background.xml')
 if (fs.existsSync(bgColorPath)) {
   fs.writeFileSync(
     bgColorPath,
-    `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#0A0F1C</color>\n</resources>\n`,
+    `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#0F172A</color>\n</resources>\n`,
     'utf8'
   )
 }

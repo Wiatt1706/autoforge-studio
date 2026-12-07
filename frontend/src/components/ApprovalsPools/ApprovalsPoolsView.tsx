@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import { api } from '../../api/client'
 import type { ApprovalItem, DataPool } from '../../types'
+import { SimpleSelect } from '../ui/select'
 
 interface Props {
   approvals: ApprovalItem[]
@@ -175,7 +176,7 @@ export const ApprovalsPoolsView: React.FC<Props> = ({
             <Smartphone className="w-3.5 h-3.5 text-violet-400" />
             远程协助 / 截图反馈
             {pendingCount > 0 && (
-              <span className="px-1.5 py-0.2 text-[10px] font-mono rounded-full bg-rose-500 text-white font-semibold tabular-nums">
+              <span className="px-1.5 py-0.5 text-[10px] font-mono rounded-full bg-rose-500 text-white af-on-color font-semibold tabular-nums">
                 {pendingCount}
               </span>
             )}
@@ -415,19 +416,20 @@ export const ApprovalsPoolsView: React.FC<Props> = ({
                       <p className="text-xs text-slate-400 mt-0.5">{poolDetail.description || '在步骤中添加「数据池取下一条配置」即可消费'}</p>
                     </div>
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <select
-                        className="af-input text-xs w-28 py-1"
+                      <SimpleSelect
+                        className="w-32 h-8 text-xs"
                         value={poolDetail.mode}
-                        onChange={async (e) => {
-                          await api.updatePool(poolDetail.id, { mode: e.target.value })
+                        onValueChange={async (val) => {
+                          await api.updatePool(poolDetail.id, { mode: val })
                           await onRefresh()
                           await loadPoolDetail(poolDetail.id)
                         }}
-                      >
-                        <option value="consume_once">用完即消</option>
-                        <option value="cycle">循环复用</option>
-                        <option value="random">随机抽取</option>
-                      </select>
+                        options={[
+                          { value: 'consume_once', label: '用完即消' },
+                          { value: 'cycle', label: '循环复用' },
+                          { value: 'random', label: '随机抽取' },
+                        ]}
+                      />
                       <button
                         onClick={async () => {
                           const res = await api.popPoolItem(poolDetail.id)

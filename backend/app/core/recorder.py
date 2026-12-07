@@ -61,12 +61,28 @@ MODIFIER_KEYS = {
 
 IGNORED_WINDOW_MARKERS = (
     "AutoForge Studio",
-    "AutoForge 悬浮工具箱",
+    "AutoForge 悬浮工具",
+    "AutoForge 悬浮调试",
+    "AutoForge 录制悬浮条",
     "AutoForge 录制控制条",
+    "AutoForge 运行中",
+    "AutoForge 调试",
     "AutoForge 插入",
     "AutoForge 区域框选",
     "AutoForge 屏幕拾取",
 )
+
+BROWSER_PROCESSES = {
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "brave.exe",
+    "360chrome.exe",
+    "360se.exe",
+    "qqbrowser.exe",
+    "opera.exe",
+    "vivaldi.exe",
+}
 
 EPHEMERAL_SHELL_PROCESSES = {
     "searchhost.exe",
@@ -631,11 +647,47 @@ class ActionRecorder:
 
         threading.Thread(target=_snap, daemon=True).start()
 
-    def _is_ignored_window(self, win: Optional[dict[str, Any]]) -> bool:
-        if not self._ignore_studio or not win:
+    def _is_overlay_window(self, win: Optional[dict[str, Any]]) -> bool:
+        if not win:
+            return False
+        try:
+            from app.core.overlay_tools import get_active_overlay_pids
+            if win.get("pid") in get_active_overlay_pids():
+                return True
+        except Exception:
+            pass
+        title = win.get("title") or ""
+        return any(m in title for m in IGNORED_WINDOW_MARKERS if m != "AutoForge Studio")
+
+    def _is_browser_tab_strip_click(self, win: Optional[dict[str, Any]], x: int, y: int) -> bool:
+        """Detect clicks on Chrome/Edge top tab strip even when the active tab is AutoForge Studio!"""
+        if not win:
+            return False
+        proc = (win.get("process") or "").lower()
+        if proc not in BROWSER_PROCESSES:
+            return False
+        rect = win.get("rect") or {}
+        top = int(rect.get("top", 0))
+        left = int(rect.get("left", 0))
+        right = int(rect.get("right", left + int(rect.get("width", 0))))
+        # Browser tab strip is top 0..54px (excluding rightmost window min/max/close buttons ~140px)
+        return (top - 2) <= y <= (top + 54) and left <= x <= max(left, right - 140)
+
+    def _is_ignored_window(self, win: Optional[dict[str, Any]], x: Optional[int] = None, y: Optional[int] = None) -> bool:
+        if not win:
+            return False
+        # ALWAYS ignore our own floating overlays (recorder pill, docked drawers, HUD, cropper)
+        if self._is_overlay_window(win):
+            return True
+        if not self._ignore_studio:
             return False
         title = win.get("title") or ""
-        return any(m in title for m in IGNORED_WINDOW_MARKERS)
+        if "AutoForge Studio" in title:
+            # Allow clicking another tab in the SAME browser window that hosts AutoForge Studio!
+            if x is not None and y is not None and self._is_browser_tab_strip_click(win, x, y):
+                return False
+            return True
+        return False
 
     def _is_ephemeral_shell_window(self, win: Optional[dict[str, Any]]) -> bool:
         if not win:
@@ -739,7 +791,12 @@ class ActionRecorder:
             cleaned.pop()
         return cleaned
 
-    def _maybe_record_window_switch(self, win: Optional[dict[str, Any]], gap_ms: int) -> int:
+    def _maybe_record_window_switch(
+        self,
+        win: Optional[dict[str, Any]],
+        gap_ms: int,
+        allow_studio_host: bool = False,
+    ) -> int:
         if not self._auto_window_activate or not win:
             return gap_ms
         if self._is_ephemeral_shell_window(win):
@@ -761,9 +818,7 @@ class ActionRecorder:
 
         proc_lower = proc.lower()
         is_remote_proc = proc_lower in REMOTE_DESKTOP_PROCESSES
-        dynamic_title_procs = {
-            "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe",
-            "360chrome.exe", "360se.exe", "qqbrowser.exe", "opera.exe",
+        dynamic_title_procs = BROWSER_PROCESSES | {
             "code.exe", "notepad.exe", "wps.exe", "et.exe", "excel.exe", "winword.exe",
         }
         timeout_s = 6
@@ -794,6 +849,7 @@ class ActionRecorder:
                 "process_pattern": _re.escape(proc) if proc else "",
                 "timeout_sec": timeout_s,
                 "maximize": False,
+                **({"allow_studio_host": True} if allow_studio_host else {}),
             },
         )
         self._append_step(step, gap_ms=gap_ms)
@@ -852,7 +908,7 @@ class ActionRecorder:
                 self._flush_text_buffer(press_enter=False, check_ime=True)
 
                 win = get_window_at_point(x, y)
-                if self._is_ignored_window(win):
+                if self._is_ignored_window(win, x, y):
                     self._down_pos = None
                     return
                 thumb, patch = _capture_click_visuals(x, y) if self._capture_thumbnails else (None, None)
@@ -865,9 +921,33 @@ class ActionRecorder:
             self._down_pos = None
 
             win = down_win or get_window_at_point(x, y)
+            is_tab_click = self._is_browser_tab_strip_click(win, sx, sy)
+            is_studio_host = bool(win and "AutoForge Studio" in (win.get("title") or ""))
+            tab_name = ""
+            if is_tab_click and sbtn == "left":
+                try:
+                    from app.core.window_engine import UIAEngine
+                    u = UIAEngine().control_from_point(sx, sy)
+                    cname = (u.get("name") or "").strip()
+                    ctype = (u.get("control_type") or "")
+                    if cname and ("Tab" in ctype or not cname.startswith("关闭")) and "AutoForge Studio" not in cname:
+                        tab_name = cname[:80]
+                except Exception:
+                    tab_name = ""
+                # If the user clicked the AutoForge Studio tab itself, ignore!
+                if is_studio_host and not tab_name:
+                    # Wait briefly to see if clicking switched away from AutoForge Studio
+                    time.sleep(0.06)
+                    after_win = get_window_at_point(x, y)
+                    after_title = (after_win.get("title") or "") if after_win else ""
+                    if "AutoForge Studio" in after_title:
+                        return
+                    elif after_title:
+                        tab_name = after_title.split(" - ")[0].strip()[:60]
+
             dist = math.hypot(x - sx, y - sy)
             gap_ms = self._consume_gap_ms(ts)
-            gap_ms = self._maybe_record_window_switch(win, gap_ms)
+            gap_ms = self._maybe_record_window_switch(win, gap_ms, allow_studio_host=is_studio_host or is_tab_click)
 
             if dist > 14:
                 step = WorkflowStep(
@@ -903,20 +983,24 @@ class ActionRecorder:
             win_title = (win["title"] if win else "") or ""
             rel_x = x - win["rect"]["left"] if win else 0
             rel_y = y - win["rect"]["top"] if win else 0
-            short_title = win_title[:16] if win_title else "桌面"
-            label = {"left": "左键点击", "right": "右键点击", "middle": "中键点击"}[btn_name]
+            short_title = (tab_name[:16] if tab_name else (win_title[:16] if win_title else "桌面"))
+            label = "切换浏览器页签" if tab_name else {"left": "左键点击", "right": "右键点击", "middle": "中键点击"}[btn_name]
+            step_name = f"{label}「{short_title}」" if tab_name else f"{label}「{short_title}」({x}, {y})"
 
             step = WorkflowStep(
                 id=new_id("step"),
-                name=f"{label}「{short_title}」({x}, {y})",
+                name=step_name,
                 type="mouse_click",
                 thumbnail=thumb,
+                comment=("智能页签切换：优先按页签名称精准定位，顺序变化也能点中" if tab_name else ""),
                 params={
                     "x": x, "y": y, "button": btn_name, "clicks": 1,
                     "relative_to_window": self._use_relative_coords and bool(win_title) and not self._is_ephemeral_shell_window(win),
                     "window_title": "" if self._is_ephemeral_shell_window(win) else win_title,
+                    "process_pattern": (win.get("process") or "") if win else "",
                     "rel_x": rel_x, "rel_y": rel_y,
                     "hold_ms": int((ts - t0) * 1000) if (ts - t0) >= 0.35 else 0,
+                    **({"tab_name": tab_name, "allow_studio_host": True} if tab_name else {}),
                     **({"ready_patch": patch} if patch else {}),
                 },
             )
@@ -931,7 +1015,7 @@ class ActionRecorder:
             return
         with self._lock:
             win = get_window_at_point(x, y)
-            if self._is_ignored_window(win):
+            if self._is_ignored_window(win, x, y):
                 return
             self._flush_text_buffer()
             clicks = dy * 3 if dy else dx * 3

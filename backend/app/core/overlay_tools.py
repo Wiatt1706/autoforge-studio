@@ -20,6 +20,27 @@ from app.core.input_engine import ensure_dpi_aware
 
 _NO_WIN = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
+_overlay_pids_lock = threading.Lock()
+_overlay_pids: set[int] = set()
+
+
+def register_overlay_pid(pid: Optional[int]) -> None:
+    if pid:
+        with _overlay_pids_lock:
+            _overlay_pids.add(int(pid))
+
+
+def unregister_overlay_pid(pid: Optional[int]) -> None:
+    if pid:
+        with _overlay_pids_lock:
+            _overlay_pids.discard(int(pid))
+
+
+def get_active_overlay_pids() -> set[int]:
+    """Return PIDs of all currently running AutoForge floating overlays (pill, HUD, cropper, picker)."""
+    with _overlay_pids_lock:
+        return set(_overlay_pids)
+
 
 def _overlay_cmd(mode: str, *args: str) -> list[str]:
     if IS_FROZEN:
@@ -33,10 +54,15 @@ def _overlay_cwd() -> Optional[str]:
 
 def run_pick_point_subprocess(timeout: int = 120) -> dict[str, Any]:
     cmd = _overlay_cmd("pick_point")
-    proc = subprocess.run(cmd, cwd=_overlay_cwd(), capture_output=True, text=True, encoding="utf-8", timeout=timeout, creationflags=_NO_WIN)
+    proc = subprocess.Popen(cmd, cwd=_overlay_cwd(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", creationflags=_NO_WIN)
+    register_overlay_pid(proc.pid)
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    finally:
+        unregister_overlay_pid(proc.pid)
     if proc.returncode != 0:
-        raise RuntimeError(f"屏幕取点器启动失败: {proc.stderr.strip()}")
-    lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+        raise RuntimeError(f"屏幕取点器启动失败: {(stderr or '').strip()}")
+    lines = [ln for ln in (stdout or "").splitlines() if ln.strip()]
     if not lines:
         return {"cancelled": True}
     return json.loads(lines[-1])
@@ -44,10 +70,15 @@ def run_pick_point_subprocess(timeout: int = 120) -> dict[str, Any]:
 
 def run_crop_region_subprocess(save_name: str = "", timeout: int = 120) -> dict[str, Any]:
     cmd = _overlay_cmd("crop_region", *([save_name] if save_name else []))
-    proc = subprocess.run(cmd, cwd=_overlay_cwd(), capture_output=True, text=True, encoding="utf-8", timeout=timeout, creationflags=_NO_WIN)
+    proc = subprocess.Popen(cmd, cwd=_overlay_cwd(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", creationflags=_NO_WIN)
+    register_overlay_pid(proc.pid)
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    finally:
+        unregister_overlay_pid(proc.pid)
     if proc.returncode != 0:
-        raise RuntimeError(f"区域框选器启动失败: {proc.stderr.strip()}")
-    lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+        raise RuntimeError(f"区域框选器启动失败: {(stderr or '').strip()}")
+    lines = [ln for ln in (stdout or "").splitlines() if ln.strip()]
     if not lines:
         return {"cancelled": True}
     return json.loads(lines[-1])
@@ -57,25 +88,47 @@ class RuntimeHUDProcess:
     def __init__(self, workflow_name: str, api_base: str, run_id: str) -> None:
         self.proc: Optional[subprocess.Popen] = None
         try:
+            from app.config import DATA_DIR
+            log_dir = DATA_DIR / "logs"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            err_fh = open(log_dir / "overlay.log", "a", encoding="utf-8")
             cmd = _overlay_cmd("hud", workflow_name, api_base, run_id)
             self.proc = subprocess.Popen(
                 cmd,
                 cwd=_overlay_cwd(),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stderr=err_fh,
                 text=True,
                 encoding="utf-8",
                 creationflags=_NO_WIN,
             )
+            register_overlay_pid(self.proc.pid)
         except Exception:
             self.proc = None
 
-    def update(self, step_text: str, progress: str = "", paused: bool = False) -> None:
+    def update(
+        self,
+        step_text: str,
+        progress: str = "",
+        paused: bool = False,
+        reason: str = "",
+        step_id: str = "",
+    ) -> None:
         if not self.proc or self.proc.poll() is not None or not self.proc.stdin:
             return
         try:
-            payload = json.dumps({"step": step_text, "progress": progress, "paused": paused}, ensure_ascii=False)
+            payload = json.dumps(
+                {
+                    "step": step_text,
+                    "text": step_text,
+                    "progress": progress,
+                    "paused": paused,
+                    "reason": reason,
+                    "step_id": step_id,
+                },
+                ensure_ascii=False,
+            )
             self.proc.stdin.write(payload + "\n")
             self.proc.stdin.flush()
         except Exception:
@@ -84,6 +137,7 @@ class RuntimeHUDProcess:
     def close(self) -> None:
         if not self.proc:
             return
+        pid = self.proc.pid
         try:
             if self.proc.stdin:
                 self.proc.stdin.write("__CLOSE__\n")
@@ -95,6 +149,7 @@ class RuntimeHUDProcess:
             self.proc.terminate()
         except Exception:
             pass
+        unregister_overlay_pid(pid)
         self.proc = None
 
 
@@ -117,15 +172,19 @@ class FloatingToolboxManager:
             api_base = f"http://127.0.0.1:{SERVER_PORT}"
             cmd = _overlay_cmd("toolbox", api_base, workflow_id)
             self._toolbox_proc = subprocess.Popen(cmd, cwd=_overlay_cwd(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=_NO_WIN)
+            register_overlay_pid(self._toolbox_proc.pid)
             return {"open": True, "pid": self._toolbox_proc.pid}
 
     def close_toolbox(self) -> dict[str, Any]:
         with self._lock:
-            if self._toolbox_proc and self._toolbox_proc.poll() is None:
-                try:
-                    self._toolbox_proc.terminate()
-                except Exception:
-                    pass
+            if self._toolbox_proc:
+                pid = self._toolbox_proc.pid
+                if self._toolbox_proc.poll() is None:
+                    try:
+                        self._toolbox_proc.terminate()
+                    except Exception:
+                        pass
+                unregister_overlay_pid(pid)
             self._toolbox_proc = None
         return {"open": False}
 
@@ -141,16 +200,20 @@ class FloatingToolboxManager:
                 err_fh = open(log_dir / "overlay.log", "a", encoding="utf-8")
                 cmd = _overlay_cmd("recorder_pill", api_base)
                 self._rec_pill_proc = subprocess.Popen(cmd, cwd=_overlay_cwd(), stdout=subprocess.DEVNULL, stderr=err_fh, creationflags=_NO_WIN)
+                register_overlay_pid(self._rec_pill_proc.pid)
             except Exception:
                 pass
 
     def close_recorder_pill(self) -> None:
         with self._lock:
-            if self._rec_pill_proc and self._rec_pill_proc.poll() is None:
-                try:
-                    self._rec_pill_proc.terminate()
-                except Exception:
-                    pass
+            if self._rec_pill_proc:
+                pid = self._rec_pill_proc.pid
+                if self._rec_pill_proc.poll() is None:
+                    try:
+                        self._rec_pill_proc.terminate()
+                    except Exception:
+                        pass
+                unregister_overlay_pid(pid)
             self._rec_pill_proc = None
 
 
@@ -263,8 +326,31 @@ def _main_pick_point() -> None:
     canvas.bind("<Motion>", on_move)
     canvas.bind("<Button-1>", on_click)
     canvas.bind("<Button-3>", on_cancel)
-    root.bind("<Escape>", on_cancel)
+    root.bind_all("<Escape>", on_cancel)
+    try:
+        import ctypes as _ct
+        root.update_idletasks()
+        hwnd = _ct.windll.user32.GetParent(root.winfo_id()) or root.winfo_id()
+        _ct.windll.user32.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
+    try:
+        root.grab_set()
+    except Exception:
+        pass
     root.focus_force()
+
+    def _poll_esc():
+        try:
+            import ctypes as _ct
+            if _ct.windll.user32.GetAsyncKeyState(0x1B) & 0x8000:
+                on_cancel()
+                return
+        except Exception:
+            pass
+        root.after(35, _poll_esc)
+
+    root.after(60, _poll_esc)
     root.mainloop()
     root.destroy()
 
@@ -379,8 +465,31 @@ def _main_crop_region(save_name: str = "") -> None:
     canvas.bind("<B1-Motion>", on_move)
     canvas.bind("<ButtonRelease-1>", on_up)
     canvas.bind("<Button-3>", on_cancel)
-    root.bind("<Escape>", on_cancel)
+    root.bind_all("<Escape>", on_cancel)
+    try:
+        import ctypes as _ct
+        root.update_idletasks()
+        hwnd = _ct.windll.user32.GetParent(root.winfo_id()) or root.winfo_id()
+        _ct.windll.user32.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
+    try:
+        root.grab_set()
+    except Exception:
+        pass
     root.focus_force()
+
+    def _poll_esc():
+        try:
+            import ctypes as _ct
+            if _ct.windll.user32.GetAsyncKeyState(0x1B) & 0x8000:
+                on_cancel()
+                return
+        except Exception:
+            pass
+        root.after(35, _poll_esc)
+
+    root.after(60, _poll_esc)
     root.mainloop()
     root.destroy()
 

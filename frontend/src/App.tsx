@@ -28,8 +28,8 @@ import {
   Download,
 } from 'lucide-react'
 import { api, createEventSocket } from './api/client'
-import { AutoForgeLogoMark } from './components/ui/BrandIcons'
-import { TooltipProvider } from './components/ui/tooltip'
+import { AutoForgeAppIcon } from './components/ui/BrandIcons'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './components/ui/tooltip'
 import { Button } from './components/ui/button'
 import type {
   ApprovalItem,
@@ -317,6 +317,8 @@ function DesktopStudioApp() {
           notify(
             evt.data.reason === 'error'
               ? `步骤「${evt.data.step_name}」出错已冻结现场，可修改保存后原地重试`
+              : evt.data.reason === 'human_intervention'
+              ? `✋ 检测到人工操作，已停在「${evt.data.step_name}」，可继续或点「接管续录」`
               : `断点暂停于「${evt.data.step_name}」`,
             evt.data.reason === 'error' ? 'error' : 'warn'
           )
@@ -522,23 +524,21 @@ function DesktopStudioApp() {
 
   return (
     <TooltipProvider delayDuration={250}>
-    <div className="h-screen w-screen flex bg-[#fafafa] text-[#18181b] overflow-hidden select-none">
-      {/* Left Navigation Sidebar — shadcn / Google Workspace Daylight */}
-      <aside className="w-[216px] shrink-0 border-r border-[#e4e4e7] bg-white flex flex-col">
-        <div className="h-14 px-4 border-b border-[#f4f4f5] flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-[#18181b] flex items-center justify-center shadow-xs af-on-color">
-            <AutoForgeLogoMark className="w-4.5 h-4.5 text-white" />
-          </div>
+    <div className="h-screen w-screen flex bg-[#f5f6f8] text-[#18181b] overflow-hidden select-none">
+      {/* Left Navigation Sidebar — Airy Apple/Google Borderless Whitespace */}
+      <aside className="w-[220px] shrink-0 bg-white/90 backdrop-blur-md shadow-[1px_0_0_rgba(15,23,42,0.04)] flex flex-col">
+        <div className="h-15 px-4 pt-3 pb-2 flex items-center gap-3">
+          <AutoForgeAppIcon className="w-8 h-8 shrink-0 drop-shadow-sm" />
           <div className="min-w-0">
-            <div className="text-[14px] font-semibold tracking-tight text-[#18181b] leading-none">AutoForge</div>
-            <div className="text-[10px] font-mono text-[#71717a] mt-1 tracking-wide">STUDIO · v{APP_VERSION}</div>
+            <div className="text-[14.5px] font-semibold tracking-tight text-[#18181b] leading-none">AutoForge</div>
+            <div className="text-[10px] font-mono text-[#a1a1aa] mt-1 tracking-wider">STUDIO · v{APP_VERSION}</div>
           </div>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-3 py-3.5 space-y-5">
+        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-6">
           {navGroups.map((group) => (
-            <div key={group.label} className="space-y-0.5">
-              <div className="px-3 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-[#80868b]">
+            <div key={group.label} className="space-y-1">
+              <div className="px-3 pb-1 text-[10.5px] font-medium tracking-wider text-[#a1a1aa]">
                 {group.label}
               </div>
               {group.items.map((item) => {
@@ -548,24 +548,24 @@ function DesktopStudioApp() {
                   <button
                     key={item.id}
                     onClick={() => setActiveTab(item.id)}
-                    className={`group relative w-full flex items-center gap-2.5 px-3 py-2 rounded-full text-[13px] font-medium transition duration-150 ${
+                    className={`group relative w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-medium transition duration-150 ${
                       active
-                        ? 'bg-[#e8f0fe] text-[#1967d2]'
-                        : 'text-[#3c4043] hover:bg-[#f1f3f4] hover:text-[#202124]'
+                        ? 'bg-[#eff6ff] text-[#1d4ed8]'
+                        : 'text-[#52525b] hover:bg-[#f4f5f7] hover:text-[#18181b]'
                     }`}
                   >
-                    <Icon className={`w-4 h-4 shrink-0 transition ${active ? 'text-[#1967d2]' : 'text-[#5f6368] group-hover:text-[#202124]'}`} />
+                    <Icon className={`w-4 h-4 shrink-0 transition ${active ? 'text-[#2563eb]' : 'text-[#71717a] group-hover:text-[#18181b]'}`} />
                     <span className="truncate">{item.label}</span>
                     {item.badge && item.badge > 0 ? (
                       <span
                         className={`ml-auto px-2 py-0.5 text-[10px] font-mono rounded-full font-semibold tabular-nums ${
-                          item.id === 'approvals' ? 'bg-[#ea4335] text-white af-on-color' : 'bg-[#d2e3fc] text-[#174ea6]'
+                          item.id === 'approvals' ? 'bg-[#dc2626] text-white af-on-color' : 'bg-[#dbeafe] text-[#1d4ed8]'
                         }`}
                       >
                         {item.badge}
                       </span>
                     ) : item.subtleTag ? (
-                      <span className="ml-auto text-[10.5px] font-mono text-[#80868b] tabular-nums">
+                      <span className="ml-auto text-[10.5px] font-mono text-[#a1a1aa] tabular-nums">
                         {item.subtleTag}
                       </span>
                     ) : null}
@@ -576,18 +576,18 @@ function DesktopStudioApp() {
           ))}
         </nav>
 
-        {/* Bottom IDEA-style Preferences Trigger + Engine Status Footer */}
-        <div className="px-3 pb-2 pt-2 border-t border-[#f4f4f5]">
+        {/* Bottom IDEA-style Preferences Trigger + Quiet Status Cluster (Zero Harsh Dividers!) */}
+        <div className="px-3 pb-2 pt-2">
           <button
             onClick={() => openSettings('general')}
-            className="group w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-[13px] font-medium text-[#3f3f46] hover:bg-[#f4f4f5] hover:text-[#18181b] transition"
+            className="group w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-medium text-[#52525b] hover:bg-[#f4f5f7] hover:text-[#18181b] transition"
             title="打开系统设置弹窗 (Ctrl+,)"
           >
             <Settings className="w-4 h-4 shrink-0 text-[#71717a] group-hover:text-[#18181b] transition" />
             <span className="truncate">系统设置</span>
             {updateInfo?.has_update ? (
-              <span className="ml-auto flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[#eff6ff] border border-[#bfdbfe] text-[10px] font-medium text-[#1d4ed8]">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#1a73e8] animate-pulse" />
+              <span className="ml-auto flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#eff6ff] text-[10px] font-medium text-[#1d4ed8]">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#2563eb] animate-pulse" />
                 新版
               </span>
             ) : (
@@ -596,15 +596,15 @@ function DesktopStudioApp() {
           </button>
         </div>
 
-        <div className="px-3.5 py-2.5 border-t border-[#f4f4f5] text-[11px] space-y-1.5 bg-[#fafafa]">
-          <div className="flex items-center justify-between text-[#52525b]">
+        <div className="mx-3 mb-3 px-3.5 py-2.5 rounded-xl bg-[#f5f6f8] text-[11px] space-y-1.5">
+          <div className="flex items-center justify-between text-[#71717a]">
             <span>引擎状态</span>
             <span className={`flex items-center gap-1.5 font-mono text-[10.5px] font-medium ${wsConnected ? 'text-[#15803d]' : 'text-[#dc2626]'}`}>
               <span className={`w-1.5 h-1.5 rounded-full ${wsConnected ? 'bg-[#16a34a]' : 'bg-[#dc2626]'}`} />
               {wsConnected ? '就绪' : '离线'}
             </span>
           </div>
-          <div className="flex items-center justify-between text-[#52525b]">
+          <div className="flex items-center justify-between text-[#71717a]">
             <span>搜索 / 急停</span>
             <div className="flex items-center gap-1">
               <kbd className="af-kbd">Ctrl+K</kbd>
@@ -616,8 +616,8 @@ function DesktopStudioApp() {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 min-h-0">
-        {/* Top Global Header Bar — Frosted Glass, Uncluttered, Ergonomic */}
-        <header className="h-14 shrink-0 px-5 border-b af-glass-chrome flex items-center justify-between gap-4">
+        {/* Top Global Header Bar — Ultra-Clean Borderless Glass, Icon-Only Utility Rail */}
+        <header className="h-14 shrink-0 px-6 bg-white/85 backdrop-blur-xl shadow-[0_1px_0_rgba(15,23,42,0.04)] flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             {activeRuns.length > 0 ? (
               <div className="flex items-center gap-2">
@@ -671,47 +671,61 @@ function DesktopStudioApp() {
               <kbd className="af-kbd ml-auto shrink-0">Ctrl K</kbd>
             </button>
 
-            <div className="h-5 w-px bg-[#e4e4e7] mx-0.5 hidden md:block" />
+            {/* Minimalist Icon-Only Global Utility Rail (Phone / Console / Emergency Stop) */}
+            <div className="flex items-center gap-1.5 ml-1">
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    onClick={openMobileModal}
+                    className="relative h-8 w-8 rounded-lg text-[#52525b] hover:text-[#18181b] hover:bg-[#f4f4f5]"
+                  >
+                    <Smartphone className="w-4 h-4" />
+                    {pendingApprovals > 0 && (
+                      <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[#dc2626] text-white af-on-color text-[9.5px] font-mono font-bold tabular-nums flex items-center justify-center leading-none shadow-sm">
+                        {pendingApprovals}
+                      </span>
+                    )}
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>手机伴侣扫码连接 / 4G 穿透{pendingApprovals > 0 ? `（${pendingApprovals} 条待处理）` : ''}</TooltipContent>
+              </Tooltip>
 
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={openMobileModal}
-              className="relative"
-              title="扫码连接手机客户端 / 开启 4G 公网穿透"
-            >
-              <Smartphone className="w-3.5 h-3.5 text-[#7c3aed]" />
-              <span className="hidden sm:inline">手机端</span>
-              {pendingApprovals > 0 && (
-                <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-[#dc2626] text-white af-on-color text-[10px] font-mono font-bold tabular-nums">
-                  {pendingApprovals}
-                </span>
-              )}
-            </Button>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant={consoleOpen ? 'tonalBlue' : 'ghost'}
+                    size="icon"
+                    onClick={() => setConsoleOpen(!consoleOpen)}
+                    className="relative h-8 w-8 rounded-lg"
+                  >
+                    <Terminal className="w-4 h-4" />
+                    {liveLogs.length > 0 && !consoleOpen && (
+                      <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-[#1a73e8]" />
+                    )}
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>{consoleOpen ? '收起实时日志终端' : `展开实时日志终端 (${liveLogs.length} 条)`}</TooltipContent>
+              </Tooltip>
 
-            <Button
-              variant={consoleOpen ? 'tonalBlue' : 'outline'}
-              size="sm"
-              onClick={() => setConsoleOpen(!consoleOpen)}
-              title="展开/收起实时遥测终端"
-            >
-              <Terminal className="w-3.5 h-3.5" />
-              <span className="font-mono tabular-nums text-[11px]">{liveLogs.length}</span>
-              {consoleOpen ? <ChevronDown className="w-3.5 h-3.5 opacity-70" /> : <ChevronUp className="w-3.5 h-3.5 opacity-70" />}
-            </Button>
-
-            <Button
-              variant="destructive"
-              size="sm"
-              onClick={async () => {
-                const res = await api.stopAllRuns()
-                notify(res.stopped > 0 ? `已紧急停止 ${res.stopped} 个运行中任务` : '当前没有运行中的任务', res.stopped > 0 ? 'warn' : 'info')
-              }}
-              title="全局紧急停止全部任务 (热键 F12)"
-            >
-              <OctagonX className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">急停</span>
-            </Button>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    onClick={async () => {
+                      const res = await api.stopAllRuns()
+                      notify(res.stopped > 0 ? `已紧急停止 ${res.stopped} 个运行中任务` : '当前没有运行中的任务', res.stopped > 0 ? 'warn' : 'info')
+                    }}
+                    className="h-8 w-8 rounded-lg text-[#dc2626] hover:bg-[#fef2f2] hover:text-[#b91c1c]"
+                  >
+                    <OctagonX className="w-4 h-4" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>全局紧急停止全部任务 (F12)</TooltipContent>
+              </Tooltip>
+            </div>
           </div>
         </header>
 
@@ -865,8 +879,8 @@ function DesktopStudioApp() {
           </div>
         )}
 
-        {/* Clean Google-Style Bottom Status Bar */}
-        <footer className="h-7 shrink-0 px-4 border-t border-[#e4e4e7] bg-white flex items-center justify-between gap-4 text-[11px] font-mono text-[#71717a] select-none">
+        {/* Clean Borderless Bottom Status Bar */}
+        <footer className="h-7 shrink-0 px-5 bg-white/80 backdrop-blur-md shadow-[0_-1px_0_rgba(15,23,42,0.04)] flex items-center justify-between gap-4 text-[11px] font-mono text-[#71717a] select-none">
           <div className="flex items-center gap-4 min-w-0">
             <span className={`flex items-center gap-1.5 ${wsConnected ? 'text-[#15803d]' : 'text-[#dc2626]'}`}>
               <span className={`w-1.5 h-1.5 rounded-full ${wsConnected ? 'bg-[#16a34a]' : 'bg-[#dc2626]'}`} />
@@ -929,7 +943,7 @@ function DesktopStudioApp() {
       {/* JetBrains-style Ctrl+K Command Palette */}
       {cmdOpen && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-start justify-center pt-[12vh] px-4"
+          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-start justify-center pt-[12vh] px-4"
           onClick={() => setCmdOpen(false)}
         >
           <div className="w-full max-w-xl bg-white rounded-2xl border border-[#e4e4e7] shadow-2xl overflow-hidden" onClick={(e) => e.stopPropagation()}>
@@ -1006,7 +1020,7 @@ function DesktopStudioApp() {
       {/* Mobile Companion App QR Pairing Modal */}
       {showMobileModal && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4"
           onClick={() => setShowMobileModal(false)}
         >
           <div className="w-full max-w-lg bg-white rounded-2xl border border-[#e4e4e7] shadow-2xl p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
