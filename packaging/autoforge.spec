@@ -88,9 +88,10 @@ if CLOUDFLARED_BIN.is_file():
 
 # Explicitly bundle MSVC 2015-2022 Runtime DLLs so barebones Windows 10/11 PCs NEVER crash loading ONNX/OpenCV!
 import os as _os
+import sys as _sys
 _dll_dirs = [
     Path(_os.environ.get("SystemRoot", r"C:\Windows")) / "System32",
-    Path(sys.base_prefix),
+    Path(_sys.base_prefix),
 ]
 for _dll_name in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll", "concrt140.dll"):
     for _d in _dll_dirs:
