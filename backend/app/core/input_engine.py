@@ -103,6 +103,46 @@ def get_foreground_process_name() -> str:
         return ""
 
 
+def _flush_foreground_window_queue(hwnd: int, timeout_ms: int = 200) -> None:
+    """Ping the foreground GUI thread with WM_NULL so buffered SendInput keystrokes drain in lockstep."""
+    if not hwnd:
+        return
+    try:
+        SMTO_ABORTIFHUNG = 0x0002
+        result = ctypes.c_size_t(0)
+        user32.SendMessageTimeoutW(
+            wintypes.HWND(hwnd),
+            0x0000,  # WM_NULL
+            0,
+            0,
+            SMTO_ABORTIFHUNG,
+            int(timeout_ms),
+            ctypes.byref(result),
+        )
+    except Exception:
+        pass
+
+
+def _read_focused_editable_uia_fast() -> Optional[tuple[str, str]]:
+    """Reuse recorder's strict editable-only UIA probe (never reads buttons or read-only pages)."""
+    try:
+        from app.core.recorder import _read_focused_editable_uia
+        return _read_focused_editable_uia()
+    except Exception:
+        return None
+
+
+def _expected_tail_probe(text: str) -> tuple[str, str]:
+    """Return `(clean_full, tail_probe)` used to confirm the target input box finished receiving `text`."""
+    clean = (text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not clean:
+        return "", ""
+    lines = [ln.strip() for ln in clean.split("\n") if ln.strip()]
+    last_ln = lines[-1] if lines else clean
+    tail = last_ln[-8:] if len(last_ln) > 8 else last_ln
+    return clean, tail
+
+
 def is_remote_desktop_foreground() -> bool:
     proc = get_foreground_process_name()
     return proc in REMOTE_DESKTOP_PROCESSES
@@ -585,19 +625,34 @@ class InputEngine:
             _send_inputs(*inputs)
 
     def type_unicode(self, text: str, char_delay_ms: int = 0, human_like: bool = False) -> None:
-        for ch in text:
+        fg_hwnd = int(user32.GetForegroundWindow() or 0)
+        for idx, ch in enumerate(text, 1):
             self._check_stop()
             self._send_unicode_char(ch)
             if human_like:
-                base = max(8, char_delay_ms) if char_delay_ms > 0 else 28
-                dt = random.uniform(base * 0.55, base * 1.45) / 1000.0
+                base = max(8, char_delay_ms) if char_delay_ms > 0 else 24
+                dt = random.uniform(base * 0.55, base * 1.35) / 1000.0
                 if ch in "，。！？,.!?\n":
-                    dt *= 1.8
+                    dt *= 1.6
                 self._sleep(dt)
             elif char_delay_ms > 0:
                 self._sleep(char_delay_ms / 1000.0)
+            else:
+                # Never flood the OS input queue at 0ms — yield 4ms so target app drains smoothly!
+                self._sleep(0.004)
+            # Keep Python in lockstep with the target app's UI thread every 8 chars
+            if fg_hwnd and (idx % 8 == 0):
+                _flush_foreground_window_queue(fg_hwnd, timeout_ms=140)
+        if fg_hwnd and text:
+            _flush_foreground_window_queue(fg_hwnd, timeout_ms=200)
 
-    def paste_text(self, text: str, restore_clipboard: bool = True, remote_sync: bool = False) -> None:
+    def paste_text(
+        self,
+        text: str,
+        restore_clipboard: bool = True,
+        remote_sync: bool = False,
+        pre_uia: Optional[tuple[str, str]] = None,
+    ) -> None:
         self._check_stop()
         previous = get_clipboard_text() if restore_clipboard else ""
         if not set_clipboard_text(text):
@@ -605,12 +660,34 @@ class InputEngine:
             if remote_sync:
                 self.type_hardware_scancode(text, char_delay_ms=35)
             else:
-                self.type_unicode(text, char_delay_ms=0, human_like=False)
+                self.type_unicode(text, char_delay_ms=6, human_like=False)
             return
-        # Remote desktop tools (Sunlogin/ToDesk/RDP) need ~220ms to sync local clipboard over network before Ctrl+V!
-        self._sleep(0.22 if remote_sync else 0.045)
+        # Remote desktop tools (Sunlogin/ToDesk/RDP) need ~240ms to sync local clipboard over network before Ctrl+V!
+        self._sleep(0.24 if remote_sync else 0.055)
         self.hotkey("ctrl+v")
-        self._sleep(0.28 if remote_sync else 0.09)
+
+        # Wait until target app has actually consumed Ctrl+V BEFORE restoring the previous clipboard!
+        _, tail = _expected_tail_probe(text)
+        if not remote_sync and pre_uia is not None and tail:
+            deadline = time.perf_counter() + 0.85
+            landed = False
+            while time.perf_counter() < deadline:
+                self._check_stop()
+                self._sleep(0.035)
+                cur = _read_focused_editable_uia_fast()
+                if cur is None or cur[0] != pre_uia[0]:
+                    landed = True
+                    break
+                if tail.lower() in cur[1].lower() or cur[1] != pre_uia[1]:
+                    landed = True
+                    break
+            if not landed:
+                self._sleep(0.08)
+            else:
+                self._sleep(0.04)
+        else:
+            self._sleep(0.42 if remote_sync else 0.16)
+
         if restore_clipboard:
             set_clipboard_text(previous)
 
@@ -686,6 +763,147 @@ class InputEngine:
                 cjk_buf.append(ch)
         _flush_cjk()
 
+    def _wait_roi_visual_settle(
+        self,
+        anchor_xy: tuple[int, int],
+        min_settle_s: float,
+        max_wait_s: float,
+        poll_s: float = 0.085,
+        needed_calm: int = 3,
+    ) -> None:
+        """
+        Watch a compact grayscale strip around the target input box until characters stop appearing.
+        Ignores 1-2px blinking text carets (requires >= 4 changed x-columns or >= 45 changed pixels to
+        count as active typing!), so it never stalls on carets while faithfully waiting for Remote Desktop
+        (Sunlogin/ToDesk/RDP) or Canvas inputs to finish rendering every character!
+        """
+        t0 = time.perf_counter()
+        deadline = t0 + max(min_settle_s, max_wait_s)
+        try:
+            import mss
+            import numpy as np_arr
+
+            vx = user32.GetSystemMetrics(SM_XVIRTUALSCREEN)
+            vy = user32.GetSystemMetrics(SM_YVIRTUALSCREEN)
+            vw = max(320, user32.GetSystemMetrics(SM_CXVIRTUALSCREEN))
+            vh = max(240, user32.GetSystemMetrics(SM_CYVIRTUALSCREEN))
+
+            ax, ay = int(anchor_xy[0]), int(anchor_xy[1])
+            w, h = 440, 110
+            left = max(vx, min(vx + vw - w, ax - 80))
+            top = max(vy, min(vy + vh - h, ay - 45))
+            roi = {"left": left, "top": top, "width": w, "height": h}
+
+            prev_gray = None
+            calm_hits = 0
+            with mss.mss() as sct:
+                while time.perf_counter() < deadline:
+                    self._check_stop()
+                    shot = sct.grab(roi)
+                    arr = np_arr.frombuffer(shot.bgra, dtype=np_arr.uint8).reshape(shot.height, shot.width, 4)
+                    # Fast luminance approximation (no OpenCV overhead needed)
+                    gray = (arr[:, :, 0].astype(np_arr.uint16) + arr[:, :, 1].astype(np_arr.uint16) * 2 + arr[:, :, 2].astype(np_arr.uint16)) >> 2
+                    if prev_gray is not None:
+                        diff = np_arr.abs(gray.astype(np_arr.int16) - prev_gray.astype(np_arr.int16))
+                        mask = diff > 22
+                        changed_px = int(mask.sum())
+                        # Blinking 1-2px caret touches <= 2 x-columns; new glyph typing touches >= 4 columns
+                        changed_cols = int(mask.any(axis=0).sum()) if changed_px > 0 else 0
+                        is_actively_typing = (changed_cols >= 4 and changed_px >= 16) or (changed_px >= 45)
+                        if is_actively_typing:
+                            calm_hits = 0
+                        else:
+                            calm_hits += 1
+                    prev_gray = gray
+                    elapsed = time.perf_counter() - t0
+                    if elapsed >= min_settle_s and calm_hits >= needed_calm:
+                        return
+                    self._sleep(poll_s)
+        except Exception:
+            rem = min_settle_s - (time.perf_counter() - t0)
+            if rem > 0:
+                self._sleep(rem)
+
+    def _wait_input_committed(
+        self,
+        text: str,
+        pre_uia: Optional[tuple[str, str]],
+        clear_before: bool,
+        remote_fg: bool,
+        eff_mode: str,
+        anchor_xy: tuple[int, int],
+        fg_hwnd: int,
+    ) -> None:
+        """
+        Closed-loop input completion barrier:
+        Guarantees the target input box has ACTUALLY finished receiving all typed/pasted characters
+        BEFORE pressing Enter or advancing to the next workflow step!
+        - Path A (Local + Editable UIA): polls focused control until expected tail & length land and stabilize.
+        - Path B (Remote Desktop): proportional queue drain + visual ROI stability around the input box.
+        - Path C (Local Non-UIA / Password / Canvas): WM_NULL queue flush + visual ROI stability.
+        """
+        clean, tail = _expected_tail_probe(text)
+        if not clean:
+            return
+
+        # Path A: Local app with live editable UIA (Chrome/Edge/Win32/WPF/Electron/WeChat)
+        if not remote_fg and pre_uia is not None:
+            focus_id, before_val = pre_uia
+            expected_min_len = len(clean) if clear_before else (len(before_val) + len(clean))
+            max_wait = min(4.0, 1.0 + len(clean) * 0.03)
+            t0 = time.perf_counter()
+            deadline = t0 + max_wait
+            prev_val: Optional[str] = None
+            stable_hits = 0
+
+            while time.perf_counter() < deadline:
+                self._check_stop()
+                cur = _read_focused_editable_uia_fast()
+                if cur is None or cur[0] != focus_id:
+                    # Input control dismissed or auto-advanced focus
+                    break
+                cur_val = cur[1]
+                if prev_val is not None and cur_val == prev_val:
+                    stable_hits += 1
+                else:
+                    stable_hits = 0
+                    prev_val = cur_val
+
+                delta_val = cur_val[len(before_val) :] if (not clear_before and before_val and cur_val.startswith(before_val)) else cur_val
+                tail_ok = (not tail) or (tail.lower() in delta_val.lower())
+                len_ok = len(cur_val) >= expected_min_len or cur_val.strip() == clean
+
+                if tail_ok and len_ok and stable_hits >= 1:
+                    break
+                if tail_ok and stable_hits >= 2 and (time.perf_counter() - t0) >= 0.09:
+                    break
+                if cur_val != before_val and stable_hits >= 6 and (time.perf_counter() - t0) >= 0.28:
+                    # Respect inputs with maxLength / custom formatting once output completely stabilizes
+                    break
+                self._sleep(0.04)
+
+            if fg_hwnd:
+                _flush_foreground_window_queue(fg_hwnd, timeout_ms=180)
+            self._sleep(0.06)
+            return
+
+        # Path B: Remote Desktop (Sunlogin/ToDesk/RDP) — wait for network keystroke queue & visual render!
+        if remote_fg:
+            if eff_mode in ("remote_paste", "clipboard"):
+                min_s = 0.40
+            else:
+                min_s = min(1.25, 0.28 + len(clean) * 0.018)
+            max_s = min(5.0, 1.8 + len(clean) * 0.045)
+            self._wait_roi_visual_settle(anchor_xy, min_settle_s=min_s, max_wait_s=max_s, poll_s=0.09, needed_calm=3)
+            return
+
+        # Path C: Local non-UIA input (password box, canvas, game, custom DirectUI)
+        if fg_hwnd:
+            _flush_foreground_window_queue(fg_hwnd, timeout_ms=250)
+        min_s = min(0.50, 0.14 + len(clean) * 0.010)
+        max_s = min(2.4, 0.9 + len(clean) * 0.025)
+        self._wait_roi_visual_settle(anchor_xy, min_settle_s=min_s, max_wait_s=max_s, poll_s=0.075, needed_calm=2)
+
     def smart_input(
         self,
         text: str,
@@ -698,38 +916,60 @@ class InputEngine:
         restore_clipboard: bool = True,
     ) -> None:
         self._check_stop()
+        remote_fg = is_remote_desktop_foreground()
         if click_x is not None and click_y is not None:
             self.click(click_x, click_y)
-            self._sleep(0.10)
+            self._sleep(0.14 if remote_fg else 0.09)
+            remote_fg = is_remote_desktop_foreground()
 
-        remote_fg = is_remote_desktop_foreground()
+        anchor_xy = (int(click_x), int(click_y)) if (click_x is not None and click_y is not None) else get_cursor_pos()
+        fg_hwnd = int(user32.GetForegroundWindow() or 0)
+        pre_uia = None if remote_fg else _read_focused_editable_uia_fast()
+
         if clear_before:
             self.hotkey("ctrl+a")
-            self._sleep(0.08 if remote_fg else 0.05)
+            self._sleep(0.09 if remote_fg else 0.05)
             self.key_press("backspace")
-            self._sleep(0.08 if remote_fg else 0.05)
+            self._sleep(0.09 if remote_fg else 0.05)
+            if pre_uia is not None:
+                pre_uia = (pre_uia[0], "")
 
         eff_mode = (mode or "auto").strip().lower()
         # Automatic Remote Desktop Upgrade: Sunlogin(AweSun)/ToDesk/RDP drop KEYEVENTF_UNICODE!
         if remote_fg and eff_mode in ("auto", "unicode", "human_unicode"):
             eff_mode = "hardware_scancode"
         elif eff_mode == "auto":
-            eff_mode = "human_unicode"
+            # For longer variable values on local desktop, use steady synchronized Unicode delivery
+            # (still 100% IME-proof & paste-safe, without excessive jitter backlog)
+            eff_mode = "unicode" if (len(text) > 16 and "\t" not in text) else "human_unicode"
 
         if eff_mode == "hardware_scancode":
             self.type_hardware_scancode(text, char_delay_ms=max(32, char_delay_ms))
         elif eff_mode == "remote_paste":
             self.paste_text(text, restore_clipboard=restore_clipboard, remote_sync=True)
         elif eff_mode == "clipboard":
-            self.paste_text(text, restore_clipboard=restore_clipboard, remote_sync=remote_fg)
+            self.paste_text(text, restore_clipboard=restore_clipboard, remote_sync=remote_fg, pre_uia=pre_uia)
         elif eff_mode == "human_unicode":
             self.type_unicode(text, char_delay_ms=char_delay_ms, human_like=True)
         else:
-            self.type_unicode(text, char_delay_ms=0 if char_delay_ms <= 0 else min(char_delay_ms, 8), human_like=False)
+            step_ms = 6 if char_delay_ms <= 0 else min(char_delay_ms, 10)
+            self.type_unicode(text, char_delay_ms=step_ms, human_like=False)
+
+        # ★ Closed-Loop Completion Barrier: NEVER press Enter or advance to the next step while text is still landing!
+        self._wait_input_committed(
+            text=text,
+            pre_uia=pre_uia,
+            clear_before=clear_before,
+            remote_fg=remote_fg,
+            eff_mode=eff_mode,
+            anchor_xy=anchor_xy,
+            fg_hwnd=fg_hwnd,
+        )
 
         if press_enter:
-            self._sleep(0.09 if remote_fg else 0.06)
+            self._sleep(0.12 if remote_fg else 0.08)
             self.key_press("enter")
+            self._sleep(0.15 if remote_fg else 0.08)
 
 
 class HumanInterventionGuard:

@@ -188,19 +188,21 @@ def capture_screen(
 ) -> tuple[np.ndarray, int, int]:
     """Capture BGR numpy array along with its absolute desktop (offset_x, offset_y)."""
     with mss.mss() as sct:
-        if window_title or process_name:
-            win = find_window(title_pattern=window_title, process_pattern=process_name)
-            if not win:
-                raise RuntimeError(f"截图失败，未找到窗口: {window_title or process_name}")
-            r = win["rect"]
-            mon = {"left": r["left"], "top": r["top"], "width": max(1, r["width"]), "height": max(1, r["height"])}
-        elif region and region.get("width", 0) > 0 and region.get("height", 0) > 0:
+        if region and region.get("width", 0) > 0 and region.get("height", 0) > 0:
+            # Explicit screen region ALWAYS takes precedence over window_title
+            # (window_title may be attached as metadata from UIA/OCR element extraction)
             mon = {
                 "left": int(region["left"]),
                 "top": int(region["top"]),
                 "width": int(region["width"]),
                 "height": int(region["height"]),
             }
+        elif window_title or process_name:
+            win = find_window(title_pattern=window_title, process_pattern=process_name)
+            if not win:
+                raise RuntimeError(f"截图失败，未找到窗口: {window_title or process_name}")
+            r = win["rect"]
+            mon = {"left": r["left"], "top": r["top"], "width": max(1, r["width"]), "height": max(1, r["height"])}
         else:
             idx = monitor_index if 0 <= monitor_index < len(sct.monitors) else 0
             mon = sct.monitors[idx]
@@ -368,6 +370,8 @@ class VisionEngine:
                         break
                 if not overlap:
                     kept.append(m)
+            # Deterministic reading order: top-to-bottom (row bucket 24px), then left-to-right!
+            kept.sort(key=lambda m: (m["cy"] // 24, m["cx"]))
             return kept
 
         return best
@@ -515,6 +519,204 @@ class VisionEngine:
                 return matched[index]
             time.sleep(0.35)
         return None
+
+    def find_all_texts(
+        self,
+        query: str,
+        region: Optional[dict[str, int]] = None,
+        window_title: str = "",
+        exact: bool = False,
+        use_regex: bool = False,
+        min_confidence: float = 0.45,
+    ) -> list[dict[str, Any]]:
+        """Find ALL occurrences of `query` in screen/region, sorted in reading order (top-to-bottom, left-to-right)."""
+        self._check_stop()
+        items = self.scan_ocr(region=region, window_title=window_title, min_confidence=min_confidence)
+        matched: list[dict[str, Any]] = []
+        q = query.strip()
+        for item in items:
+            txt = item["text"]
+            if use_regex:
+                ok = bool(re.search(q, txt, re.IGNORECASE))
+            elif exact:
+                ok = txt.strip().lower() == q.lower()
+            else:
+                ok = q.lower() in txt.lower()
+            if ok:
+                matched.append(item)
+        matched.sort(key=lambda m: (m["cy"] // 24, m["cx"]))
+        return matched
+
+    def card_fingerprint(
+        self,
+        cx: int,
+        cy: int,
+        region: Optional[dict[str, int]] = None,
+        band_w: int = 420,
+        band_h: int = 86,
+    ) -> tuple[str, str]:
+        """
+        Compute `(readable_summary, stable_fingerprint)` for a visual card around `(cx, cy)`.
+        Uses nearby OCR text inside the card band (clamped to `region` if provided) with a
+        perceptual 8x8 dHash fallback when a card is purely graphical without text.
+        """
+        if region and region.get("width", 0) > 0 and region.get("height", 0) > 0:
+            rl, rt = int(region["left"]), int(region["top"])
+            rw, rh = int(region["width"]), int(region["height"])
+            left = rl
+            width = min(rw, max(band_w, rw))
+            top = max(rt, int(cy) - band_h // 2)
+            height = min(band_h, max(24, (rt + rh) - top))
+        else:
+            left = max(0, int(cx) - band_w // 2)
+            top = max(0, int(cy) - band_h // 2)
+            width = band_w
+            height = band_h
+
+        band = {"left": left, "top": top, "width": max(24, width), "height": max(24, height)}
+        try:
+            text = self.read_text(region=band, separator=" ", clean_mode="single_line")
+        except Exception:
+            text = ""
+
+        clean_txt = re.sub(r"\s+", " ", text or "").strip()
+        if len(clean_txt) >= 2:
+            # Strip volatile relative timestamps like "1分钟前", "刚刚" so re-scans stay stable
+            norm = re.sub(r"(\d+\s*(秒|分钟|小时|天)前|刚刚|在线|活跃)", "", clean_txt).strip()
+            return clean_txt[:120], (norm[:90] or clean_txt[:90]).lower()
+
+        # Fallback: 8x8 perceptual dHash on the card band
+        try:
+            bgr, _, _ = capture_screen(region=band)
+            gray = cv2.resize(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY), (9, 8))
+            bits = (gray[:, 1:] > gray[:, :-1]).flatten()
+            hval = "".join("1" if b else "0" for b in bits)
+            return "", f"dhash:{hex(int(hval, 2))}"
+        except Exception:
+            return "", f"pos:{cx // 16}_{cy // 16}"
+
+    @staticmethod
+    def is_fingerprint_seen(fp: str, seen_fps: set[str], text_threshold: float = 0.78, dhash_max_hamming: int = 8) -> bool:
+        """
+        Fuzzy duplicate check for visual cards:
+        - Exact match first (O(1))
+        - For `dhash:` fingerprints: Hamming distance <= `dhash_max_hamming` (tolerates slight hover/compression shifts)
+        - For text fingerprints: SequenceMatcher ratio >= `text_threshold` (tolerates 1-2 char OCR jitter after scroll!)
+        """
+        if not fp:
+            return False
+        if fp in seen_fps:
+            return True
+        if fp.startswith("dhash:"):
+            try:
+                v1 = int(fp.split(":", 1)[1], 16)
+            except Exception:
+                return False
+            for old in seen_fps:
+                if old.startswith("dhash:"):
+                    try:
+                        v2 = int(old.split(":", 1)[1], 16)
+                        if bin(v1 ^ v2).count("1") <= dhash_max_hamming:
+                            return True
+                    except Exception:
+                        continue
+            return False
+        if fp.startswith("pos:"):
+            return False
+        from difflib import SequenceMatcher
+        for old in seen_fps:
+            if old.startswith(("dhash:", "pos:")):
+                continue
+            if len(fp) >= 4 and len(old) >= 4:
+                if SequenceMatcher(None, fp, old).ratio() >= text_threshold:
+                    return True
+        return False
+
+    def detect_irregular_card_slots(
+        self,
+        start_x: int,
+        start_y: int,
+        approx_step_y: int = 90,
+        region: Optional[dict[str, int]] = None,
+        window_title: str = "",
+        min_confidence: float = 0.45,
+    ) -> list[dict[str, Any]]:
+        """
+        Discover REAL vertical card clusters for irregular-height lists (where fixed `step_y` drifts!).
+        Groups OCR lines in the list band by vertical whitespace gaps and returns each card's
+        true clickable anchor `(cx, cy)` aligned to `start_x`, plus its readable text summary.
+        """
+        self._check_stop()
+        if region and region.get("width", 0) > 0 and region.get("height", 0) > 0:
+            scan_reg = dict(region)
+        else:
+            # Build a generous vertical column around start_x
+            scan_reg = {
+                "left": max(0, int(start_x) - 220),
+                "top": max(0, int(start_y) - max(30, abs(approx_step_y) // 2)),
+                "width": 520,
+                "height": 760,
+            }
+
+        items = self.scan_ocr(region=scan_reg, window_title=window_title, min_confidence=min_confidence)
+        if not items:
+            return []
+
+        # Sort OCR lines top-to-bottom
+        items.sort(key=lambda it: (int(it["top"]), int(it["left"])))
+        gap_thresh = max(18, min(68, int(abs(approx_step_y) * 0.34)))
+
+        clusters: list[list[dict[str, Any]]] = []
+        for it in items:
+            if not clusters:
+                clusters.append([it])
+                continue
+            prev_bottom = max(int(x["top"]) + int(x["height"]) for x in clusters[-1])
+            if int(it["top"]) - prev_bottom > gap_thresh:
+                clusters.append([it])
+            else:
+                clusters[-1].append(it)
+
+        slots: list[dict[str, Any]] = []
+        for cl in clusters:
+            top_y = min(int(x["top"]) for x in cl)
+            bot_y = max(int(x["top"]) + int(x["height"]) for x in cl)
+            mid_y = (top_y + bot_y) // 2
+            # Keep click X aligned with user's picked column `start_x` (clamped inside scan_reg)
+            click_x = max(scan_reg["left"] + 6, min(scan_reg["left"] + scan_reg["width"] - 6, int(start_x)))
+            txt = " ".join(str(x.get("text", "")).strip() for x in cl if x.get("text")).strip()
+            if len(txt) < 1:
+                continue
+            slots.append(
+                {
+                    "cx": click_x,
+                    "cy": mid_y,
+                    "top": top_y,
+                    "bottom": bot_y,
+                    "height": max(1, bot_y - top_y),
+                    "text": txt[:140],
+                }
+            )
+        return slots
+
+    @staticmethod
+    def capture_region_thumb(region: Optional[dict[str, int]] = None, window_title: str = "") -> Optional[np.ndarray]:
+        """Fast 96x64 grayscale thumbnail for closed-loop scroll-movement & settle detection."""
+        try:
+            bgr, _, _ = capture_screen(region=region, window_title=window_title)
+            gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+            return cv2.resize(gray, (96, 64), interpolation=cv2.INTER_AREA)
+        except Exception:
+            return None
+
+    @staticmethod
+    def thumb_diff_ratio(a: Optional[np.ndarray], b: Optional[np.ndarray]) -> float:
+        """Mean normalized pixel difference [0.0..1.0] between two thumbnails (detects whether scroll actually moved)."""
+        if a is None or b is None or a.shape != b.shape:
+            return 1.0
+        diff = np.abs(a.astype(np.int16) - b.astype(np.int16))
+        # Fraction of pixels changed by > 8 intensity levels (ignores sub-pixel / blinking caret noise)
+        return float(np.mean(diff > 8))
 
     def click_text(
         self,

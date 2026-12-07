@@ -1,5 +1,5 @@
 ﻿param(
-    [int]$Port = 18765,
+    [int]$Port = 18766,
     [switch]$NoBrowser,
     [switch]$Tray,
     [switch]$Admin,
@@ -90,8 +90,9 @@ foreach ($c in $oldConns) {
 }
 
 Write-Host "=====================================================" -ForegroundColor Cyan
-Write-Host "  AutoForge Studio · 智能桌面与网页自动化工作台" -ForegroundColor Cyan
+Write-Host "  AutoForge Studio [DEV 开发模式] · 与正式版 .exe (:18765) 隔离运行" -ForegroundColor Cyan
 Write-Host "  控制台地址: $Url" -ForegroundColor Green
+Write-Host "  数据目录:   $Root\data" -ForegroundColor Gray
 Write-Host "  紧急停止热键: F12 (操控向日葵/管理员窗口请右键「以管理员身份运行」)" -ForegroundColor Yellow
 Write-Host "=====================================================" -ForegroundColor Cyan
 

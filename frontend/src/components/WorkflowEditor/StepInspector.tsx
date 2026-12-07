@@ -140,9 +140,16 @@ export const StepInspector: React.FC<Props> = ({
     onChange({ ...step, params: { ...p, ...patch } })
   }
 
-  const handlePickPoint = async (mode: 'coord' | 'drag_start' | 'drag_end' | 'uia' | 'approval_target') => {
+  const handlePickPoint = async (mode: 'coord' | 'drag_start' | 'drag_end' | 'uia' | 'approval_target' | 'grid_p1' | 'grid_p2') => {
     setBusyTool(mode)
-    onNotify('屏幕取点器已开启：左键点击目标位置，右键或 ESC 取消', 'info')
+    onNotify(
+      mode === 'grid_p1'
+        ? '请左键点击【第 1 张卡片】位置（右键或 ESC 取消）'
+        : mode === 'grid_p2'
+        ? '请左键点击【第 2 张同类卡片】位置，自动计算卡片间距'
+        : '屏幕取点器已开启：左键点击目标位置，右键或 ESC 取消',
+      'info'
+    )
     try {
       const res = await api.pickPoint()
       if (res.cancelled) {
@@ -153,6 +160,16 @@ export const StepInspector: React.FC<Props> = ({
         updateParams({ x1: res.x, y1: res.y })
       } else if (mode === 'drag_end') {
         updateParams({ x2: res.x, y2: res.y })
+      } else if (mode === 'grid_p1') {
+        updateParams({ start_x: res.x ?? 0, start_y: res.y ?? 0 })
+      } else if (mode === 'grid_p2') {
+        const sx = Number(p.start_x ?? 0)
+        const sy = Number(p.start_y ?? 0)
+        const dx = (res.x ?? 0) - sx
+        const dy = (res.y ?? 0) - sy
+        updateParams({ step_x: dx, step_y: dy })
+        onNotify(`已自动算出卡片步进 Δ=(${dx}, ${dy})px`, 'success')
+        return
       } else if (mode === 'approval_target') {
         updateParams({ target_x: res.x, target_y: res.y, auto_type_desktop: true })
       } else if (mode === 'uia') {
@@ -227,6 +244,57 @@ export const StepInspector: React.FC<Props> = ({
     }
   }
 
+  const handlePickSimilarWebCards = async () => {
+    setBusyTool('websim')
+    onNotify('请在浏览器中依次点击【第 1 张卡片】和【第 2 张同类卡片】（ESC 取消）', 'info')
+    try {
+      const res = await api.pickSimilarWebElements(workflow.settings.cdp_url || 'http://127.0.0.1:9222')
+      if (res.cancelled) {
+        onNotify('已取消同类卡片拾取', 'info')
+        return
+      }
+      if (res.selector) {
+        updateParams({ source_mode: 'web_cards', selector: res.selector })
+        onNotify(`已自动识别 ${res.count || 0} 张同类卡片：${res.selector}`, 'success')
+      }
+    } catch (e: any) {
+      onNotify(`网页拾取失败（若未开 CDP 可切换「找字/找图/两点步进」模式）: ${e.message}`, 'warn')
+    } finally {
+      setBusyTool('')
+    }
+  }
+
+  const handlePreviewList = async () => {
+    setBusyTool('listprev')
+    try {
+      const res = await api.previewListItems({
+        source_mode: p.source_mode || 'web_cards',
+        selector: p.selector || '',
+        cdp_url: workflow.settings.cdp_url || 'http://127.0.0.1:9222',
+        query: p.query || '',
+        exact: !!p.exact,
+        template: p.template || '',
+        confidence: p.confidence ?? 0.82,
+        region: p.region || null,
+        window_title: p.window_title || '',
+        start_x: p.start_x ?? 0,
+        start_y: p.start_y ?? 0,
+        step_x: p.step_x ?? 0,
+        step_y: p.step_y ?? 90,
+        count: p.count ?? 6,
+      })
+      if (res.ok) {
+        onNotify(`当前画面扫描命中 ${res.count} 张卡片${res.samples?.length ? `（如：${res.samples.slice(0, 2).join(' / ')}）` : ''}`, res.count > 0 ? 'success' : 'warn')
+      } else {
+        onNotify(res.detail || '未命中任何卡片', 'warn')
+      }
+    } catch (e: any) {
+      onNotify(`预览失败: ${e.message}`, 'error')
+    } finally {
+      setBusyTool('')
+    }
+  }
+
   const handleTestStep = async () => {
     setBusyTool('test')
     setTestResult(null)
@@ -250,6 +318,8 @@ export const StepInspector: React.FC<Props> = ({
           out.push(String(s.params.save_to))
         } else if (s.type === 'set_var' && s.params?.key) {
           out.push(String(s.params.key))
+        } else if ((s.type === 'loop_list' || s.type === 'loop') && s.params?.item_var) {
+          out.push(String(s.params.item_var))
         }
         if (s.children?.length) out.push(...collectExtracted(s.children))
         if (s.else_children?.length) out.push(...collectExtracted(s.else_children))
@@ -280,15 +350,15 @@ export const StepInspector: React.FC<Props> = ({
     ]
 
     return (
-      <div className="p-2.5 rounded-xl bg-[#fafafa] border border-[#e4e4e7] space-y-2">
-        <div className="flex items-center justify-between">
-          <span className="text-[11px] font-semibold text-cyan-300">⚡ 一键绑定动态数据 / 手机反馈 / 凭据</span>
+      <div className="p-2.5 rounded-xl bg-[#fafafa] border border-[#eceef2] space-y-2">
+        <div className="flex items-center justify-between gap-1.5 flex-wrap">
+          <span className="text-[11px] font-semibold text-[#1d4ed8]">一键绑定动态数据 / 手机反馈 / 凭据</span>
           {onInsertBefore && (
             <div className="flex items-center gap-1">
               <button
                 type="button"
                 onClick={() => onInsertBefore(step.id, 'human_approval')}
-                className="px-1.5 py-0.5 rounded bg-fuchsia-500/20 hover:bg-fuchsia-500/35 text-[10px] text-fuchsia-300"
+                className="px-2 py-0.5 rounded-md bg-[#f5f3ff] hover:bg-[#ede9fe] border border-[#ddd6fe] text-[10px] font-medium text-[#6d28d9] transition"
                 title="在此输入框步骤之前插入一个「远程人工协助 / 区域截图反馈」步骤"
               >
                 +前插远程协助
@@ -296,7 +366,7 @@ export const StepInspector: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => onInsertBefore(step.id, 'pool_pop', { pool_name: pools[0]?.name || '示例_待处理任务队列' })}
-                className="px-1.5 py-0.5 rounded bg-cyan-500/20 hover:bg-cyan-500/35 text-[10px] text-cyan-300"
+                className="px-2 py-0.5 rounded-md bg-[#eff6ff] hover:bg-[#dbeafe] border border-[#bfdbfe] text-[10px] font-medium text-[#1d4ed8] transition"
                 title="在此输入框步骤之前插入一个「数据池取下一条」步骤"
               >
                 +前插数据池取值
@@ -344,8 +414,8 @@ export const StepInspector: React.FC<Props> = ({
   const renderWindowPicker = (field = 'window_title', label = '目标窗口标题（支持正则，留空表示全局）') => (
     <div>
       <div className="flex items-center justify-between mb-1">
-        <label className="text-xs font-medium text-slate-400">{label}</label>
-        <button type="button" onClick={loadAuxData} className="text-[11px] text-cyan-400 hover:text-cyan-300 flex items-center gap-0.5">
+        <label className="text-[11.5px] font-medium text-[#52525b]">{label}</label>
+        <button type="button" onClick={loadAuxData} className="text-[11px] text-[#2563eb] hover:text-[#1d4ed8] flex items-center gap-0.5">
           <RefreshCw className="w-3 h-3" /> 刷新
         </button>
       </div>
@@ -456,7 +526,7 @@ export const StepInspector: React.FC<Props> = ({
         {def?.desc && <p className="text-[11.5px] text-[#5f6368] bg-[#f8fafd] border border-slate-200/80 rounded-xl px-3 py-2 leading-relaxed">{def.desc}</p>}
 
         {/* Step Name & Optional Comment */}
-        <div className="space-y-2">
+        <div className="space-y-2.5 pb-3.5 border-b border-[#f0f1f4]">
           <div>
             <div className="flex items-center justify-between">
               <label className="af-label">步骤名称</label>
@@ -464,7 +534,7 @@ export const StepInspector: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => setShowComment(true)}
-                  className="text-[11px] text-[#1a73e8] hover:underline mb-1"
+                  className="text-[11px] text-[#2563eb] hover:underline mb-1"
                 >
                   + 添加备注
                 </button>
@@ -487,8 +557,8 @@ export const StepInspector: React.FC<Props> = ({
 
         {/* ---- Remote Human Assistance / Screenshot Feedback Inspector ---- */}
         {step.type === 'human_approval' && (
-          <div className="space-y-3 p-3.5 rounded-xl bg-white/[0.03] border border-white/[0.08]">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-violet-300">
+          <div className="space-y-3 p-3.5 rounded-xl bg-[#fafafa] border border-[#eceef2]">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-[#6d28d9]">
               <Smartphone className="w-4 h-4" /> 远程人工协助 / 区域截图反馈
             </div>
             <div>
@@ -563,11 +633,11 @@ export const StepInspector: React.FC<Props> = ({
             {p.capture_mode === 'window' && renderWindowPicker('window_title', '截图窗口标题')}
 
             {p.approval_type === 'text_input' && (
-              <div className="space-y-2.5 pt-2 border-t border-fuchsia-500/20">
-                <div className="text-[11px] text-slate-400">
-                  收到手机反馈后会自动存入 <code className="text-fuchsia-300">{`{{${p.save_to || 'client_feedback'}}}`}</code>，并可直接精准反写进目标输入框：
+              <div className="space-y-2.5 pt-3 border-t border-[#eceef2]">
+                <div className="text-[11px] text-[#52525b]">
+                  收到手机反馈后会自动存入 <code className="px-1 py-0.5 rounded bg-[#f5f3ff] text-[#6d28d9]">{`{{${p.save_to || 'client_feedback'}}}`}</code>，并可直接精准反写进目标输入框：
                 </div>
-                <div className="flex flex-wrap gap-3 text-xs text-slate-300">
+                <div className="flex flex-wrap gap-3 text-xs text-[#27272a]">
                   <label className="flex items-center gap-1.5">
                     <input type="checkbox" checked={!!p.auto_type_desktop} onChange={(e) => updateParam('auto_type_desktop', e.target.checked)} />
                     自动反写进桌面输入框
@@ -582,14 +652,14 @@ export const StepInspector: React.FC<Props> = ({
                   </label>
                 </div>
                 {p.auto_type_desktop && (
-                  <div className="p-2.5 rounded-lg bg-obsidian-950/75 border border-slate-800 space-y-2">
+                  <div className="p-2.5 rounded-xl bg-white border border-[#eceef2] space-y-2">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] text-cyan-300 font-medium">🎯 反写目标输入框精确坐标（支持多段输入框）</span>
+                      <span className="text-[11px] text-[#1d4ed8] font-medium">反写目标输入框精确坐标（支持多段输入框）</span>
                       {p.target_x != null && p.target_y != null && (
                         <button
                           type="button"
                           onClick={() => updateParams({ target_x: null, target_y: null })}
-                          className="text-[10px] text-slate-400 hover:text-rose-300"
+                          className="text-[10.5px] text-[#71717a] hover:text-[#dc2626]"
                         >
                           清除定点
                         </button>
@@ -661,12 +731,12 @@ export const StepInspector: React.FC<Props> = ({
 
         {/* ---- Consumable Data Pool Inspector ---- */}
         {(step.type === 'pool_pop' || step.type === 'pool_push') && (
-          <div className="space-y-3 p-3.5 rounded-xl bg-white/[0.03] border border-white/[0.08]">
+          <div className="space-y-3 p-3.5 rounded-xl bg-[#fafafa] border border-[#eceef2]">
             <div className="flex items-center justify-between">
-              <span className="flex items-center gap-1.5 text-xs font-semibold text-sky-300">
+              <span className="flex items-center gap-1.5 text-xs font-semibold text-[#1d4ed8]">
                 <Database className="w-4 h-4" /> 动态配置数据池（手机端实时同步）
               </span>
-              <button type="button" onClick={loadAuxData} className="text-[11px] text-cyan-400">刷新</button>
+              <button type="button" onClick={loadAuxData} className="text-[11px] text-[#2563eb] hover:underline">刷新</button>
             </div>
             <div>
               <label className="af-label">选择数据池</label>
@@ -701,8 +771,8 @@ export const StepInspector: React.FC<Props> = ({
                     />
                   </div>
                 </div>
-                <div className="text-[11px] text-slate-400 bg-obsidian-950/70 p-2 rounded border border-slate-800">
-                  后续输入框可直接填 <code className="text-cyan-300">{`{{${p.save_to || 'pool_item'}}}`}</code>；若条目是 JSON（如 <code>{`{"account":"..."}`}</code>），支持 <code className="text-cyan-300">{`{{${p.save_to || 'pool_item'}.account}}`}</code>！
+                <div className="text-[11px] text-[#52525b] bg-white p-2.5 rounded-lg border border-[#eceef2] leading-relaxed">
+                  后续输入框可直接填 <code className="px-1 py-0.5 rounded bg-[#eff6ff] text-[#1d4ed8]">{`{{${p.save_to || 'pool_item'}}}`}</code>；若条目是 JSON（如 <code>{`{"account":"..."}`}</code>），支持 <code className="px-1 py-0.5 rounded bg-[#eff6ff] text-[#1d4ed8]">{`{{${p.save_to || 'pool_item'}.account}}`}</code>。
                 </div>
               </>
             ) : (
@@ -841,8 +911,8 @@ export const StepInspector: React.FC<Props> = ({
               <label className="flex items-center gap-1.5"><input type="checkbox" checked={!!p.click_first} onChange={(e) => updateParam('click_first', e.target.checked)} /> 先点击聚焦</label>
             </div>
             {p.click_first && (
-              <div className="p-2.5 rounded-lg bg-obsidian-950/70 border border-slate-800 space-y-2">
-                <button onClick={() => handlePickPoint('coord')} className="af-btn-secondary w-full text-xs"><Crosshair className="w-3.5 h-3.5 text-cyan-400" /> 取输入框坐标 ({p.x},{p.y})</button>
+              <div className="p-2.5 rounded-xl bg-[#fafafa] border border-[#eceef2] space-y-2">
+                <button onClick={() => handlePickPoint('coord')} className="af-btn-secondary w-full text-xs"><Crosshair className="w-3.5 h-3.5 text-[#2563eb]" /> 取输入框坐标 ({p.x},{p.y})</button>
                 <div className="grid grid-cols-2 gap-2">
                   <input type="number" className="af-input font-mono text-xs" value={p.x ?? 0} onChange={(e) => updateParam('x', Number(e.target.value))} />
                   <input type="number" className="af-input font-mono text-xs" value={p.y ?? 0} onChange={(e) => updateParam('y', Number(e.target.value))} />
@@ -1369,6 +1439,221 @@ export const StepInspector: React.FC<Props> = ({
           )
         })()}
 
+        {step.type === 'loop_list' && (
+          <div className="space-y-3.5">
+            <div className="p-3 rounded-xl bg-[#f0fdf4] border border-[#bbf7d0] text-[11.5px] text-[#166534] leading-relaxed">
+              运行时会自动识别当前动态查出的全部卡片，逐张点开并执行循环体内的聊天与返回步骤；当前卡片摘要存入{' '}
+              <code className="px-1 py-0.5 rounded bg-white border border-[#bbf7d0] font-mono text-[10.5px]">{`{{${p.item_var || 'card_text'}}}`}</code>。
+            </div>
+
+            <div>
+              <label className="af-label">卡片识别方式（兼容网页与桌面/远控软件）</label>
+              <SimpleSelect
+                className="text-xs"
+                value={p.source_mode || 'web_cards'}
+                onValueChange={(v) => updateParam('source_mode', v)}
+                options={[
+                  { value: 'web_cards', label: '网页同类卡片 (点2张自动推导 DOM · 最稳)' },
+                  { value: 'ocr_items', label: '屏幕找字按钮遍历 (零 CDP · 网页/桌面/远控通用)' },
+                  { value: 'image_items', label: '屏幕找图图标遍历 (零 CDP · 网页/桌面/远控通用)' },
+                  { value: 'grid_step', label: '两点等距步进坐标 (零 CDP · 任意无按钮卡片)' },
+                ]}
+              />
+            </div>
+
+            {(p.source_mode || 'web_cards') === 'web_cards' && (
+              <div className="space-y-2.5 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={handlePickSimilarWebCards}
+                    disabled={!!busyTool}
+                    className="af-btn-primary py-1.5 text-xs"
+                  >
+                    {busyTool === 'websim' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Globe className="w-3.5 h-3.5" />}
+                    点2张自动识别
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handlePreviewList}
+                    disabled={!!busyTool}
+                    className="af-btn-secondary py-1.5 text-xs"
+                  >
+                    {busyTool === 'listprev' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5 text-[#16a34a]" />}
+                    测试命中数
+                  </button>
+                </div>
+                <div>
+                  <label className="af-label">同类卡片选择器 (CSS / XPath)</label>
+                  <input
+                    className="af-input font-mono text-xs"
+                    value={p.selector ?? ''}
+                    onChange={(e) => updateParam('selector', e.target.value)}
+                    placeholder="例如 .job-card-item 或 .list > .card"
+                  />
+                </div>
+                <div>
+                  <label className="af-label">单张卡片聊完如何返回列表</label>
+                  <SimpleSelect
+                    className="text-xs"
+                    value={p.return_mode || 'none'}
+                    onValueChange={(v) => updateParam('return_mode', v)}
+                    options={[
+                      { value: 'none', label: '使用循环体内录好的返回按钮（默认）' },
+                      { value: 'close_new_tab', label: '自动关闭新开的详情页签并返回列表页' },
+                      { value: 'browser_back', label: '自动执行浏览器后退返回列表页' },
+                    ]}
+                  />
+                </div>
+              </div>
+            )}
+
+            {p.source_mode === 'ocr_items' && (
+              <div className="space-y-2.5 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">
+                <div className="flex items-end gap-2">
+                  <div className="flex-1">
+                    <label className="af-label">每张卡片上的入口按钮文字</label>
+                    <input
+                      className="af-input text-xs"
+                      value={p.query ?? ''}
+                      onChange={(e) => updateParam('query', e.target.value)}
+                      placeholder="例如：立即沟通、打招呼、查看详情"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handlePreviewList}
+                    disabled={!!busyTool}
+                    className="af-btn-secondary h-9 px-3 text-xs shrink-0"
+                  >
+                    {busyTool === 'listprev' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : '扫描'}
+                  </button>
+                </div>
+                <label className="flex items-center gap-2 text-xs text-[#3f3f46]">
+                  <input type="checkbox" checked={!!p.exact} onChange={(e) => updateParam('exact', e.target.checked)} />
+                  精确匹配按钮文字
+                </label>
+              </div>
+            )}
+
+            {p.source_mode === 'image_items' && (
+              <div className="space-y-2.5 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">
+                <div className="grid grid-cols-2 gap-2">
+                  <button type="button" onClick={() => handleCropTemplate(true)} disabled={!!busyTool} className="af-btn-primary py-1.5 text-xs">
+                    <Crop className="w-3.5 h-3.5" /> 框选卡片图标
+                  </button>
+                  <button type="button" onClick={handlePreviewList} disabled={!!busyTool} className="af-btn-secondary py-1.5 text-xs">
+                    测试命中数
+                  </button>
+                </div>
+                <div>
+                  <label className="af-label">卡片特征模板</label>
+                  <SimpleSelect
+                    className="text-xs"
+                    value={p.template || ''}
+                    onValueChange={(v) => updateParam('template', v)}
+                    options={[
+                      { value: '', label: '-- 请框选或选择模板 --' },
+                      ...templates.map((t) => ({ value: t.filename, label: `${t.name} (${t.width}×${t.height})` })),
+                    ]}
+                  />
+                </div>
+                <div>
+                  <label className="af-label">匹配相似度</label>
+                  <input
+                    type="number"
+                    step="0.02"
+                    min={0.5}
+                    max={0.98}
+                    className="af-input font-mono text-xs"
+                    value={p.confidence ?? 0.82}
+                    onChange={(e) => updateParam('confidence', Number(e.target.value))}
+                  />
+                </div>
+              </div>
+            )}
+
+            {p.source_mode === 'grid_step' && (
+              <div className="space-y-2.5 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">
+                <div className="grid grid-cols-2 gap-2">
+                  <button type="button" onClick={() => handlePickPoint('grid_p1')} disabled={!!busyTool} className="af-btn-secondary py-1.5 text-xs">
+                    <Crosshair className="w-3.5 h-3.5 text-[#2563eb]" /> 取第 1 张卡
+                  </button>
+                  <button type="button" onClick={() => handlePickPoint('grid_p2')} disabled={!!busyTool} className="af-btn-secondary py-1.5 text-xs">
+                    <Crosshair className="w-3.5 h-3.5 text-[#16a34a]" /> 取第 2 张卡
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div><label className="af-label">首卡 X</label><input type="number" className="af-input font-mono text-xs" value={p.start_x ?? 0} onChange={(e) => updateParam('start_x', Number(e.target.value))} /></div>
+                  <div><label className="af-label">首卡 Y</label><input type="number" className="af-input font-mono text-xs" value={p.start_y ?? 0} onChange={(e) => updateParam('start_y', Number(e.target.value))} /></div>
+                  <div><label className="af-label">步进 ΔX</label><input type="number" className="af-input font-mono text-xs" value={p.step_x ?? 0} onChange={(e) => updateParam('step_x', Number(e.target.value))} /></div>
+                  <div><label className="af-label">步进 ΔY</label><input type="number" className="af-input font-mono text-xs" value={p.step_y ?? 90} onChange={(e) => updateParam('step_y', Number(e.target.value))} /></div>
+                </div>
+                <div>
+                  <label className="af-label">每屏卡片数量（滚屏前）</label>
+                  <input type="number" min={1} max={30} className="af-input font-mono text-xs" value={p.count ?? 6} onChange={(e) => updateParam('count', Number(e.target.value))} />
+                </div>
+              </div>
+            )}
+
+            {/* Shared List Region Clamp (for screen modes) */}
+            {(p.source_mode || 'web_cards') !== 'web_cards' && (
+              <div className="p-2.5 rounded-xl bg-[#fafafa] border border-[#eceef2] space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-medium text-[#52525b]">限定列表区域（避免误点导航栏）</span>
+                  {p.region && (
+                    <button type="button" onClick={() => updateParam('region', null)} className="text-[10.5px] text-[#71717a] hover:text-[#dc2626]">
+                      清除区域
+                    </button>
+                  )}
+                </div>
+                <button type="button" onClick={() => handleCropTemplate(false)} disabled={!!busyTool} className="af-btn-secondary w-full text-xs">
+                  <Crop className="w-3.5 h-3.5 text-[#d97706]" />
+                  {p.region ? `重选列表区 (${p.region.left},${p.region.top} · ${p.region.width}×${p.region.height})` : '框选列表区域（推荐）'}
+                </button>
+              </div>
+            )}
+
+            {/* Safety & Anti-Duplicate Switches */}
+            <div className="space-y-2 pt-2 border-t border-[#f0f1f4]">
+              <div className="text-[11px] font-semibold text-[#52525b]">批量防坑与防重策略</div>
+              <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#fafafa] border border-[#eceef2] text-xs text-[#27272a]">
+                <span>每轮开始前自动点击打开当前卡片</span>
+                <Switch checked={p.click_before_children !== false} onCheckedChange={(v) => updateParam('click_before_children', v)} />
+              </label>
+              <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#fafafa] border border-[#eceef2] text-xs text-[#27272a]">
+                <span>防重复聊天去重（跳过已处理卡片）</span>
+                <Switch checked={p.dedupe !== false} onCheckedChange={(v) => updateParam('dedupe', v)} />
+              </label>
+              <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#fafafa] border border-[#eceef2] text-xs text-[#27272a]">
+                <span>自动滚屏加载更多，到底自动结束</span>
+                <Switch checked={p.auto_scroll !== false} onCheckedChange={(v) => updateParam('auto_scroll', v)} />
+              </label>
+              <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#fafafa] border border-[#eceef2] text-xs text-[#27272a]">
+                <span>单张卡片出错时跳过并继续下一张</span>
+                <Switch
+                  checked={(p.on_item_error || 'continue_item') === 'continue_item'}
+                  onCheckedChange={(v) => updateParam('on_item_error', v ? 'continue_item' : 'fail')}
+                />
+              </label>
+              <div className="grid grid-cols-3 gap-2 pt-1">
+                <div>
+                  <label className="af-label">最多处理(张)</label>
+                  <input type="number" min={0} max={500} className="af-input font-mono text-xs" value={p.max_items ?? 30} onChange={(e) => updateParam('max_items', Number(e.target.value))} />
+                </div>
+                <div>
+                  <label className="af-label">点开后等(ms)</label>
+                  <input type="number" min={0} className="af-input font-mono text-xs" value={p.after_click_wait_ms ?? 600} onChange={(e) => updateParam('after_click_wait_ms', Number(e.target.value))} />
+                </div>
+                <div>
+                  <label className="af-label">摘要变量名</label>
+                  <input className="af-input font-mono text-xs" value={p.item_var ?? 'card_text'} onChange={(e) => updateParam('item_var', e.target.value)} />
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
         {step.type === 'loop' && (
           <div className="space-y-3">
             <div>
@@ -1481,12 +1766,12 @@ export const StepInspector: React.FC<Props> = ({
         )}
 
         {/* Advanced Delay / Retry / Error Handling */}
-        <div className="pt-2 border-t border-slate-800/80">
-          <button type="button" onClick={() => setShowAdvanced(!showAdvanced)} className="text-xs text-slate-400 hover:text-cyan-300 flex items-center gap-1">
+        <div className="pt-3 border-t border-[#f0f1f4]">
+          <button type="button" onClick={() => setShowAdvanced(!showAdvanced)} className="text-xs text-[#71717a] hover:text-[#1d4ed8] flex items-center gap-1.5 transition">
             <Sliders className="w-3.5 h-3.5" /> {showAdvanced ? '收起容错、停顿与重试设置' : '展开步前停顿、重试与容错设置'}
           </button>
           {showAdvanced && (
-            <div className="mt-3 space-y-2.5 p-3 rounded-lg bg-obsidian-950/60 border border-slate-800">
+            <div className="mt-3 space-y-2.5 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">
               <div className="grid grid-cols-2 gap-2">
                 <div><label className="af-label">执行前停顿(ms)</label><input type="number" className="af-input font-mono text-xs" value={step.delay_before_ms} onChange={(e) => onChange({ ...step, delay_before_ms: Number(e.target.value) })} /></div>
                 <div><label className="af-label">失败重试次数</label><input type="number" min={0} max={20} className="af-input font-mono text-xs" value={step.retry_count} onChange={(e) => onChange({ ...step, retry_count: Number(e.target.value) })} /></div>

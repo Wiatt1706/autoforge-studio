@@ -682,12 +682,17 @@ class UIAEngine:
                     return str(vp.Value)
             except Exception:
                 pass
-            try:
-                tp = ctrl.GetTextPattern()
-                if tp:
-                    return str(tp.DocumentRange.GetText(-1))
-            except Exception:
-                pass
+            # Avoid DocumentPattern full-webpage dump when targeting a generic container/document
+            ctrl_type_name = str(getattr(ctrl, "ControlTypeName", "") or "")
+            if ctrl_type_name != "DocumentControl":
+                try:
+                    tp = ctrl.GetTextPattern()
+                    if tp:
+                        doc_txt = str(tp.DocumentRange.GetText(-1) or "")
+                        if doc_txt and (len(doc_txt) <= 800 or not ctrl.Name):
+                            return doc_txt
+                except Exception:
+                    pass
             try:
                 lp = ctrl.GetLegacyIAccessiblePattern()
                 if lp and lp.Value:

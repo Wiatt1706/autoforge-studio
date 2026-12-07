@@ -1,19 +1,30 @@
 from __future__ import annotations
 from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+from app.core.code_sync import python_to_steps, steps_to_python
 from app.core.diagnostics import diagnose_workflow
 from app.core.hotkey_manager import hotkey_manager
 from app.core.runner import runner
-from app.core.script_sdk import steps_to_python
 from app.database import db
 from app.models import (
     RunRequest,
     SingleStepTestRequest,
     Workflow,
     WorkflowCreate,
+    WorkflowStep,
     WorkflowUpdate,
 )
 
 router = APIRouter(prefix="/api/workflows", tags=["workflows"])
+
+
+class RenderCodeRequest(BaseModel):
+    steps: list[WorkflowStep] = Field(default_factory=list)
+
+
+class SyncCodeRequest(BaseModel):
+    code: str = ""
+    existing_steps: list[WorkflowStep] = Field(default_factory=list)
 
 
 @router.get("", response_model=list[Workflow])
@@ -31,6 +42,13 @@ def get_workflow(workflow_id: str):
 
 @router.post("", response_model=Workflow)
 def create_workflow(data: WorkflowCreate):
+    # Keep steps and script_code unified as two synchronized views of the same workflow!
+    if data.steps and not (data.script_code or "").strip():
+        data.script_code = steps_to_python(data.steps)
+    elif not data.steps and (data.script_code or "").strip():
+        ok, parsed, _, _ = python_to_steps(data.script_code, [])
+        if ok and parsed:
+            data.steps = parsed
     wf = db.create_workflow(data)
     if wf.hotkey:
         hotkey_manager.reload()
@@ -39,12 +57,33 @@ def create_workflow(data: WorkflowCreate):
 
 @router.put("/{workflow_id}", response_model=Workflow)
 def update_workflow(workflow_id: str, data: WorkflowUpdate):
+    # Ensure unified steps <-> script_code consistency on save
+    if data.steps is not None and (data.script_code is None or not data.script_code.strip()):
+        data.script_code = steps_to_python(data.steps)
     wf = db.update_workflow(workflow_id, data)
     if not wf:
         raise HTTPException(status_code=404, detail="工作流不存在")
     if data.hotkey is not None:
         hotkey_manager.reload()
     return wf
+
+
+@router.post("/render-code")
+def render_steps_as_code(req: RenderCodeRequest):
+    """Live Steps -> Python translation (same unified workflow entity)."""
+    return {"code": steps_to_python(req.steps)}
+
+
+@router.post("/sync-code")
+def sync_code_to_steps(req: SyncCodeRequest):
+    """Live Python -> Steps reverse translation (AST-based, zero data loss)."""
+    ok, steps, err, lineno = python_to_steps(req.code, req.existing_steps)
+    return {
+        "ok": ok,
+        "steps": [s.model_dump() for s in steps],
+        "error": err,
+        "line": lineno,
+    }
 
 
 @router.delete("/{workflow_id}")

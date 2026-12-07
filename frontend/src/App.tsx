@@ -104,6 +104,7 @@ function DesktopStudioApp() {
   const [wsConnected, setWsConnected] = useState(false)
   const [desktopInteractive, setDesktopInteractive] = useState(true)
   const [isAdmin, setIsAdmin] = useState<boolean | null>(null)
+  const [envInfo, setEnvInfo] = useState<{ mode: string; port?: number } | null>(null)
   const [deviceId, setDeviceId] = useState<string>('')
   const [stepStates, setStepStates] = useState<Record<string, StepExecState>>({})
   const [liveVars, setLiveVars] = useState<Record<string, any>>({})
@@ -189,9 +190,12 @@ function DesktopStudioApp() {
     refreshAll()
     api
       .health()
-      .then((h) => {
+      .then((h: any) => {
         setDesktopInteractive(h.desktop_interactive !== false)
         setIsAdmin(typeof h.is_admin === 'boolean' ? h.is_admin : null)
+        if (h.env_mode) {
+          setEnvInfo({ mode: String(h.env_mode), port: typeof h.port === 'number' ? h.port : undefined })
+        }
       })
       .catch(() => {})
     api
@@ -492,7 +496,7 @@ function DesktopStudioApp() {
         id: `wf_${w.id}`,
         group: '我的流程',
         title: w.name,
-        sub: `${w.mode === 'script' ? 'Python 脚本' : `${w.steps.length} 步骤`} · ${w.description || w.category}`,
+        sub: `${w.steps.length} 步骤 · ${w.description || w.category}`,
         icon: WorkflowIcon,
         action: () => {
           setSelectedWorkflowId(w.id)
@@ -525,9 +529,9 @@ function DesktopStudioApp() {
   return (
     <TooltipProvider delayDuration={250}>
     <div className="h-screen w-screen flex bg-[#f5f6f8] text-[#18181b] overflow-hidden select-none">
-      {/* Left Navigation Sidebar — Airy Apple/Google Borderless Whitespace */}
-      <aside className="w-[220px] shrink-0 bg-white/90 backdrop-blur-md shadow-[1px_0_0_rgba(15,23,42,0.04)] flex flex-col">
-        <div className="h-15 px-4 pt-3 pb-2 flex items-center gap-3">
+      {/* Left Navigation Sidebar — Crisp Architectural Shell with Airy Inner Navigation */}
+      <aside className="w-[220px] shrink-0 bg-white border-r border-[#e4e4e7] flex flex-col">
+        <div className="h-14 px-4 border-b border-[#f0f1f4] flex items-center gap-3">
           <AutoForgeAppIcon className="w-8 h-8 shrink-0 drop-shadow-sm" />
           <div className="min-w-0">
             <div className="text-[14.5px] font-semibold tracking-tight text-[#18181b] leading-none">AutoForge</div>
@@ -576,8 +580,8 @@ function DesktopStudioApp() {
           ))}
         </nav>
 
-        {/* Bottom IDEA-style Preferences Trigger + Quiet Status Cluster (Zero Harsh Dividers!) */}
-        <div className="px-3 pb-2 pt-2">
+        {/* Bottom IDEA-style Preferences Trigger + Quiet Status Cluster */}
+        <div className="px-3 pb-2 pt-2.5 border-t border-[#f0f1f4]">
           <button
             onClick={() => openSettings('general')}
             className="group w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-medium text-[#52525b] hover:bg-[#f4f5f7] hover:text-[#18181b] transition"
@@ -596,9 +600,19 @@ function DesktopStudioApp() {
           </button>
         </div>
 
-        <div className="mx-3 mb-3 px-3.5 py-2.5 rounded-xl bg-[#f5f6f8] text-[11px] space-y-1.5">
+        <div className="mx-3 mb-3 px-3.5 py-2.5 rounded-xl bg-[#fafafa] border border-[#eceef2] text-[11px] space-y-1.5">
           <div className="flex items-center justify-between text-[#71717a]">
-            <span>引擎状态</span>
+            <span className="flex items-center gap-1.5">
+              <span>引擎状态</span>
+              {envInfo?.mode === 'dev' && (
+                <span
+                  className="px-1.5 py-0.5 rounded bg-[#fffbeb] text-[#b45309] border border-[#fde68a] font-mono text-[9.5px] font-semibold"
+                  title="开发调试环境，与已安装正式版 .exe (:18765) 端口与数据完全隔离"
+                >
+                  DEV{envInfo.port ? ` :${envInfo.port}` : ''}
+                </span>
+              )}
+            </span>
             <span className={`flex items-center gap-1.5 font-mono text-[10.5px] font-medium ${wsConnected ? 'text-[#15803d]' : 'text-[#dc2626]'}`}>
               <span className={`w-1.5 h-1.5 rounded-full ${wsConnected ? 'bg-[#16a34a]' : 'bg-[#dc2626]'}`} />
               {wsConnected ? '就绪' : '离线'}
@@ -616,8 +630,8 @@ function DesktopStudioApp() {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 min-h-0">
-        {/* Top Global Header Bar — Ultra-Clean Borderless Glass, Icon-Only Utility Rail */}
-        <header className="h-14 shrink-0 px-6 bg-white/85 backdrop-blur-xl shadow-[0_1px_0_rgba(15,23,42,0.04)] flex items-center justify-between gap-4">
+        {/* Top Global Header Bar — Structured Architectural Divider + Minimalist Icon Utility Rail */}
+        <header className="h-14 shrink-0 px-6 bg-white/95 backdrop-blur-xl border-b border-[#e4e4e7] flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             {activeRuns.length > 0 ? (
               <div className="flex items-center gap-2">
@@ -879,8 +893,8 @@ function DesktopStudioApp() {
           </div>
         )}
 
-        {/* Clean Borderless Bottom Status Bar */}
-        <footer className="h-7 shrink-0 px-5 bg-white/80 backdrop-blur-md shadow-[0_-1px_0_rgba(15,23,42,0.04)] flex items-center justify-between gap-4 text-[11px] font-mono text-[#71717a] select-none">
+        {/* Structured Bottom Status Bar */}
+        <footer className="h-7 shrink-0 px-5 bg-white border-t border-[#e4e4e7] flex items-center justify-between gap-4 text-[11px] font-mono text-[#71717a] select-none">
           <div className="flex items-center gap-4 min-w-0">
             <span className={`flex items-center gap-1.5 ${wsConnected ? 'text-[#15803d]' : 'text-[#dc2626]'}`}>
               <span className={`w-1.5 h-1.5 rounded-full ${wsConnected ? 'bg-[#16a34a]' : 'bg-[#dc2626]'}`} />

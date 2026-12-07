@@ -102,7 +102,21 @@ export function getStoredPin(): string {
 
 export function setStoredPin(pin: string): void {
   try {
-    if (pin) localStorage.setItem(PIN_KEY, pin)
+    const clean = pin.trim()
+    const activeId = localStorage.getItem(ACTIVE_HOST_KEY)
+    if (activeId) {
+      const hosts = listSavedHosts()
+      let changed = false
+      const next = hosts.map((h) => {
+        if (h.id === activeId) {
+          changed = true
+          return { ...h, pin: clean }
+        }
+        return h
+      })
+      if (changed) saveHostsList(next)
+    }
+    if (clean) localStorage.setItem(PIN_KEY, clean)
     else localStorage.removeItem(PIN_KEY)
   } catch {
     // ignore
@@ -177,6 +191,16 @@ export const api = {
       body: JSON.stringify(opts),
     }),
   toPython: (id: string) => req<{ code: string }>(`/api/workflows/${id}/to-python`, { method: 'POST' }),
+  renderCode: (steps: WorkflowStep[]) =>
+    req<{ code: string }>('/api/workflows/render-code', {
+      method: 'POST',
+      body: JSON.stringify({ steps }),
+    }),
+  syncCode: (code: string, existing_steps: WorkflowStep[] = []) =>
+    req<{ ok: boolean; steps: WorkflowStep[]; error?: string | null; line?: number | null }>('/api/workflows/sync-code', {
+      method: 'POST',
+      body: JSON.stringify({ code, existing_steps }),
+    }),
   testSingleStep: (step: WorkflowStep, variables: Record<string, any>, settings: WorkflowSettings) =>
     req<{ ok: boolean; duration_ms: number; result?: any; error?: string; logs: any[] }>('/api/workflows/test-step', {
       method: 'POST',
@@ -313,6 +337,20 @@ export const api = {
     req<CDPStatus>('/api/tools/browser/launch-cdp', { method: 'POST', body: JSON.stringify(payload) }),
   pickWebElement: (cdp_url = 'http://127.0.0.1:9222', tab_index?: number) =>
     req<any>('/api/tools/browser/pick-element', { method: 'POST', body: JSON.stringify({ cdp_url, tab_index }) }),
+  pickSimilarWebElements: (cdp_url = 'http://127.0.0.1:9222', tab_index?: number) =>
+    req<{
+      cancelled: boolean
+      selector?: string
+      count?: number
+      sample_texts?: string[]
+      url?: string
+      title?: string
+    }>('/api/tools/browser/pick-similar', { method: 'POST', body: JSON.stringify({ cdp_url, tab_index }) }),
+  previewListItems: (payload: Record<string, any>) =>
+    req<{ ok: boolean; count: number; samples?: string[]; first_xy?: number[] | null; detail?: string }>(
+      '/api/tools/list/preview',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
 
   // Vault & Global Config
   listVariables: () => req<VariableItem[]>('/api/vault/variables'),

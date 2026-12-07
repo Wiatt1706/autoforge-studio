@@ -18,7 +18,6 @@ import {
   Power,
   Download,
   Upload,
-  FileCode2,
   Webhook,
   Check,
   Loader2,
@@ -159,12 +158,26 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   const [diagOpen, setDiagOpen] = useState(false)
   const [diagBusy, setDiagBusy] = useState(false)
 
+  // Unified Steps <-> Code single-entity view state (same workflow, two synchronized forms!)
+  const [viewMode, setViewMode] = useState<'steps' | 'code'>('steps')
+  const [codeText, setCodeText] = useState('')
+  const [codeDirty, setCodeDirty] = useState(false)
+  const [codeSyncError, setCodeSyncError] = useState<string | null>(null)
+  const [codeSyncing, setCodeSyncing] = useState(false)
+  const codeSyncTimerRef = useRef<any>(null)
+  const draftRef = useRef<Workflow | null>(null)
+  draftRef.current = draft
+
+  // Multi-select "Wrap into Loop List" mode for already-recorded flat steps
+  const [packMode, setPackMode] = useState(false)
+  const [packIds, setPackIds] = useState<string[]>([])
+
   // High-fidelity Recorder state & options
   const [recording, setRecording] = useState(false)
   const [recPaused, setRecPaused] = useState(false)
   const [recCount, setRecCount] = useState(0)
   const [recLastStep, setRecLastStep] = useState('')
-  const [recScope, setRecScope] = useState<{ branch: 'main' | 'then' | 'else'; step_id: string; label: string }>({
+  const [recScope, setRecScope] = useState<{ branch: 'main' | 'then' | 'else' | 'loop'; step_id: string; label: string }>({
     branch: 'main',
     step_id: '',
     label: '主流程',
@@ -183,32 +196,79 @@ export const WorkflowWorkbench: React.FC<Props> = ({
 
   const currentWf = workflows.find((w) => w.id === selectedId) || workflows[0] || null
 
-  // Sync draft when switching workflow
+  const renderCodeForSteps = async (steps: WorkflowStep[]) => {
+    try {
+      setCodeSyncing(true)
+      const res = await api.renderCode(steps)
+      setCodeText(res.code)
+      setCodeDirty(false)
+      setCodeSyncError(null)
+      return res.code
+    } catch {
+      return ''
+    } finally {
+      setCodeSyncing(false)
+    }
+  }
+
+  // Sync draft when switching workflow (auto-hydrating legacy script-only workflows into unified steps!)
   useEffect(() => {
     if (currentWf && (!draft || draft.id !== currentWf.id)) {
-      const cloned = JSON.parse(JSON.stringify(currentWf))
+      const cloned: Workflow = JSON.parse(JSON.stringify(currentWf))
       setDraft(cloned)
       setVarsJsonText(JSON.stringify(cloned.variables || {}, null, 2))
       setDirty(false)
+      setCodeDirty(false)
+      setCodeSyncError(null)
       setSelectedStepId(cloned.steps?.[0]?.id || null)
       setDiag(null)
       setDiagOpen(false)
+
+      if ((!cloned.steps || cloned.steps.length === 0) && cloned.script_code?.trim()) {
+        setCodeText(cloned.script_code)
+        api
+          .syncCode(cloned.script_code, [])
+          .then((res) => {
+            if (res.ok && res.steps.length) {
+              setDraft((prev) => (prev && prev.id === cloned.id ? { ...prev, steps: res.steps } : prev))
+              setSelectedStepId(res.steps[0]?.id || null)
+            }
+          })
+          .catch(() => {})
+      } else if (viewMode === 'code') {
+        renderCodeForSteps(cloned.steps || [])
+      } else {
+        setCodeText(cloned.script_code || '')
+      }
     }
   }, [currentWf?.id, workflows.length])
 
-  // Reload fresh workflow directly from server after recorder finishes
+  // Reload fresh workflow directly from server after recorder finishes (works in BOTH Steps & Code views!)
   useEffect(() => {
     if (recorderTick > 0 && draft?.id) {
       api
         .getWorkflow(draft.id)
-        .then((fresh) => {
+        .then(async (fresh) => {
           setDraft(fresh)
           setDirty(false)
+          setCodeDirty(false)
+          setCodeSyncError(null)
           if (fresh.steps?.length) setSelectedStepId(fresh.steps[fresh.steps.length - 1].id)
+          if (viewMode === 'code') {
+            await renderCodeForSteps(fresh.steps || [])
+          } else {
+            setCodeText(fresh.script_code || '')
+          }
         })
         .catch(() => {})
     }
   }, [recorderTick])
+
+  useEffect(() => {
+    return () => {
+      if (codeSyncTimerRef.current) clearTimeout(codeSyncTimerRef.current)
+    }
+  }, [])
 
   // Poll recorder live status
   useEffect(() => {
@@ -249,18 +309,97 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [draft, dirty, varsJsonText])
+  }, [draft, dirty, varsJsonText, viewMode, codeText, codeDirty, codeSyncError])
 
   const patchDraft = (patch: Partial<Workflow>) => {
     setDraft((prev) => (prev ? { ...prev, ...patch } : prev))
     setDirty(true)
   }
 
+  /** Synchronize edits in Code view back into `draft.steps` cleanly before view switch / save / run / diagnose. */
+  const syncCodeIntoDraft = async (formatCode = false): Promise<Workflow | null> => {
+    const cur = draftRef.current
+    if (!cur) return null
+    if (viewMode !== 'code') return cur
+    if (!codeDirty && !codeSyncError && !formatCode) return cur
+    setCodeSyncing(true)
+    try {
+      const res = await api.syncCode(codeText, cur.steps)
+      if (!res.ok) {
+        setCodeSyncError(res.error || 'Python 语法错误')
+        onNotify(res.error || '代码存在语法错误，请修正后再继续', 'error')
+        return null
+      }
+      const nextDraft: Workflow = { ...cur, mode: 'steps', steps: res.steps, script_code: codeText }
+      if (formatCode) {
+        const rendered = await api.renderCode(res.steps)
+        nextDraft.script_code = rendered.code
+        setCodeText(rendered.code)
+      }
+      setDraft(nextDraft)
+      setCodeDirty(false)
+      setCodeSyncError(null)
+      return nextDraft
+    } catch (e: any) {
+      onNotify(`代码同步失败: ${e.message}`, 'error')
+      return null
+    } finally {
+      setCodeSyncing(false)
+    }
+  }
+
+  const handleSwitchView = async (target: 'steps' | 'code') => {
+    if (!draft || target === viewMode) return
+    if (codeSyncTimerRef.current) {
+      clearTimeout(codeSyncTimerRef.current)
+      codeSyncTimerRef.current = null
+    }
+    if (target === 'code') {
+      await renderCodeForSteps(draft.steps)
+      setViewMode('code')
+    } else {
+      const synced = await syncCodeIntoDraft(false)
+      if (!synced) return
+      setViewMode('steps')
+      if (!selectedStepId && synced.steps.length) {
+        setSelectedStepId(synced.steps[0].id)
+      }
+    }
+  }
+
+  const handleCodeChange = (nextCode: string) => {
+    setCodeText(nextCode)
+    setCodeDirty(true)
+    setDirty(true)
+    if (codeSyncTimerRef.current) clearTimeout(codeSyncTimerRef.current)
+    codeSyncTimerRef.current = setTimeout(async () => {
+      const cur = draftRef.current
+      if (!cur) return
+      setCodeSyncing(true)
+      try {
+        const res = await api.syncCode(nextCode, cur.steps)
+        if (res.ok) {
+          setDraft((prev) => (prev && prev.id === cur.id ? { ...prev, steps: res.steps, script_code: nextCode } : prev))
+          setCodeDirty(false)
+          setCodeSyncError(null)
+        } else {
+          setCodeSyncError(res.error || 'Python 语法错误')
+        }
+      } catch {
+        // ignore transient errors while editing
+      } finally {
+        setCodeSyncing(false)
+      }
+    }, 480)
+  }
+
   const runDiagnosis = async () => {
     if (!draft) return
+    const target = await syncCodeIntoDraft(false)
+    if (!target) return
     setDiagBusy(true)
     try {
-      const res = await api.diagnoseDraft(draft, draft.id)
+      const res = await api.diagnoseDraft({ ...target, mode: 'steps' }, target.id)
       setDiag(res)
       setDiagOpen(true)
       if (res.summary.errors === 0 && res.summary.warnings === 0) {
@@ -282,26 +421,41 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     if (!draft) return null
     setSaving(true)
     try {
-      let parsedVars = draft.variables
+      const synced = await syncCodeIntoDraft(false)
+      if (!synced) return null
+
+      let parsedVars = synced.variables
       try {
         parsedVars = JSON.parse(varsJsonText || '{}')
       } catch {
         onNotify('流程变量 JSON 格式有误，已保留上次有效变量', 'warn')
       }
-      const saved = await api.updateWorkflow(draft.id, {
-        name: draft.name,
-        description: draft.description,
-        category: draft.category,
-        tags: draft.tags,
-        mode: draft.mode,
-        steps: draft.steps,
-        script_code: draft.script_code,
+      // Keep canonical translated script_code in sync with steps on every save
+      let latestCode = codeText
+      if (viewMode === 'steps' || !latestCode.trim()) {
+        try {
+          latestCode = (await api.renderCode(synced.steps)).code
+          setCodeText(latestCode)
+        } catch {
+          latestCode = synced.script_code || ''
+        }
+      }
+      const saved = await api.updateWorkflow(synced.id, {
+        name: synced.name,
+        description: synced.description,
+        category: synced.category,
+        tags: synced.tags,
+        mode: 'steps',
+        steps: synced.steps,
+        script_code: latestCode,
         variables: parsedVars,
-        settings: draft.settings,
-        hotkey: draft.hotkey || null,
+        settings: synced.settings,
+        hotkey: synced.hotkey || null,
       })
       setDraft(saved)
       setDirty(false)
+      setCodeDirty(false)
+      setCodeSyncError(null)
       await onRefresh()
       onNotify(`已保存「${saved.name}」`, 'success')
       return saved
@@ -321,7 +475,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     then_record?: boolean
   }) => {
     if (!draft) return
-    const target = dirty ? await handleSave() : draft
+    const target = dirty || codeDirty ? await handleSave() : draft
     if (!target) return
     try {
       const res = await api.runWorkflow(target.id, {
@@ -341,22 +495,29 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     }
   }
 
-  const handleCreateWorkflow = async (mode: 'steps' | 'script') => {
+  const handleCreateWorkflow = async () => {
     try {
       const created = await api.createWorkflow({
-        name: mode === 'steps' ? `新建流程 ${workflows.length + 1}` : `新建脚本 ${workflows.length + 1}`,
-        description: mode === 'steps' ? '可视化步骤编排流程' : '自由 Python 动态脚本任务',
+        name: `新建流程 ${workflows.length + 1}`,
+        description: '支持可视化步骤流与 Python 代码双向同体编排',
         category: '自定义',
-        mode,
+        mode: 'steps',
         steps: [],
-        script_code: mode === 'script' ? `# AutoForge 动态 Python 脚本\nctx.log('开始执行...')\n` : '',
+        script_code: '',
       })
       await onRefresh()
       onSelect(created.id)
       setDraft(created)
       setVarsJsonText('{}')
       setDirty(false)
+      setCodeDirty(false)
+      setCodeSyncError(null)
       setSelectedStepId(null)
+      if (viewMode === 'code') {
+        await renderCodeForSteps([])
+      } else {
+        setCodeText('')
+      }
       onNotify(`已创建「${created.name}」`, 'success')
     } catch (e: any) {
       onNotify(e.message, 'error')
@@ -423,18 +584,6 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     }
   }
 
-  const handleConvertToPython = async () => {
-    if (!draft) return
-    if (dirty) await handleSave()
-    try {
-      const res = await api.toPython(draft.id)
-      patchDraft({ mode: 'script', script_code: res.code })
-      onNotify('已将步骤流无损转换为 Python 脚本', 'success')
-    } catch (e: any) {
-      onNotify(e.message, 'error')
-    }
-  }
-
   const insertStepAt = (type: string, index?: number) => {
     if (!draft) return
     const ns = createNewStep(type)
@@ -446,7 +595,11 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     }
     patchDraft({ steps: arr })
     setSelectedStepId(ns.id)
-    setShowInspector(true)
+    if (viewMode === 'code') {
+      renderCodeForSteps(arr)
+    } else {
+      setShowInspector(true)
+    }
   }
 
   const insertBranchStep = (parentId: string, branch: 'children' | 'else_children', type: string) => {
@@ -460,7 +613,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   const toggleRecording = async (discard = false) => {
     if (!draft) return
     if (!recording) {
-      const saved = dirty ? await handleSave() : draft
+      const saved = dirty || codeDirty ? await handleSave() : draft
       if (!saved) return
       try {
         await api.recorderStart({
@@ -489,12 +642,21 @@ export const WorkflowWorkbench: React.FC<Props> = ({
         if (res.workflow) {
           setDraft(res.workflow)
           setDirty(false)
+          setCodeDirty(false)
+          setCodeSyncError(null)
           if (res.workflow.steps?.length) {
             setSelectedStepId(res.workflow.steps[res.workflow.steps.length - 1].id)
           }
+          if (viewMode === 'code') {
+            await renderCodeForSteps(res.workflow.steps || [])
+          } else {
+            setCodeText(res.workflow.script_code || '')
+          }
           await onRefresh()
         } else if (res.steps?.length) {
-          patchDraft({ steps: [...draft.steps, ...res.steps] })
+          const nextSteps = [...draft.steps, ...res.steps]
+          patchDraft({ steps: nextSteps })
+          if (viewMode === 'code') await renderCodeForSteps(nextSteps)
         }
         if (res.step_count > 0) {
           onNotify(`录制完成，已自动生成并保存 ${res.step_count} 个步骤`, 'success')
@@ -505,6 +667,25 @@ export const WorkflowWorkbench: React.FC<Props> = ({
         onNotify(e.message, 'error')
       }
     }
+  }
+
+  const handlePackSelectedIntoLoop = () => {
+    if (!draft || packIds.length === 0) return
+    const idSet = new Set(packIds)
+    const firstIdx = draft.steps.findIndex((s) => idSet.has(s.id))
+    if (firstIdx < 0) return
+    const selectedChildren = draft.steps.filter((s) => idSet.has(s.id))
+    const remaining = draft.steps.filter((s) => !idSet.has(s.id))
+    const loopStep = createNewStep('loop_list')
+    loopStep.name = `遍历列表卡片（含 ${selectedChildren.length} 个操作）`
+    loopStep.children = selectedChildren
+    remaining.splice(firstIdx, 0, loopStep)
+    patchDraft({ steps: remaining })
+    setPackMode(false)
+    setPackIds([])
+    setSelectedStepId(loopStep.id)
+    setShowInspector(true)
+    onNotify(`已将选中的 ${selectedChildren.length} 个步骤打包进「遍历列表卡片」循环，请在右侧拾取卡片目标`, 'success')
   }
 
   const moveTopLevelStep = (idx: number, dir: -1 | 1) => {
@@ -573,6 +754,19 @@ export const WorkflowWorkbench: React.FC<Props> = ({
         return p.smart_wait
           ? `智能加速（就绪即走 · 封顶 ${p.idle_cap_ms || 1400}ms / 上限 ${Math.round((p.max_wait_ms || 10000) / 1000)}s）`
           : `${p.ms || 1000} ms`
+      case 'loop_list': {
+        const sm = p.source_mode || 'web_cards'
+        const targetDesc =
+          sm === 'web_cards'
+            ? `网页卡片 ${p.selector || '待拾取'}`
+            : sm === 'ocr_items'
+            ? `找字「${p.query || '待填'}」`
+            : sm === 'image_items'
+            ? `找图 ${p.template || '待框选'}`
+            : `步进 Δ(${p.step_x || 0},${p.step_y || 90})`
+        const flags = [p.dedupe !== false ? '防重' : '', p.auto_scroll !== false ? '自动滚屏' : ''].filter(Boolean).join(' · ')
+        return `${targetDesc}${flags ? ` · ${flags}` : ''} → {{${p.item_var || 'card_text'}}}`
+      }
       case 'loop':
         return p.loop_mode === 'times' ? `重复执行 ${p.times} 次` : p.loop_mode === 'for_each' ? `遍历 ${p.items}` : `while ${p.expression}`
       case 'condition_if': {
@@ -638,25 +832,43 @@ export const WorkflowWorkbench: React.FC<Props> = ({
           }}
           onClick={(e) => {
             e.stopPropagation()
+            if (packMode && depth === 0) {
+              setPackIds((prev) => (prev.includes(step.id) ? prev.filter((x) => x !== step.id) : [...prev, step.id]))
+              return
+            }
             setSelectedStepId(step.id)
             setShowInspector(true)
           }}
           className={cn(
-            'group relative flex items-center gap-3.5 px-4 py-3 rounded-2xl bg-white cursor-pointer transition-all duration-150',
+            'group relative flex items-center gap-3.5 px-4 py-3 rounded-2xl bg-white border cursor-pointer transition-all duration-150',
             stName === 'running'
-              ? 'bg-[#eff6ff]/70 ring-2 ring-[#2563eb]/40 shadow-[0_4px_16px_-4px_rgba(37,99,235,0.2)]'
+              ? 'bg-[#eff6ff]/70 border-[#2563eb]/50 ring-2 ring-[#2563eb]/20 shadow-[0_4px_16px_-4px_rgba(37,99,235,0.2)]'
               : stName === 'error' || stName === 'error_paused'
-              ? 'bg-[#fef2f2] ring-1 ring-[#f87171]'
+              ? 'bg-[#fef2f2] border-[#f87171]'
               : stName === 'paused'
-              ? 'bg-[#fffbeb] ring-1 ring-[#fbbf24]'
+              ? 'bg-[#fffbeb] border-[#fbbf24]'
               : stName === 'waiting_approval'
-              ? 'bg-[#faf5ff] ring-1 ring-[#c084fc]'
+              ? 'bg-[#faf5ff] border-[#c084fc]'
               : isSelected
-              ? 'ring-2 ring-[#2563eb]/35 shadow-[0_6px_20px_-6px_rgba(37,99,235,0.18)]'
-              : 'shadow-[0_1px_3px_rgba(15,23,42,0.045)] hover:shadow-[0_6px_18px_-6px_rgba(15,23,42,0.1)]',
+              ? 'border-[#2563eb]/55 ring-2 ring-[#2563eb]/15 shadow-[0_6px_18px_-6px_rgba(37,99,235,0.16)]'
+              : 'border-[#e4e4e7]/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-[#cbd5e1] hover:shadow-[0_6px_16px_-6px_rgba(15,23,42,0.08)]',
             !step.enabled && 'opacity-45'
           )}
         >
+          {/* Pack-Into-Loop Selection Checkbox (only shown in pack mode for top-level steps) */}
+          {packMode && depth === 0 && (
+            <input
+              type="checkbox"
+              checked={packIds.includes(step.id)}
+              onChange={(e) => {
+                e.stopPropagation()
+                setPackIds((prev) => (prev.includes(step.id) ? prev.filter((x) => x !== step.id) : [...prev, step.id]))
+              }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-4 h-4 shrink-0 cursor-pointer accent-[#16a34a]"
+            />
+          )}
+
           {/* Breakpoint Gutter Dot */}
           <Tooltip>
             <TooltipTrigger asChild>
@@ -866,6 +1078,10 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                       <>
                         <GitBranch className="w-3.5 h-3.5" /> 满足条件执行（THEN）
                       </>
+                    ) : step.type === 'loop_list' ? (
+                      <>
+                        <Repeat className="w-3.5 h-3.5" /> 每张卡片执行步骤（单卡循环体）
+                      </>
                     ) : (
                       <>
                         <Repeat className="w-3.5 h-3.5" /> 循环体内步骤
@@ -964,10 +1180,10 @@ export const WorkflowWorkbench: React.FC<Props> = ({
 
   return (
     <div className="h-full flex min-h-0 bg-[#f5f6f8]">
-      {/* Column 1: Airy Borderless Workflow List (responsive: hidden below lg unless toggled) */}
+      {/* Column 1: Structured Architectural Workflow List (responsive: hidden below lg unless toggled) */}
       {showLeftList && (
-        <aside className="hidden lg:flex w-64 shrink-0 bg-white/85 backdrop-blur-md shadow-[1px_0_0_rgba(15,23,42,0.04)] flex-col">
-          <div className="px-4 pt-4 pb-3 space-y-3">
+        <aside className="hidden lg:flex w-64 shrink-0 bg-white border-r border-[#e4e4e7] flex-col">
+          <div className="px-4 pt-3.5 pb-3 border-b border-[#f0f1f4] space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-semibold tracking-wider text-[#71717a]">我的流程 ({workflows.length})</span>
               <div className="flex items-center gap-1">
@@ -995,25 +1211,21 @@ export const WorkflowWorkbench: React.FC<Props> = ({
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-[#a1a1aa] absolute left-3 top-1/2 -translate-y-1/2" />
               <input
-                className="w-full h-9 pl-8.5 pr-3 rounded-xl bg-[#f4f5f7] focus:bg-white text-xs text-[#18181b] placeholder:text-[#a1a1aa] focus:outline-none focus:ring-2 focus:ring-[#2563eb]/20 transition"
+                className="w-full h-9 pl-9 pr-3 rounded-xl bg-[#f4f5f7] border border-transparent focus:border-[#2563eb]/35 focus:bg-white text-xs text-[#18181b] placeholder:text-[#a1a1aa] focus:outline-none focus:ring-2 focus:ring-[#2563eb]/15 transition"
                 placeholder="搜索流程..."
                 value={wfSearch}
                 onChange={(e) => setWfSearch(e.target.value)}
               />
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              <Button variant="brand" size="sm" onClick={() => handleCreateWorkflow('steps')} className="w-full">
-                <Plus className="w-3.5 h-3.5" /> 新建流程
-              </Button>
-              <Button variant="secondary" size="sm" onClick={() => handleCreateWorkflow('script')} className="w-full">
-                <Code2 className="w-3.5 h-3.5 text-[#6d28d9]" /> 脚本
-              </Button>
-            </div>
+            <Button variant="brand" size="sm" onClick={handleCreateWorkflow} className="w-full">
+              <Plus className="w-3.5 h-3.5" /> 新建流程
+            </Button>
           </div>
 
-          <div className="flex-1 overflow-y-auto px-3 pb-3 space-y-1">
+          <div className="flex-1 overflow-y-auto px-3 py-2.5 space-y-1">
             {filteredWorkflows.map((w) => {
               const active = draft?.id === w.id
+              const sc = countAllSteps(w.steps)
               return (
                 <div
                   key={w.id}
@@ -1021,17 +1233,13 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                   className={cn(
                     'group px-3 py-2.5 rounded-xl cursor-pointer transition-all',
                     active
-                      ? 'bg-[#eff6ff] text-[#1d4ed8] shadow-[inset_0_0_0_1px_rgba(37,99,235,0.15)]'
+                      ? 'bg-[#eff6ff] text-[#1d4ed8] shadow-[inset_0_0_0_1px_rgba(37,99,235,0.16)]'
                       : 'bg-transparent hover:bg-[#f4f5f7] text-[#27272a]'
                   )}
                 >
                   <div className="flex items-center justify-between gap-1.5">
                     <div className="flex items-center gap-2 min-w-0">
-                      {w.mode === 'script' ? (
-                        <Code2 className="w-3.5 h-3.5 text-[#6d28d9] shrink-0" />
-                      ) : (
-                        <Layers className={cn('w-3.5 h-3.5 shrink-0', active ? 'text-[#1d4ed8]' : 'text-[#71717a]')} />
-                      )}
+                      <Layers className={cn('w-3.5 h-3.5 shrink-0', active ? 'text-[#1d4ed8]' : 'text-[#71717a]')} />
                       <span className="text-[12.5px] font-medium truncate">{w.name}</span>
                     </div>
                     <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100">
@@ -1058,7 +1266,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                     </div>
                   </div>
                   <div className="flex items-center justify-between mt-1 pl-5 text-[11px] text-[#71717a]">
-                    <span className="font-mono tabular-nums">{w.mode === 'script' ? 'Python' : `${countAllSteps(w.steps)} 步`}</span>
+                    <span className="font-mono tabular-nums">{sc > 0 ? `${sc} 步` : w.script_code?.trim() ? '代码流程' : '0 步'}</span>
                     {w.hotkey && <span className="font-mono text-[#1d4ed8]">{w.hotkey}</span>}
                   </div>
                 </div>
@@ -1073,14 +1281,14 @@ export const WorkflowWorkbench: React.FC<Props> = ({
         <div className="flex-1 flex flex-col items-center justify-center text-[#71717a] gap-3 p-6">
           <Layers className="w-10 h-10 text-[#d4d4d8]" />
           <div className="text-sm font-medium text-[#18181b]">选择一个流程，或立即新建开始录制</div>
-          <Button variant="brand" onClick={() => handleCreateWorkflow('steps')}>
+          <Button variant="brand" onClick={handleCreateWorkflow}>
             <Plus className="w-4 h-4" /> 新建自动化流程
           </Button>
         </div>
       ) : (
         <div className="flex-1 flex flex-col min-w-0 min-h-0">
-          {/* Top Unified Header Bar — Airy Borderless Whitespace, Spacious Ergonomics */}
-          <div className="px-5 py-3 bg-white/95 backdrop-blur-md shadow-[0_1px_0_rgba(15,23,42,0.04)] flex items-center justify-between gap-3 flex-wrap">
+          {/* Top Unified Header Bar — Architectural Border + Identical Capabilities across Steps & Code */}
+          <div className="px-5 py-2.5 bg-white border-b border-[#e4e4e7] flex items-center justify-between gap-3 flex-wrap">
             <div className="flex items-center gap-2.5 min-w-0 flex-1">
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -1112,21 +1320,27 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 onChange={(e) => patchDraft({ name: e.target.value })}
               />
 
-              <div className="inline-flex items-center p-1 rounded-xl bg-[#f4f5f7] shrink-0">
+              {/* Single-Entity View Switcher: Steps Flow <-> Live Python Translation */}
+              <div
+                className="inline-flex items-center p-0.5 rounded-xl bg-[#f4f5f7] border border-[#e4e4e7]/80 shrink-0"
+                title="步骤流与代码为同一流程的两种实时表达形式，修改自动双向同步"
+              >
                 <button
-                  onClick={() => patchDraft({ mode: 'steps' })}
+                  type="button"
+                  onClick={() => handleSwitchView('steps')}
                   className={cn(
                     'inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium transition',
-                    draft.mode === 'steps' ? 'bg-white text-[#18181b] shadow-sm' : 'text-[#71717a] hover:text-[#18181b]'
+                    viewMode === 'steps' ? 'bg-white text-[#18181b] shadow-sm' : 'text-[#71717a] hover:text-[#18181b]'
                   )}
                 >
                   <Layers className="w-3.5 h-3.5" /> 步骤流
                 </button>
                 <button
-                  onClick={() => patchDraft({ mode: 'script' })}
+                  type="button"
+                  onClick={() => handleSwitchView('code')}
                   className={cn(
                     'inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium transition',
-                    draft.mode === 'script' ? 'bg-white text-[#18181b] shadow-sm' : 'text-[#71717a] hover:text-[#18181b]'
+                    viewMode === 'code' ? 'bg-white text-[#18181b] shadow-sm' : 'text-[#71717a] hover:text-[#18181b]'
                   )}
                 >
                   <Code2 className="w-3.5 h-3.5" /> 代码
@@ -1136,18 +1350,8 @@ export const WorkflowWorkbench: React.FC<Props> = ({
               {dirty && <Badge variant="amber">未保存</Badge>}
             </div>
 
-            {/* Right Execution & Utility Actions — Clean Breathing Space, Zero Harsh Vertical Lines */}
+            {/* Right Execution & Utility Actions — Identical Full Capabilities in BOTH Steps & Code Views */}
             <div className="flex items-center gap-2 flex-wrap">
-              {draft.mode === 'steps' && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button variant="ghost" size="sm" onClick={handleConvertToPython} className="hidden xl:inline-flex">
-                      <FileCode2 className="w-3.5 h-3.5" /> 转代码
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>无损转换为 Python 动态脚本</TooltipContent>
-                </Tooltip>
-              )}
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button variant="ghost" size="iconSm" onClick={handleExportJson}>
@@ -1172,20 +1376,18 @@ export const WorkflowWorkbench: React.FC<Props> = ({
               <Button variant="secondary" size="sm" onClick={handleSave} disabled={saving} className="ml-1">
                 {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} 保存
               </Button>
-              {draft.mode === 'steps' && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => launchRun({ debug_mode: true, pause_on_error: true })}
-                  title="调试运行：自动收起主窗变成悬浮调试条，人工动键鼠即刻断点，支持接管续录"
-                >
-                  <Bug className="w-3.5 h-3.5 text-[#b45309]" /> 调试
-                </Button>
-              )}
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => launchRun({ debug_mode: true, pause_on_error: true })}
+                title="调试运行：自动收起主窗变成悬浮调试条，人工动键鼠即刻断点，支持接管续录"
+              >
+                <Bug className="w-3.5 h-3.5 text-[#b45309]" /> 调试
+              </Button>
               <Button variant="brand" size="sm" onClick={() => launchRun({})}>
                 <Play className="w-3.5 h-3.5 fill-current" /> 运行
               </Button>
-              {draft.mode === 'steps' && (
+              {viewMode === 'steps' && (
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <Button variant="ghost" size="iconSm" onClick={() => setShowInspector((v) => !v)}>
@@ -1202,12 +1404,12 @@ export const WorkflowWorkbench: React.FC<Props> = ({
           {isCurrentWfRunning && activeRun && (
             <div
               className={cn(
-                'px-5 py-2.5 flex items-center justify-between gap-3 flex-wrap',
+                'px-5 py-2.5 border-b flex items-center justify-between gap-3 flex-wrap',
                 activeRun.paused_reason === 'error'
-                  ? 'bg-[#fef2f2]'
+                  ? 'bg-[#fef2f2] border-[#fecaca]'
                   : activeRun.paused
-                  ? 'bg-[#fffbeb]'
-                  : 'bg-[#eff6ff]'
+                  ? 'bg-[#fffbeb] border-[#fde68a]'
+                  : 'bg-[#eff6ff] border-[#bfdbfe]'
               )}
             >
               <div className="flex items-center gap-2.5 text-xs min-w-0">
@@ -1287,201 +1489,317 @@ export const WorkflowWorkbench: React.FC<Props> = ({
             </div>
           )}
 
-          {/* Body: Steps Flow OR Script Mode */}
-          {draft.mode === 'script' ? (
-            <div className="flex-1 min-h-0">
-              <ScriptModeEditor
-                code={draft.script_code}
-                cdpUrl={draft.settings.cdp_url}
-                onChange={(code) => patchDraft({ script_code: code })}
-                onNotify={onNotify}
+          {/* Unified Primary Recording & Flow Action Bar — Shared identically by BOTH Steps & Code Views! */}
+          <div className="px-5 py-2.5 bg-[#fafafa] border-b border-[#e4e4e7] space-y-2.5">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <Button
+                variant={recording ? 'record' : 'recordSoft'}
+                size="sm"
+                onClick={() => toggleRecording(false)}
+                className={cn(recording && 'animate-pulse')}
+              >
+                {recording ? <Square className="w-3.5 h-3.5 fill-current" /> : <CircleDot className="w-3.5 h-3.5" />}
+                {recording ? `完成并保存 (${recCount}步 · ESC)` : '开始录制'}
+              </Button>
+
+              {recording && (
+                <>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => (recPaused ? api.recorderResume() : api.recorderPause())}
+                  >
+                    {recPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                    {recPaused ? '继续录' : '暂停'}
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={() => toggleRecording(true)}>
+                    放弃
+                  </Button>
+                </>
+              )}
+
+              {!recording && draft.steps.length > 0 && (
+                <Button
+                  variant="tonalBlue"
+                  size="sm"
+                  onClick={() =>
+                    launchRun({
+                      stop_after_step_id: selectedStepId || draft.steps[draft.steps.length - 1]?.id,
+                      then_record: true,
+                    })
+                  }
+                  title="自动把前置步骤跑完后，原地无缝接着录后续步骤"
+                >
+                  <Play className="w-3 h-3 fill-current" />
+                  <span>跑完接录</span>
+                </Button>
+              )}
+
+              {/* On-demand shadcn Action Popover */}
+              <ActionPickerPopover
+                title="向流程末尾插入步骤"
+                onSelect={(t) => insertStepAt(t)}
+                trigger={
+                  <Button variant="outline" size="sm">
+                    <Plus className="w-3.5 h-3.5" /> 插入步骤
+                  </Button>
+                }
               />
+
+              {/* One-Click Wrap Recorded Steps into Dynamic Card Loop */}
+              {viewMode === 'steps' && !recording && draft.steps.length > 0 && (
+                <Button
+                  variant={packMode ? 'tonalBlue' : 'outline'}
+                  size="sm"
+                  onClick={() => {
+                    if (packMode) {
+                      setPackMode(false)
+                      setPackIds([])
+                    } else {
+                      setPackMode(true)
+                      setPackIds([])
+                      onNotify('请勾选要循环执行的单张卡片操作步骤（如：发消息 + 返回列表），再点确认打包', 'info')
+                    }
+                  }}
+                  title="把已经录好的平铺步骤一键打包进「遍历列表卡片」循环容器"
+                >
+                  <Repeat className="w-3.5 h-3.5 text-[#15803d]" />
+                  {packMode ? '退出勾选' : '打包进循环'}
+                </Button>
+              )}
+
+              {/* Smart wait compressor (appears only when helpful) */}
+              {hasLongWait && (
+                <Button
+                  variant="tonalBlue"
+                  size="sm"
+                  onClick={() => {
+                    const nextSteps = draft.steps.map((s) => {
+                      if (s.type !== 'wait') return s
+                      const raw = Number(s.params?.ms || 1000)
+                      if (raw < 800) return s
+                      return {
+                        ...s,
+                        name: `智能等待（原 ${(raw / 1000).toFixed(1)}s · 就绪即走）`,
+                        params: {
+                          ...s.params,
+                          ms: raw,
+                          smart_wait: true,
+                          min_ms: 240,
+                          idle_cap_ms: 1400,
+                          max_wait_ms: Math.max(raw, 10000),
+                        },
+                      }
+                    })
+                    patchDraft({ steps: nextSteps })
+                    if (viewMode === 'code') renderCodeForSteps(nextSteps)
+                    onNotify('已将长停顿升级为智能加速等待（发呆秒过、慢加载自动等待）', 'success')
+                  }}
+                >
+                  <Zap className="w-3.5 h-3.5" /> 智能浓缩停顿
+                </Button>
+              )}
+
+              {/* Clean shadcn Popover for Recorder Options */}
+              <Popover>
+                <PopoverTrigger asChild>
+                  <Button variant="ghost" size="sm" className="ml-auto">
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    <span className="hidden md:inline">录制偏好</span>
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent align="end" className="w-72 p-3.5 space-y-3">
+                  <div className="text-xs font-semibold text-[#18181b]">高保真录制选项</div>
+                  <div className="space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#3f3f46]">录制停顿间隙</span>
+                      <Switch
+                        checked={recOpts.record_delays}
+                        onCheckedChange={(v) => setRecOpts({ ...recOpts, record_delays: v })}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#3f3f46]">自动记录窗口切换</span>
+                      <Switch
+                        checked={recOpts.auto_window_activate}
+                        onCheckedChange={(v) => setRecOpts({ ...recOpts, auto_window_activate: v })}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#3f3f46]">抓拍点击锚点缩略图</span>
+                      <Switch
+                        checked={recOpts.capture_thumbnails}
+                        onCheckedChange={(v) => setRecOpts({ ...recOpts, capture_thumbnails: v })}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#3f3f46]">使用相对窗口坐标</span>
+                      <Switch
+                        checked={recOpts.use_relative_coords}
+                        onCheckedChange={(v) => setRecOpts({ ...recOpts, use_relative_coords: v })}
+                      />
+                    </div>
+                  </div>
+                </PopoverContent>
+              </Popover>
+
+              <span className="text-[11.5px] font-mono text-[#a1a1aa] tabular-nums hidden sm:inline">
+                共 {totalStepCount} 步
+              </span>
+            </div>
+
+            {/* Pack-Into-Loop Confirmation Banner */}
+            {packMode && viewMode === 'steps' && (
+              <div className="px-3.5 py-2 rounded-xl bg-[#f0fdf4] border border-[#bbf7d0] flex items-center justify-between gap-2 text-xs flex-wrap">
+                <span className="text-[#166534] font-medium">
+                  已勾选 <strong className="font-mono">{packIds.length}</strong> 个步骤 — 勾选「进入卡片后的聊天与返回步骤」即可打包成动态卡片循环
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button variant="outline" size="xs" onClick={() => { setPackMode(false); setPackIds([]) }}>
+                    取消
+                  </Button>
+                  <Button variant="brand" size="xs" disabled={packIds.length === 0} onClick={handlePackSelectedIntoLoop}>
+                    <Repeat className="w-3 h-3" /> 打包成遍历卡片循环
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {/* Active Recording Banner (with Live Branch/Loop Scope + Captured Results preview!) */}
+            {recording && (
+              <div className="px-3.5 py-2 rounded-xl bg-[#fef2f2] border border-[#fecaca] flex items-center justify-between gap-2 text-xs flex-wrap">
+                <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                  <span className={cn('w-2 h-2 rounded-full shrink-0', recPaused ? 'bg-[#f59e0b]' : 'bg-[#dc2626] animate-ping')} />
+                  <span className="font-semibold text-[#b91c1c] shrink-0">
+                    {recPaused ? '录制已暂停' : `正在录制 · 已捕获 ${recCount} 步`}
+                  </span>
+                  {recScope.branch !== 'main' && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await api.recorderScope('main')
+                          setRecScope({ branch: 'main', step_id: '', label: '主流程' })
+                          onNotify('已退回主流程继续录制', 'info')
+                        } catch {}
+                      }}
+                      className={cn(
+                        'px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition',
+                        recScope.branch === 'loop' || recScope.branch === 'else'
+                          ? 'bg-[#f0fdf4] border-[#bbf7d0] text-[#15803d] hover:bg-[#dcfce7]'
+                          : 'bg-[#fffbeb] border-[#fde68a] text-[#b45309] hover:bg-[#fef3c7]'
+                      )}
+                    >
+                      {recScope.branch === 'loop'
+                        ? '当前：循环列表录制中（正在录单张卡片操作）'
+                        : recScope.branch === 'else'
+                        ? '当前：正常分支 (ELSE)'
+                        : '当前：异常分支 (THEN)'}{' '}
+                      · 点此退回主流程
+                    </button>
+                  )}
+                  {Object.keys(recLiveVars).length > 0 && (
+                    <div className="flex items-center gap-1 flex-wrap">
+                      {Object.entries(recLiveVars).slice(0, 3).map(([k, v]) => (
+                        <Badge key={k} variant="blue" className="font-mono">
+                          {`{{${k}}}`}={String(v).slice(0, 12)}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+                  {recLastStep && <span className="font-mono text-[#52525b] truncate">最新：{recLastStep}</span>}
+                </div>
+                <span className="text-[11px] text-[#71717a] shrink-0">按 ESC 结束录制</span>
+              </div>
+            )}
+          </div>
+
+          {/* Body: Live Code Representation OR Visual Step-Flow Representation of the EXACT SAME workflow! */}
+          {viewMode === 'code' ? (
+            <div className="flex-1 flex flex-col min-h-0">
+              <div className="flex-1 min-h-0">
+                <ScriptModeEditor
+                  code={codeText}
+                  cdpUrl={draft.settings.cdp_url}
+                  stepCount={totalStepCount}
+                  syncError={codeSyncError}
+                  syncing={codeSyncing}
+                  onChange={handleCodeChange}
+                  onSyncNow={() => {
+                    syncCodeIntoDraft(true).then((ok) => {
+                      if (ok) onNotify('代码已同步到步骤流并规范格式化', 'success')
+                    })
+                  }}
+                  onNotify={onNotify}
+                />
+              </div>
+              {/* Shared Diagnostics Panel also available in Code view */}
+              {diagOpen && diag && (
+                <div className="border-t border-[#e4e4e7] bg-white max-h-48 flex flex-col">
+                  <div className="px-4 py-2 border-b border-[#f0f1f4] flex items-center justify-between gap-2 text-xs bg-[#fafafa]">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-semibold text-[#18181b]">运行前静态体检</span>
+                      <Badge variant="blue" className="font-mono">{diag.lane_label}</Badge>
+                      <span className="font-mono text-[11px] text-[#71717a]">
+                        健康分 {diag.score} · {diag.summary.errors} 错 / {diag.summary.warnings} 警
+                      </span>
+                    </div>
+                    <button onClick={() => setDiagOpen(false)} className="p-1 rounded hover:bg-[#f4f4f5] text-[#71717a]">
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
+                    {diag.issues.length === 0 ? (
+                      <div className="py-3 text-center text-xs text-[#16a34a] flex items-center justify-center gap-1.5">
+                        <CheckCircle2 className="w-4 h-4" /> 未发现配置或语法问题，可放心运行
+                      </div>
+                    ) : (
+                      diag.issues.map((iss, idx) => (
+                        <div
+                          key={idx}
+                          onClick={async () => {
+                            if (iss.step_id) {
+                              await handleSwitchView('steps')
+                              setSelectedStepId(iss.step_id)
+                              setShowInspector(true)
+                            }
+                          }}
+                          className={cn(
+                            'px-3 py-2 rounded-xl border text-xs flex items-start gap-2.5 transition',
+                            iss.step_id && 'cursor-pointer hover:shadow-sm',
+                            iss.severity === 'error'
+                              ? 'bg-[#fef2f2] border-[#fecaca] text-[#991b1b]'
+                              : iss.severity === 'warning'
+                              ? 'bg-[#fffbeb] border-[#fde68a] text-[#92400e]'
+                              : 'bg-[#eff6ff] border-[#bfdbfe] text-[#1e40af]'
+                          )}
+                        >
+                          {iss.severity === 'error' ? (
+                            <XCircle className="w-3.5 h-3.5 text-[#dc2626] mt-0.5 shrink-0" />
+                          ) : iss.severity === 'warning' ? (
+                            <AlertTriangle className="w-3.5 h-3.5 text-[#d97706] mt-0.5 shrink-0" />
+                          ) : (
+                            <Info className="w-3.5 h-3.5 text-[#2563eb] mt-0.5 shrink-0" />
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="font-medium">
+                              {iss.step_name ? `[${iss.step_name}] ` : ''}
+                              {iss.message}
+                            </div>
+                            {iss.suggestion && <div className="text-[11px] opacity-80 mt-0.5">{iss.suggestion}</div>}
+                          </div>
+                          <ChevronRight className="w-3.5 h-3.5 opacity-40 shrink-0 mt-0.5" />
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             <div className="flex-1 flex min-h-0 relative">
-              {/* Center Spacious Step-Flow Canvas — Airy Borderless Whitespace */}
+              {/* Center Spacious Step-Flow Canvas — Clean Airy Whitespace Inside Structured Frame */}
               <div className="flex-1 flex flex-col min-w-0 bg-[#f5f6f8]">
-                {/* Primary Recording & Flow Action Bar (Removed redundant 取点/找图 buttons!) */}
-                <div className="px-6 py-3 bg-white/75 backdrop-blur-md space-y-2.5">
-                  <div className="flex items-center gap-2.5 flex-wrap">
-                    <Button
-                      variant={recording ? 'record' : 'recordSoft'}
-                      size="sm"
-                      onClick={() => toggleRecording(false)}
-                      className={cn(recording && 'animate-pulse')}
-                    >
-                      {recording ? <Square className="w-3.5 h-3.5 fill-current" /> : <CircleDot className="w-3.5 h-3.5" />}
-                      {recording ? `完成并保存 (${recCount}步 · ESC)` : '开始录制'}
-                    </Button>
-
-                    {recording && (
-                      <>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => (recPaused ? api.recorderResume() : api.recorderPause())}
-                        >
-                          {recPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-                          {recPaused ? '继续录' : '暂停'}
-                        </Button>
-                        <Button variant="ghost" size="sm" onClick={() => toggleRecording(true)}>
-                          放弃
-                        </Button>
-                      </>
-                    )}
-
-                    {!recording && draft.steps.length > 0 && (
-                      <Button
-                        variant="tonalBlue"
-                        size="sm"
-                        onClick={() =>
-                          launchRun({
-                            stop_after_step_id: selectedStepId || draft.steps[draft.steps.length - 1]?.id,
-                            then_record: true,
-                          })
-                        }
-                        title="自动把前置步骤跑完后，原地无缝接着录后续步骤"
-                      >
-                        <Play className="w-3 h-3 fill-current" />
-                        <span>跑完接录</span>
-                      </Button>
-                    )}
-
-                    {/* On-demand shadcn Action Popover */}
-                    <ActionPickerPopover
-                      title="向流程末尾插入步骤"
-                      onSelect={(t) => insertStepAt(t)}
-                      trigger={
-                        <Button variant="outline" size="sm">
-                          <Plus className="w-3.5 h-3.5" /> 插入步骤
-                        </Button>
-                      }
-                    />
-
-                    {/* Smart wait compressor (appears only when helpful) */}
-                    {hasLongWait && (
-                      <Button
-                        variant="tonalBlue"
-                        size="sm"
-                        onClick={() => {
-                          patchDraft({
-                            steps: draft.steps.map((s) => {
-                              if (s.type !== 'wait') return s
-                              const raw = Number(s.params?.ms || 1000)
-                              if (raw < 800) return s
-                              return {
-                                ...s,
-                                name: `智能等待（原 ${(raw / 1000).toFixed(1)}s · 就绪即走）`,
-                                params: {
-                                  ...s.params,
-                                  ms: raw,
-                                  smart_wait: true,
-                                  min_ms: 240,
-                                  idle_cap_ms: 1400,
-                                  max_wait_ms: Math.max(raw, 10000),
-                                },
-                              }
-                            }),
-                          })
-                          onNotify('已将长停顿升级为智能加速等待（发呆秒过、慢加载自动等待）', 'success')
-                        }}
-                      >
-                        <Zap className="w-3.5 h-3.5" /> 智能浓缩停顿
-                      </Button>
-                    )}
-
-                    {/* Clean shadcn Popover for Recorder Options */}
-                    <Popover>
-                      <PopoverTrigger asChild>
-                        <Button variant="ghost" size="sm" className="ml-auto">
-                          <SlidersHorizontal className="w-3.5 h-3.5" />
-                          <span className="hidden md:inline">录制偏好</span>
-                        </Button>
-                      </PopoverTrigger>
-                      <PopoverContent align="end" className="w-72 p-3.5 space-y-3">
-                        <div className="text-xs font-semibold text-[#18181b]">高保真录制选项</div>
-                        <div className="space-y-2.5 text-xs">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[#3f3f46]">录制停顿间隙</span>
-                            <Switch
-                              checked={recOpts.record_delays}
-                              onCheckedChange={(v) => setRecOpts({ ...recOpts, record_delays: v })}
-                            />
-                          </div>
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[#3f3f46]">自动记录窗口切换</span>
-                            <Switch
-                              checked={recOpts.auto_window_activate}
-                              onCheckedChange={(v) => setRecOpts({ ...recOpts, auto_window_activate: v })}
-                            />
-                          </div>
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[#3f3f46]">抓拍点击锚点缩略图</span>
-                            <Switch
-                              checked={recOpts.capture_thumbnails}
-                              onCheckedChange={(v) => setRecOpts({ ...recOpts, capture_thumbnails: v })}
-                            />
-                          </div>
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[#3f3f46]">使用相对窗口坐标</span>
-                            <Switch
-                              checked={recOpts.use_relative_coords}
-                              onCheckedChange={(v) => setRecOpts({ ...recOpts, use_relative_coords: v })}
-                            />
-                          </div>
-                        </div>
-                      </PopoverContent>
-                    </Popover>
-
-                    <span className="text-[11.5px] font-mono text-[#a1a1aa] tabular-nums hidden sm:inline">
-                      共 {totalStepCount} 步
-                    </span>
-                  </div>
-
-                  {/* Active Recording Banner (with Live Branch Scope + Captured Results preview!) */}
-                  {recording && (
-                    <div className="px-3.5 py-2 rounded-xl bg-[#fef2f2] border border-[#fecaca] flex items-center justify-between gap-2 text-xs flex-wrap">
-                      <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                        <span className={cn('w-2 h-2 rounded-full shrink-0', recPaused ? 'bg-[#f59e0b]' : 'bg-[#dc2626] animate-ping')} />
-                        <span className="font-semibold text-[#b91c1c] shrink-0">
-                          {recPaused ? '录制已暂停' : `正在录制 · 已捕获 ${recCount} 步`}
-                        </span>
-                        {recScope.branch !== 'main' && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              try {
-                                await api.recorderScope('main')
-                                setRecScope({ branch: 'main', step_id: '', label: '主流程' })
-                                onNotify('已退回主流程继续录制', 'info')
-                              } catch {}
-                            }}
-                            className={cn(
-                              'px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition',
-                              recScope.branch === 'else'
-                                ? 'bg-[#f0fdf4] border-[#bbf7d0] text-[#15803d] hover:bg-[#dcfce7]'
-                                : 'bg-[#fffbeb] border-[#fde68a] text-[#b45309] hover:bg-[#fef3c7]'
-                            )}
-                          >
-                            {recScope.branch === 'else' ? '当前：正常分支 (ELSE)' : '当前：异常分支 (THEN)'} · 点此退回主流程
-                          </button>
-                        )}
-                        {Object.keys(recLiveVars).length > 0 && (
-                          <div className="flex items-center gap-1 flex-wrap">
-                            {Object.entries(recLiveVars).slice(0, 3).map(([k, v]) => (
-                              <Badge key={k} variant="blue" className="font-mono">
-                                {`{{${k}}}`}={String(v).slice(0, 12)}
-                              </Badge>
-                            ))}
-                          </div>
-                        )}
-                        {recLastStep && <span className="font-mono text-[#52525b] truncate">最新：{recLastStep}</span>}
-                      </div>
-                      <span className="text-[11px] text-[#71717a] shrink-0">按 ESC 结束录制</span>
-                    </div>
-                  )}
-                </div>
-
                 {/* Centered Spacious Step Timeline */}
                 <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5">
                   <div className="max-w-[780px] mx-auto">

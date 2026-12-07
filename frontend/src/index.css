@@ -76,28 +76,28 @@
   @apply bg-white/85 backdrop-blur-xl border-slate-200/80;
 }
 
-/* Airy Borderless Apple/Google Elevated Surface Card (去线留白) */
+/* Refined Apple/Google Elevated Surface Card (Whisper-light hairline + soft elevation) */
 .af-card {
-  @apply bg-white rounded-2xl shadow-[0_2px_14px_rgba(15,23,42,0.045)] transition-all duration-150;
+  @apply bg-white rounded-2xl border border-[#e4e4e7]/80 shadow-[0_2px_12px_rgba(15,23,42,0.035)] transition-all duration-150;
 }
 
 .af-card-interactive {
-  @apply af-card hover:bg-white hover:shadow-[0_10px_28px_-8px_rgba(37,99,235,0.14)];
+  @apply af-card hover:bg-white hover:border-[#cbd5e1] hover:shadow-[0_10px_28px_-8px_rgba(37,99,235,0.14)];
 }
 
-/* Quiet tonal sub-surface (no harsh lines) */
+/* Quiet tonal sub-surface with whisper-light grouping hairline */
 .af-subcard {
-  @apply bg-[#f4f5f7] rounded-xl;
+  @apply bg-[#fafafa] border border-[#eceef2] rounded-xl;
 }
 
 /* Elevated Apple/Google Dialog Sheet */
 .af-modal {
-  @apply bg-white/[0.98] backdrop-blur-2xl rounded-3xl shadow-[0_24px_64px_-16px_rgba(15,23,42,0.18),0_0_0_1px_rgba(15,23,42,0.05)];
+  @apply bg-white/[0.98] backdrop-blur-2xl rounded-3xl border border-[#e4e4e7]/85 shadow-[0_24px_64px_-16px_rgba(15,23,42,0.18)];
 }
 
-/* Tonal Borderless Input (glows crisp white on focus) */
+/* Crisp Tonal Input (light hairline + crisp white glow on focus) */
 .af-input {
-  @apply w-full bg-[#f4f5f7] hover:bg-[#eceef2] focus:bg-white rounded-xl px-3.5 py-2 text-[13px] text-[#18181b] placeholder-[#a1a1aa] focus:outline-none focus:ring-2 focus:ring-[#2563eb]/20 transition duration-150;
+  @apply w-full bg-[#f4f5f7]/80 hover:bg-[#eff1f5] focus:bg-white border border-[#e4e4e7]/85 hover:border-[#d4d4d8] focus:border-[#2563eb]/50 rounded-xl px-3.5 py-2 text-[13px] text-[#18181b] placeholder-[#a1a1aa] focus:outline-none focus:ring-2 focus:ring-[#2563eb]/15 transition duration-150;
 }
 
 /* Signature Brand Blue Primary CTA */
@@ -107,7 +107,7 @@
 
 /* Airy Tonal Secondary Action */
 .af-btn-secondary {
-  @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-[13px] font-medium bg-[#f4f5f7] hover:bg-[#e7e9ee] text-[#27272a] transition duration-150 active:scale-[0.98] disabled:opacity-45 disabled:pointer-events-none;
+  @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-[13px] font-medium bg-[#f4f5f7] hover:bg-[#e9ebef] border border-[#e4e4e7]/85 text-[#27272a] transition duration-150 active:scale-[0.98] disabled:opacity-45 disabled:pointer-events-none;
 }
 
 /* Clean Ghost Toolbar Button */

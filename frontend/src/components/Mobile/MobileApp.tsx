@@ -59,6 +59,8 @@ export const MobileApp: React.FC = () => {
   const [tab, setTab] = useState<'approvals' | 'pools' | 'workers' | 'monitor'>('approvals')
   const [pinLocked, setPinLocked] = useState(false)
   const [pinInput, setPinInput] = useState('')
+  const [pinError, setPinError] = useState<string | null>(null)
+  const [pinSubmitting, setPinSubmitting] = useState(false)
   const [wsOnline, setWsOnline] = useState(false)
 
   const [approvals, setApprovals] = useState<ApprovalItem[]>([])
@@ -140,8 +142,8 @@ export const MobileApp: React.FC = () => {
     return () => clearTimeout(updT)
   }, [runMobileUpdateCheck])
 
-  const refreshAll = useCallback(async () => {
-    if (needsInitialHost) return
+  const refreshAll = useCallback(async (): Promise<boolean> => {
+    if (needsInitialHost) return false
     try {
       const [aprs, pls, wfs, st] = await Promise.all([
         api.listApprovals(),
@@ -150,6 +152,7 @@ export const MobileApp: React.FC = () => {
         api.getStats(),
       ])
       setPinLocked(false)
+      setPinError(null)
       setApprovals(aprs)
       setPools(pls)
       setWorkflows(wfs)
@@ -158,10 +161,12 @@ export const MobileApp: React.FC = () => {
         const fresh = await api.getPool(activePool.id).catch(() => null)
         if (fresh) setActivePool(fresh)
       }
+      return true
     } catch (e: any) {
       if (e?.pinRequired || e?.status === 401) {
         setPinLocked(true)
       }
+      return false
     }
   }, [activePool?.id, needsInitialHost])
 
@@ -207,35 +212,55 @@ export const MobileApp: React.FC = () => {
     }
   }, [refreshAll, showToast, needsInitialHost])
 
-  if (pinLocked) {
-    return (
-      <div className="min-h-[100dvh] bg-[#fafafa] text-[#18181b] flex items-center justify-center p-6">
-        <div className="w-full max-w-sm rounded-2xl bg-white border border-[#e4e4e7] shadow-glass p-6 space-y-4 text-center">
-          <div className="w-12 h-12 rounded-2xl bg-[#eff6ff] border border-[#bfdbfe] flex items-center justify-center mx-auto">
-            <Lock className="w-6 h-6 text-[#1a73e8]" />
-          </div>
-          <h1 className="text-lg font-bold text-[#18181b]">AutoForge 手机伴侣端</h1>
-          <p className="text-xs text-[#71717a]">电脑端已启用访问口令保护，请输入 6 位 PIN 解锁</p>
-          <input
-            type="password"
-            inputMode="numeric"
-            className="af-input text-center text-lg tracking-widest font-mono py-3"
-            placeholder="输入访问口令"
-            value={pinInput}
-            onChange={(e) => setPinInput(e.target.value)}
-          />
-          <button
-            onClick={() => {
-              setStoredPin(pinInput.trim())
-              refreshAll()
-            }}
-            className="af-btn-primary w-full py-3 text-sm"
-          >
-            解锁连接电脑端
-          </button>
-        </div>
-      </div>
-    )
+  const handleVerifyPin = async () => {
+    const clean = pinInput.trim()
+    if (!clean) {
+      setPinError('请输入电脑端显示的访问口令，或直接选择下方重新连接 / 切换主机')
+      return
+    }
+    setPinSubmitting(true)
+    setPinError(null)
+    try {
+      setStoredPin(clean)
+      setHosts(listSavedHosts())
+      const ok = await refreshAll()
+      if (!ok) {
+        setPinError('口令验证未通过，请核对电脑端最新口令，或直接扫码重新连接。')
+      } else {
+        setPinInput('')
+        showToast('口令验证通过，已恢复连接', true)
+      }
+    } finally {
+      setPinSubmitting(false)
+    }
+  }
+
+  const switchToHost = (id: string | null) => {
+    setActiveHost(id)
+    setActiveHostId(id)
+    setPinLocked(false)
+    setPinInput('')
+    setPinError(null)
+    setShowHostDrawer(false)
+    window.location.reload()
+  }
+
+  const removeHostById = (id: string) => {
+    const next = hosts.filter((x) => x.id !== id)
+    setHosts(next)
+    saveHostsList(next)
+    if (activeHostId === id) {
+      const fallback = next[0]?.id || null
+      setActiveHost(fallback)
+      setActiveHostId(fallback)
+      setPinLocked(false)
+      setPinInput('')
+      setPinError(null)
+      setShowHostDrawer(false)
+      if (fallback) {
+        window.location.reload()
+      }
+    }
   }
 
   const pendingApprovals = approvals.filter((a) => a.status === 'pending')
@@ -343,6 +368,9 @@ export const MobileApp: React.FC = () => {
     setHostUrl('')
     setHostPin('')
     setRelayDevId('')
+    setPinLocked(false)
+    setPinInput('')
+    setPinError(null)
     setShowHostDrawer(false)
     showToast(`已绑定并连接至「${item.name}」`, true)
     setTimeout(() => window.location.reload(), 200)
@@ -575,8 +603,12 @@ export const MobileApp: React.FC = () => {
               {currentHostObj ? currentHostObj.name : isCapacitorNative() ? '点击绑定 PC 主机' : 'AutoForge 伴侣端'}
             </div>
             <div className="text-[11px] font-mono mt-1.5 flex items-center gap-1.5 text-[#71717a]">
-              <span className={`w-1.5 h-1.5 rounded-full ${wsOnline ? 'bg-[#16a34a]' : 'bg-[#dc2626]'}`} />
-              {wsOnline ? '已连 PC' : '重连中'} · 切换主机
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  pinLocked ? 'bg-[#d97706]' : wsOnline ? 'bg-[#16a34a]' : 'bg-[#dc2626]'
+                }`}
+              />
+              {pinLocked ? '待验证 PIN · 切换主机' : wsOnline ? '已连 PC · 切换主机' : '重连中 · 切换主机'}
             </div>
           </div>
         </button>
@@ -618,6 +650,124 @@ export const MobileApp: React.FC = () => {
 
       {/* Main Scrollable Content */}
       <main className="flex-1 overflow-y-auto px-4 pt-4 pb-6 space-y-4">
+        {/* Per-Device Non-Blocking PIN Gate (only gates the currently selected PC, never locks out the whole app) */}
+        {pinLocked ? (
+          <div className="max-w-md mx-auto space-y-3.5 pt-2">
+            <div className="rounded-[24px] bg-white border border-[#e4e4e7] shadow-[0_12px_36px_-12px_rgba(15,23,42,0.08)] p-5 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-11 h-11 rounded-2xl bg-[#fffbeb] border border-[#fde68a] flex items-center justify-center shrink-0">
+                    <Lock className="w-5 h-5 text-[#d97706]" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[15px] font-semibold text-[#18181b] truncate">
+                      {currentHostObj ? currentHostObj.name : '当前电脑主机'}
+                    </div>
+                    <div className="text-[11px] font-mono text-[#71717a] truncate mt-0.5">
+                      {currentHostObj?.baseUrl || '当前连接会话'}
+                    </div>
+                  </div>
+                </div>
+                <span className="shrink-0 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[#fffbeb] text-[#b45309] border border-[#fde68a]">
+                  仅此主机待验证
+                </span>
+              </div>
+
+              <p className="text-xs text-[#52525b] leading-relaxed">
+                这台电脑已启用或更新了访问口令。你可以输入新 PIN 解锁它，也可以
+                <span className="font-medium text-[#18181b]">不输入口令</span>
+                ，直接扫码重新配对或切换到其他电脑，不会影响整个 App 使用。
+              </p>
+
+              <div className="space-y-2.5">
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  className="af-input text-center text-base tracking-[0.25em] font-mono py-2.5"
+                  placeholder="输入 6 位访问口令"
+                  value={pinInput}
+                  onChange={(e) => {
+                    setPinInput(e.target.value)
+                    if (pinError) setPinError(null)
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleVerifyPin()
+                  }}
+                />
+                {pinError && (
+                  <div className="rounded-xl bg-[#fef2f2] border border-[#fecaca] px-3 py-2 text-[11.5px] text-[#b91c1c]">
+                    {pinError}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  disabled={pinSubmitting}
+                  onClick={handleVerifyPin}
+                  className="af-btn-primary w-full py-2.5 text-sm justify-center"
+                >
+                  {pinSubmitting ? '正在验证口令...' : '验证并解锁此主机'}
+                </button>
+              </div>
+
+              <div className="pt-3 border-t border-[#f1f3f5] space-y-2">
+                <div className="text-[11px] text-[#71717a]">不想输口令？可随时绕过此主机：</div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHostTestMsg(null)
+                      setShowQrScanner(true)
+                    }}
+                    className="af-btn-secondary py-2.5 text-xs justify-center"
+                  >
+                    <QrCode className="w-3.5 h-3.5 text-[#2563eb]" /> 扫一扫重连
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowHostDrawer(true)}
+                    className="af-btn-secondary py-2.5 text-xs justify-center"
+                  >
+                    <Server className="w-3.5 h-3.5 text-[#2563eb]" /> 切换 / 添加主机
+                  </button>
+                </div>
+                {currentHostObj && (
+                  <button
+                    type="button"
+                    onClick={() => removeHostById(currentHostObj.id)}
+                    className="w-full py-2 rounded-xl text-[11.5px] text-[#dc2626] hover:bg-[#fef2f2] transition inline-flex items-center justify-center gap-1.5"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" /> 断开并移除「{currentHostObj.name}」
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {hosts.filter((h) => h.id !== activeHostId).length > 0 && (
+              <div className="rounded-[20px] bg-white border border-[#e4e4e7] p-4 space-y-2.5 shadow-sm">
+                <div className="text-xs font-semibold text-[#18181b]">一键切换到其他已保存的电脑</div>
+                <div className="space-y-2">
+                  {hosts
+                    .filter((h) => h.id !== activeHostId)
+                    .map((h) => (
+                      <button
+                        key={h.id}
+                        type="button"
+                        onClick={() => switchToHost(h.id)}
+                        className="w-full p-2.5 rounded-xl bg-[#fafafa] hover:bg-[#eff6ff] border border-[#e4e4e7] hover:border-[#bfdbfe] flex items-center justify-between gap-2 text-left transition"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-[#18181b] truncate">{h.name}</div>
+                          <div className="text-[10.5px] font-mono text-[#71717a] truncate">{h.baseUrl}</div>
+                        </div>
+                        <span className="shrink-0 text-[11px] font-medium text-[#2563eb]">切换</span>
+                      </button>
+                    ))}
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+        <>
         {/* TAB 1: APPROVALS & CAPTCHAS */}
         {tab === 'approvals' && (
           <>
@@ -873,6 +1023,8 @@ export const MobileApp: React.FC = () => {
             </div>
           </div>
         )}
+        </>
+        )}
       </main>
 
       {/* Multi-PC Host Manager Sheet (for Native App & Multi-Device Users) */}
@@ -891,12 +1043,7 @@ export const MobileApp: React.FC = () => {
             <div className="space-y-2">
               {!isCapacitorNative() && (
                 <button
-                  onClick={() => {
-                    setActiveHost(null)
-                    setActiveHostId(null)
-                    setShowHostDrawer(false)
-                    window.location.reload()
-                  }}
+                  onClick={() => switchToHost(null)}
                   className={`w-full p-3 rounded-xl border text-left text-xs flex items-center justify-between ${
                     !activeHostId ? 'bg-[#eff6ff] border-[#bfdbfe] text-[#1d4ed8] font-medium' : 'bg-[#fafafa] border-[#e4e4e7] text-[#3f3f46]'
                   }`}
@@ -909,32 +1056,28 @@ export const MobileApp: React.FC = () => {
               {hosts.map((h) => (
                 <div
                   key={h.id}
-                  onClick={() => {
-                    setActiveHost(h.id)
-                    setActiveHostId(h.id)
-                    setShowHostDrawer(false)
-                    window.location.reload()
-                  }}
+                  onClick={() => switchToHost(h.id)}
                   className={`p-3 rounded-xl border flex items-center justify-between gap-2 cursor-pointer ${
                     activeHostId === h.id ? 'bg-[#eff6ff] border-[#bfdbfe]' : 'bg-[#fafafa] border-[#e4e4e7]'
                   }`}
                 >
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-[#18181b] truncate">{h.name}</div>
+                    <div className="text-xs font-semibold text-[#18181b] truncate flex items-center gap-1.5">
+                      <span className="truncate">{h.name}</span>
+                      {activeHostId === h.id && pinLocked && (
+                        <span className="shrink-0 px-1.5 py-0.5 rounded bg-[#fffbeb] text-[#b45309] border border-[#fde68a] text-[9.5px] font-medium">
+                          待验证 PIN
+                        </span>
+                      )}
+                    </div>
                     <div className="text-[10.5px] font-mono text-[#71717a] truncate">{h.baseUrl}</div>
                   </div>
                   <button
                     onClick={(e) => {
                       e.stopPropagation()
-                      const next = hosts.filter((x) => x.id !== h.id)
-                      setHosts(next)
-                      saveHostsList(next)
-                      if (activeHostId === h.id) {
-                        setActiveHost(null)
-                        setActiveHostId(null)
-                      }
+                      removeHostById(h.id)
                     }}
-                    className="p-1.5 text-slate-500 hover:text-rose-400"
+                    className="p-1.5 text-[#71717a] hover:text-[#dc2626]"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -943,7 +1086,7 @@ export const MobileApp: React.FC = () => {
             </div>
 
             <div className="af-subcard p-3.5 space-y-2.5">
-              <div className="text-xs font-medium text-sky-300">添加新电脑（1 步扫码或粘贴即连）</div>
+              <div className="text-xs font-medium text-[#1d4ed8]">添加新电脑（1 步扫码或粘贴即连）</div>
               <button
                 type="button"
                 disabled={testingHost}
@@ -968,8 +1111,8 @@ export const MobileApp: React.FC = () => {
                 <div
                   className={`rounded-lg px-3 py-2 text-[11px] border ${
                     hostTestMsg.ok
-                      ? 'bg-emerald-500/10 border-emerald-400/30 text-emerald-200'
-                      : 'bg-rose-500/10 border-rose-400/30 text-rose-200'
+                      ? 'bg-[#f0fdf4] border-[#bbf7d0] text-[#15803d]'
+                      : 'bg-[#fef2f2] border-[#fecaca] text-[#b91c1c]'
                   }`}
                 >
                   {hostTestMsg.text}

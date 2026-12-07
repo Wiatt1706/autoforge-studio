@@ -65,24 +65,26 @@ def diagnose_workflow(wf: Workflow | WorkflowCreate, workflow_id: str = "") -> d
     )
     lane = classify_workflow_concurrency(temp_wf)
 
-    if wf.mode == "script":
+    steps_to_check = list(wf.steps or [])
+    if not steps_to_check and (wf.script_code or "").strip():
         code = (wf.script_code or "").strip()
-        if not code:
-            add("error", "EMPTY_SCRIPT", "动态 Python 脚本为空", "请在代码编辑器中编写脚本或从标准案例库导入范本")
-        else:
-            try:
-                ast.parse(code)
-            except SyntaxError as e:
-                add(
-                    "error",
-                    "PY_SYNTAX",
-                    f"Python 语法错误（第 {e.lineno} 行）：{e.msg}",
-                    "请检查缩进、引号或括号配对后再运行",
-                )
-    else:
-        enabled_steps = [s for s in (wf.steps or []) if s.enabled]
-        if not enabled_steps:
-            add("warning", "EMPTY_STEPS", "流程中没有已启用的步骤", "点击「高保真录制」捕获操作，或从左侧动作栏添加步骤")
+        try:
+            ast.parse(code)
+            from app.core.code_sync import python_to_steps
+            ok, parsed_steps, _, _ = python_to_steps(code, [])
+            if ok and parsed_steps:
+                steps_to_check = parsed_steps
+        except SyntaxError as e:
+            add(
+                "error",
+                "PY_SYNTAX",
+                f"Python 语法错误（第 {e.lineno} 行）：{e.msg}",
+                "请检查缩进、引号或括号配对后再运行",
+            )
+    if True:
+        enabled_steps = [s for s in steps_to_check if s.enabled]
+        if not enabled_steps and not issues:
+            add("warning", "EMPTY_STEPS", "流程中没有已启用的步骤", "点击「开始录制」捕获操作，或在步骤流 / 代码视图中编写步骤")
 
         has_web_connect = False
         has_pool_pop = False
@@ -190,6 +192,20 @@ def diagnose_workflow(wf: Workflow | WorkflowCreate, workflow_id: str = "") -> d
                         ast.parse(sc)
                     except SyntaxError as e:
                         add("error", "STEP_PY_SYNTAX", f"内嵌 Python 语法错误（第 {e.lineno} 行）：{e.msg}", "请检查代码语法", s.id, s.name)
+                elif t == "loop_list":
+                    sm = str(p.get("source_mode") or "web_cards")
+                    if sm == "web_cards" and not str(p.get("selector") or "").strip():
+                        add("error", "EMPTY_LIST_SELECTOR", "遍历网页卡片未设置同类元素选择器", "点击右侧「两点拾取同类卡片」自动生成", s.id, s.name)
+                    elif sm == "ocr_items" and not str(p.get("query") or "").strip():
+                        add("error", "EMPTY_LIST_OCR", "屏幕找字遍历未填写卡片入口文字", "填写卡片按钮文字（如「立即沟通」）", s.id, s.name)
+                    elif sm == "image_items":
+                        tpl = str(p.get("template") or "").strip()
+                        if not tpl:
+                            add("error", "EMPTY_LIST_TEMPLATE", "屏幕找图遍历未框选卡片图标模板", "点击右侧框选每张卡片重复出现的按钮/图标", s.id, s.name)
+                        elif not (TEMPLATES_DIR / tpl).is_file():
+                            add("error", "MISSING_TEMPLATE_FILE", f"列表模板文件不存在：{tpl}", "请重新框选模板", s.id, s.name)
+                    if not s.children:
+                        add("warning", "EMPTY_LIST_BODY", "循环列表内尚未添加单张卡片操作步骤", "可在录制时切入循环体示范 1 张卡片，或在编辑器内向循环体添加步骤", s.id, s.name)
                 elif t == "call_workflow":
                     sub_id = str(p.get("workflow_id") or "").strip()
                     if not sub_id:
@@ -220,7 +236,7 @@ def diagnose_workflow(wf: Workflow | WorkflowCreate, workflow_id: str = "") -> d
                 if s.else_children:
                     walk(s.else_children)
 
-        walk(wf.steps or [])
+        walk(steps_to_check)
 
     err_cnt = sum(1 for i in issues if i["severity"] == "error")
     warn_cnt = sum(1 for i in issues if i["severity"] == "warning")

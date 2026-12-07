@@ -138,6 +138,8 @@ export function getStepVisualMeta(type: string): StepVisualMeta {
       return { icon: ExtractResultIcon, iconBg: 'bg-[#ecfeff]', iconColor: 'text-[#0e7490]', accentBorder: 'border-[#a5f3fc]', tagLabel: '网页取数' }
     case 'condition_if':
       return { icon: GitBranch, iconBg: 'bg-[#fffbeb]', iconColor: 'text-[#b45309]', accentBorder: 'border-[#fde68a]', tagLabel: '条件分支' }
+    case 'loop_list':
+      return { icon: Repeat, iconBg: 'bg-[#f0fdf4]', iconColor: 'text-[#15803d]', accentBorder: 'border-[#bbf7d0]', tagLabel: '遍历卡片' }
     case 'loop':
       return { icon: Repeat, iconBg: 'bg-[#f5f3ff]', iconColor: 'text-[#6d28d9]', accentBorder: 'border-[#ddd6fe]', tagLabel: '循环' }
     case 'human_approval':

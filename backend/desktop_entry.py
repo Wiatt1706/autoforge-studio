@@ -249,7 +249,8 @@ def main() -> None:
         threading.Thread(target=_auto_open, daemon=True).start()
 
     hinst = kernel32.GetModuleHandleW(None)
-    cls_name = "AutoForgeStudioDesktopTrayClass"
+    cls_name = "AutoForgeStudioDesktopTrayClass" if IS_FROZEN else "AutoForgeStudioDevTrayClass"
+    env_tag = "" if IS_FROZEN else " [DEV]"
     admin_badge = " · 管理员" if is_running_as_admin() else ""
 
     def _call_bg(path: str):
@@ -336,7 +337,7 @@ def main() -> None:
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
     nid.uCallbackMessage = WM_TRAYICON
     nid.hIcon = _load_tray_icon()
-    nid.szTip = f"AutoForge Studio v{APP_VERSION}{admin_badge} (:{SERVER_PORT})"
+    nid.szTip = f"AutoForge Studio{env_tag} v{APP_VERSION}{admin_badge} (:{SERVER_PORT})"
     shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid))
 
     msg = wintypes.MSG()

@@ -15,6 +15,7 @@ UPDATE_MANIFEST_URL = os.environ.get(
 ).strip()
 
 IS_FROZEN = bool(getattr(sys, "frozen", False))
+ENV_MODE = "prod" if IS_FROZEN else "dev"
 
 if IS_FROZEN:
     BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
@@ -38,8 +39,10 @@ THUMBNAILS_DIR = DATA_DIR / "thumbnails"
 BROWSER_PROFILE_DIR = DATA_DIR / "browser_profile"
 SECRET_KEY_PATH = DATA_DIR / ".vault.key"
 
+# Complete Prod (.exe -> :18765) vs Dev (source -> :18766) port isolation so both can coexist peacefully!
+DEFAULT_SERVER_PORT = 18765 if IS_FROZEN else 18766
 SERVER_HOST = os.environ.get("AUTOFORGE_HOST", "0.0.0.0")
-SERVER_PORT = int(os.environ.get("AUTOFORGE_PORT", "18765"))
+SERVER_PORT = int(os.environ.get("AUTOFORGE_PORT", str(DEFAULT_SERVER_PORT)))
 
 for _d in (DATA_DIR, TEMPLATES_DIR, SCREENSHOTS_DIR, APPROVALS_DIR, THUMBNAILS_DIR, BROWSER_PROFILE_DIR):
     _d.mkdir(parents=True, exist_ok=True)

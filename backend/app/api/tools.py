@@ -11,7 +11,12 @@ from app.core.recorder import recorder
 from app.core.runner import runner
 from app.core.tunnel_engine import tunnel_manager
 from app.core.vision_engine import VisionEngine, capture_to_base64_jpeg
-from app.core.web_engine import check_cdp_status, launch_browser_with_cdp, pick_web_element_over_cdp
+from app.core.web_engine import (
+    check_cdp_status,
+    launch_browser_with_cdp,
+    pick_similar_web_elements_over_cdp,
+    pick_web_element_over_cdp,
+)
 from app.core.window_engine import UIAEngine, list_windows
 from app.database import db
 
@@ -142,6 +147,8 @@ class RecorderInsertReq(BaseModel):
     live_click_only: bool = False
     live_click_x: Optional[int] = None
     live_click_y: Optional[int] = None
+    live_click_web_selector: str = ""
+    live_cdp_url: str = "http://127.0.0.1:9222"
     live_clear_before: bool = False
     live_press_enter: bool = False
 
@@ -218,13 +225,28 @@ _live_apr_cancel_ev = None
 def recorder_insert_step(req: RecorderInsertReq):
     """Mid-recording director injection with exact click-segment targeting & seamless live click/type execution!"""
     st = recorder.insert_steps(req.steps, enter_branch=req.enter_branch, branch_label=req.branch_label)
-    if req.live_type_text or (req.live_click_only and req.live_click_x is not None and req.live_click_y is not None):
+    if (
+        req.live_type_text
+        or req.live_click_web_selector
+        or (req.live_click_only and req.live_click_x is not None and req.live_click_y is not None)
+    ):
         was_paused = st.get("paused", False)
         if not was_paused:
             recorder.pause()
         try:
             from app.core.input_engine import InputEngine
             time.sleep(0.12)
+            if req.live_click_web_selector:
+                try:
+                    from app.core.web_engine import WebSession
+                    sess = WebSession(default_mode="cdp", default_cdp_url=req.live_cdp_url or "http://127.0.0.1:9222")
+                    try:
+                        sess.connect(mode="cdp", cdp_url=req.live_cdp_url or "http://127.0.0.1:9222")
+                        sess.click_nth(req.live_click_web_selector, 0)
+                    finally:
+                        sess.close()
+                except Exception:
+                    pass
             cx = req.live_click_x
             cy = req.live_click_y
             if cx is None or cy is None:
@@ -315,27 +337,39 @@ def recorder_live_extract(req: RecorderLiveExtractReq):
         rect = uia_info.get("rect") or {}
         rw = int(rect.get("width", 0) or 0)
         rh = int(rect.get("height", 0) or 0)
-        elem_region = (
-            {"left": int(rect.get("left", px - 60)), "top": int(rect.get("top", py - 20)), "width": rw, "height": rh}
-            if 10 <= rw <= 1600 and 8 <= rh <= 900
-            else {"left": max(0, px - 120), "top": max(0, py - 26), "width": 240, "height": 52}
-        )
+        # Only trust UIA bounding rect when it is a focused element (not a giant page container)
+        if 10 <= rw <= 560 and 8 <= rh <= 160:
+            elem_region = {
+                "left": max(0, int(rect.get("left", px - 60)) - 2),
+                "top": max(0, int(rect.get("top", py - 20)) - 2),
+                "width": rw + 4,
+                "height": rh + 4,
+            }
+        else:
+            elem_region = {"left": max(0, px - 120), "top": max(0, py - 22), "width": 240, "height": 44}
+
         raw_val = (uia_info.get("value") or uia_info.get("name") or "").strip()
-        # Fallback to RapidOCR on the element's bounding rect if UIA didn't expose inner text
-        used_ocr = False
-        if not raw_val:
-            try:
-                vis = VisionEngine()
-                raw_val = vis.read_text(region=elem_region, clean_mode="raw")
-                used_ocr = True
-            except Exception:
-                raw_val = ""
-        cleaned = clean_extracted_text(str(raw_val), req.clean_mode)
         aid = str(uia_info.get("automation_id") or "").strip()
         cname = str(uia_info.get("name") or "").strip()
         ctype = str(uia_info.get("control_type") or "").strip()
-        # Use UIA step if we have a stable automation_id or non-text value control; otherwise OCR on element bounding box is even more resilient when dynamic values change!
-        has_stable_uia = bool(aid) or (ctype in ("EditControl", "DocumentControl", "ComboBoxControl") and bool(cname))
+        # NEVER treat DocumentControl (entire webpage root) as a stable single-value UIA target!
+        has_stable_uia = (
+            ctype != "DocumentControl"
+            and (bool(aid) or (ctype in ("EditControl", "ComboBoxControl") and bool(cname)))
+        )
+
+        # If we will execute as `ocr_region` at runtime, run OCR on `elem_region` right now so preview == runtime 100% WYSIWYG!
+        used_ocr = False
+        if not has_stable_uia or not raw_val:
+            try:
+                vis = VisionEngine()
+                ocr_txt = vis.read_text(region=elem_region, clean_mode="raw")
+                if ocr_txt.strip():
+                    raw_val = ocr_txt
+                    used_ocr = True
+            except Exception:
+                pass
+        cleaned = clean_extracted_text(str(raw_val), req.clean_mode)
         effective_mode = "uia_element" if (has_stable_uia and not used_ocr) else "ocr_region"
         return {
             "ok": True,
@@ -864,3 +898,204 @@ def browser_pick_element(req: WebPickReq = WebPickReq()):
         return pick_web_element_over_cdp(cdp_url=req.cdp_url, tab_index=req.tab_index)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/browser/pick-similar")
+def browser_pick_similar(req: WebPickReq = WebPickReq()):
+    """2-click interactive similar-card selector capturer over CDP."""
+    try:
+        return pick_similar_web_elements_over_cdp(cdp_url=req.cdp_url, tab_index=req.tab_index)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+class ListPreviewReq(BaseModel):
+    source_mode: str = "ocr_items"  # web_cards | ocr_items | image_items | grid_step
+    selector: str = ""
+    cdp_url: str = "http://127.0.0.1:9222"
+    query: str = ""
+    exact: bool = False
+    template: str = ""
+    confidence: float = 0.82
+    region: Optional[dict[str, int]] = None
+    window_title: str = ""
+    start_x: int = 0
+    start_y: int = 0
+    step_x: int = 0
+    step_y: int = 90
+    count: int = 6
+
+
+@router.post("/list/preview")
+def preview_list_items(req: ListPreviewReq):
+    """Preview matched list/card items live during recording or editing."""
+    mode = (req.source_mode or "ocr_items").strip()
+    try:
+        if mode == "web_cards":
+            if not req.selector.strip():
+                return {"ok": False, "count": 0, "items": [], "detail": "请先拾取或填写选择器"}
+            from app.core.web_engine import WebSession
+            sess = WebSession(default_mode="cdp", default_cdp_url=req.cdp_url)
+            try:
+                sess.connect(mode="cdp", cdp_url=req.cdp_url)
+                items = sess.query_list_items(req.selector)
+                return {
+                    "ok": True,
+                    "count": len(items),
+                    "samples": [it["text"][:48] for it in items[:6]],
+                    "first_xy": None,
+                }
+            finally:
+                sess.close()
+
+        eng = VisionEngine()
+        if mode == "ocr_items":
+            if not req.query.strip():
+                return {"ok": False, "count": 0, "samples": [], "detail": "请输入卡片按钮文字"}
+            hits = eng.find_all_texts(
+                query=req.query,
+                region=req.region,
+                window_title=req.window_title,
+                exact=req.exact,
+            )
+            return {
+                "ok": True,
+                "count": len(hits),
+                "samples": [f"{h['text']} ({h['cx']},{h['cy']})" for h in hits[:6]],
+                "first_xy": [hits[0]["cx"], hits[0]["cy"]] if hits else None,
+            }
+
+        if mode == "image_items":
+            if not req.template.strip():
+                return {"ok": False, "count": 0, "samples": [], "detail": "请先框选卡片特征按钮"}
+            hits = eng.find_image(
+                template=req.template,
+                confidence=req.confidence,
+                region=req.region,
+                window_title=req.window_title,
+                find_all=True,
+            ) or []
+            return {
+                "ok": True,
+                "count": len(hits),
+                "samples": [f"卡片 #{i + 1} ({h['cx']},{h['cy']})" for i, h in enumerate(hits[:6])],
+                "first_xy": [hits[0]["cx"], hits[0]["cy"]] if hits else None,
+            }
+
+        if mode == "grid_step":
+            pts = [
+                [req.start_x + req.step_x * i, req.start_y + req.step_y * i]
+                for i in range(max(1, min(30, req.count)))
+            ]
+            return {
+                "ok": True,
+                "count": len(pts),
+                "samples": [f"#{i + 1} ({x},{y})" for i, (x, y) in enumerate(pts[:6])],
+                "first_xy": pts[0] if pts else None,
+            }
+
+        return {"ok": False, "count": 0, "samples": [], "detail": f"未知列表模式: {mode}"}
+    except Exception as e:
+        return {"ok": False, "count": 0, "samples": [], "detail": str(e)}
+
+
+class TwoPointListResolveReq(BaseModel):
+    p1: list[int]
+    p2: list[int]
+    region: Optional[dict[str, int]] = None
+
+
+@router.post("/list/resolve-two-points")
+def resolve_two_points_list(req: TwoPointListResolveReq):
+    """
+    Zero-CDP Universal 2-Click Card/List Resolver (same seamless Zero-CDP trick as Extract Web Element!).
+    Works on ANY regular Chrome/Edge (opened from Windows Search), Desktop app, or Remote Desktop:
+    1. Reads concise button/label text at both clicked cards via UIA + tight-box OCR.
+    2. If both points share the same repeating button text (e.g. '立即沟通' / '打招呼' / '查看'),
+       automatically resolves to resilient `ocr_items` mode and counts all live cards on screen!
+    3. Otherwise automatically resolves to `grid_step` with exact (step_x, step_y) stride!
+    """
+    if len(req.p1) < 2 or len(req.p2) < 2:
+        return {"ok": False, "detail": "需要提供第 1 张和第 2 张卡片的点击坐标"}
+    x1, y1 = int(req.p1[0]), int(req.p1[1])
+    x2, y2 = int(req.p2[0]), int(req.p2[1])
+
+    from app.core.window_engine import UIAEngine
+    vis = VisionEngine()
+    uia = UIAEngine()
+
+    def _probe_label(px: int, py: int) -> str:
+        # 1. Try UIA concise leaf text first
+        try:
+            info = uia.control_from_point(px, py) or {}
+            ctype = str(info.get("control_type") or "")
+            if ctype != "DocumentControl":
+                cand = str(info.get("name") or info.get("value") or "").strip()
+                if 1 <= len(cand) <= 18 and "\n" not in cand:
+                    return cand
+        except Exception:
+            pass
+        # 2. Tight OCR box around clicked point
+        try:
+            box = {"left": max(0, px - 68), "top": max(0, py - 18), "width": 136, "height": 36}
+            txt = vis.read_text(region=box, clean_mode="single_line")
+            if 1 <= len(txt) <= 18:
+                return txt
+        except Exception:
+            pass
+        return ""
+
+    t1 = _probe_label(x1, y1)
+    t2 = _probe_label(x2, y2)
+
+    # Case A: Both clicked spots share the same repeating button/entry label -> resilient `ocr_items`!
+    common_q = ""
+    if t1 and t2:
+        n1, n2 = t1.strip().lower(), t2.strip().lower()
+        if n1 == n2:
+            common_q = t1.strip()
+        elif len(n1) >= 2 and n1 in n2:
+            common_q = t1.strip()
+        elif len(n2) >= 2 and n2 in n1:
+            common_q = t2.strip()
+
+    if common_q and len(common_q) <= 16:
+        try:
+            hits = vis.find_all_texts(query=common_q, region=req.region, exact=False)
+            if len(hits) >= 2:
+                return {
+                    "ok": True,
+                    "via": "zero_cdp_ocr",
+                    "resolved_mode": "ocr_items",
+                    "query": common_q,
+                    "count": len(hits),
+                    "first_xy": [x1, y1],
+                    "samples": [f"{h['text']} ({h['cx']},{h['cy']})" for h in hits[:6]],
+                    "summary": f"免 CDP 识别到 {len(hits)} 个「{common_q}」入口（自动找字遍历，滚屏/数量变化均适用）",
+                }
+        except Exception:
+            pass
+
+    # Case B: Cards have distinct titles (e.g. '张三' vs '李四') -> exact `grid_step` stride!
+    dx = x2 - x1
+    dy = y2 - y1
+    est_count = 6
+    if abs(dy) >= 24:
+        est_count = max(3, min(15, int(680 // max(24, abs(dy)))))
+    elif abs(dx) >= 40:
+        est_count = max(3, min(10, int(1200 // max(40, abs(dx)))))
+    samples = [s for s in (t1, t2) if s]
+    return {
+        "ok": True,
+        "via": "zero_cdp_grid",
+        "resolved_mode": "grid_step",
+        "start_x": x1,
+        "start_y": y1,
+        "step_x": dx,
+        "step_y": dy,
+        "count": est_count,
+        "first_xy": [x1, y1],
+        "samples": samples,
+        "summary": f"免 CDP 步进识别成功：首卡 ({x1},{y1}) · 间距 Δ({dx:+d},{dy:+d})px"
+        + (f"（样本：{' / '.join(samples[:2])}）" if samples else ""),
+    }

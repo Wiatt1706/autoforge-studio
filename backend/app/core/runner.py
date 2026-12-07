@@ -24,6 +24,7 @@ from app.core.input_engine import (
 )
 from app.core.overlay_tools import RuntimeHUDProcess
 from app.core.recorder import recorder
+from app.core.code_sync import python_to_steps
 from app.core.script_sdk import ExecutionContext
 from app.core.vision_engine import VisionEngine, capture_to_file
 from app.core.web_engine import WebSession
@@ -456,6 +457,10 @@ def classify_workflow_concurrency(workflow: Workflow) -> str:
                     pass
                 else:
                     return True
+            if s.type == "loop_list":
+                lp = s.params or {}
+                if lp.get("source_mode") != "web_cards" or not workflow.settings.headless:
+                    return True
             if s.type == "human_approval":
                 p = s.params or {}
                 if (
@@ -756,7 +761,8 @@ class WorkflowRunner:
     ) -> str:
         global_vars, _ = db.get_all_vars_and_secrets()
         merged_vars = {**global_vars, **(workflow.variables or {}), **(override_vars or {})}
-        total = len(workflow.steps) if workflow.mode == "steps" else 1
+        unified_steps = self._resolve_unified_steps(workflow)
+        total = len(unified_steps) if unified_steps else (1 if (workflow.script_code or "").strip() else 0)
         lane = classify_workflow_concurrency(workflow)
         prio = int(priority if priority is not None else getattr(workflow.settings, "priority", 5))
         conflict_policy = on_conflict or getattr(workflow.settings, "on_conflict", "queue")
@@ -936,10 +942,11 @@ class WorkflowRunner:
                 lambda m, lvl="info": emit_log(m, lvl), handle.check_stop, call_sub_workflow,
                 workflow_id=sub_wf.id, workflow_name=sub_wf.name,
             )
-            if sub_wf.mode == "script":
+            sub_steps = self._resolve_unified_steps(sub_wf)
+            if sub_steps:
+                self._run_steps_list(sub_steps, sub_ctx, sub_wf.settings, handle, emit_log, workflow_id=sub_wf.id)
+            elif (sub_wf.script_code or "").strip():
                 self._exec_python_code(sub_wf.script_code, sub_ctx)
-            else:
-                self._run_steps_list(sub_wf.steps, sub_ctx, sub_wf.settings, handle, emit_log, workflow_id=sub_wf.id)
             return merged_sub
 
         ctx = ExecutionContext(
@@ -965,14 +972,15 @@ class WorkflowRunner:
         last_ran_step_id: Optional[str] = stop_after_step_id
 
         try:
-            if workflow.mode == "script":
+            unified_steps = self._resolve_unified_steps(workflow)
+            if not unified_steps and (workflow.script_code or "").strip():
                 if handle.hud:
-                    handle.hud.update("运行动态 Python 脚本...", "1/1")
-                db.update_run(run_id, current_step="动态 Python 脚本")
+                    handle.hud.update("运行 Python 代码...", "1/1")
+                db.update_run(run_id, current_step="Python 代码")
                 self._exec_python_code(workflow.script_code, ctx)
                 completed_count = 1
             else:
-                target_steps = list(workflow.steps)
+                target_steps = list(unified_steps)
                 if step_ids:
                     id_set = set(step_ids)
                     target_steps = [s for s in target_steps if s.id in id_set]
@@ -1125,6 +1133,17 @@ class WorkflowRunner:
                     "step_states": handle.step_states,
                 },
             )
+
+    @staticmethod
+    def _resolve_unified_steps(workflow: Workflow) -> list[WorkflowStep]:
+        """Steps Flow and Code are one unified entity: always resolve executable steps seamlessly."""
+        if workflow.steps:
+            return list(workflow.steps)
+        if (workflow.script_code or "").strip():
+            ok, parsed, _, _ = python_to_steps(workflow.script_code, [])
+            if ok and parsed:
+                return parsed
+        return []
 
     def _run_steps_list(
         self,
@@ -1900,6 +1919,9 @@ class WorkflowRunner:
                 self._run_steps_list(branch, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
             return {"condition": cond}
 
+        if t == "loop_list":
+            return self._execute_loop_list(step, p, ctx, settings, handle, depth, log_fn, workflow_id=workflow_id)
+
         if t == "loop":
             loop_mode = str(p.get("loop_mode", "times"))
             if loop_mode == "for_each":
@@ -1998,6 +2020,438 @@ class WorkflowRunner:
             return res
 
         raise ValueError(f"不支持的步骤类型: {t}")
+
+    def _execute_loop_list(
+        self,
+        step: WorkflowStep,
+        p: dict[str, Any],
+        ctx: ExecutionContext,
+        settings: WorkflowSettings,
+        handle: Optional[ActiveRunHandle],
+        depth: int,
+        log_fn: Callable[..., None],
+        workflow_id: str = "",
+    ) -> dict[str, Any]:
+        """
+        Universal Dynamic List / Card Loop Engine (`loop_list`):
+        Supports BOTH Web Similar DOM Cards (`web_cards`) AND Zero-CDP Screen/Desktop/Remote-Desktop Lists
+        (`ocr_items`, `image_items`, `grid_step`), with dynamic count, fingerprint deduplication
+        (never chat with the same card twice!), auto-scroll pagination, and per-card error isolation!
+        """
+        source_mode = str(p.get("source_mode") or "web_cards").strip()
+        item_var = str(p.get("item_var") or "card_text").strip() or "card_text"
+        click_before = bool(p.get("click_before_children", True))
+        after_click_wait_ms = max(0, int(p.get("after_click_wait_ms", 600) or 600))
+        dedupe = bool(p.get("dedupe", True))
+        auto_scroll = bool(p.get("auto_scroll", True))
+        scroll_clicks = int(p.get("scroll_clicks", -6) or -6)
+        scroll_delta_y = int(p.get("scroll_delta_y", 650) or 650)
+        scroll_wait_ms = max(200, int(p.get("scroll_wait_ms", 900) or 900))
+        raw_max = int(p.get("max_items", 30) if p.get("max_items") not in (None, "") else 30)
+        cap = 500 if raw_max <= 0 else max(1, min(500, raw_max))
+        on_item_error = str(p.get("on_item_error") or "continue_item").strip()
+        return_mode = str(p.get("return_mode") or "none").strip()
+        region = p.get("region") if isinstance(p.get("region"), dict) else None
+        window_title = str(p.get("window_title") or "")
+
+        seen_fps: set[str] = set()
+        processed = 0
+        skipped_dupes = 0
+        failed_items = 0
+        empty_scrolls = 0
+
+        def _get_screen_bounds() -> tuple[int, int]:
+            try:
+                import ctypes
+                u32 = ctypes.windll.user32
+                return max(800, int(u32.GetSystemMetrics(0))), max(600, int(u32.GetSystemMetrics(1)))
+            except Exception:
+                return 1920, 1080
+
+        sw_all, sh_all = _get_screen_bounds()
+
+        def _park_mouse_safe(settle_sec: float = 0.12) -> None:
+            """
+            Park cursor at a neutral hover-free edge before scanning or after scrolling,
+            preventing accidental :hover popups/tooltips/menus from obscuring cards or corrupting fingerprints.
+            """
+            try:
+                if region and region.get("width", 0) > 0 and region.get("height", 0) > 0:
+                    rl, rt = int(region["left"]), int(region["top"])
+                    rw, rh = int(region["width"]), int(region["height"])
+                    if rl >= 24:
+                        px, py = max(8, rl - 16), max(40, min(sh_all - 40, rt + 16))
+                    elif rl + rw <= sw_all - 24:
+                        px, py = min(sw_all - 8, rl + rw + 16), max(40, min(sh_all - 40, rt + 16))
+                    else:
+                        px, py = 10, max(40, min(sh_all - 40, rt + rh // 2))
+                else:
+                    # Safe neutral left margin (never (0,0) hot corner, never over center cards)
+                    px, py = 10, max(90, min(sh_all - 90, sh_all // 2))
+                ctx._input_engine.move(px, py, duration=0.0)
+                if settle_sec > 0:
+                    ctx.sleep(settle_sec)
+            except Exception:
+                pass
+
+        def _is_in_safe_viewport(cx: int, cy: int) -> bool:
+            """Skip cards clipped within 22px of the bottom/top edge so scroll brings them cleanly into view first."""
+            edge_pad = 22
+            if region and region.get("width", 0) > 0 and region.get("height", 0) > 0:
+                rt = int(region["top"])
+                rb = rt + int(region["height"])
+                return (rt + 8) <= cy <= (rb - edge_pad)
+            return 28 <= cy <= (sh_all - 48)
+
+        def _scroll_gutter(fallback_xy: Optional[tuple[int, int]] = None) -> tuple[Optional[int], Optional[int]]:
+            """Prefer right-side safe gutter inside the list region so scrolling itself doesn't hover card centers."""
+            if region and region.get("width", 0) > 0 and region.get("height", 0) > 0:
+                gx = int(region["left"]) + max(16, int(region["width"]) - 22)
+                gy = int(region["top"]) + int(region["height"]) // 2
+                return gx, gy
+            if fallback_xy:
+                return fallback_xy
+            return sw_all // 2, sh_all // 2
+
+        from app.core.vision_engine import VisionEngine as _VE
+
+        def _smart_scroll_and_align(fallback_xy: Optional[tuple[int, int]] = None) -> bool:
+            """
+            Closed-loop overlap-safe scroll:
+            1. Captures before-scroll thumbnail.
+            2. Scrolls with gentle overlap-safe clicks (never skips cards!), then immediately parks mouse safely.
+            3. Waits until scrolling animation settles (2 steady frames), and verifies pixels actually moved.
+            Returns True if the list visually moved, False if we reached the true bottom!
+            """
+            before = _VE.capture_region_thumb(region=region, window_title=window_title)
+            # Gentle overlap-safe clicks: default -4 instead of huge jumps so ~35% overlap prevents skipped cards
+            gentle_clicks = scroll_clicks if p.get("scroll_clicks") not in (None, "") else -4
+            sx, sy = _scroll_gutter(fallback_xy)
+
+            def _do_wheel_and_settle(x_pos: Optional[int], y_pos: Optional[int]) -> float:
+                ctx._input_engine.scroll(clicks=gentle_clicks, x=x_pos, y=y_pos)
+                _park_mouse_safe(settle_sec=0.14)
+                if before is None:
+                    ctx.sleep(scroll_wait_ms / 1000.0)
+                    return 1.0
+                # Poll frame settle (smooth scroll / lazy-load) up to scroll_wait_ms
+                deadline = time.time() + max(0.35, scroll_wait_ms / 1000.0)
+                prev_f = _VE.capture_region_thumb(region=region, window_title=window_title)
+                while time.time() < deadline:
+                    if handle:
+                        handle.check_stop()
+                    ctx.sleep(0.16)
+                    cur_f = _VE.capture_region_thumb(region=region, window_title=window_title)
+                    if _VE.thumb_diff_ratio(prev_f, cur_f) < 0.005:
+                        prev_f = cur_f
+                        break
+                    prev_f = cur_f
+                return _VE.thumb_diff_ratio(before, prev_f)
+
+            moved_ratio = _do_wheel_and_settle(sx, sy)
+            if moved_ratio < 0.008 and fallback_xy and (sx, sy) != fallback_xy:
+                # Gutter may have been outside inner scroll container — retry once at last card coordinate
+                moved_ratio = _do_wheel_and_settle(fallback_xy[0], fallback_xy[1])
+            return moved_ratio >= 0.008
+
+        # ---- Mode 1: Web Similar DOM Cards (CDP / Playwright) ----
+        if source_mode == "web_cards":
+            selector = str(p.get("selector") or "").strip()
+            if not selector:
+                raise ValueError("请先在右侧属性栏拾取或填写网页同类卡片选择器")
+            list_page = ctx.web._ensure_page()
+            non_dedupe_cursor = 0
+
+            while processed < cap:
+                if handle:
+                    handle.check_stop()
+                if list_page and not list_page.is_closed():
+                    ctx.web._page = list_page
+                    try:
+                        list_page.bring_to_front()
+                    except Exception:
+                        pass
+
+                # Park virtual pointer at neutral (2, 2) so CSS :hover popups don't block cards
+                ctx.web.park_mouse_neutral()
+                items = ctx.web.query_list_items(selector)
+                target: Optional[dict[str, Any]] = None
+                if dedupe:
+                    for it in items:
+                        if it["fingerprint"] in seen_fps:
+                            skipped_dupes += 1
+                            continue
+                        target = it
+                        break
+                else:
+                    if non_dedupe_cursor < len(items):
+                        target = items[non_dedupe_cursor]
+                        non_dedupe_cursor += 1
+
+                if target is None:
+                    if auto_scroll and empty_scrolls < 2:
+                        empty_scrolls += 1
+                        log_fn(f"当前屏卡片已全部处理，对齐滚动加载更多（第 {empty_scrolls}/2 次）...", "info", step.id, step.name)
+                        moved = ctx.web.scroll_list_aligned(selector=selector, delta_y=scroll_delta_y)
+                        ctx.sleep(scroll_wait_ms / 1000.0)
+                        if not moved and empty_scrolls >= 2:
+                            break
+                        continue
+                    break
+
+                empty_scrolls = 0
+                seen_fps.add(target["fingerprint"])
+                ctx.vars["loop_index"] = processed
+                ctx.vars["card_index"] = processed + 1
+                ctx.vars[item_var] = target["text"]
+                card_label = target["text"][:32] or f"#{target['index'] + 1}"
+                log_fn(f"▶ 开始处理第 {processed + 1} 张网页卡片：{card_label}", "info", step.id, step.name)
+
+                try:
+                    if click_before:
+                        ctx.web.click_nth(selector, target["index"])
+                        if after_click_wait_ms > 0:
+                            ctx.sleep(after_click_wait_ms / 1000.0)
+                    if step.children:
+                        self._run_steps_list(step.children, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
+                    if return_mode in ("close_new_tab", "browser_back"):
+                        ctx.web.return_to_list_page(list_page, return_mode=return_mode)
+                        ctx.sleep(0.35)
+                    processed += 1
+                except (StopRequestedError, SkipRemainingError, TakeoverRecordError):
+                    raise
+                except Exception as item_err:
+                    if on_item_error == "continue_item":
+                        failed_items += 1
+                        log_fn(f"⚠ 第 {processed + 1} 张卡片处理异常，已自动跳过继续下一张：{item_err}", "warn", step.id, step.name)
+                        eff_ret = "close_new_tab" if (ctx.web._page and list_page and ctx.web._page != list_page) else return_mode
+                        if eff_ret in ("close_new_tab", "browser_back"):
+                            ctx.web.return_to_list_page(list_page, return_mode=eff_ret)
+                            ctx.sleep(0.35)
+                        continue
+                    raise
+
+            log_fn(
+                f"✓ 网页卡片循环完成：共处理 {processed} 张"
+                + (f"，跳过重复 {skipped_dupes} 次" if skipped_dupes else "")
+                + (f"，异常跳过 {failed_items} 张" if failed_items else ""),
+                "success",
+                step.id,
+                step.name,
+            )
+            return {"processed": processed, "skipped_duplicates": skipped_dupes, "failed_items": failed_items, "source_mode": source_mode}
+
+        # ---- Mode 2 & 3: Zero-CDP Screen Multi-Target OCR / OpenCV Image List ----
+        if source_mode in ("ocr_items", "image_items"):
+            query = str(p.get("query") or "").strip()
+            template = str(p.get("template") or "").strip()
+            if source_mode == "ocr_items" and not query:
+                raise ValueError("请填写每张卡片入口按钮上的文字（如「立即沟通」）")
+            if source_mode == "image_items" and not template:
+                raise ValueError("请框选每张卡片上的特征图标/按钮模板")
+            confidence = float(p.get("confidence", 0.82) or 0.82)
+            exact = bool(p.get("exact", False))
+            ox = int(p.get("offset_x", 0) or 0)
+            oy = int(p.get("offset_y", 0) or 0)
+            last_hit_xy: Optional[tuple[int, int]] = None
+            page_cursor = 0
+
+            while processed < cap:
+                if handle:
+                    handle.check_stop()
+
+                # Park cursor cleanly out of hover range before scanning the list!
+                _park_mouse_safe(settle_sec=0.12)
+
+                if source_mode == "ocr_items":
+                    hits = ctx.vision.find_all_texts(query=query, region=region, window_title=window_title, exact=exact)
+                else:
+                    hits = ctx.vision.find_image(template=template, confidence=confidence, region=region, window_title=window_title, find_all=True) or []
+
+                picked: Optional[tuple[dict[str, Any], str, str]] = None
+                clipped_remaining = False
+                if dedupe:
+                    for h in hits:
+                        if not _is_in_safe_viewport(int(h["cx"]), int(h["cy"])):
+                            clipped_remaining = True
+                            continue
+                        summary, fp = ctx.vision.card_fingerprint(h["cx"], h["cy"], region=region)
+                        if _VE.is_fingerprint_seen(fp, seen_fps):
+                            skipped_dupes += 1
+                            continue
+                        picked = (h, summary, fp)
+                        break
+                else:
+                    safe_hits = [h for h in hits if _is_in_safe_viewport(int(h["cx"]), int(h["cy"]))]
+                    if page_cursor < len(safe_hits):
+                        h = safe_hits[page_cursor]
+                        page_cursor += 1
+                        picked = (h, str(h.get("text") or ""), f"nodup_{processed}_{h['cx']}_{h['cy']}")
+                    elif len(safe_hits) < len(hits):
+                        clipped_remaining = True
+
+                if picked is None:
+                    if auto_scroll and empty_scrolls < 2:
+                        empty_scrolls += 1
+                        page_cursor = 0
+                        hint = "底部有半截卡片，微调滚屏对齐..." if clipped_remaining else f"当前屏列表已处理完，对齐滚屏加载更多（第 {empty_scrolls}/2 次）..."
+                        log_fn(hint, "info", step.id, step.name)
+                        moved = _smart_scroll_and_align(last_hit_xy)
+                        if not moved:
+                            log_fn("已检测到滚动条触底（画面无位移），自动结束循环", "info", step.id, step.name)
+                            break
+                        continue
+                    break
+
+                hit, summary, fp = picked
+                empty_scrolls = 0
+                seen_fps.add(fp)
+                last_hit_xy = (int(hit["cx"]), int(hit["cy"]))
+                ctx.vars["loop_index"] = processed
+                ctx.vars["card_index"] = processed + 1
+                ctx.vars[item_var] = summary or str(hit.get("text") or "")
+                log_fn(f"▶ 开始处理第 {processed + 1} 张屏幕卡片 ({hit['cx']},{hit['cy']}) {summary[:28]}", "info", step.id, step.name)
+
+                try:
+                    if click_before:
+                        ctx._input_engine.click(int(hit["cx"]) + ox, int(hit["cy"]) + oy)
+                        if after_click_wait_ms > 0:
+                            ctx.sleep(after_click_wait_ms / 1000.0)
+                    if step.children:
+                        self._run_steps_list(step.children, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
+                    processed += 1
+                except (StopRequestedError, SkipRemainingError, TakeoverRecordError):
+                    raise
+                except Exception as item_err:
+                    if on_item_error == "continue_item":
+                        failed_items += 1
+                        log_fn(f"⚠ 第 {processed + 1} 张卡片执行失败，已跳过继续下一张：{item_err}", "warn", step.id, step.name)
+                        continue
+                    raise
+
+            log_fn(
+                f"✓ 屏幕列表循环完成：共处理 {processed} 张"
+                + (f"，跳过重复 {skipped_dupes} 次" if skipped_dupes else "")
+                + (f"，异常跳过 {failed_items} 张" if failed_items else ""),
+                "success",
+                step.id,
+                step.name,
+            )
+            return {"processed": processed, "skipped_duplicates": skipped_dupes, "failed_items": failed_items, "source_mode": source_mode}
+
+        # ---- Mode 4: Adaptive Irregular-Card / Two-Point Step List (`grid_step`) ----
+        start_x = int(p.get("start_x", 0) or 0)
+        start_y = int(p.get("start_y", 0) or 0)
+        step_x = int(p.get("step_x", 0) or 0)
+        step_y = int(p.get("step_y", 90) or 0)
+        per_page = max(1, int(p.get("count", 6) or 6))
+        is_vertical_list = abs(step_x) <= 20 and abs(step_y) >= 24
+        page_no = 0
+        last_xy: tuple[int, int] = (start_x, start_y)
+
+        while processed < cap:
+            if handle:
+                handle.check_stop()
+
+            # Park mouse safely before scanning so hover tooltips/menus never interfere!
+            _park_mouse_safe(settle_sec=0.12)
+
+            # For vertical lists, auto-cluster real irregular card blocks so uneven card heights NEVER drift!
+            candidate_slots: list[dict[str, Any]] = []
+            if is_vertical_list:
+                try:
+                    detected = ctx.vision.detect_irregular_card_slots(
+                        start_x=start_x,
+                        start_y=start_y,
+                        approx_step_y=abs(step_y),
+                        region=region,
+                        window_title=window_title,
+                    )
+                    if len(detected) >= 2:
+                        candidate_slots = detected
+                except Exception:
+                    candidate_slots = []
+
+            if not candidate_slots:
+                # Fallback to regular grid slots (for purely graphical / horizontal grids)
+                for slot_i in range(per_page):
+                    tx = start_x + step_x * slot_i
+                    ty = start_y + step_y * slot_i
+                    if region and region.get("width", 0) > 0 and region.get("height", 0) > 0:
+                        if not (
+                            region["left"] <= tx <= region["left"] + region["width"]
+                            and region["top"] <= ty <= region["top"] + region["height"]
+                        ):
+                            break
+                    candidate_slots.append({"cx": tx, "cy": ty, "text": ""})
+
+            picked_slot: Optional[tuple[int, int, str, str]] = None
+            for sl in candidate_slots:
+                tx, ty = int(sl["cx"]), int(sl["cy"])
+                if not _is_in_safe_viewport(tx, ty):
+                    continue
+                if dedupe:
+                    summary, fp = ctx.vision.card_fingerprint(tx, ty, region=region)
+                    if not summary and sl.get("text"):
+                        summary = str(sl["text"])[:120]
+                        fp = summary[:90].lower()
+                    if ctx.vision.is_fingerprint_seen(fp, seen_fps):
+                        skipped_dupes += 1
+                        continue
+                else:
+                    summary = str(sl.get("text") or "")
+                    fp = f"grid_{page_no}_{tx}_{ty}"
+                picked_slot = (tx, ty, summary, fp)
+                break
+
+            if picked_slot is None:
+                page_no += 1
+                if not auto_scroll or processed >= cap:
+                    break
+                empty_scrolls += 1
+                if empty_scrolls > 2:
+                    break
+                log_fn(f"当前屏卡片已处理完，对齐滚屏加载后续卡片（第 {empty_scrolls}/2 次）...", "info", step.id, step.name)
+                moved = _smart_scroll_and_align(last_xy)
+                if not moved:
+                    log_fn("已检测到滚动条触底（画面无位移），自动结束循环", "info", step.id, step.name)
+                    break
+                continue
+
+            tx, ty, summary, fp = picked_slot
+            empty_scrolls = 0
+            seen_fps.add(fp)
+            last_xy = (tx, ty)
+            ctx.vars["loop_index"] = processed
+            ctx.vars["card_index"] = processed + 1
+            ctx.vars[item_var] = summary
+            log_fn(f"▶ 智能定位处理第 {processed + 1} 张卡片 ({tx},{ty}) {summary[:26]}", "info", step.id, step.name)
+            try:
+                if click_before:
+                    ctx._input_engine.click(tx, ty)
+                    if after_click_wait_ms > 0:
+                        ctx.sleep(after_click_wait_ms / 1000.0)
+                if step.children:
+                    self._run_steps_list(step.children, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
+                processed += 1
+            except (StopRequestedError, SkipRemainingError, TakeoverRecordError):
+                raise
+            except Exception as item_err:
+                if on_item_error == "continue_item":
+                    failed_items += 1
+                    log_fn(f"⚠ 第 {processed + 1} 张卡片异常已跳过：{item_err}", "warn", step.id, step.name)
+                    continue
+                raise
+
+        log_fn(
+            f"✓ 自适应卡片循环完成：共处理 {processed} 张"
+            + (f"，跳过重复 {skipped_dupes} 次" if skipped_dupes else "")
+            + (f"，异常跳过 {failed_items} 张" if failed_items else ""),
+            "success",
+            step.id,
+            step.name,
+        )
+        return {"processed": processed, "skipped_duplicates": skipped_dupes, "failed_items": failed_items, "source_mode": source_mode}
 
     def _wait_click_target_ready(
         self,

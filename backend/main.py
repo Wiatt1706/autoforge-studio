@@ -10,6 +10,7 @@ from app.api import approvals, blueprints, pools, runs, schedules, tools, update
 from app.config import (
     APP_VERSION,
     APPROVALS_DIR,
+    ENV_MODE,
     FRONTEND_DIST_DIR,
     IS_FROZEN,
     RELEASE_REPO,
@@ -60,7 +61,8 @@ def _on_recorder_finish(finish_payload: dict) -> None:
                     merged.extend(new_steps)
             else:
                 merged.extend(new_steps)
-            db.update_workflow(wf_id, WorkflowUpdate(steps=merged))
+            from app.core.code_sync import steps_to_python
+            db.update_workflow(wf_id, WorkflowUpdate(steps=merged, script_code=steps_to_python(merged)))
             stitched = True
 
     broadcaster.emit("recorder_finished", {**finish_payload, "stitched": stitched})
@@ -158,6 +160,8 @@ def health():
         "status": "ok",
         "engine": "AutoForge Studio",
         "version": APP_VERSION,
+        "env_mode": ENV_MODE,
+        "port": SERVER_PORT,
         "is_frozen": IS_FROZEN,
         "release_repo": RELEASE_REPO,
         "desktop_interactive": win_count > 0,

@@ -185,6 +185,13 @@ def _draw_vector_icon(draw: ImageDraw.ImageDraw, kind: str, cx: int, cy: int, sz
             (cx - r, cy), (cx - int(r * 0.28), cy - int(r * 0.28)),
         ]
         draw.polygon(pts, fill=c)
+    elif kind == "loop":
+        # Crisp rounded-cycle arrows icon
+        draw.arc([cx - r, cy - int(r * 0.78), cx + r, cy + int(r * 0.78)], start=200, end=350, fill=c, width=sw)
+        draw.arc([cx - r, cy - int(r * 0.78), cx + r, cy + int(r * 0.78)], start=20, end=170, fill=c, width=sw)
+        aw = max(2, int(r * 0.34))
+        draw.polygon([(cx + r, cy - int(r * 0.15)), (cx + r - aw * 2, cy - int(r * 0.15) - aw), (cx + r - aw, cy - int(r * 0.15) + aw)], fill=c)
+        draw.polygon([(cx - r, cy + int(r * 0.15)), (cx - r + aw * 2, cy + int(r * 0.15) + aw), (cx - r + aw, cy + int(r * 0.15) - aw)], fill=c)
     elif kind == "close":
         d = int(r * 0.62)
         draw.line([(cx - d, cy - d), (cx + d, cy + d)], fill=c, width=sw)
@@ -506,7 +513,7 @@ class CanvasSegmentControl:
 
 
 class RoundedInput:
-    """Clean shadcn-style rounded text input (no ugly Win32 sunken border!)."""
+    """Clean shadcn-style rounded text input with optional placeholder (no ugly Win32 sunken border!)."""
 
     def __init__(
         self,
@@ -514,16 +521,19 @@ class RoundedInput:
         initial: str = "",
         mono: bool = False,
         parent_bg: str = C_BG,
+        placeholder: str = "",
     ) -> None:
         import tkinter as tk
 
-        self.var = tk.StringVar(value=initial)
+        self._placeholder = placeholder
+        self._showing_ph = bool(placeholder and not initial)
+        self.var = tk.StringVar(value=placeholder if self._showing_ph else initial)
         self.frame = tk.Frame(parent, bg=C_BG, highlightbackground=C_BORDER, highlightcolor=C_BLUE, highlightthickness=1)
         self.entry = tk.Entry(
             self.frame,
             textvariable=self.var,
             bg=C_BG,
-            fg=C_INK,
+            fg=C_MUTED if self._showing_ph else C_INK,
             insertbackground=C_BLUE,
             relief="flat",
             bd=0,
@@ -532,11 +542,39 @@ class RoundedInput:
         )
         self.entry.pack(fill="x", padx=9, pady=6)
 
+        if placeholder:
+            def _on_focus_in(_e: Any = None) -> None:
+                if self._showing_ph:
+                    self._showing_ph = False
+                    self.var.set("")
+                    self.entry.config(fg=C_INK)
+
+            def _on_focus_out(_e: Any = None) -> None:
+                if not self.var.get():
+                    self._showing_ph = True
+                    self.var.set(self._placeholder)
+                    self.entry.config(fg=C_MUTED)
+
+            self.entry.bind("<FocusIn>", _on_focus_in)
+            self.entry.bind("<FocusOut>", _on_focus_out)
+
     def get(self) -> str:
+        if self._showing_ph:
+            return ""
         return self.var.get()
 
     def set(self, val: str) -> None:
-        self.var.set(val)
+        if val:
+            self._showing_ph = False
+            self.entry.config(fg=C_INK)
+            self.var.set(val)
+        elif self._placeholder:
+            self._showing_ph = True
+            self.entry.config(fg=C_MUTED)
+            self.var.set(self._placeholder)
+        else:
+            self._showing_ph = False
+            self.var.set("")
 
     def pack(self, **kw: Any) -> "RoundedInput":
         self.frame.pack(**kw)
@@ -1657,7 +1695,7 @@ def main_recorder_pill_light(api_base: str) -> None:
                 # 1ms check if CDP is already active; if not, seamlessly use instant Zero-CDP UIA Element Picker!
                 cdp_live = False
                 try:
-                    st = http.get_json("/api/tools/web/cdp-status?cdp_url=http://127.0.0.1:9222", timeout=1.5)
+                    st = http.get_json("/api/tools/browser/cdp-status?cdp_url=http://127.0.0.1:9222", timeout=1.5)
                     cdp_live = bool(st.get("connected"))
                 except Exception:
                     cdp_live = False
@@ -1933,6 +1971,472 @@ def main_recorder_pill_light(api_base: str) -> None:
         finalize_size()
 
     # ========================================================================
+    # TOOL 1.5: 循环列表 / 批量卡片遍历 (网页同类卡片 + 通用桌面/远控屏幕列表!)
+    # ========================================================================
+    def open_loop_list_popover():
+        if active_drawer["kind"] == "loop_list":
+            close_active_drawer(resume=True)
+            return
+        dlg, body, footer, close_holder, finalize_size = create_popover_sheet(
+            "loop_list",
+            "循环遍历列表 / 卡片（只示范 1 张自动跑完全部）",
+            "自动识别动态查询出的所有卡片，进入循环体后按正常习惯聊完第 1 张并返回列表，点「退出循环」即完成",
+            width=540,
+            accent_color=C_GREEN_INK,
+        )
+
+        def close_me(resume: bool = True):
+            if dlg.winfo_exists():
+                dlg.destroy()
+            if active_drawer.get("win") is dlg:
+                active_drawer["kind"] = None
+                active_drawer["win"] = None
+                active_drawer["close_fn"] = None
+                _highlight_tab(None)
+            if resume:
+                resume_after_modal()
+
+        active_drawer["close_fn"] = close_me
+        close_holder["fn"] = lambda: close_me(resume=True)
+        dlg.bind("<Escape>", lambda _e: close_me(resume=True))
+
+        ls: dict[str, Any] = {
+            "mode": "web_cards",
+            "selector": "",
+            "template": "",
+            "region": None,
+            "pt1": None,
+            "pt2": None,
+            "first_xy": None,
+            "count": 0,
+            "return_mode": "none",
+        }
+
+        tab_web = tk.Frame(body, bg=C_BG)
+        tab_ocr = tk.Frame(body, bg=C_BG)
+        tab_img = tk.Frame(body, bg=C_BG)
+        tab_grid = tk.Frame(body, bg=C_BG)
+        tabs_map = {"web_cards": tab_web, "ocr_items": tab_ocr, "image_items": tab_img, "grid_step": tab_grid}
+
+        status_lbl = tk.Label(body, text="", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8), anchor="w", justify="left", wraplength=490)
+
+        def switch_tab(m: str):
+            ls["mode"] = m
+            for f in tabs_map.values():
+                f.pack_forget()
+            tabs_map[m].pack(fill="x", pady=(8, 4), before=common_box)
+            finalize_size()
+
+        mode_seg = CanvasSegmentControl(
+            body,
+            options=[
+                ("web_cards", "智能点2张识别"),
+                ("ocr_items", "找字遍历"),
+                ("image_items", "找图遍历"),
+                ("grid_step", "步进坐标"),
+            ],
+            initial="web_cards",
+            on_change=switch_tab,
+        )
+        mode_seg.pack(anchor="w")
+
+        # --- Tab 1: Smart 2-Click Card Picker (Auto CDP if live, seamless Zero-CDP fallback on regular Chrome/Desktop!) ---
+        web_card = tk.Frame(tab_web, bg=C_SUB, highlightbackground=C_BORDER, highlightthickness=1, padx=12, pady=10)
+        web_card.pack(fill="x", pady=(0, 6))
+        web_info = tk.Label(
+            web_card,
+            text="直接点第 1 张卡片 → 再点第 2 张卡片，自动适配普通浏览器 / CDP / 桌面列表（免配置）",
+            fg=C_SEC, bg=C_SUB, font=(UI_FONT, 8), anchor="w", wraplength=335, justify="left",
+        )
+        web_info.pack(side="left", fill="x", expand=True)
+
+        def do_pick_web_similar():
+            dlg.withdraw()
+            root.withdraw()
+
+            def _check_and_pick():
+                cdp_live = False
+                try:
+                    st = http.get_json("/api/tools/browser/cdp-status?cdp_url=http://127.0.0.1:9222", timeout=1.2)
+                    cdp_live = bool(st.get("connected"))
+                except Exception:
+                    cdp_live = False
+
+                if cdp_live:
+                    res = {}
+                    err = ""
+                    try:
+                        res = http.post_json("/api/tools/browser/pick-similar", {"cdp_url": "http://127.0.0.1:9222"}, timeout=120.0)
+                    except Exception as exc:
+                        err = str(exc)
+
+                    def _done_cdp():
+                        root.deiconify()
+                        if dlg.winfo_exists():
+                            dlg.deiconify()
+                            dlg.lift()
+                        if not err and not res.get("cancelled") and res.get("selector"):
+                            ls["mode"] = "web_cards"
+                            ls["selector"] = res["selector"]
+                            ls["count"] = int(res.get("count", 0))
+                            samples = " / ".join(s[:12] for s in (res.get("sample_texts") or [])[:3] if s)
+                            if dlg.winfo_exists():
+                                web_sel_in.set(res["selector"])
+                                web_info.config(
+                                    text=f"✓ CDP 已识别 {ls['count']} 张同类卡片" + (f"：{samples}" if samples else ""),
+                                    fg=C_GREEN_INK,
+                                )
+                                finalize_size()
+                        elif err and dlg.winfo_exists():
+                            web_info.config(text="CDP 拾取未响应，已切换免 CDP 两点识别，请重试", fg=C_AMBER_INK)
+
+                    root.after(0, _done_cdp)
+                    return
+
+                # Seamless Zero-CDP 2-click picker (exact same magic as Extract Web Element!)
+                def _launch_zero_cdp_two_clicks():
+                    def _on_p1(r1: dict[str, Any]):
+                        if r1.get("cancelled"):
+                            root.deiconify()
+                            if dlg.winfo_exists():
+                                dlg.deiconify()
+                                dlg.lift()
+                            return
+                        p1 = (int(r1["x"]), int(r1["y"]))
+
+                        def _on_p2(r2: dict[str, Any]):
+                            root.deiconify()
+                            if dlg.winfo_exists():
+                                dlg.deiconify()
+                                dlg.lift()
+                            if r2.get("cancelled"):
+                                return
+                            p2 = (int(r2["x"]), int(r2["y"]))
+                            if dlg.winfo_exists():
+                                web_info.config(text="正在免 CDP 智能分析两张卡片结构...", fg=C_BLUE_INK)
+
+                            def _resolve_two():
+                                try:
+                                    res2 = http.post_json(
+                                        "/api/tools/list/resolve-two-points",
+                                        {"p1": [p1[0], p1[1]], "p2": [p2[0], p2[1]], "region": ls["region"]},
+                                        timeout=20.0,
+                                    )
+                                except Exception as exc:
+                                    res2 = {"ok": False, "detail": str(exc)}
+
+                                def _apply_zero_cdp():
+                                    if not dlg.winfo_exists():
+                                        return
+                                    if not res2.get("ok"):
+                                        web_info.config(text=f"识别失败：{res2.get('detail', '')[:50]}", fg=C_RED_INK)
+                                        return
+                                    rmode = res2.get("resolved_mode", "grid_step")
+                                    ls["count"] = int(res2.get("count", 0))
+                                    ls["first_xy"] = res2.get("first_xy") or [p1[0], p1[1]]
+                                    if rmode == "ocr_items":
+                                        ocr_q_in.set(res2.get("query", ""))
+                                        mode_seg.set("ocr_items")
+                                        status_lbl.config(text=f"✓ {res2.get('summary', '')}", fg=C_GREEN_INK)
+                                    else:
+                                        ls["pt1"] = p1
+                                        ls["pt2"] = p2
+                                        grid_info.config(text=f"✓ {res2.get('summary', '')}", fg=C_GREEN_INK)
+                                        mode_seg.set("grid_step")
+                                        status_lbl.config(text="✓ 免 CDP 步进已就绪，可直接点击右下角进入循环体录制", fg=C_GREEN_INK)
+                                    finalize_size()
+
+                                root.after(0, _apply_zero_cdp)
+
+                            threading.Thread(target=_resolve_two, daemon=True).start()
+
+                        _open_inline_point_picker(root, _on_p2, hint="免 CDP 识别 (2/2)：左键点击【第 2 张同类卡片】或按钮  ·  ESC 取消")
+
+                    _open_inline_point_picker(root, _on_p1, hint="免 CDP 识别 (1/2)：左键点击【第 1 张卡片】或卡片上的入口按钮  ·  ESC 取消")
+
+                root.after(0, _launch_zero_cdp_two_clicks)
+
+            threading.Thread(target=_check_and_pick, daemon=True).start()
+
+        CanvasPillButton(
+            web_card, "点2张识别", do_pick_web_similar, icon="spark",
+            bg=C_BLUE, hover_bg=C_BLUE_HOVER, fg="#FFFFFF", parent_bg=C_SUB, height=30, radius=10, padx=12, bold=True,
+        ).pack(side="right", padx=(8, 0))
+
+        web_sel_in = RoundedInput(tab_web, initial="", mono=True, placeholder="CDP 模式下自动生成 CSS 选择器（免 CDP 时点上方按钮自动适配）")
+        web_sel_in.pack(fill="x", pady=(0, 6))
+
+        tk.Label(tab_web, text="单张卡片操作完如何返回列表？", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 3))
+        CanvasSegmentControl(
+            tab_web,
+            options=[("none", "我自己录返回动作"), ("close_new_tab", "自动关新页签"), ("browser_back", "自动浏览器后退")],
+            initial="none",
+            on_change=lambda v: ls.update(return_mode=v),
+        ).pack(anchor="w")
+
+        # --- Tab 2: Screen Multi-OCR (Zero CDP) ---
+        tk.Label(tab_ocr, text="每张卡片共有的入口按钮文字（如：立即沟通、打招呼、查看）", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 3))
+        ocr_row = tk.Frame(tab_ocr, bg=C_BG)
+        ocr_row.pack(fill="x", pady=(0, 6))
+        ocr_q_in = RoundedInput(ocr_row, initial="")
+        ocr_q_in.pack(side="left", fill="x", expand=True)
+
+        def preview_ocr_list():
+            q = ocr_q_in.get().strip()
+            if not q:
+                status_lbl.config(text="请先输入按钮文字再扫描", fg=C_AMBER_INK)
+                return
+            status_lbl.config(text="正在扫描屏幕卡片...", fg=C_BLUE_INK)
+            dlg.withdraw()
+
+            def _go():
+                res = {}
+                try:
+                    res = http.post_json("/api/tools/list/preview", {"source_mode": "ocr_items", "query": q, "region": ls["region"]}, timeout=20.0)
+                except Exception as exc:
+                    res = {"ok": False, "detail": str(exc)}
+
+                def _apply():
+                    if dlg.winfo_exists():
+                        dlg.deiconify()
+                        dlg.lift()
+                        if res.get("ok"):
+                            ls["count"] = int(res.get("count", 0))
+                            ls["first_xy"] = res.get("first_xy")
+                            status_lbl.config(text=f"✓ 当前屏识别到 {ls['count']} 张卡片（将按从上到下依次遍历）", fg=C_GREEN_INK if ls["count"] else C_AMBER_INK)
+                        else:
+                            status_lbl.config(text=f"扫描失败：{res.get('detail', '')[:45]}", fg=C_RED_INK)
+                        finalize_size()
+
+                root.after(0, _apply)
+
+            threading.Thread(target=_go, daemon=True).start()
+
+        CanvasPillButton(ocr_row, "扫描", preview_ocr_list, icon="eye", bg=C_SUB, hover_bg=C_MUTED_BG, fg=C_BLUE_INK, border=C_BLUE_BORDER, height=30, radius=9, padx=10).pack(side="right", padx=(6, 0))
+
+        # --- Tab 3: Screen Multi-Image (Zero CDP) ---
+        img_card = tk.Frame(tab_img, bg=C_SUB, highlightbackground=C_BORDER, highlightthickness=1, padx=10, pady=8)
+        img_card.pack(fill="x", pady=(0, 6))
+        img_info = tk.Label(img_card, text="框选每张卡片上重复出现的按钮或图标（如聊天气泡图标）", fg=C_SEC, bg=C_SUB, font=(UI_FONT, 8), anchor="w")
+        img_info.pack(side="left", fill="x", expand=True)
+
+        def crop_card_icon():
+            dlg.withdraw()
+            root.withdraw()
+
+            def _on_c(r: dict[str, Any]):
+                root.deiconify()
+                if dlg.winfo_exists():
+                    dlg.deiconify()
+                    dlg.lift()
+                if not r.get("cancelled") and r.get("filename"):
+                    ls["template"] = r["filename"]
+                    rg = r.get("region") or {}
+                    ls["first_xy"] = [int(rg.get("left", 0)) + int(rg.get("width", 0)) // 2, int(rg.get("top", 0)) + int(rg.get("height", 0)) // 2]
+                    if dlg.winfo_exists():
+                        img_info.config(text=f"✓ 已捕获卡片模板：{r['filename']}", fg=C_GREEN_INK)
+                        finalize_size()
+
+            _open_inline_cropper(root, _on_c, save_name=f"card_{int(time.time()) % 10000}")
+
+        CanvasPillButton(img_card, "框选模板", crop_card_icon, icon="crop", bg=C_BLUE, hover_bg=C_BLUE_HOVER, fg="#FFFFFF", parent_bg=C_SUB, height=28, radius=9, padx=10, bold=True).pack(side="right", padx=(8, 0))
+
+        # --- Tab 4: Two-Point Equal-Step Grid (Zero CDP, works on ANY app/RD!) ---
+        grid_card = tk.Frame(tab_grid, bg=C_SUB, highlightbackground=C_BORDER, highlightthickness=1, padx=10, pady=8)
+        grid_card.pack(fill="x", pady=(0, 6))
+        grid_info = tk.Label(grid_card, text="依次点选第 1 张卡片、第 2 张卡片，自动计算间距步进", fg=C_SEC, bg=C_SUB, font=(UI_FONT, 8), anchor="w")
+        grid_info.pack(side="left", fill="x", expand=True)
+
+        def pick_two_grid_pts():
+            dlg.withdraw()
+            root.withdraw()
+
+            def _on_p1(r1: dict[str, Any]):
+                if r1.get("cancelled"):
+                    root.deiconify()
+                    if dlg.winfo_exists():
+                        dlg.deiconify()
+                    return
+                ls["pt1"] = (int(r1["x"]), int(r1["y"]))
+                ls["first_xy"] = [int(r1["x"]), int(r1["y"])]
+
+                def _on_p2(r2: dict[str, Any]):
+                    root.deiconify()
+                    if dlg.winfo_exists():
+                        dlg.deiconify()
+                        dlg.lift()
+                    if not r2.get("cancelled"):
+                        ls["pt2"] = (int(r2["x"]), int(r2["y"]))
+                        dx = ls["pt2"][0] - ls["pt1"][0]
+                        dy = ls["pt2"][1] - ls["pt1"][1]
+                        if dlg.winfo_exists():
+                            grid_info.config(
+                                text=f"✓ 首卡 {ls['pt1']} · 步进 Δ=({dx:+d}, {dy:+d})px",
+                                fg=C_GREEN_INK,
+                            )
+                            finalize_size()
+
+                _open_inline_point_picker(root, _on_p2, hint="步骤 2/2：左键点击【第 2 张同类卡片】位置  ·  ESC 取消")
+
+            _open_inline_point_picker(root, _on_p1, hint="步骤 1/2：左键点击【第 1 张卡片】位置  ·  ESC 取消")
+
+        CanvasPillButton(grid_card, "点选两张卡", pick_two_grid_pts, icon="crop", bg=C_BLUE, hover_bg=C_BLUE_HOVER, fg="#FFFFFF", parent_bg=C_SUB, height=28, radius=9, padx=10, bold=True).pack(side="right", padx=(8, 0))
+
+        # --- Clean Primary Action + Collapsible Advanced Options (Progressive Disclosure!) ---
+        common_box = tk.Frame(body, bg=C_BG)
+        common_box.pack(fill="x", pady=(4, 0))
+
+        click_first_sw = CanvasToggleSwitch(common_box, "立即点开第 1 张卡片，并进入循环体示范录制", initial=True)
+        click_first_sw.pack(fill="x", pady=(2, 4))
+
+        adv_open = {"v": False}
+        adv_hdr = tk.Frame(common_box, bg=C_BG, cursor="hand2")
+        adv_hdr.pack(fill="x", pady=(2, 2))
+        adv_lbl = tk.Label(
+            adv_hdr,
+            text="▸ 更多选项（已默认开启：防重去重 · 自动滚屏 · 全屏范围）",
+            fg=C_MUTED,
+            bg=C_BG,
+            font=(UI_FONT, 8),
+            anchor="w",
+            cursor="hand2",
+        )
+        adv_lbl.pack(side="left", fill="x", expand=True)
+
+        adv_body = tk.Frame(common_box, bg=C_SUB, highlightbackground=C_BORDER, highlightthickness=1, padx=10, pady=8)
+
+        reg_row = tk.Frame(adv_body, bg=C_SUB)
+        reg_row.pack(fill="x", pady=(0, 6))
+        reg_lbl = tk.Label(reg_row, text="限定区域：全屏（可选框选列表区更精准）", fg=C_SEC, bg=C_SUB, font=(UI_FONT, 8), anchor="w")
+        reg_lbl.pack(side="left", fill="x", expand=True)
+
+        def pick_list_region():
+            dlg.withdraw()
+            root.withdraw()
+
+            def _on_rg(r: dict[str, Any]):
+                root.deiconify()
+                if dlg.winfo_exists():
+                    dlg.deiconify()
+                    dlg.lift()
+                if not r.get("cancelled") and r.get("region"):
+                    ls["region"] = r["region"]
+                    rg = r["region"]
+                    if dlg.winfo_exists():
+                        reg_lbl.config(text=f"✓ 已限定列表区 ({rg['left']},{rg['top']}) {rg['width']}×{rg['height']}", fg=C_GREEN_INK)
+
+            _open_inline_cropper(root, _on_rg)
+
+        CanvasPillButton(reg_row, "框选列表区", pick_list_region, icon="crop", bg=C_BG, hover_bg=C_MUTED_BG, fg=C_BLUE_INK, border=C_BLUE_BORDER, parent_bg=C_SUB, height=25, radius=8, padx=8).pack(side="right")
+
+        dedupe_sw = CanvasToggleSwitch(adv_body, "防重复去重（返回刷新绝不重复处理同一张卡）", initial=True, bg=C_SUB)
+        dedupe_sw.pack(fill="x", pady=(2, 2))
+        scroll_sw = CanvasToggleSwitch(adv_body, "当前屏完成后自动滚屏加载更多，到底自动结束", initial=True, bg=C_SUB)
+        scroll_sw.pack(fill="x", pady=(2, 0))
+
+        def _toggle_adv(_e: Any = None):
+            adv_open["v"] = not adv_open["v"]
+            if adv_open["v"]:
+                adv_lbl.config(text="▾ 收起更多选项", fg=C_BLUE_INK)
+                adv_body.pack(fill="x", pady=(4, 4), after=adv_hdr)
+            else:
+                adv_lbl.config(text="▸ 更多选项（已默认开启：防重去重 · 自动滚屏 · 全屏范围）", fg=C_MUTED)
+                adv_body.pack_forget()
+            finalize_size()
+
+        adv_hdr.bind("<Button-1>", _toggle_adv)
+        adv_lbl.bind("<Button-1>", _toggle_adv)
+
+        status_lbl.pack(fill="x", pady=(4, 0))
+
+        tab_web.pack(fill="x", pady=(8, 4), before=common_box)
+
+        def on_enter_loop():
+            m = ls["mode"]
+            params: dict[str, Any] = {
+                "source_mode": m,
+                "item_var": "card_text",
+                "click_before_children": True,
+                "after_click_wait_ms": 600,
+                "dedupe": dedupe_sw.get(),
+                "auto_scroll": scroll_sw.get(),
+                "max_items": 30,
+                "on_item_error": "continue_item",
+                "return_mode": ls["return_mode"] if m == "web_cards" else "none",
+                "region": ls["region"],
+            }
+            step_name = "遍历列表卡片"
+            live_web_sel = ""
+            live_xy = None
+
+            if m == "web_cards":
+                sel = web_sel_in.get().strip() or ls["selector"]
+                if not sel:
+                    status_lbl.config(text="请先点击「点2张识别」或填写同类卡片选择器", fg=C_AMBER_INK)
+                    return
+                params["selector"] = sel
+                step_name = f"遍历网页卡片（{ls['count'] or '动态'}张 · {sel[:18]}）"
+                live_web_sel = sel if click_first_sw.get() else ""
+            elif m == "ocr_items":
+                q = ocr_q_in.get().strip()
+                if not q:
+                    status_lbl.config(text="请填写卡片入口按钮文字（如：立即沟通）", fg=C_AMBER_INK)
+                    return
+                params["query"] = q
+                params["exact"] = False
+                step_name = f"遍历找字卡片「{q[:14]}」"
+                live_xy = ls["first_xy"] if click_first_sw.get() else None
+            elif m == "image_items":
+                if not ls["template"]:
+                    status_lbl.config(text="请先点击「框选模板」截取卡片共有图标/按钮", fg=C_AMBER_INK)
+                    return
+                params["template"] = ls["template"]
+                params["confidence"] = 0.82
+                step_name = f"遍历找图卡片「{ls['template'].replace('.png', '')[:14]}」"
+                live_xy = ls["first_xy"] if click_first_sw.get() else None
+            else:
+                if not ls["pt1"] or not ls["pt2"]:
+                    status_lbl.config(text="请先点击「点选两张卡」标定第 1、2 张卡片位置", fg=C_AMBER_INK)
+                    return
+                params["start_x"] = ls["pt1"][0]
+                params["start_y"] = ls["pt1"][1]
+                params["step_x"] = ls["pt2"][0] - ls["pt1"][0]
+                params["step_y"] = ls["pt2"][1] - ls["pt1"][1]
+                params["count"] = 6
+                step_name = f"步进遍历卡片 Δ({params['step_x']:+d},{params['step_y']:+d})"
+                live_xy = list(ls["pt1"]) if click_first_sw.get() else None
+
+            step_obj = {
+                "name": step_name,
+                "type": "loop_list",
+                "comment": "单张卡片循环体：运行时自动逐张点开卡片、去重防重发、滚屏翻页并执行子步骤",
+                "params": params,
+                "children": [],
+            }
+            payload: dict[str, Any] = {
+                "steps": [step_obj],
+                "enter_branch": "loop",
+                "branch_label": "循环录制中",
+            }
+            if live_web_sel:
+                payload["live_click_web_selector"] = live_web_sel
+            elif live_xy and len(live_xy) == 2:
+                payload["live_click_only"] = True
+                payload["live_click_x"] = int(live_xy[0])
+                payload["live_click_y"] = int(live_xy[1])
+
+            close_me(resume=False)
+            post_bg(
+                "/api/tools/recorder/insert-step",
+                payload,
+                lambda _r: (step_lbl.config(text="循环中：请示范聊完1张并返回", fg=C_GREEN_INK), resume_after_modal()),
+            )
+
+        CanvasPillButton(footer, "取消", lambda: close_me(resume=True), bg=C_BG, hover_bg=C_MUTED_BG, fg=C_SEC, border=C_BORDER, parent_bg=C_SUB, height=30, radius=15, padx=14).pack(side="left")
+        CanvasPillButton(footer, "进入循环体录制", on_enter_loop, icon="loop", bg=C_GREEN_INK, hover_bg="#166534", fg="#FFFFFF", parent_bg=C_SUB, height=30, radius=15, padx=16, bold=True).pack(side="right")
+        finalize_size()
+
+    # ========================================================================
     # TOOL 2: Instant (<40ms) 1-Click Seamless `找图点` (In-Process Cropper + Live Click!)
     # ========================================================================
     def quick_image_click():
@@ -2149,7 +2653,7 @@ def main_recorder_pill_light(api_base: str) -> None:
         finalize_size()
 
     # ========================================================================
-    # TOOL 4: 用变量 / 数据池填入 (Live Extracted Vars + Pools + Secrets)
+    # TOOL 4: 用变量 / 数据池填入 (Scalable Searchable Picker for 1 ~ 500+ Vars & Pools)
     # ========================================================================
     def open_data_var_popover(prefer_extracted: bool = False):
         if active_drawer["kind"] == "vars":
@@ -2157,9 +2661,9 @@ def main_recorder_pill_light(api_base: str) -> None:
             return
         dlg, body, footer, close_holder, finalize_size = create_popover_sheet(
             "vars",
-            "使用提取结果 / 数据池 / 变量",
-            "点选任意已提取变量或数据池，立刻把真实值填入当前焦点框并生成动态步骤",
-            width=510,
+            "插入动态变量 / 数据池",
+            "支持搜索过滤与海量数据池 · 点选任意一行立即填入当前焦点框",
+            width=540,
             accent_color=C_GREEN_INK,
         )
 
@@ -2178,15 +2682,60 @@ def main_recorder_pill_light(api_base: str) -> None:
         close_holder["fn"] = lambda: close_me(resume=True)
         dlg.bind("<Escape>", lambda _e: close_me(resume=True))
 
-        list_box = tk.Frame(body, bg=C_BG)
-        list_box.pack(fill="x", pady=(0, 8))
-        loading_lbl = tk.Label(list_box, text="正在读取已提取变量与数据池...", fg=C_MUTED, bg=C_BG, font=(UI_FONT, 8))
-        loading_lbl.pack(anchor="w")
+        # 1. Clean Top Search Bar + Category Filter Tabs
+        search_in = RoundedInput(body, initial="", placeholder="搜索变量名、数据池、字段或预览值...")
+        search_in.pack(fill="x", pady=(0, 8))
 
-        enter_toggle = CanvasToggleSwitch(body, "填入后自动按回车 (Enter)", initial=False)
-        enter_toggle.pack(fill="x", pady=(4, 2))
-        clear_toggle = CanvasToggleSwitch(body, "填入前先清空输入框 (Ctrl+A)", initial=False)
-        clear_toggle.pack(fill="x", pady=(2, 2))
+        cat_bar = tk.Frame(body, bg=C_BG)
+        cat_bar.pack(fill="x", pady=(0, 8))
+
+        # 2. Scrollable Fixed-Height Card List Viewport (handles 500+ variables without overflowing screen!)
+        list_outer = tk.Frame(body, bg=C_SUB, highlightbackground=C_BORDER, highlightthickness=1)
+        list_outer.pack(fill="x", pady=(0, 8))
+
+        list_canvas = tk.Canvas(list_outer, bg=C_SUB, height=232, highlightthickness=0, bd=0)
+        list_scroll = tk.Scrollbar(list_outer, orient="vertical", command=list_canvas.yview, width=10)
+        list_inner = tk.Frame(list_canvas, bg=C_SUB)
+        list_inner_id = list_canvas.create_window((0, 0), window=list_inner, anchor="nw")
+        list_canvas.configure(yscrollcommand=list_scroll.set)
+        list_canvas.pack(side="left", fill="both", expand=True)
+        list_scroll.pack(side="right", fill="y")
+
+        def _sync_scroll(_e: Any = None):
+            list_canvas.configure(scrollregion=list_canvas.bbox("all"))
+
+        def _sync_width(e: Any):
+            list_canvas.itemconfigure(list_inner_id, width=e.width)
+
+        list_inner.bind("<Configure>", _sync_scroll)
+        list_canvas.bind("<Configure>", _sync_width)
+
+        def _on_wheel(e: Any):
+            if list_canvas.winfo_exists():
+                list_canvas.yview_scroll(int(-1 * (e.delta / 120)), "units")
+
+        list_canvas.bind("<MouseWheel>", _on_wheel)
+        list_inner.bind("<MouseWheel>", _on_wheel)
+
+        loading_lbl = tk.Label(list_inner, text="正在加载变量与数据池...", fg=C_MUTED, bg=C_SUB, font=(UI_FONT, 8), pady=24)
+        loading_lbl.pack(fill="x")
+
+        # 3. Compact Single-Row Input Options Strip (clean, zero clutter)
+        opts_row = tk.Frame(body, bg=C_BG)
+        opts_row.pack(fill="x")
+        clear_toggle = CanvasToggleSwitch(opts_row, "填入前清空 (Ctrl+A)", initial=False)
+        clear_toggle.pack(side="left", padx=(0, 18))
+        enter_toggle = CanvasToggleSwitch(opts_row, "填入后按回车", initial=False)
+        enter_toggle.pack(side="left")
+
+        count_lbl = tk.Label(footer, text="", fg=C_MUTED, bg=C_SUB, font=(UI_FONT, 8))
+        count_lbl.pack(side="left")
+
+        picker_state: dict[str, Any] = {
+            "all_items": [],
+            "category": "all",
+            "cat_btns": {},
+        }
 
         def inject_var_now(expr: str, live_val: str, label: str, extra_steps: Optional[list[dict]] = None):
             steps = list(extra_steps or [])
@@ -2199,6 +2748,7 @@ def main_recorder_pill_light(api_base: str) -> None:
                         "mode": "auto",
                         "clear_before": clear_toggle.get(),
                         "press_enter": enter_toggle.get(),
+                        "char_delay_ms": 18,
                     },
                 }
             )
@@ -2214,30 +2764,132 @@ def main_recorder_pill_light(api_base: str) -> None:
                 lambda _r: (step_lbl.config(text=f"已填入 {label}", fg=C_GREEN_INK), resume_after_modal()),
             )
 
-        def _pack_wrapped(container: Any, specs: list[tuple[str, str, Callable[[], Any], str, str, str, str, int, int, bool]]):
-            """Wrap pill buttons cleanly across multiple rows so nothing clips off-screen."""
-            row_f = tk.Frame(container, bg=C_BG)
-            row_f.pack(fill="x", pady=2)
-            cur_w = 0
-            max_w = 456
-            for text, icon, cmd, bg_c, hbg_c, fg_c, bd_c, h_px, rad, is_bold in specs:
-                btn = CanvasPillButton(
-                    row_f, text=text, icon=icon, command=cmd,
-                    bg=bg_c, hover_bg=hbg_c, fg=fg_c, border=bd_c,
-                    height=h_px, radius=rad, padx=9, bold=is_bold,
+        def _render_list():
+            if not dlg.winfo_exists():
+                return
+            for w in list_inner.winfo_children():
+                w.destroy()
+
+            q = search_in.get().strip().lower()
+            cat = picker_state["category"]
+            filtered = []
+            for it in picker_state["all_items"]:
+                if cat != "all" and it["cat"] != cat:
+                    continue
+                if q:
+                    hay = f"{it['title']} {it['expr']} {it['preview']} {it['badge']}".lower()
+                    if q not in hay:
+                        continue
+                filtered.append(it)
+
+            total = len(filtered)
+            count_lbl.config(text=f"显示 {min(total, 80)} / {total} 项" if total > 80 else f"共 {total} 项可用")
+
+            if not filtered:
+                empty_txt = "没有匹配的变量，试试换个关键词" if q else "暂无可用项 · 可先点悬浮条「提取结果」抓取数据"
+                tk.Label(list_inner, text=empty_txt, fg=C_MUTED, bg=C_SUB, font=(UI_FONT, 8), pady=30).pack(fill="x")
+                list_canvas.yview_moveto(0)
+                return
+
+            # Render up to 80 clean rows at a time (search filters the full unlimited list!)
+            for it in filtered[:80]:
+                row = tk.Frame(list_inner, bg=C_BG, highlightbackground=C_BORDER, highlightthickness=1, padx=10, pady=7, cursor="hand2")
+                row.pack(fill="x", padx=6, pady=(5, 0))
+
+                left_col = tk.Frame(row, bg=C_BG, cursor="hand2")
+                left_col.pack(side="left", fill="x", expand=True)
+
+                top_line = tk.Frame(left_col, bg=C_BG, cursor="hand2")
+                top_line.pack(fill="x")
+
+                badge_lbl = tk.Label(
+                    top_line,
+                    text=it["badge"],
+                    fg=it["badge_fg"],
+                    bg=it["badge_bg"],
+                    font=(UI_FONT, 7, "bold"),
+                    padx=5,
+                    pady=1,
+                    cursor="hand2",
                 )
-                if cur_w > 0 and cur_w + btn._w + 6 > max_w:
-                    btn.canvas.destroy()
-                    row_f = tk.Frame(container, bg=C_BG)
-                    row_f.pack(fill="x", pady=2)
-                    cur_w = 0
-                    btn = CanvasPillButton(
-                        row_f, text=text, icon=icon, command=cmd,
-                        bg=bg_c, hover_bg=hbg_c, fg=fg_c, border=bd_c,
-                        height=h_px, radius=rad, padx=9, bold=is_bold,
-                    )
-                btn.pack(side="left", padx=(0, 6))
-                cur_w += btn._w + 6
+                badge_lbl.pack(side="left", padx=(0, 6))
+
+                title_lbl = tk.Label(
+                    top_line,
+                    text=it["title"],
+                    fg=C_INK,
+                    bg=C_BG,
+                    font=(MONO_FONT, 9, "bold"),
+                    anchor="w",
+                    cursor="hand2",
+                )
+                title_lbl.pack(side="left", fill="x", expand=True)
+
+                sub_lbl = tk.Label(
+                    left_col,
+                    text=it["preview"] or "（空值）",
+                    fg=C_MUTED,
+                    bg=C_BG,
+                    font=(UI_FONT, 8),
+                    anchor="w",
+                    cursor="hand2",
+                )
+                sub_lbl.pack(fill="x", pady=(2, 0))
+
+                act_lbl = tk.Label(
+                    row,
+                    text="填入 →",
+                    fg=C_BLUE_INK,
+                    bg=C_BLUE_TINT,
+                    font=(UI_FONT, 8, "bold"),
+                    padx=9,
+                    pady=4,
+                    cursor="hand2",
+                )
+                act_lbl.pack(side="right", padx=(8, 0))
+
+                def _fire(_e: Any = None, item=it):
+                    inject_var_now(item["expr"], item["live_val"], item["label"], item.get("extra_steps"))
+
+                def _enter(_e: Any = None, r=row, lc=left_col, tl=top_line, ttl=title_lbl, sl=sub_lbl):
+                    for w in (r, lc, tl, ttl, sl):
+                        w.config(bg="#F8FAFC")
+                    r.config(highlightbackground=C_BLUE_BORDER)
+
+                def _leave(_e: Any = None, r=row, lc=left_col, tl=top_line, ttl=title_lbl, sl=sub_lbl):
+                    for w in (r, lc, tl, ttl, sl):
+                        w.config(bg=C_BG)
+                    r.config(highlightbackground=C_BORDER)
+
+                for w in (row, left_col, top_line, badge_lbl, title_lbl, sub_lbl, act_lbl):
+                    w.bind("<Button-1>", _fire)
+                    w.bind("<Enter>", _enter)
+                    w.bind("<Leave>", _leave)
+                    w.bind("<MouseWheel>", _on_wheel)
+
+            tk.Frame(list_inner, bg=C_SUB, height=6).pack(fill="x")
+            list_canvas.yview_moveto(0)
+
+        def _build_cat_tabs(counts: dict[str, int]):
+            for w in cat_bar.winfo_children():
+                w.destroy()
+            opts = [
+                ("all", f"全部 ({counts['all']})"),
+                ("live", f"本次提取 ({counts['live']})"),
+                ("pool", f"数据池 ({counts['pool']})"),
+                ("global", f"全局变量 ({counts['global']})"),
+            ]
+            default_cat = "live" if (prefer_extracted and counts["live"] > 0) else "all"
+            picker_state["category"] = default_cat
+            seg = CanvasSegmentControl(
+                cat_bar,
+                options=opts,
+                initial=default_cat,
+                on_change=lambda c: (picker_state.update(category=c), _render_list()),
+            )
+            seg.pack(anchor="w")
+
+        search_in.var.trace_add("write", lambda *_a: _render_list())
 
         def _fetch():
             err_msg = ""
@@ -2247,15 +2899,13 @@ def main_recorder_pill_light(api_base: str) -> None:
                 err_msg = str(exc)
                 cd = {"pools": [], "variables": [], "live_vars": {}, "preview_values": {}}
 
-            def _render():
+            def _hydrate():
                 if not dlg.winfo_exists():
                     return
-                try:
-                    loading_lbl.destroy()
-                except Exception:
-                    pass
                 if err_msg:
-                    tk.Label(list_box, text=f"读取失败（{err_msg[:50]}），请关闭后重试", fg=C_RED_INK, bg=C_BG, font=(UI_FONT, 8)).pack(anchor="w", pady=6)
+                    for w in list_inner.winfo_children():
+                        w.destroy()
+                    tk.Label(list_inner, text=f"读取失败（{err_msg[:50]}），请关闭后重试", fg=C_RED_INK, bg=C_SUB, font=(UI_FONT, 8), pady=24).pack(fill="x")
                     finalize_size()
                     return
 
@@ -2264,52 +2914,97 @@ def main_recorder_pill_light(api_base: str) -> None:
                 gvars = cd.get("variables") or []
                 previews = cd.get("preview_values") or {}
 
-                # 1. Extracted Live Results (Hero section!)
-                if lvars:
-                    tk.Label(list_box, text="本次录制已提取的结果（点一下立刻填入）", fg=C_BLUE_INK, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 3))
-                    specs = []
-                    for k, v in list(lvars.items())[:8]:
-                        short_v = str(v).replace("\n", " ")[:18]
-                        specs.append((f"{{{{{k}}}}} = {short_v}", "spark", lambda kk=k, vv=str(v): inject_var_now(f"{{{{{kk}}}}}", vv, f"{{{{{kk}}}}}"), C_BLUE_TINT, "#DBEAFE", C_BLUE_INK, C_BLUE_BORDER, 29, 9, True))
-                    _pack_wrapped(list_box, specs)
+                items: list[dict[str, Any]] = []
+                # 1. Live extracted results (NO hard [:8] cap!)
+                for k, v in lvars.items():
+                    sv = str(v)
+                    short = sv.replace("\n", " ").strip()
+                    if len(short) > 44:
+                        short = short[:44] + "…"
+                    items.append({
+                        "cat": "live",
+                        "badge": "提取",
+                        "badge_bg": C_CYAN_TINT,
+                        "badge_fg": C_CYAN_INK,
+                        "title": f"{{{{{k}}}}}",
+                        "preview": f"实时值：{short}" if short else "（空）",
+                        "expr": f"{{{{{k}}}}}",
+                        "live_val": sv,
+                        "label": f"{{{{{k}}}}}",
+                        "extra_steps": None,
+                    })
 
-                # 2. Data Pools
-                if pools:
-                    tk.Label(list_box, text="动态数据池（取下一条并填入）", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(6, 3))
-                    pspecs = []
-                    for pl in pools[:6]:
-                        pname = pl["name"]
-                        sample = pl.get("sample_value")
-                        fields = pl.get("fields") or []
-                        if fields and isinstance(sample, dict):
-                            for f in fields[:3]:
-                                sval = str(sample.get(f, ""))
-                                pop_step = {"name": f"从数据池「{pname}」取一条", "type": "pool_pop", "params": {"pool_name": pname, "save_to": "pool_item", "on_empty": "skip_remaining"}}
-                                pspecs.append((f"{pname}.{f}", "pool", lambda ps=pop_step, ff=f, sv=sval: inject_var_now(f"{{{{pool_item.{ff}}}}}", sv, f"pool_item.{ff}", [ps]), C_GREEN_TINT, "#DCFCE7", C_GREEN_INK, C_GREEN_BORDER, 27, 8, False))
-                        else:
-                            sval = str(sample or "")
-                            pop_step = {"name": f"从数据池「{pname}」取一条", "type": "pool_pop", "params": {"pool_name": pname, "save_to": "pool_item", "on_empty": "skip_remaining"}}
-                            pspecs.append((f"{pname} (余{pl.get('available_count', 0)})", "pool", lambda ps=pop_step, pn=pname, sv=sval: inject_var_now("{{pool_item}}", sv, pn, [ps]), C_GREEN_TINT, "#DCFCE7", C_GREEN_INK, C_GREEN_BORDER, 27, 8, False))
-                    _pack_wrapped(list_box, pspecs)
+                # 2. Data Pools (NO hard [:6] cap, supports multi-field pools!)
+                for pl in pools:
+                    pname = pl["name"]
+                    avail = pl.get("available_count", 0)
+                    sample = pl.get("sample_value")
+                    fields = pl.get("fields") or []
+                    pop_step = {"name": f"从数据池「{pname}」取一条", "type": "pool_pop", "params": {"pool_name": pname, "save_to": "pool_item", "on_empty": "skip_remaining"}}
+                    if fields and isinstance(sample, dict):
+                        for f in fields:
+                            sval = str(sample.get(f, ""))
+                            s_short = sval.replace("\n", " ")[:32]
+                            items.append({
+                                "cat": "pool",
+                                "badge": "数据池",
+                                "badge_bg": C_GREEN_TINT,
+                                "badge_fg": C_GREEN_INK,
+                                "title": f"{pname}.{f}",
+                                "preview": f"余 {avail} 条 · 首条：{s_short}" if s_short else f"余 {avail} 条",
+                                "expr": f"{{{{pool_item.{f}}}}}",
+                                "live_val": sval,
+                                "label": f"pool_item.{f}",
+                                "extra_steps": [pop_step],
+                            })
+                    else:
+                        sval = str(sample or "")
+                        s_short = sval.replace("\n", " ")[:32]
+                        items.append({
+                            "cat": "pool",
+                            "badge": "数据池",
+                            "badge_bg": C_GREEN_TINT,
+                            "badge_fg": C_GREEN_INK,
+                            "title": f"{pname}",
+                            "preview": f"余 {avail} 条 · 首条：{s_short}" if s_short else f"余 {avail} 条",
+                            "expr": "{{pool_item}}",
+                            "live_val": sval,
+                            "label": pname,
+                            "extra_steps": [pop_step],
+                        })
 
-                # 3. Global Variables / Secrets
-                if gvars:
-                    tk.Label(list_box, text="全局变量与加密凭据", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(6, 3))
-                    vspecs = []
-                    for gv in gvars[:8]:
-                        k = gv["key"]
-                        is_sec = bool(gv.get("is_secret"))
-                        expr = f"{{{{secret.{k}}}}}" if is_sec else f"{{{{{k}}}}}"
-                        val = str(previews.get(f"secret.{k}" if is_sec else k, ""))
-                        vspecs.append((f"{'密钥 ' if is_sec else ''}{k}", "", lambda e=expr, v=val, kk=k: inject_var_now(e, v, kk), C_SUB, C_MUTED_BG, C_INK, C_BORDER, 26, 8, False))
-                    _pack_wrapped(list_box, vspecs)
+                # 3. Global Variables & Secrets (NO hard [:8] cap!)
+                for gv in gvars:
+                    k = gv["key"]
+                    is_sec = bool(gv.get("is_secret"))
+                    expr = f"{{{{secret.{k}}}}}" if is_sec else f"{{{{{k}}}}}"
+                    val = str(previews.get(f"secret.{k}" if is_sec else k, ""))
+                    short = "••••••（加密凭据，运行时自动解密）" if is_sec else (val.replace("\n", " ")[:40] or "（未设默认值）")
+                    items.append({
+                        "cat": "global",
+                        "badge": "密钥" if is_sec else "变量",
+                        "badge_bg": C_AMBER_TINT if is_sec else C_BLUE_TINT,
+                        "badge_fg": C_AMBER_INK if is_sec else C_BLUE_INK,
+                        "title": expr,
+                        "preview": short,
+                        "expr": expr,
+                        "live_val": val,
+                        "label": k,
+                        "extra_steps": None,
+                    })
 
-                if not lvars and not pools and not gvars:
-                    tk.Label(list_box, text="暂无已提取结果或数据池：可先点悬浮条「提取结果」抓取屏幕数据！", fg=C_MUTED, bg=C_BG, font=(UI_FONT, 8)).pack(anchor="w", pady=8)
-
+                picker_state["all_items"] = items
+                counts = {
+                    "all": len(items),
+                    "live": sum(1 for x in items if x["cat"] == "live"),
+                    "pool": sum(1 for x in items if x["cat"] == "pool"),
+                    "global": sum(1 for x in items if x["cat"] == "global"),
+                }
+                _build_cat_tabs(counts)
+                _render_list()
                 finalize_size()
 
-            root.after(0, _render)
+            root.after(0, _hydrate)
 
         threading.Thread(target=_fetch, daemon=True).start()
         CanvasPillButton(footer, "关闭", lambda: close_me(resume=True), bg=C_BG, hover_bg=C_MUTED_BG, fg=C_SEC, border=C_BORDER, parent_bg=C_SUB, height=28, radius=14, padx=14).pack(side="right")
@@ -2454,6 +3149,24 @@ def main_recorder_pill_light(api_base: str) -> None:
     )
     extract_btn.pack(side="left", padx=(0, 5))
     tab_buttons["extract"] = (extract_btn, {"bg": C_CYAN_TINT, "hover_bg": "#CFFAFE", "fg": C_CYAN_INK, "border": C_CYAN_BORDER, "bold": True})
+
+    loop_list_btn = CanvasPillButton(
+        bar,
+        text="循环列表",
+        icon="loop",
+        command=open_loop_list_popover,
+        bg=C_GREEN_TINT,
+        hover_bg="#DCFCE7",
+        fg=C_GREEN_INK,
+        icon_color=C_GREEN_INK,
+        border=C_GREEN_BORDER,
+        height=32,
+        radius=16,
+        padx=10,
+        bold=True,
+    )
+    loop_list_btn.pack(side="left", padx=(0, 5))
+    tab_buttons["loop_list"] = (loop_list_btn, {"bg": C_GREEN_TINT, "hover_bg": "#DCFCE7", "fg": C_GREEN_INK, "border": C_GREEN_BORDER, "bold": True})
 
     CanvasPillButton(
         bar,
@@ -2614,19 +3327,28 @@ def main_recorder_pill_light(api_base: str) -> None:
                             state["last_pause_icon"] = want_icon
                             pause_btn.configure_style(icon=want_icon)
 
-                        # Dynamic branch pill (redraw ONLY when changed!)
-                        bkey = f"{scope.get('branch', '')}" if scope and scope.get("branch") in ("then", "else") else ""
+                        # Dynamic branch / loop scope pill (redraw ONLY when changed!)
+                        bkey = f"{scope.get('branch', '')}" if scope and scope.get("branch") in ("then", "else", "loop") else ""
                         if bkey != state["last_branch_key"]:
                             state["last_branch_key"] = bkey
                             if bkey:
-                                is_else = bkey == "else"
-                                branch_pill.configure_style(
-                                    text=("正常分支 · 退出" if is_else else "异常分支 · 退出"),
-                                    bg=C_GREEN_TINT if is_else else C_AMBER_TINT,
-                                    hover_bg="#DCFCE7" if is_else else "#FEF3C7",
-                                    fg=C_GREEN_INK if is_else else C_AMBER_INK,
-                                    border=C_GREEN_BORDER if is_else else C_AMBER_BORDER,
-                                )
+                                if bkey == "loop":
+                                    branch_pill.configure_style(
+                                        text="循环中 · 退出循环",
+                                        bg=C_GREEN_TINT,
+                                        hover_bg="#DCFCE7",
+                                        fg=C_GREEN_INK,
+                                        border=C_GREEN_BORDER,
+                                    )
+                                else:
+                                    is_else = bkey == "else"
+                                    branch_pill.configure_style(
+                                        text=("正常分支 · 退出" if is_else else "异常分支 · 退出"),
+                                        bg=C_GREEN_TINT if is_else else C_AMBER_TINT,
+                                        hover_bg="#DCFCE7" if is_else else "#FEF3C7",
+                                        fg=C_GREEN_INK if is_else else C_AMBER_INK,
+                                        border=C_GREEN_BORDER if is_else else C_AMBER_BORDER,
+                                    )
                                 if not branch_pill.canvas.winfo_ismapped():
                                     branch_pill.pack(side="left", after=left_box, padx=(4, 0))
                             elif branch_pill.canvas.winfo_ismapped():

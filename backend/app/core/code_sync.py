@@ -1,0 +1,1318 @@
+from __future__ import annotations
+
+import ast
+import json
+import re
+from typing import Any, Optional
+
+from app.database import new_id
+from app.models import WorkflowStep
+
+# Header comment format emitted above every translated step:
+#   # [1] 步骤名称  @af:step_abc12345
+#   # [1] [断点] 步骤名称  @af:step_abc12345
+#   # [1] [已禁用] 步骤名称  @af:step_abc12345
+_STEP_HEADER_RE = re.compile(
+    r"^\s*#\s*(?:\[\d+\]\s*)?(?P<flags>(?:\[(?:断点|已禁用)\]\s*)*)(?P<name>.*?)(?:\s+@af:(?P<sid>[A-Za-z0-9_-]+))?\s*$"
+)
+_DISABLED_CODE_RE = re.compile(r"^\s*#\s?(?P<code>.+)$")
+
+
+def _index_steps(steps: list[WorkflowStep] | None) -> dict[str, WorkflowStep]:
+    out: dict[str, WorkflowStep] = {}
+    if not steps:
+        return out
+    for s in steps:
+        out[s.id] = s
+        if s.children:
+            out.update(_index_steps(s.children))
+        if s.else_children:
+            out.update(_index_steps(s.else_children))
+    return out
+
+
+def _render_step_body_lines(s: WorkflowStep) -> list[str]:
+    """Translate a single WorkflowStep into clean, directly executable `ctx.*` Python lines (without outer indent)."""
+    p = s.params or {}
+    t = s.type
+
+    if t == "mouse_click":
+        btn = p.get("button", "left")
+        clicks = int(p.get("clicks", 1) or 1)
+        if p.get("relative_to_window") and p.get("window_title"):
+            return [
+                f"ctx.mouse.click({int(p.get('rel_x', 0))}, {int(p.get('rel_y', 0))}, "
+                f"button={btn!r}, clicks={clicks}, window_title={p.get('window_title', '')!r}, relative=True)"
+            ]
+        extra = ""
+        if int(p.get("jitter_px", 0) or 0) > 0:
+            extra = f", jitter_px={int(p.get('jitter_px', 0))}"
+        return [
+            f"ctx.mouse.click({int(p.get('x', 0))}, {int(p.get('y', 0))}, button={btn!r}, clicks={clicks}{extra})"
+        ]
+
+    if t == "mouse_move":
+        return [f"ctx.mouse.move({int(p.get('x', 0))}, {int(p.get('y', 0))})"]
+
+    if t == "mouse_drag":
+        return [
+            f"ctx.mouse.drag({int(p.get('x1', 0))}, {int(p.get('y1', 0))}, "
+            f"{int(p.get('x2', 0))}, {int(p.get('y2', 0))}, "
+            f"button={p.get('button', 'left')!r}, duration={float(p.get('duration_sec', 0.45))})"
+        ]
+
+    if t == "mouse_scroll":
+        x_val = int(p["x"]) if p.get("x") not in (None, "") else None
+        y_val = int(p["y"]) if p.get("y") not in (None, "") else None
+        horiz = bool(p.get("horizontal", False))
+        return [f"ctx.mouse.scroll({int(p.get('clicks', -3))}, x={x_val!r}, y={y_val!r}, horizontal={horiz})"]
+
+    if t == "key_press":
+        hold = int(p.get("hold_ms", 0) or 0)
+        extra = f", hold_ms={hold}" if hold > 0 else ""
+        return [f"ctx.keyboard.press({p.get('key', 'enter')!r}, count={int(p.get('count', 1) or 1)}{extra})"]
+
+    if t == "hotkey":
+        return [f"ctx.keyboard.hotkey({p.get('keys', 'ctrl+c')!r})"]
+
+    if t == "text_input":
+        args = [
+            f"{p.get('text', '')!r}",
+            f"mode={p.get('mode', 'auto')!r}",
+            f"clear_before={bool(p.get('clear_before', False))}",
+            f"press_enter={bool(p.get('press_enter', False))}",
+            f"char_delay_ms={int(p.get('char_delay_ms', 22) or 22)}",
+        ]
+        if p.get("click_first"):
+            args.append(f"x={int(p.get('x', 0))}")
+            args.append(f"y={int(p.get('y', 0))}")
+        return [f"ctx.input.type({', '.join(args)})"]
+
+    if t == "clipboard_set":
+        return [f"ctx.input.set_clipboard({p.get('text', '')!r})"]
+
+    if t == "clipboard_get":
+        var_name = p.get("save_to") or "clip_text"
+        return [f"ctx.vars[{var_name!r}] = ctx.input.get_clipboard()"]
+
+    if t == "app_launch":
+        return [f"ctx.window.launch({p.get('target', '')!r}, {p.get('args', '')!r})"]
+
+    if t == "window_activate":
+        return [
+            f"ctx.window.activate(title={p.get('title_pattern', '')!r}, "
+            f"process={p.get('process_pattern', '')!r}, "
+            f"timeout={p.get('timeout_sec', 5)}, maximize={bool(p.get('maximize', False))})"
+        ]
+
+    if t == "window_wait":
+        return [
+            f"ctx.window.wait(title={p.get('title_pattern', '')!r}, "
+            f"process={p.get('process_pattern', '')!r}, "
+            f"state={p.get('state', 'appear')!r}, timeout={p.get('timeout_sec', 15)})"
+        ]
+
+    if t == "uia_click":
+        return [
+            f"ctx.uia.click_control(window_title={p.get('window_title', '')!r}, "
+            f"control_name={p.get('control_name', '')!r}, "
+            f"automation_id={p.get('automation_id', '')!r}, "
+            f"control_type={p.get('control_type', '')!r})"
+        ]
+
+    if t == "uia_set_text":
+        return [
+            f"ctx.uia.set_text({p.get('text', '')!r}, window_title={p.get('window_title', '')!r}, "
+            f"control_name={p.get('control_name', '')!r}, automation_id={p.get('automation_id', '')!r})"
+        ]
+
+    if t == "uia_get_text":
+        var_name = p.get("save_to") or "ctrl_text"
+        return [
+            f"ctx.vars[{var_name!r}] = ctx.uia.get_text(window_title={p.get('window_title', '')!r}, "
+            f"control_name={p.get('control_name', '')!r}, automation_id={p.get('automation_id', '')!r})"
+        ]
+
+    if t == "image_click":
+        return [
+            f"ctx.vision.click_image({p.get('template', '')!r}, "
+            f"timeout_sec={p.get('timeout_sec', 8)}, confidence={p.get('confidence', 0.82)})"
+        ]
+
+    if t == "image_wait":
+        return [
+            f"ctx.vision.wait_image({p.get('template', '')!r}, "
+            f"state={p.get('state', 'appear')!r}, "
+            f"timeout_sec={p.get('timeout_sec', 10)}, confidence={p.get('confidence', 0.82)})"
+        ]
+
+    if t == "ocr_click":
+        return [
+            f"ctx.ocr.click_text({p.get('query', '')!r}, "
+            f"timeout={p.get('timeout_sec', 8)}, exact={bool(p.get('exact', False))})"
+        ]
+
+    if t == "ocr_read":
+        var_name = p.get("save_to") or "screen_text"
+        reg = p.get("region")
+        if reg:
+            return [f"ctx.vars[{var_name!r}] = ctx.ocr.read(region={reg!r}, window_title={p.get('window_title', '')!r})"]
+        return [f"ctx.vars[{var_name!r}] = ctx.ocr.read(window_title={p.get('window_title', '')!r})"]
+
+    if t == "screenshot":
+        var_name = p.get("save_to") or "shot_path"
+        return [f"ctx.vars[{var_name!r}] = ctx.screenshot(filename={p.get('filename') or None!r}, window_title={p.get('window_title', '')!r})"]
+
+    if t == "web_connect":
+        return [
+            f"ctx.web.connect(mode={p.get('mode', 'cdp')!r}, "
+            f"cdp_url={p.get('cdp_url', 'http://127.0.0.1:9222')!r}, "
+            f"channel={p.get('channel', 'chrome')!r}, headless={bool(p.get('headless', False))})"
+        ]
+
+    if t == "web_goto":
+        return [f"ctx.web.goto({p.get('url', '')!r}, wait_until={p.get('wait_until', 'domcontentloaded')!r})"]
+
+    if t == "web_click":
+        return [f"ctx.web.click({p.get('selector', '')!r}, button={p.get('button', 'left')!r}, clicks={int(p.get('clicks', 1) or 1)})"]
+
+    if t == "web_input":
+        return [
+            f"ctx.web.input_text({p.get('selector', '')!r}, {p.get('text', '')!r}, "
+            f"input_mode={p.get('input_mode', 'fill')!r}, clear_before={bool(p.get('clear_before', True))}, "
+            f"press_enter={bool(p.get('press_enter', False))})"
+        ]
+
+    if t == "web_wait":
+        return [
+            f"ctx.web.wait_for({p.get('selector', '')!r}, "
+            f"state={p.get('state', 'visible')!r}, timeout_ms={int(p.get('timeout_ms', 15000) or 15000)})"
+        ]
+
+    if t == "web_extract":
+        var_name = p.get("save_to") or "web_data"
+        return [
+            f"ctx.vars[{var_name!r}] = ctx.web.extract({p.get('selector', '')!r}, "
+            f"extract_type={p.get('extract_type', 'inner_text')!r})"
+        ]
+
+    if t == "web_select":
+        return [
+            f"ctx.web.select_option({p.get('selector', '')!r}, "
+            f"value={p.get('value', '')!r}, label={p.get('label', '')!r})"
+        ]
+
+    if t == "web_eval_js":
+        var_name = p.get("save_to") or "js_result"
+        return [f"ctx.vars[{var_name!r}] = ctx.web.eval_js({p.get('script', '')!r})"]
+
+    if t == "web_switch_tab":
+        return [f"ctx.web.switch_tab(match={p.get('match', '')!r}, new_url={p.get('new_url', '')!r})"]
+
+    if t == "web_scroll":
+        return [f"ctx.web.scroll(delta_y={int(p.get('delta_y', 600) or 600)}, selector={p.get('selector', '')!r})"]
+
+    if t == "human_approval":
+        var_name = p.get("save_to") or "client_feedback"
+        return [
+            f"ctx.vars[{var_name!r}] = ctx.approval.request("
+            f"title={p.get('title', '请人工处理')!r}, "
+            f"prompt={p.get('prompt', '')!r}, "
+            f"approval_type={p.get('approval_type', 'text_input')!r}, "
+            f"capture_mode={p.get('capture_mode', 'region')!r}, "
+            f"web_selector={p.get('web_selector', '')!r}).get('text', '')"
+        ]
+
+    if t == "pool_pop":
+        var_name = p.get("save_to") or "pool_item"
+        return [f"ctx.vars[{var_name!r}] = ctx.pool.pop({p.get('pool_name', '')!r})"]
+
+    if t == "pool_push":
+        return [f"ctx.pool.push({p.get('pool_name', '')!r}, {p.get('value', '')!r})"]
+
+    if t == "wait":
+        ms = int(p.get("ms", 1000) or 1000)
+        sec = round(ms / 1000.0, 3)
+        return [f"ctx.sleep({sec})"]
+
+    if t == "set_var":
+        key = p.get("key") or "my_var"
+        val = p.get("value", "")
+        if p.get("is_expression") and str(val).strip():
+            return [f"ctx.vars[{key!r}] = {str(val).strip()}"]
+        return [f"ctx.vars[{key!r}] = {val!r}"]
+
+    if t == "http_request":
+        var_name = p.get("save_to") or "http_resp"
+        method = str(p.get("method") or "GET").upper()
+        url = str(p.get("url") or "")
+        body = p.get("body", "")
+        if body not in ("", None):
+            return [f"ctx.vars[{var_name!r}] = ctx.http.request({method!r}, {url!r}, json_body={body!r})"]
+        return [f"ctx.vars[{var_name!r}] = ctx.http.request({method!r}, {url!r})"]
+
+    if t == "call_workflow":
+        wf_id = p.get("workflow_id", "")
+        vars_raw = p.get("variables", "{}")
+        if isinstance(vars_raw, str):
+            try:
+                vars_obj = json.loads(vars_raw) if vars_raw.strip() else {}
+            except Exception:
+                vars_obj = {}
+        else:
+            vars_obj = vars_raw or {}
+        return [f"ctx.call_workflow({wf_id!r}, {vars_obj!r})"]
+
+    if t == "log_message":
+        lvl = p.get("level", "info")
+        if lvl != "info":
+            return [f"ctx.log({p.get('message', '')!r}, level={lvl!r})"]
+        return [f"ctx.log({p.get('message', '')!r})"]
+
+    if t == "python_script":
+        raw_code = str(p.get("code", "")).rstrip()
+        return raw_code.splitlines() if raw_code else ["pass"]
+
+    if t == "ai_ask":
+        var_name = p.get("save_to") or "ai_reply"
+        return [f"ctx.vars[{var_name!r}] = ctx.ai.ask({p.get('prompt', '')!r}, expect_json={bool(p.get('expect_json', False))})"]
+
+    if t == "ai_vision":
+        var_name = p.get("save_to") or "ai_pos"
+        return [f"ctx.vars[{var_name!r}] = ctx.ai.see({p.get('prompt', '')!r}, window_title={p.get('window_title', '')!r})"]
+
+    return [f"ctx.log('执行步骤 {s.name}: ' + {json.dumps(p, ensure_ascii=False)!r})"]
+
+
+def steps_to_python(steps: list[WorkflowStep], indent: int = 0) -> str:
+    """
+    Canonical Steps → Python translator.
+    Steps Flow and Code are two views of the exact same workflow entity:
+    every step carries a subtle `# [N] 名称  @af:<step_id>` header so editing Python code
+    syncs cleanly back into `WorkflowStep[]` with zero loss of thumbnails, breakpoints, or metadata!
+    """
+    pad = " " * indent
+    lines: list[str] = []
+    if indent == 0:
+        lines.append("# AutoForge Studio · 步骤流与代码双向同体视图")
+        lines.append("# 修改下方代码后，切回「步骤流」或保存/运行时将自动同步为可视化步骤")
+        lines.append("")
+
+    for idx, s in enumerate(steps, 1):
+        p = s.params or {}
+        t = s.type
+
+        flags = ""
+        if s.breakpoint:
+            flags += "[断点] "
+        if not s.enabled:
+            flags += "[已禁用] "
+
+        clean_name = (s.name or t).replace("\n", " ").strip()
+        header = f"{pad}# [{idx}] {flags}{clean_name}  @af:{s.id}"
+        lines.append(header)
+
+        if not s.enabled:
+            if t == "loop_list":
+                lines.append(f"{pad}# for {p.get('item_var', 'card_text')} in ctx.iter_list(source_mode={p.get('source_mode', 'web_cards')!r}): ...")
+            elif t == "loop":
+                lines.append(f"{pad}# for _i in range({int(p.get('times', 3) or 3)}): ...")
+            elif t == "condition_if":
+                lines.append(f"{pad}# if {p.get('expression', 'True')}: ...")
+            else:
+                for bl in _render_step_body_lines(s):
+                    lines.append(f"{pad}# {bl}")
+            lines.append("")
+            continue
+
+        if t == "loop_list":
+            item_var = str(p.get("item_var") or "card_text").strip() or "card_text"
+            sm = str(p.get("source_mode") or "web_cards")
+            kw_parts = [f"source_mode={sm!r}"]
+            if sm == "web_cards":
+                kw_parts.append(f"selector={p.get('selector', '')!r}")
+                if p.get("return_mode") and p.get("return_mode") != "none":
+                    kw_parts.append(f"return_mode={p.get('return_mode')!r}")
+            elif sm == "ocr_items":
+                kw_parts.append(f"query={p.get('query', '')!r}")
+                if p.get("exact"):
+                    kw_parts.append("exact=True")
+            elif sm == "image_items":
+                kw_parts.append(f"template={p.get('template', '')!r}")
+                kw_parts.append(f"confidence={float(p.get('confidence', 0.82))}")
+            else:
+                kw_parts.append(f"start_x={int(p.get('start_x', 0))}")
+                kw_parts.append(f"start_y={int(p.get('start_y', 0))}")
+                kw_parts.append(f"step_x={int(p.get('step_x', 0))}")
+                kw_parts.append(f"step_y={int(p.get('step_y', 90))}")
+                kw_parts.append(f"count={int(p.get('count', 6))}")
+            kw_parts.append(f"dedupe={bool(p.get('dedupe', True))}")
+            kw_parts.append(f"auto_scroll={bool(p.get('auto_scroll', True))}")
+            kw_parts.append(f"max_items={int(p.get('max_items', 30) or 30)}")
+            lines.append(f"{pad}for {item_var} in ctx.iter_list({', '.join(kw_parts)}):")
+            if s.children:
+                lines.append(steps_to_python(s.children, indent=indent + 4))
+            else:
+                lines.append(f"{pad}    pass")
+            lines.append("")
+            continue
+
+        if t == "loop":
+            lmode = p.get("loop_mode", "times")
+            if lmode == "for_each":
+                item_var = str(p.get("item_var") or "item").strip() or "item"
+                items_key = str(p.get("items") or "items").strip()
+                lines.append(f"{pad}for {item_var} in ctx.vars.get({items_key!r}, []):")
+                lines.append(f"{pad}    ctx.vars[{item_var!r}] = {item_var}")
+            elif lmode == "while":
+                expr = str(p.get("expression") or "True").strip() or "True"
+                lines.append(f"{pad}while {expr}:")
+            else:
+                times = int(p.get("times", 3) or 3)
+                lines.append(f"{pad}for _i in range({times}):")
+                lines.append(f"{pad}    ctx.vars['loop_index'] = _i")
+            if s.children:
+                lines.append(steps_to_python(s.children, indent=indent + 4))
+            else:
+                lines.append(f"{pad}    pass")
+            lines.append("")
+            continue
+
+        if t == "condition_if":
+            expr = str(p.get("expression") or "True").strip() or "True"
+            lines.append(f"{pad}if {expr}:")
+            if s.children:
+                lines.append(steps_to_python(s.children, indent=indent + 4))
+            else:
+                lines.append(f"{pad}    pass")
+            if s.else_children:
+                lines.append(f"{pad}else:")
+                lines.append(steps_to_python(s.else_children, indent=indent + 4))
+            lines.append("")
+            continue
+
+        for bl in _render_step_body_lines(s):
+            lines.append(f"{pad}{bl}")
+        lines.append("")
+
+    # Trim extra trailing blank lines cleanly
+    while len(lines) > 1 and lines[-1] == "" and lines[-2] == "":
+        lines.pop()
+    if indent > 0:
+        while lines and lines[-1] == "":
+            lines.pop()
+    return "\n".join(lines)
+
+
+# =========================================================================
+# Canonical Python → Steps Reverse Parser (AST-based, zero data loss!)
+# =========================================================================
+
+
+def _lit(node: ast.AST, default: Any = None) -> tuple[bool, Any]:
+    """Safely evaluate literal AST nodes (str, int, float, bool, None, list, dict, unary +/-)."""
+    try:
+        return True, ast.literal_eval(node)
+    except Exception:
+        return False, default
+
+
+def _attr_chain(node: ast.AST) -> Optional[list[str]]:
+    parts: list[str] = []
+    cur = node
+    while isinstance(cur, ast.Attribute):
+        parts.append(cur.attr)
+        cur = cur.value
+    if isinstance(cur, ast.Name):
+        parts.append(cur.id)
+        parts.reverse()
+        return parts
+    return None
+
+
+def _extract_call_args(call: ast.Call) -> tuple[list[tuple[bool, Any]], dict[str, tuple[bool, Any]]]:
+    pos = [_lit(a) for a in call.args]
+    kw = {k.arg: _lit(k.value) for k in call.keywords if k.arg is not None}
+    return pos, kw
+
+
+def _arg_val(
+    pos: list[tuple[bool, Any]],
+    kw: dict[str, tuple[bool, Any]],
+    idx: int,
+    name: str,
+    default: Any = None,
+) -> Any:
+    if name in kw and kw[name][0]:
+        return kw[name][1]
+    if idx < len(pos) and pos[idx][0]:
+        return pos[idx][1]
+    return default
+
+
+def _parse_ctx_call(call: ast.Call, save_to: Optional[str] = None) -> Optional[tuple[str, str, dict[str, Any]]]:
+    """
+    Recognize an AutoForge `ctx.*` AST Call node and map it to `(step_type, default_name, params)`.
+    Returns None for arbitrary custom Python calls (which are preserved verbatim as `python_script`).
+    """
+    # Unwrap `.get('text', '')` on `ctx.approval.request(...).get(...)`
+    if isinstance(call.func, ast.Attribute) and call.func.attr == "get" and isinstance(call.func.value, ast.Call):
+        inner_chain = _attr_chain(call.func.value.func)
+        if inner_chain == ["ctx", "approval", "request"]:
+            call = call.func.value
+
+    chain = _attr_chain(call.func)
+    if not chain or chain[0] != "ctx":
+        return None
+
+    # Ensure all passed arguments are static literals (if user wrote dynamic expressions like `x + 1`,
+    # preserve as `python_script` so we NEVER break Python semantics!)
+    pos, kw = _extract_call_args(call)
+    if any(not ok for ok, _ in pos) or any(not ok for ok, _ in kw.values()):
+        return None
+    if any(k.arg is None for k in call.keywords):
+        return None
+
+    # ---- ctx.mouse.* ----
+    if chain == ["ctx", "mouse", "click"]:
+        x = int(_arg_val(pos, kw, 0, "x", 0) or 0)
+        y = int(_arg_val(pos, kw, 1, "y", 0) or 0)
+        btn = str(_arg_val(pos, kw, 2, "button", "left") or "left")
+        clicks = int(_arg_val(pos, kw, 3, "clicks", 1) or 1)
+        win_title = str(_arg_val(pos, kw, 4, "window_title", "") or "")
+        rel = bool(_arg_val(pos, kw, 5, "relative", False))
+        jitter = int(_arg_val(pos, kw, 6, "jitter_px", 0) or 0)
+        lbl = {"left": "左键点击", "right": "右键点击", "middle": "中键点击"}.get(btn, "点击")
+        if clicks == 2:
+            lbl = "双击"
+        params = {
+            "x": x if not rel else 0,
+            "y": y if not rel else 0,
+            "button": btn,
+            "clicks": clicks,
+            "relative_to_window": rel,
+            "window_title": win_title,
+            "rel_x": x if rel else 0,
+            "rel_y": y if rel else 0,
+            "jitter_px": jitter,
+        }
+        return "mouse_click", f"{lbl} ({x}, {y})", params
+
+    if chain == ["ctx", "mouse", "double_click"]:
+        x = int(_arg_val(pos, kw, 0, "x", 0) or 0)
+        y = int(_arg_val(pos, kw, 1, "y", 0) or 0)
+        return "mouse_click", f"双击 ({x}, {y})", {"x": x, "y": y, "button": "left", "clicks": 2}
+
+    if chain == ["ctx", "mouse", "right_click"]:
+        x = int(_arg_val(pos, kw, 0, "x", 0) or 0)
+        y = int(_arg_val(pos, kw, 1, "y", 0) or 0)
+        return "mouse_click", f"右键点击 ({x}, {y})", {"x": x, "y": y, "button": "right", "clicks": 1}
+
+    if chain == ["ctx", "mouse", "move"]:
+        x = int(_arg_val(pos, kw, 0, "x", 0) or 0)
+        y = int(_arg_val(pos, kw, 1, "y", 0) or 0)
+        return "mouse_move", f"移动鼠标 ({x}, {y})", {"x": x, "y": y}
+
+    if chain == ["ctx", "mouse", "drag"]:
+        x1 = int(_arg_val(pos, kw, 0, "x1", 0) or 0)
+        y1 = int(_arg_val(pos, kw, 1, "y1", 0) or 0)
+        x2 = int(_arg_val(pos, kw, 2, "x2", 0) or 0)
+        y2 = int(_arg_val(pos, kw, 3, "y2", 0) or 0)
+        btn = str(_arg_val(pos, kw, 4, "button", "left") or "left")
+        dur = float(_arg_val(pos, kw, 5, "duration", 0.45) or 0.45)
+        return "mouse_drag", f"拖拽 ({x1},{y1}) → ({x2},{y2})", {
+            "x1": x1, "y1": y1, "x2": x2, "y2": y2, "button": btn, "duration_sec": dur
+        }
+
+    if chain == ["ctx", "mouse", "scroll"]:
+        clicks = int(_arg_val(pos, kw, 0, "clicks", -3) or -3)
+        x = _arg_val(pos, kw, 1, "x", None)
+        y = _arg_val(pos, kw, 2, "y", None)
+        horiz = bool(_arg_val(pos, kw, 3, "horizontal", False))
+        return "mouse_scroll", f"滚轮滚动 ({clicks})", {
+            "clicks": clicks, "x": "" if x is None else x, "y": "" if y is None else y, "horizontal": horiz
+        }
+
+    # ---- ctx.keyboard.* ----
+    if chain == ["ctx", "keyboard", "press"]:
+        key = str(_arg_val(pos, kw, 0, "key", "enter") or "enter")
+        cnt = int(_arg_val(pos, kw, 1, "count", 1) or 1)
+        hold = int(_arg_val(pos, kw, 2, "hold_ms", 0) or 0)
+        return "key_press", f"按键 {key.upper()}", {"key": key, "count": cnt, "hold_ms": hold}
+
+    if chain == ["ctx", "keyboard", "hotkey"]:
+        keys = _arg_val(pos, kw, 0, "keys", "ctrl+c")
+        if isinstance(keys, list):
+            keys = "+".join(str(k) for k in keys)
+        keys_s = str(keys or "ctrl+c")
+        return "hotkey", f"组合键 {keys_s.upper()}", {"keys": keys_s}
+
+    # ---- ctx.input.* ----
+    if chain == ["ctx", "input", "type"]:
+        text = str(_arg_val(pos, kw, 0, "text", "") or "")
+        mode = str(_arg_val(pos, kw, 1, "mode", "auto") or "auto")
+        x = _arg_val(pos, kw, 2, "x", None)
+        y = _arg_val(pos, kw, 3, "y", None)
+        clear_before = bool(_arg_val(pos, kw, 4, "clear_before", False))
+        press_enter = bool(_arg_val(pos, kw, 5, "press_enter", False))
+        delay_ms = int(_arg_val(pos, kw, 6, "char_delay_ms", 22) or 22)
+        params: dict[str, Any] = {
+            "text": text,
+            "mode": mode,
+            "clear_before": clear_before,
+            "press_enter": press_enter,
+            "char_delay_ms": delay_ms,
+            "click_first": x is not None and y is not None,
+        }
+        if x is not None and y is not None:
+            params["x"] = int(x)
+            params["y"] = int(y)
+        short = text[:16] + ("..." if len(text) > 16 else "")
+        return "text_input", f"输入「{short}」" + (" ↵" if press_enter else ""), params
+
+    if chain == ["ctx", "input", "paste"]:
+        text = str(_arg_val(pos, kw, 0, "text", "") or "")
+        restore = bool(_arg_val(pos, kw, 1, "restore_clipboard", True))
+        short = text[:16] + ("..." if len(text) > 16 else "")
+        return "text_input", f"粘贴输入「{short}」", {
+            "text": text, "mode": "clipboard", "clear_before": False, "press_enter": False, "restore_clipboard": restore
+        }
+
+    if chain == ["ctx", "input", "set_clipboard"]:
+        text = str(_arg_val(pos, kw, 0, "text", "") or "")
+        return "clipboard_set", "写入剪贴板", {"text": text}
+
+    if chain == ["ctx", "input", "get_clipboard"]:
+        var = save_to or "clip_text"
+        return "clipboard_get", f"读取剪贴板 → {var}", {"save_to": var}
+
+    # ---- ctx.window.* ----
+    if chain == ["ctx", "window", "activate"]:
+        title = str(_arg_val(pos, kw, 0, "title", "") or "")
+        proc = str(_arg_val(pos, kw, 1, "process", "") or "")
+        timeout = float(_arg_val(pos, kw, 2, "timeout", 5.0) or 5.0)
+        maximize = bool(_arg_val(pos, kw, 3, "maximize", False))
+        lbl = title or proc or "窗口"
+        return "window_activate", f"切换窗口「{lbl[:18]}」", {
+            "title_pattern": title, "process_pattern": proc, "timeout_sec": timeout, "maximize": maximize
+        }
+
+    if chain == ["ctx", "window", "wait"]:
+        title = str(_arg_val(pos, kw, 0, "title", "") or "")
+        proc = str(_arg_val(pos, kw, 1, "process", "") or "")
+        state = str(_arg_val(pos, kw, 2, "state", "appear") or "appear")
+        timeout = float(_arg_val(pos, kw, 3, "timeout", 15.0) or 15.0)
+        return "window_wait", f"等待窗口「{(title or proc)[:18]}」", {
+            "title_pattern": title, "process_pattern": proc, "state": state, "timeout_sec": timeout
+        }
+
+    if chain == ["ctx", "window", "launch"]:
+        target = str(_arg_val(pos, kw, 0, "target", "") or "")
+        args = str(_arg_val(pos, kw, 1, "args", "") or "")
+        return "app_launch", f"启动「{target[:20]}」", {"target": target, "args": args, "wait_ms": 800}
+
+    # ---- ctx.uia.* ----
+    if chain == ["ctx", "uia", "click_control"]:
+        win = str(_arg_val(pos, kw, 0, "window_title", "") or "")
+        cname = str(_arg_val(pos, kw, 1, "control_name", "") or "")
+        aid = str(_arg_val(pos, kw, 2, "automation_id", "") or "")
+        ctype = str(_arg_val(pos, kw, 3, "control_type", "") or "")
+        return "uia_click", f"点击控件「{cname or aid or ctype}」", {
+            "window_title": win, "control_name": cname, "automation_id": aid, "control_type": ctype
+        }
+
+    if chain == ["ctx", "uia", "set_text"]:
+        text = str(_arg_val(pos, kw, 0, "text", "") or "")
+        win = str(_arg_val(pos, kw, 1, "window_title", "") or "")
+        cname = str(_arg_val(pos, kw, 2, "control_name", "") or "")
+        aid = str(_arg_val(pos, kw, 3, "automation_id", "") or "")
+        return "uia_set_text", f"控件写入「{text[:14]}」", {
+            "text": text, "window_title": win, "control_name": cname, "automation_id": aid
+        }
+
+    if chain == ["ctx", "uia", "get_text"]:
+        win = str(_arg_val(pos, kw, 0, "window_title", "") or "")
+        cname = str(_arg_val(pos, kw, 1, "control_name", "") or "")
+        aid = str(_arg_val(pos, kw, 2, "automation_id", "") or "")
+        var = save_to or "ctrl_text"
+        return "uia_get_text", f"读取控件文本 → {var}", {
+            "window_title": win, "control_name": cname, "automation_id": aid, "save_to": var
+        }
+
+    # ---- ctx.vision.* / ctx.ocr.* ----
+    if chain == ["ctx", "vision", "click_image"]:
+        tpl = str(_arg_val(pos, kw, 0, "template", "") or "")
+        timeout = float(_arg_val(pos, kw, 1, "timeout_sec", 8.0) or 8.0)
+        conf = float(_arg_val(pos, kw, 2, "confidence", 0.82) or 0.82)
+        return "image_click", f"找图点击「{tpl}」", {"template": tpl, "timeout_sec": timeout, "confidence": conf}
+
+    if chain == ["ctx", "vision", "wait_image"]:
+        tpl = str(_arg_val(pos, kw, 0, "template", "") or "")
+        state = str(_arg_val(pos, kw, 1, "state", "appear") or "appear")
+        timeout = float(_arg_val(pos, kw, 2, "timeout_sec", 10.0) or 10.0)
+        conf = float(_arg_val(pos, kw, 3, "confidence", 0.82) or 0.82)
+        return "image_wait", f"等待图像「{tpl}」", {
+            "template": tpl, "state": state, "timeout_sec": timeout, "confidence": conf
+        }
+
+    if chain == ["ctx", "ocr", "click_text"]:
+        query = str(_arg_val(pos, kw, 0, "text", "") or "")
+        timeout = float(_arg_val(pos, kw, 1, "timeout", 8.0) or 8.0)
+        exact = bool(_arg_val(pos, kw, 4, "exact", False))
+        return "ocr_click", f"点击文字「{query[:16]}」", {"query": query, "timeout_sec": timeout, "exact": exact}
+
+    if chain == ["ctx", "ocr", "read"]:
+        reg = _arg_val(pos, kw, 0, "region", None)
+        win = str(_arg_val(pos, kw, 1, "window_title", "") or "")
+        var = save_to or "screen_text"
+        return "ocr_read", f"OCR 读屏 → {var}", {"region": reg, "window_title": win, "save_to": var}
+
+    if chain == ["ctx", "screenshot"]:
+        fn = _arg_val(pos, kw, 0, "filename", None) or ""
+        win = str(_arg_val(pos, kw, 2, "window_title", "") or "")
+        var = save_to or "shot_path"
+        return "screenshot", "截取屏幕留档", {"filename": str(fn), "window_title": win, "save_to": var}
+
+    # ---- ctx.web.* ----
+    if chain == ["ctx", "web", "connect"]:
+        mode = str(_arg_val(pos, kw, 0, "mode", "cdp") or "cdp")
+        cdp = str(_arg_val(pos, kw, 1, "cdp_url", "http://127.0.0.1:9222") or "http://127.0.0.1:9222")
+        ch = str(_arg_val(pos, kw, 2, "channel", "chrome") or "chrome")
+        hl = bool(_arg_val(pos, kw, 3, "headless", False))
+        return "web_connect", "连接 / 启动浏览器", {"mode": mode, "cdp_url": cdp, "channel": ch, "headless": hl}
+
+    if chain == ["ctx", "web", "goto"]:
+        url = str(_arg_val(pos, kw, 0, "url", "") or "")
+        wu = str(_arg_val(pos, kw, 1, "wait_until", "domcontentloaded") or "domcontentloaded")
+        return "web_goto", f"网页跳转 {url[:28]}", {"url": url, "wait_until": wu}
+
+    if chain == ["ctx", "web", "click"]:
+        sel = str(_arg_val(pos, kw, 0, "selector", "") or "")
+        btn = str(_arg_val(pos, kw, 1, "button", "left") or "left")
+        clicks = int(_arg_val(pos, kw, 2, "clicks", 1) or 1)
+        return "web_click", f"点击网页元素 {sel[:22]}", {"selector": sel, "button": btn, "clicks": clicks}
+
+    if chain == ["ctx", "web", "input_text"]:
+        sel = str(_arg_val(pos, kw, 0, "selector", "") or "")
+        text = str(_arg_val(pos, kw, 1, "text", "") or "")
+        imode = str(_arg_val(pos, kw, 2, "input_mode", "fill") or "fill")
+        cb = bool(_arg_val(pos, kw, 3, "clear_before", True))
+        pe = bool(_arg_val(pos, kw, 4, "press_enter", False))
+        return "web_input", f"网页填写「{text[:14]}」", {
+            "selector": sel, "text": text, "input_mode": imode, "clear_before": cb, "press_enter": pe
+        }
+
+    if chain == ["ctx", "web", "wait_for"]:
+        sel = str(_arg_val(pos, kw, 0, "selector", "") or "")
+        st = str(_arg_val(pos, kw, 1, "state", "visible") or "visible")
+        tms = int(_arg_val(pos, kw, 2, "timeout_ms", 15000) or 15000)
+        return "web_wait", f"等待网页元素 {sel[:22]}", {"selector": sel, "state": st, "timeout_ms": tms}
+
+    if chain == ["ctx", "web", "extract"]:
+        sel = str(_arg_val(pos, kw, 0, "selector", "") or "")
+        et = str(_arg_val(pos, kw, 1, "extract_type", "inner_text") or "inner_text")
+        var = save_to or "web_data"
+        return "web_extract", f"提取网页内容 → {var}", {"selector": sel, "extract_type": et, "save_to": var}
+
+    if chain == ["ctx", "web", "select_option"]:
+        sel = str(_arg_val(pos, kw, 0, "selector", "") or "")
+        val = str(_arg_val(pos, kw, 1, "value", "") or "")
+        lbl = str(_arg_val(pos, kw, 2, "label", "") or "")
+        return "web_select", f"网页下拉选择 {sel[:20]}", {"selector": sel, "value": val, "label": lbl}
+
+    if chain == ["ctx", "web", "eval_js"]:
+        sc = str(_arg_val(pos, kw, 0, "script", "") or "")
+        var = save_to or "js_result"
+        return "web_eval_js", f"执行网页 JS → {var}", {"script": sc, "save_to": var}
+
+    if chain == ["ctx", "web", "switch_tab"]:
+        match = str(_arg_val(pos, kw, 0, "match", "") or "")
+        new_url = str(_arg_val(pos, kw, 1, "new_url", "") or "")
+        return "web_switch_tab", "切换 / 新建标签页", {"match": match, "new_url": new_url}
+
+    if chain == ["ctx", "web", "scroll"]:
+        dy = int(_arg_val(pos, kw, 0, "delta_y", 600) or 600)
+        sel = str(_arg_val(pos, kw, 1, "selector", "") or "")
+        return "web_scroll", f"网页滚动 ({dy}px)", {"delta_y": dy, "selector": sel}
+
+    # ---- ctx.approval / ctx.pool / ctx.http / ctx.ai / ctx.sleep / ctx.log / ctx.call_workflow ----
+    if chain == ["ctx", "approval", "request"]:
+        title = str(_arg_val(pos, kw, 0, "title", "请人工处理") or "请人工处理")
+        prompt = str(_arg_val(pos, kw, 1, "prompt", "") or "")
+        atype = str(_arg_val(pos, kw, 2, "approval_type", "text_input") or "text_input")
+        cmode = str(_arg_val(pos, kw, 3, "capture_mode", "region") or "region")
+        wsel = str(_arg_val(pos, kw, 5, "web_selector", "") or "")
+        var = save_to or "client_feedback"
+        return "human_approval", f"远程协助「{title[:16]}」", {
+            "title": title, "prompt": prompt, "approval_type": atype,
+            "capture_mode": cmode, "web_selector": wsel, "save_to": var,
+        }
+
+    if chain == ["ctx", "pool", "pop"]:
+        pname = str(_arg_val(pos, kw, 0, "pool_name", "") or "")
+        var = save_to or "pool_item"
+        return "pool_pop", f"数据池取数「{pname}」→ {var}", {"pool_name": pname, "save_to": var}
+
+    if chain == ["ctx", "pool", "push"]:
+        pname = str(_arg_val(pos, kw, 0, "pool_name", "") or "")
+        val = _arg_val(pos, kw, 1, "item", "")
+        return "pool_push", f"追加数据池「{pname}」", {"pool_name": pname, "value": val}
+
+    if chain == ["ctx", "http", "request"]:
+        method = str(_arg_val(pos, kw, 0, "method", "GET") or "GET").upper()
+        url = str(_arg_val(pos, kw, 1, "url", "") or "")
+        body = _arg_val(pos, kw, 4, "json_body", "")
+        var = save_to or "http_resp"
+        return "http_request", f"HTTP {method} {url[:22]}", {
+            "method": method, "url": url, "body": body if body is not None else "", "save_to": var
+        }
+
+    if chain in (["ctx", "http", "get"], ["ctx", "http", "post"]):
+        method = chain[2].upper()
+        url = str(_arg_val(pos, kw, 0, "url", "") or "")
+        body = _arg_val(pos, kw, 1, "json_body", "") if method == "POST" else ""
+        var = save_to or "http_resp"
+        return "http_request", f"HTTP {method} {url[:22]}", {
+            "method": method, "url": url, "body": body if body is not None else "", "save_to": var
+        }
+
+    if chain == ["ctx", "ai", "ask"]:
+        prompt = str(_arg_val(pos, kw, 0, "prompt", "") or "")
+        ej = bool(_arg_val(pos, kw, 1, "expect_json", False))
+        var = save_to or "ai_reply"
+        return "ai_ask", f"AI 决策 → {var}", {"prompt": prompt, "expect_json": ej, "save_to": var}
+
+    if chain == ["ctx", "ai", "see"]:
+        prompt = str(_arg_val(pos, kw, 0, "prompt", "") or "")
+        win = str(_arg_val(pos, kw, 1, "window_title", "") or "")
+        var = save_to or "ai_pos"
+        return "ai_vision", f"AI 视觉定位 → {var}", {"prompt": prompt, "window_title": win, "save_to": var}
+
+    if chain == ["ctx", "sleep"]:
+        sec = float(_arg_val(pos, kw, 0, "seconds", 1.0) or 1.0)
+        ms = max(0, int(round(sec * 1000)))
+        lbl = f"{sec:.1f}s" if ms >= 1000 else f"{ms}ms"
+        return "wait", f"停顿等待 {lbl}", {"ms": ms}
+
+    if chain == ["ctx", "log"]:
+        msg = str(_arg_val(pos, kw, 0, "message", "") or "")
+        lvl = str(_arg_val(pos, kw, 1, "level", "info") or "info")
+        return "log_message", f"日志「{msg[:18]}」", {"message": msg, "level": lvl}
+
+    if chain == ["ctx", "call_workflow"]:
+        wf_id = str(_arg_val(pos, kw, 0, "workflow_id", "") or "")
+        v = _arg_val(pos, kw, 1, "variables", {})
+        return "call_workflow", f"调用子流程 {wf_id}", {"workflow_id": wf_id, "variables": v or {}}
+
+    return None
+
+
+def _match_ctx_vars_target(target: ast.AST) -> Optional[str]:
+    """Match `ctx.vars['foo']` assignment target and return `'foo'`."""
+    if isinstance(target, ast.Subscript):
+        chain = _attr_chain(target.value)
+        if chain == ["ctx", "vars"]:
+            ok, key = _lit(target.slice)
+            if ok and isinstance(key, str):
+                return key
+    return None
+
+
+def _is_loop_boilerplate_stmt(stmt: ast.stmt, loop_var: str) -> bool:
+    """Detect generated `ctx.vars['loop_index'] = _i` or `ctx.vars[item] = item` inside a loop body."""
+    if not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1:
+        return False
+    k = _match_ctx_vars_target(stmt.targets[0])
+    if not k:
+        return False
+    return isinstance(stmt.value, ast.Name) and stmt.value.id == loop_var and (k == "loop_index" or k == loop_var)
+
+
+def _extract_comment_meta(lines: list[str], start_lineno: int, prev_end_lineno: int) -> tuple[Optional[str], bool, Optional[str]]:
+    """
+    Inspect comment lines immediately preceding `start_lineno` (after `prev_end_lineno`).
+    Returns `(custom_name, has_breakpoint, step_id)`.
+    """
+    for ln in range(start_lineno - 1, prev_end_lineno, -1):
+        if ln < 1 or ln > len(lines):
+            continue
+        raw = lines[ln - 1]
+        s = raw.strip()
+        if not s:
+            continue
+        if not s.startswith("#"):
+            break
+        # Skip global file banner comments
+        if "AutoForge Studio" in s or "修改下方代码" in s:
+            break
+        m = _STEP_HEADER_RE.match(raw)
+        if m:
+            flags = m.group("flags") or ""
+            if "[已禁用]" in flags:
+                break
+            name = (m.group("name") or "").strip() or None
+            sid = m.group("sid") or None
+            bp = "[断点]" in flags
+            return name, bp, sid
+        break
+    return None, False, None
+
+
+def _collect_disabled_steps_between(
+    lines: list[str],
+    after_lineno: int,
+    before_lineno: int,
+    indent_col: int,
+    existing_by_id: dict[str, WorkflowStep],
+) -> list[WorkflowStep]:
+    """Recover `[已禁用]` steps sitting cleanly between AST statements at the matching indentation level."""
+    found: list[WorkflowStep] = []
+    ln = after_lineno + 1
+    while ln < before_lineno:
+        if ln < 1 or ln > len(lines):
+            ln += 1
+            continue
+        raw = lines[ln - 1]
+        stripped = raw.lstrip(" ")
+        col = len(raw) - len(stripped)
+        if col == indent_col and stripped.startswith("#"):
+            m = _STEP_HEADER_RE.match(raw)
+            if m and "[已禁用]" in (m.group("flags") or ""):
+                sid = m.group("sid") or ""
+                name = (m.group("name") or "").strip()
+                bp = "[断点]" in (m.group("flags") or "")
+                if sid and sid in existing_by_id:
+                    cloned = existing_by_id[sid].model_copy(deep=True)
+                    cloned.enabled = False
+                    cloned.breakpoint = bp
+                    if name:
+                        cloned.name = name
+                    found.append(cloned)
+                else:
+                    # Try parsing the commented-out line immediately below
+                    next_code = ""
+                    if ln < len(lines):
+                        dm = _DISABLED_CODE_RE.match(lines[ln])
+                        if dm:
+                            next_code = dm.group("code").strip()
+                    step_obj: Optional[WorkflowStep] = None
+                    if next_code:
+                        try:
+                            sub_mod = ast.parse(next_code)
+                            if sub_mod.body and isinstance(sub_mod.body[0], ast.Expr) and isinstance(sub_mod.body[0].value, ast.Call):
+                                parsed = _parse_ctx_call(sub_mod.body[0].value)
+                                if parsed:
+                                    stype, dname, params = parsed
+                                    step_obj = WorkflowStep(
+                                        id=sid or new_id("step"),
+                                        name=name or dname,
+                                        type=stype,
+                                        enabled=False,
+                                        breakpoint=bp,
+                                        params=params,
+                                    )
+                        except Exception:
+                            pass
+                    if step_obj is None:
+                        step_obj = WorkflowStep(
+                            id=sid or new_id("step"),
+                            name=name or "已禁用步骤",
+                            type="python_script",
+                            enabled=False,
+                            breakpoint=bp,
+                            params={"code": next_code or "pass"},
+                        )
+                    found.append(step_obj)
+        ln += 1
+    return found
+
+
+def _merge_with_existing(
+    existing_by_id: dict[str, WorkflowStep],
+    sid: Optional[str],
+    step_type: str,
+    header_name: Optional[str],
+    default_name: str,
+    parsed_params: dict[str, Any],
+    breakpoint: bool,
+    children: list[WorkflowStep] | None = None,
+    else_children: list[WorkflowStep] | None = None,
+) -> WorkflowStep:
+    """
+    Merge parsed Python call parameters onto the existing WorkflowStep (if `@af:<id>` matches),
+    preserving thumbnails, smart-wait tuning, ready_patch, comment, retry_count, delay_before_ms, etc.
+    """
+    old = existing_by_id.get(sid) if sid else None
+    if old and old.type == step_type:
+        merged_params = dict(old.params or {})
+        merged_params.update(parsed_params)
+
+        # Smart name refresh: if user edited key content in code (e.g., text_input text / web_goto url)
+        # while leaving the auto-generated header comment unchanged, refresh the display name cleanly!
+        final_name = header_name or old.name or default_name
+        if step_type == "text_input" and old.params.get("text") != parsed_params.get("text") and final_name == old.name:
+            final_name = default_name
+        elif step_type == "web_goto" and old.params.get("url") != parsed_params.get("url") and final_name == old.name:
+            final_name = default_name
+        elif step_type == "wait" and old.params.get("ms") != parsed_params.get("ms") and final_name == old.name:
+            final_name = default_name
+        elif step_type == "mouse_click" and (
+            old.params.get("x") != parsed_params.get("x") or old.params.get("y") != parsed_params.get("y")
+        ) and final_name == old.name:
+            # Update coordinate suffix in name if present
+            final_name = re.sub(r"\(\d+,\s*\d+\)", f"({parsed_params.get('x', 0)}, {parsed_params.get('y', 0)})", final_name)
+
+        return WorkflowStep(
+            id=old.id,
+            name=final_name,
+            type=step_type,
+            enabled=True,
+            breakpoint=breakpoint,
+            thumbnail=old.thumbnail,
+            delay_before_ms=old.delay_before_ms,
+            delay_after_ms=old.delay_after_ms,
+            retry_count=old.retry_count,
+            retry_interval_ms=old.retry_interval_ms,
+            on_error=old.on_error,
+            comment=old.comment,
+            params=merged_params,
+            children=children if children is not None else [],
+            else_children=else_children if else_children is not None else [],
+        )
+
+    return WorkflowStep(
+        id=sid if (sid and sid not in existing_by_id) else new_id("step"),
+        name=header_name or default_name,
+        type=step_type,
+        enabled=True,
+        breakpoint=breakpoint,
+        params=parsed_params,
+        children=children if children is not None else [],
+        else_children=else_children if else_children is not None else [],
+    )
+
+
+def _get_stmt_source(lines: list[str], stmt: ast.stmt, base_indent: int) -> str:
+    start = max(1, stmt.lineno)
+    end = max(start, getattr(stmt, "end_lineno", start) or start)
+    chunk = lines[start - 1 : end]
+    out: list[str] = []
+    for ln in chunk:
+        if len(ln) >= base_indent and ln[:base_indent] == " " * base_indent:
+            out.append(ln[base_indent:])
+        else:
+            out.append(ln.lstrip() if base_indent > 0 else ln)
+    return "\n".join(out).rstrip()
+
+
+def _parse_block(
+    stmts: list[ast.stmt],
+    code: str,
+    lines: list[str],
+    existing_by_id: dict[str, WorkflowStep],
+    block_start_line: int,
+    block_end_line: int,
+    indent_col: int,
+) -> list[WorkflowStep]:
+    steps: list[WorkflowStep] = []
+    prev_end = block_start_line
+
+    # Accumulator for consecutive arbitrary custom Python statements
+    raw_py_buf: list[str] = []
+    raw_py_meta: tuple[Optional[str], bool, Optional[str]] = (None, False, None)
+    in_tagged_py_block = False
+
+    def flush_raw_py() -> None:
+        nonlocal raw_py_buf, raw_py_meta, in_tagged_py_block
+        in_tagged_py_block = False
+        if not raw_py_buf:
+            return
+        joined = "\n".join(raw_py_buf).strip()
+        hname, bp, sid = raw_py_meta
+        raw_py_buf = []
+        raw_py_meta = (None, False, None)
+        if not joined or joined == "pass":
+            return
+        first_line = joined.splitlines()[0][:24]
+        steps.append(
+            _merge_with_existing(
+                existing_by_id,
+                sid,
+                "python_script",
+                hname,
+                f"Python 代码 ({first_line})",
+                {"code": joined},
+                bp,
+            )
+        )
+
+    for stmt in stmts:
+        # Recover any `[已禁用]` steps between previous statement and this one
+        disabled_between = _collect_disabled_steps_between(lines, prev_end, stmt.lineno, indent_col, existing_by_id)
+        if disabled_between:
+            flush_raw_py()
+            steps.extend(disabled_between)
+
+        # Skip lone `pass` placeholders inside empty branches unless explicitly tagged
+        hname, bp, sid = _extract_comment_meta(lines, stmt.lineno, prev_end)
+        stmt_end = getattr(stmt, "end_lineno", stmt.lineno) or stmt.lineno
+
+        if isinstance(stmt, ast.Pass) and not sid:
+            prev_end = stmt_end
+            continue
+
+        # If this statement carries an explicit `@af:<id>` belonging to an existing `python_script` step,
+        # OR is contiguous inside that tagged python_script block without a new step header, keep it grouped!
+        if sid and sid in existing_by_id and existing_by_id[sid].type == "python_script":
+            flush_raw_py()
+            raw_py_buf.append(_get_stmt_source(lines, stmt, indent_col))
+            raw_py_meta = (hname, bp, sid)
+            in_tagged_py_block = True
+            prev_end = stmt_end
+            continue
+
+        if in_tagged_py_block and not hname and not sid and stmt.lineno <= prev_end + 1:
+            raw_py_buf.append(_get_stmt_source(lines, stmt, indent_col))
+            prev_end = stmt_end
+            continue
+        if in_tagged_py_block:
+            flush_raw_py()
+
+        # 1) Standalone `ctx.*(...)` call expression
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+            parsed = _parse_ctx_call(stmt.value)
+            if parsed:
+                flush_raw_py()
+                stype, dname, params = parsed
+                steps.append(_merge_with_existing(existing_by_id, sid, stype, hname, dname, params, bp))
+                prev_end = stmt_end
+                continue
+
+        # 2) `ctx.vars['k'] = ...` assignment (either returning ctx call OR set_var!)
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+            var_key = _match_ctx_vars_target(stmt.targets[0])
+            if var_key is not None:
+                if isinstance(stmt.value, ast.Call):
+                    parsed = _parse_ctx_call(stmt.value, save_to=var_key)
+                    if parsed:
+                        flush_raw_py()
+                        stype, dname, params = parsed
+                        steps.append(_merge_with_existing(existing_by_id, sid, stype, hname, dname, params, bp))
+                        prev_end = stmt_end
+                        continue
+                ok, lit_val = _lit(stmt.value)
+                flush_raw_py()
+                if ok:
+                    val_str = lit_val if isinstance(lit_val, str) else json.dumps(lit_val, ensure_ascii=False)
+                    steps.append(
+                        _merge_with_existing(
+                            existing_by_id,
+                            sid,
+                            "set_var",
+                            hname,
+                            f"设置变量 {var_key}",
+                            {"key": var_key, "value": val_str, "is_expression": False},
+                            bp,
+                        )
+                    )
+                else:
+                    expr_src = ast.get_source_segment(code, stmt.value) or ""
+                    steps.append(
+                        _merge_with_existing(
+                            existing_by_id,
+                            sid,
+                            "set_var",
+                            hname,
+                            f"计算变量 {var_key}",
+                            {"key": var_key, "value": expr_src.strip(), "is_expression": True},
+                            bp,
+                        )
+                    )
+                prev_end = stmt_end
+                continue
+
+        # 3) `if <expr>: ... [else: ...]` -> condition_if
+        if isinstance(stmt, ast.If):
+            flush_raw_py()
+            expr_src = (ast.get_source_segment(code, stmt.test) or "True").strip()
+            body_end = (stmt.orelse[0].lineno - 1) if stmt.orelse else stmt_end
+            children = _parse_block(
+                stmt.body, code, lines, existing_by_id,
+                stmt.lineno, body_end + 1, indent_col + 4,
+            )
+            else_children: list[WorkflowStep] = []
+            if stmt.orelse:
+                else_start = stmt.orelse[0].lineno - 1
+                else_children = _parse_block(
+                    stmt.orelse, code, lines, existing_by_id,
+                    else_start, stmt_end + 1, indent_col + 4,
+                )
+            steps.append(
+                _merge_with_existing(
+                    existing_by_id,
+                    sid,
+                    "condition_if",
+                    hname,
+                    f"条件分支 ({expr_src[:20]})",
+                    {"expression": expr_src},
+                    bp,
+                    children=children,
+                    else_children=else_children,
+                )
+            )
+            prev_end = stmt_end
+            continue
+
+        # 4) `for ... in ctx.iter_list(...)` -> loop_list; `for _i in range(N):` / `ctx.vars` -> loop
+        if isinstance(stmt, ast.For) and isinstance(stmt.target, ast.Name) and not stmt.orelse:
+            loop_var = stmt.target.id
+
+            if isinstance(stmt.iter, ast.Call) and _attr_chain(stmt.iter.func) == ["ctx", "iter_list"]:
+                pos_l, kw_l = _extract_call_args(stmt.iter)
+                if not any(not ok for ok, _ in pos_l) and not any(not ok for ok, _ in kw_l.values()):
+                    flush_raw_py()
+                    ll_params: dict[str, Any] = {k: v for k, (ok, v) in kw_l.items() if ok}
+                    ll_params.setdefault("source_mode", "web_cards")
+                    ll_params["item_var"] = loop_var
+                    children = _parse_block(
+                        list(stmt.body), code, lines, existing_by_id,
+                        stmt.lineno, stmt_end + 1, indent_col + 4,
+                    )
+                    sm = ll_params.get("source_mode", "web_cards")
+                    dname = (
+                        f"遍历网页卡片 ({str(ll_params.get('selector', ''))[:16]})"
+                        if sm == "web_cards"
+                        else f"遍历找字卡片「{str(ll_params.get('query', ''))[:12]}」"
+                        if sm == "ocr_items"
+                        else f"遍历找图卡片「{str(ll_params.get('template', ''))[:12]}」"
+                        if sm == "image_items"
+                        else "步进遍历卡片"
+                    )
+                    steps.append(
+                        _merge_with_existing(
+                            existing_by_id,
+                            sid,
+                            "loop_list",
+                            hname,
+                            dname,
+                            ll_params,
+                            bp,
+                            children=children,
+                        )
+                    )
+                    prev_end = stmt_end
+                    continue
+
+            loop_params: Optional[dict[str, Any]] = None
+            loop_default_name = "循环控制"
+
+            if isinstance(stmt.iter, ast.Call):
+                iter_chain = _attr_chain(stmt.iter.func)
+                if iter_chain == ["range"] and len(stmt.iter.args) == 1:
+                    ok, n_val = _lit(stmt.iter.args[0])
+                    if ok and isinstance(n_val, int):
+                        loop_params = {"loop_mode": "times", "times": max(1, n_val)}
+                        loop_default_name = f"循环 {n_val} 次"
+                elif iter_chain == ["ctx", "vars", "get"] and len(stmt.iter.args) >= 1:
+                    ok, key_val = _lit(stmt.iter.args[0])
+                    if ok and isinstance(key_val, str):
+                        loop_params = {"loop_mode": "for_each", "items": key_val, "item_var": loop_var}
+                        loop_default_name = f"遍历 {key_val}"
+            elif isinstance(stmt.iter, ast.Subscript):
+                k = _match_ctx_vars_target(stmt.iter)
+                if k:
+                    loop_params = {"loop_mode": "for_each", "items": k, "item_var": loop_var}
+                    loop_default_name = f"遍历 {k}"
+
+            if loop_params is not None:
+                flush_raw_py()
+                body_stmts = list(stmt.body)
+                body_start = stmt.lineno
+                if body_stmts and _is_loop_boilerplate_stmt(body_stmts[0], loop_var):
+                    body_start = getattr(body_stmts[0], "end_lineno", body_stmts[0].lineno) or body_stmts[0].lineno
+                    body_stmts = body_stmts[1:]
+                children = _parse_block(
+                    body_stmts, code, lines, existing_by_id,
+                    body_start, stmt_end + 1, indent_col + 4,
+                )
+                steps.append(
+                    _merge_with_existing(
+                        existing_by_id,
+                        sid,
+                        "loop",
+                        hname,
+                        loop_default_name,
+                        loop_params,
+                        bp,
+                        children=children,
+                    )
+                )
+                prev_end = stmt_end
+                continue
+
+        # 5) `while <expr>:` -> loop (while mode)
+        if isinstance(stmt, ast.While) and not stmt.orelse:
+            flush_raw_py()
+            expr_src = (ast.get_source_segment(code, stmt.test) or "True").strip()
+            children = _parse_block(
+                stmt.body, code, lines, existing_by_id,
+                stmt.lineno, stmt_end + 1, indent_col + 4,
+            )
+            steps.append(
+                _merge_with_existing(
+                    existing_by_id,
+                    sid,
+                    "loop",
+                    hname,
+                    f"循环 while {expr_src[:18]}",
+                    {"loop_mode": "while", "expression": expr_src},
+                    bp,
+                    children=children,
+                )
+            )
+            prev_end = stmt_end
+            continue
+
+        # 6) Any arbitrary custom Python statement -> accumulate cleanly into `python_script`!
+        if sid and raw_py_buf:
+            flush_raw_py()
+        if not raw_py_buf:
+            raw_py_meta = (hname, bp, sid)
+        raw_py_buf.append(_get_stmt_source(lines, stmt, indent_col))
+        prev_end = stmt_end
+
+    flush_raw_py()
+
+    # Recover any trailing `[已禁用]` steps after the last statement
+    trailing_disabled = _collect_disabled_steps_between(lines, prev_end, block_end_line, indent_col, existing_by_id)
+    if trailing_disabled:
+        steps.extend(trailing_disabled)
+
+    return steps
+
+
+def python_to_steps(
+    code: str,
+    existing_steps: list[WorkflowStep] | None = None,
+) -> tuple[bool, list[WorkflowStep], Optional[str], Optional[int]]:
+    """
+    Canonical Python → Steps reverse parser.
+    Returns `(ok, steps, error_message, error_line)`.
+    - Recognizes all AutoForge `ctx.*` calls + `if/else` + `for/while` + disabled steps.
+    - Preserves hidden metadata (thumbnails, ready_patch, smart-wait tuning, comments, retries)
+      via `@af:<step_id>` linkage against `existing_steps`.
+    - Wraps any custom arbitrary Python cleanly in `python_script` steps (zero data loss!).
+    """
+    src = code or ""
+    if not src.strip():
+        return True, [], None, None
+
+    try:
+        tree = ast.parse(src)
+    except SyntaxError as e:
+        return False, list(existing_steps or []), f"Python 语法错误（第 {e.lineno or 1} 行）：{e.msg}", e.lineno or 1
+
+    lines = src.splitlines()
+    existing_by_id = _index_steps(existing_steps)
+    steps = _parse_block(tree.body, src, lines, existing_by_id, 0, len(lines) + 1, 0)
+    return True, steps, None, None
