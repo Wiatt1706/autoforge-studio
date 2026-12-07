@@ -84,6 +84,18 @@ def get_config():
 def save_config(cfg: GlobalConfig):
     saved = db.save_global_config(cfg)
     hotkey_manager.reload()
+    # Apply network persistence immediately when user saves relay / fixed tunnel settings
+    try:
+        from app.core.relay_client import relay_client
+        from app.core.tunnel_engine import tunnel_manager
+        from app.config import SERVER_PORT
+
+        if (saved.cloud_relay_url or "").strip():
+            relay_client.start()
+        if (saved.cloudflare_tunnel_token or "").strip() or saved.auto_start_tunnel:
+            tunnel_manager.restore_on_boot(port=SERVER_PORT)
+    except Exception:
+        pass
     d = saved.model_dump()
     if d.get("ai_api_key"):
         d["ai_api_key"] = "••••" + d["ai_api_key"][-4:] if len(d["ai_api_key"]) > 6 else "••••••"

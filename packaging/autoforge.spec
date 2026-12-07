@@ -12,6 +12,7 @@ BACKEND = ROOT / "backend"
 FRONTEND_DIST = ROOT / "frontend" / "dist"
 ICON_PATH = ROOT / "packaging" / "autoforge.ico"
 VERSION_FILE = ROOT / "packaging" / "version_info.txt"
+CLOUDFLARED_BIN = ROOT / "packaging" / "bin" / "cloudflared.exe"
 
 datas = []
 binaries = []
@@ -80,6 +81,23 @@ if FRONTEND_DIST.is_dir():
 # Bundle brand tray icon
 if ICON_PATH.is_file():
     datas.append((str(ICON_PATH), "."))
+
+# Bundle cloudflared.exe for zero-dependency out-of-the-box 4G/5G remote access on ANY clean PC!
+if CLOUDFLARED_BIN.is_file():
+    binaries.append((str(CLOUDFLARED_BIN), "bin"))
+
+# Explicitly bundle MSVC 2015-2022 Runtime DLLs so barebones Windows 10/11 PCs NEVER crash loading ONNX/OpenCV!
+import os as _os
+_dll_dirs = [
+    Path(_os.environ.get("SystemRoot", r"C:\Windows")) / "System32",
+    Path(sys.base_prefix),
+]
+for _dll_name in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll", "concrt140.dll"):
+    for _d in _dll_dirs:
+        _cand = _d / _dll_name
+        if _cand.is_file():
+            binaries.append((str(_cand), "."))
+            break
 
 # Collect RapidOCR + ONNX Runtime models & binaries
 for pkg_name in ("rapidocr_onnxruntime", "onnxruntime"):

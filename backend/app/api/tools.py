@@ -492,6 +492,37 @@ def tunnel_stop():
     return {**st, "mobile_info": mobile_info()}
 
 
+class AutostartReq(BaseModel):
+    enabled: bool
+
+
+@router.get("/env-check")
+def env_check():
+    from app.core.env_check import check_system_environment
+    return check_system_environment()
+
+
+@router.get("/autostart")
+def get_autostart():
+    from app.core.env_check import get_autostart_enabled
+    return {"enabled": get_autostart_enabled()}
+
+
+@router.post("/autostart")
+def toggle_autostart(req: AutostartReq):
+    from app.core.env_check import set_autostart_enabled
+    try:
+        return set_autostart_enabled(req.enabled)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/firewall/allow-lan")
+def allow_lan_firewall():
+    from app.core.env_check import add_lan_firewall_rule
+    return add_lan_firewall_rule()
+
+
 @router.get("/windows")
 def get_windows():
     return list_windows()

@@ -214,31 +214,56 @@ class DesktopUpdater:
             upd_dir.mkdir(parents=True, exist_ok=True)
             target = upd_dir / safe_name
             part = upd_dir / (safe_name + ".part")
-            try:
-                hasher = hashlib.sha256()
-                with httpx.Client(timeout=httpx.Timeout(20.0, read=120.0), follow_redirects=True) as client:
-                    with client.stream("GET", url, headers={"User-Agent": f"AutoForgeStudio/{APP_VERSION}"}) as resp:
-                        if resp.status_code != 200:
-                            raise RuntimeError(f"下载失败 (HTTP {resp.status_code})")
-                        total = int(resp.headers.get("content-length") or 0)
-                        dl = 0
-                        with open(part, "wb") as f:
-                            for chunk in resp.iter_bytes(chunk_size=65536):
-                                if not chunk:
-                                    continue
-                                f.write(chunk)
-                                hasher.update(chunk)
-                                dl += len(chunk)
-                                pct = int(dl * 100 / total) if total > 0 else 0
-                                self._set_progress(
-                                    downloaded_bytes=dl,
-                                    total_bytes=total,
-                                    percent=min(99, pct),
-                                    message=f"正在下载更新包... {dl / (1024 * 1024):.1f} MB",
-                                )
+            # Try direct GitHub CDN first; if slow/unreachable in China, automatically fall back to mirror
+            # while ALWAYS enforcing strict SHA-256 integrity verification from our Vercel Edge manifest!
+            candidate_urls = [url]
+            if url.startswith("https://github.com/"):
+                candidate_urls.append(f"https://gh-proxy.com/{url}")
 
-                self._set_progress(status="verifying", percent=99, message="正在校验安装包完整性...")
-                actual_sha = hasher.hexdigest().lower()
+            try:
+                actual_sha = ""
+                last_err = ""
+                for idx, dl_url in enumerate(candidate_urls):
+                    hasher = hashlib.sha256()
+                    try:
+                        if idx > 0:
+                            self._set_progress(
+                                percent=0,
+                                downloaded_bytes=0,
+                                message="直连下载受阻，已自动切换高速镜像线路重试...",
+                            )
+                        with httpx.Client(timeout=httpx.Timeout(18.0, read=120.0), follow_redirects=True) as client:
+                            with client.stream("GET", dl_url, headers={"User-Agent": f"AutoForgeStudio/{APP_VERSION}"}) as resp:
+                                if resp.status_code != 200:
+                                    last_err = f"HTTP {resp.status_code}"
+                                    continue
+                                total = int(resp.headers.get("content-length") or 0)
+                                dl = 0
+                                with open(part, "wb") as f:
+                                    for chunk in resp.iter_bytes(chunk_size=65536):
+                                        if not chunk:
+                                            continue
+                                        f.write(chunk)
+                                        hasher.update(chunk)
+                                        dl += len(chunk)
+                                        pct = int(dl * 100 / total) if total > 0 else 0
+                                        self._set_progress(
+                                            downloaded_bytes=dl,
+                                            total_bytes=total,
+                                            percent=min(99, pct),
+                                            message=f"正在下载更新包... {dl / (1024 * 1024):.1f} MB",
+                                        )
+                        actual_sha = hasher.hexdigest().lower()
+                        last_err = ""
+                        break
+                    except Exception as e:
+                        last_err = str(e)[:140]
+                        continue
+
+                if last_err or not actual_sha:
+                    raise RuntimeError(f"更新包下载失败: {last_err or '网络中断'}")
+
+                self._set_progress(status="verifying", percent=99, message="正在校验安装包 SHA-256 完整性...")
                 if expected_sha256 and actual_sha != expected_sha256.strip().lower():
                     try:
                         part.unlink(missing_ok=True)
@@ -259,7 +284,7 @@ class DesktopUpdater:
 
                 if auto_launch and target.suffix.lower() == ".exe":
                     flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-                    subprocess.Popen([str(target), "/SILENT", "/SP-"], creationflags=flags)
+                    subprocess.Popen([str(target), "/CURRENTUSER", "/SILENT", "/SP-"], creationflags=flags)
                     if IS_FROZEN and _shutdown_hook:
                         time.sleep(1.2)
                         _shutdown_hook()

@@ -18,11 +18,25 @@ import time
 import webbrowser
 from pathlib import Path
 
-# Guarantee sys.stdout/stderr exist in PyInstaller console=False windowed builds (BEFORE any print!)
-if sys.stdout is None:
-    sys.stdout = open(os.devnull, "w", encoding="utf-8")
-if sys.stderr is None:
-    sys.stderr = open(os.devnull, "w", encoding="utf-8")
+# Guarantee sys.stdout/stderr exist in PyInstaller console=False windowed builds (log to DATA_DIR/logs/desktop.log!)
+if sys.stdout is None or sys.stderr is None:
+    try:
+        _base_data = Path(os.environ.get("AUTOFORGE_DATA_DIR") or (Path(os.environ.get("APPDATA") or str(Path.home())) / "AutoForgeStudio" / "data"))
+        _log_dir = _base_data / "logs"
+        _log_dir.mkdir(parents=True, exist_ok=True)
+        _log_file = _log_dir / "desktop.log"
+        if _log_file.exists() and _log_file.stat().st_size > 512 * 1024:
+            _log_file.write_text("", encoding="utf-8")
+        _fh = open(_log_file, "a", encoding="utf-8", buffering=1)
+        if sys.stdout is None:
+            sys.stdout = _fh
+        if sys.stderr is None:
+            sys.stderr = _fh
+    except Exception:
+        if sys.stdout is None:
+            sys.stdout = open(os.devnull, "w", encoding="utf-8")
+        if sys.stderr is None:
+            sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
 # 0. FAST-PATH OVERLAY SUBPROCESS DISPATCHER (before importing FastAPI/Uvicorn!)
 if len(sys.argv) >= 3 and sys.argv[1] == "--overlay":
@@ -113,6 +127,7 @@ ID_OPEN_MOBILE = 1003
 ID_OPEN_DATA = 1004
 ID_RELAUNCH_ADMIN = 1005
 ID_STOP_ALL = 1006
+ID_CHECK_UPDATE = 1008
 ID_EXIT = 1007
 
 WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_longlong, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
@@ -253,7 +268,8 @@ def main() -> None:
                 user32.AppendMenuW(menu, MF_STRING, ID_OPEN_STUDIO, f"打开 AutoForge 工作台 (v{APP_VERSION})")
                 user32.AppendMenuW(menu, MF_STRING, ID_OPEN_TOOLBOX, "弹出桌面悬浮调试小工具")
                 user32.AppendMenuW(menu, MF_STRING, ID_OPEN_MOBILE, "预览手机伴侣端")
-                user32.AppendMenuW(menu, MF_STRING, ID_OPEN_DATA, "打开用户数据目录 (流程与数据池)")
+                user32.AppendMenuW(menu, MF_STRING, ID_OPEN_DATA, "打开用户数据目录 (流程与日志)")
+                user32.AppendMenuW(menu, MF_STRING, ID_CHECK_UPDATE, "检查软件更新...")
                 user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
                 if not is_running_as_admin():
                     user32.AppendMenuW(menu, MF_STRING, ID_RELAUNCH_ADMIN, "以管理员身份重启（支持向日葵/远程控制）")
@@ -286,6 +302,8 @@ def main() -> None:
                     user32.DestroyWindow(hwnd)
             elif cmd == ID_STOP_ALL:
                 _call_bg("/api/runs/stop-all")
+            elif cmd == ID_CHECK_UPDATE:
+                webbrowser.open(f"{url}/?check_update=1")
             elif cmd == ID_EXIT:
                 server.should_exit = True
                 user32.DestroyWindow(hwnd)

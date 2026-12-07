@@ -27,6 +27,7 @@ import {
   Chrome,
   ArrowRight,
   Command,
+  Download,
 } from 'lucide-react'
 import { api, createEventSocket } from './api/client'
 import type {
@@ -192,8 +193,13 @@ function DesktopStudioApp() {
         if (m.device_id) setDeviceId(m.device_id)
       })
       .catch(() => {})
+    const wantsUpd = new URLSearchParams(window.location.search).get('check_update') === '1'
+    if (wantsUpd) {
+      window.history.replaceState({}, '', window.location.pathname)
+      checkDesktopUpdate(true, true)
+    }
     const updTimer = setTimeout(() => {
-      checkDesktopUpdate(false, false)
+      if (!wantsUpd) checkDesktopUpdate(false, false)
     }, 2200)
     const poll = setInterval(() => {
       api
@@ -618,6 +624,20 @@ function DesktopStudioApp() {
             </button>
 
             <button
+              onClick={() => checkDesktopUpdate(true, true)}
+              className={`af-btn-secondary text-xs py-1.5 px-2.5 relative ${
+                updateInfo?.has_update ? 'border-sky-400/45 bg-sky-500/15 text-sky-200' : ''
+              }`}
+              title={updateInfo?.has_update ? `发现新版本 v${updateInfo.latest_version}，点击立即升级` : '检查桌面端自动更新'}
+            >
+              <Download className={`w-3.5 h-3.5 ${updateInfo?.has_update ? 'text-sky-300 animate-bounce' : 'text-emerald-400'}`} />
+              <span className="hidden xl:inline">{updateInfo?.has_update ? `升级 v${updateInfo.latest_version}` : '检查更新'}</span>
+              {updateInfo?.has_update && (
+                <span className="w-2 h-2 rounded-full bg-sky-400 absolute -top-0.5 -right-0.5 animate-pulse" />
+              )}
+            </button>
+
+            <button
               onClick={openMobileModal}
               className="af-btn-secondary text-xs py-1.5 px-2.5 relative"
               title="扫码连接手机客户端 / 开启 4G 公网穿透"
@@ -981,8 +1001,8 @@ function DesktopStudioApp() {
                   </div>
                   <div className="text-[11px] text-slate-400 mt-0.5">
                     {mobileInfo?.access_mode === 'cloud_relay' || mobileInfo?.access_mode === 'tunnel'
-                      ? `已自动启用 6 位安全口令 PIN (${mobileInfo.mobile_pin})，手机 App 或微信扫码自动鉴权`
-                      : '开启 Cloudflare 免费穿透或在「系统与凭据」配置云端中继，手机用 4G/5G 即可随时直连'}
+                      ? `已启用 6 位口令 PIN (${mobileInfo.mobile_pin}) · 已持久化，关机重启电脑后自动恢复`
+                      : '点击开启 4G/5G 穿透（已内置免安装组件，开启后关机重启自动恢复）；配置固定 Token 可永久固定域名'}
                   </div>
                 </div>
                 {mobileInfo?.tunnel?.running ? (

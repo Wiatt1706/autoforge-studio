@@ -160,6 +160,8 @@ class GlobalConfig(BaseModel):
     # Mobile Companion App, Public Tunnel & Push Notifications
     mobile_pin: str = ""
     public_base_url: str = ""  # Optional fixed public domain (FRP / Cloudflare named tunnel / Tailscale)
+    auto_start_tunnel: bool = False  # Persist 4G/5G public tunnel across PC reboots & sleep/wake
+    cloudflare_tunnel_token: str = ""  # Optional free Cloudflare Named Tunnel token for a 100% permanent domain
     notify_webhook_url: str = ""
     notify_webhook_type: Literal["generic", "bark", "feishu", "dingtalk", "wecom", "ntfy"] = "generic"
     # Multi-task Concurrency & Multi-user Cloud Relay Hub

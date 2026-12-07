@@ -28,6 +28,19 @@ def find_browser_exe(channel: str = "chrome") -> Optional[str]:
     return None
 
 
+def resolve_available_browser(preferred: str = "chrome") -> tuple[str, Optional[str]]:
+    """Returns (channel, exe_path), automatically falling back to Windows built-in Edge if Chrome is absent."""
+    pref = "msedge" if preferred == "msedge" else "chrome"
+    exe = find_browser_exe(pref)
+    if exe:
+        return pref, exe
+    fallback = "chrome" if pref == "msedge" else "msedge"
+    exe_fb = find_browser_exe(fallback)
+    if exe_fb:
+        return fallback, exe_fb
+    return pref, None
+
+
 def check_cdp_status(cdp_url: str = "http://127.0.0.1:9222") -> dict[str, Any]:
     url = cdp_url.rstrip("/")
     try:
@@ -55,12 +68,12 @@ def launch_browser_with_cdp(
     use_dedicated_profile: bool = True,
     start_url: str = "https://cn.bing.com",
 ) -> dict[str, Any]:
-    exe = find_browser_exe(channel)
+    resolved_channel, exe = resolve_available_browser(channel)
     if not exe:
-        raise RuntimeError(f"未在本机找到 {channel} 浏览器可执行文件")
+        raise RuntimeError("未在本机找到 Chrome 或 Microsoft Edge 浏览器，请先安装其中任意一款浏览器。")
     args = [exe, f"--remote-debugging-port={port}", "--no-first-run", "--no-default-browser-check"]
     if use_dedicated_profile:
-        prof = DATA_DIR / f"cdp_profile_{channel}_{port}"
+        prof = DATA_DIR / f"cdp_profile_{resolved_channel}_{port}"
         prof.mkdir(parents=True, exist_ok=True)
         args.append(f"--user-data-dir={prof}")
     if start_url:
@@ -265,8 +278,9 @@ class WebSession:
                 ],
                 "ignore_default_args": ["--enable-automation"],
             }
-            if find_browser_exe(use_channel):
-                launch_kwargs["channel"] = use_channel
+            resolved_channel, resolved_exe = resolve_available_browser(use_channel)
+            if resolved_exe:
+                launch_kwargs["channel"] = resolved_channel
             self._context = self._pw.chromium.launch_persistent_context(**launch_kwargs)
             pages = self._context.pages
             self._page = pages[0] if pages else self._context.new_page()

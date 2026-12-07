@@ -4,6 +4,7 @@ import type {
   CDPStatus,
   DashboardStats,
   DataPool,
+  EnvCheckResult,
   ExecutionQueueInfo,
   GlobalConfig,
   MobileInfo,
@@ -342,6 +343,13 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  envCheck: () => req<EnvCheckResult>('/api/tools/env-check'),
+  setAutostart: (enabled: boolean) =>
+    req<{ enabled: boolean; command?: string }>('/api/tools/autostart', {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    }),
+  allowLanFirewall: () => req<{ ok: boolean; detail: string }>('/api/tools/firewall/allow-lan', { method: 'POST' }),
 }
 
 export function createEventSocket(onEvent: (evt: { type: string; data: any }) => void): WebSocket {

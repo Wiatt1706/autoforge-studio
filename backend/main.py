@@ -74,18 +74,19 @@ async def lifespan(_app: FastAPI):
     recorder.set_callbacks(on_change=_on_recorder_change, on_finish=_on_recorder_finish)
     schedule_manager.start()
     hotkey_manager.start()
-    # Auto-connect to Cloud Relay if user configured one
+    # Auto-connect Cloud Relay & persisted 4G/5G Tunnel across PC reboots (non-blocking watchdog!)
     try:
         cfg = db.get_global_config()
         if (cfg.cloud_relay_url or "").strip():
             relay_client.start()
+        tunnel_manager.restore_on_boot(port=SERVER_PORT)
     except Exception:
         pass
     yield
     relay_client.stop()
     hotkey_manager.stop()
     schedule_manager.shutdown()
-    tunnel_manager.stop()
+    tunnel_manager.stop(persist=False)
     toolbox_manager.close_recorder_pill()
     toolbox_manager.close_toolbox()
 

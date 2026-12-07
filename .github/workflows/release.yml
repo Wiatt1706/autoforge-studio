@@ -82,13 +82,24 @@ jobs:
       - name: Generate Brand Icons
         run: python packaging/generate_icon.py
 
+      - name: Bundle Official cloudflared.exe (Zero-Dependency 4G/5G Tunnel)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path packaging\bin | Out-Null
+          $out = "packaging\bin\cloudflared.exe"
+          Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" -OutFile $out -UseBasicParsing
+          if ((Get-Item $out).Length -lt 5000000) { throw "Downloaded cloudflared.exe looks invalid!" }
+          Write-Host "Bundled cloudflared.exe ($((Get-Item $out).Length) bytes)"
+
       - name: Bundle Windows Desktop App (PyInstaller)
         run: pyinstaller --clean --noconfirm packaging/autoforge.spec
 
-      - name: Smoke-Test Frozen AutoForgeStudio.exe (SPA + FastAPI + RapidOCR)
+      - name: Smoke-Test Frozen AutoForgeStudio.exe (SPA + FastAPI + RapidOCR + Bundled Runtimes)
         shell: pwsh
         run: |
           $exe = (Resolve-Path "dist\AutoForgeStudio\AutoForgeStudio.exe").Path
+          if (-not (Test-Path "dist\AutoForgeStudio\_internal\bin\cloudflared.exe")) { throw "Bundled cloudflared.exe missing in _internal/bin!" }
+          if (-not (Test-Path "dist\AutoForgeStudio\_internal\vcruntime140.dll")) { throw "Bundled vcruntime140.dll missing in _internal!" }
           $report = (Join-Path $PWD "selftest.txt")
           if (Test-Path $report) { Remove-Item $report -Force }
           $p = Start-Process -FilePath $exe -ArgumentList "--self-test", "--self-test-out", $report -Wait -PassThru
@@ -241,7 +252,7 @@ jobs:
           unzip -l "$APK_OUT" | grep -q "assets/public/index.html"
           APKSIGNER=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name "apksigner" 2>/dev/null | sort -V | tail -n 1)
           if [[ -n "$APKSIGNER" ]]; then
-            "$APKSIGNER" verify --verbose "$APK_OUT"
+            "$APKSIGNER" verify --verbose --print-certs "$APK_OUT"
           fi
 
           sha256sum "$APK_OUT" | awk '{print $1}' | tr -d '\n' > dist-release/android.sha256

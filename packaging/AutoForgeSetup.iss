@@ -3,7 +3,7 @@
 ; full PE version metadata, and %APPDATA%\AutoForgeStudio\data isolation across upgrades.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "2.2.1"
+  #define MyAppVersion "2.2.2"
 #endif
 
 #define MyAppName "AutoForge Studio"
@@ -52,7 +52,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式 (Create Desktop Shortcut)"; GroupDescription: "快捷方式选项:"
-Name: "autostart"; Description: "开机托盘静默自启 (Launch silently in System Tray at login)"; GroupDescription: "启动选项:"; Flags: unchecked
+Name: "autostart"; Description: "开机托盘静默自启（推荐：保障重启后定时任务与远程网络自动恢复）"; GroupDescription: "启动选项:"
 
 [Files]
 Source: "..\dist\AutoForgeStudio\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -67,6 +67,7 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "AutoForgeStudio"; ValueData: """{app}\{#MyAppExeName}"" --no-browser"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""AutoForge Studio LAN"" dir=in action=allow protocol=TCP localport=18765"; Flags: runhidden; Check: IsAdminInstallMode
 Filename: "{app}\{#MyAppExeName}"; Description: "立即启动 {#MyAppName}"; Flags: nowait postinstall skipifsilent; Check: ShouldAutoLaunch
 Filename: "{app}\{#MyAppExeName}"; Flags: nowait skipifnotsilent; Check: ShouldAutoLaunch
 

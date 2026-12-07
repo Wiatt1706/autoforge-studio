@@ -313,6 +313,8 @@ export interface GlobalConfig {
   default_show_hud: boolean
   mobile_pin: string
   public_base_url?: string
+  auto_start_tunnel?: boolean
+  cloudflare_tunnel_token?: string
   notify_webhook_url: string
   notify_webhook_type: 'generic' | 'bark' | 'feishu' | 'dingtalk' | 'wecom' | 'ntfy'
   max_background_workers?: number
@@ -403,4 +405,15 @@ export interface UpdateDownloadProgress {
   installer_path: string
   message: string
   error: string
+}
+
+export interface EnvCheckResult {
+  version: string
+  is_frozen: boolean
+  is_admin: boolean
+  autostart_enabled: boolean
+  lan_url: string
+  data_dir: string
+  log_file: string
+  checks: { key: string; label: string; ok: boolean; detail: string }[]
 }

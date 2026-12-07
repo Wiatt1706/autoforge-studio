@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
-import { Shield, KeyRound, Plus, Trash2, Sparkles, Save, CheckCircle2, Loader2, Sliders, Copy } from 'lucide-react'
+import { Shield, KeyRound, Plus, Trash2, Sparkles, Save, CheckCircle2, Loader2, Sliders, Copy, AlertTriangle, RefreshCw, Power, Flame } from 'lucide-react'
 import { api } from '../../api/client'
-import type { GlobalConfig, VariableItem } from '../../types'
+import type { EnvCheckResult, GlobalConfig, VariableItem } from '../../types'
 
 interface Props {
   onNotify: (msg: string, level?: 'info' | 'success' | 'warn' | 'error') => void
@@ -23,12 +23,47 @@ export const VaultView: React.FC<Props> = ({ onNotify }) => {
 
   const [cfg, setCfg] = useState<GlobalConfig | null>(null)
   const [testingAI, setTestingAI] = useState(false)
+  const [envInfo, setEnvInfo] = useState<EnvCheckResult | null>(null)
+  const [envLoading, setEnvLoading] = useState(false)
 
   const loadAll = async () => {
     try {
-      const [v, c] = await Promise.all([api.listVariables(), api.getConfig()])
+      const [v, c, env] = await Promise.all([
+        api.listVariables(),
+        api.getConfig(),
+        api.envCheck().catch(() => null),
+      ])
       setVars(v)
       setCfg(c)
+      if (env) setEnvInfo(env)
+    } catch (e: any) {
+      onNotify(e.message, 'error')
+    }
+  }
+
+  const refreshEnv = async () => {
+    setEnvLoading(true)
+    try {
+      setEnvInfo(await api.envCheck())
+    } finally {
+      setEnvLoading(false)
+    }
+  }
+
+  const toggleAutostart = async (next: boolean) => {
+    try {
+      const res = await api.setAutostart(next)
+      onNotify(res.enabled ? '已开启开机托盘静默自启（重启后自动恢复定时与远程网络）' : '已关闭开机自启', 'success')
+      await refreshEnv()
+    } catch (e: any) {
+      onNotify(e.message, 'error')
+    }
+  }
+
+  const allowFirewall = async () => {
+    try {
+      const res = await api.allowLanFirewall()
+      onNotify(res.detail, res.ok ? 'success' : 'warn')
     } catch (e: any) {
       onNotify(e.message, 'error')
     }
@@ -81,6 +116,62 @@ export const VaultView: React.FC<Props> = ({ onNotify }) => {
 
   return (
     <div className="h-full overflow-y-auto p-6 space-y-6">
+      {/* System Environment Self-Check, Boot Persistence & Firewall Controls */}
+      {envInfo && (
+        <div className="af-card p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="text-sm font-semibold text-white flex items-center gap-2">
+                <Shield className="w-4 h-4 text-sky-400" /> 本机运行环境自检、开机自启与网络稳定性
+                <span className="text-[11px] font-mono text-slate-400">v{envInfo.version}</span>
+              </div>
+              <div className="text-[11px] text-slate-400 mt-0.5">
+                确保任意新装 Windows 电脑零额外依赖开箱即用，重启电脑后自动恢复后台与远程穿透。
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => toggleAutostart(!envInfo.autostart_enabled)}
+                className={`af-btn-secondary text-xs py-1.5 px-3 ${
+                  envInfo.autostart_enabled ? 'border-emerald-400/40 text-emerald-300 bg-emerald-500/10' : ''
+                }`}
+              >
+                <Power className="w-3.5 h-3.5" /> {envInfo.autostart_enabled ? '开机自启：已开启' : '开启开机托盘自启'}
+              </button>
+              <button onClick={allowFirewall} className="af-btn-secondary text-xs py-1.5 px-3" title="放行局域网手机连接所需的 18765 端口">
+                <Flame className="w-3.5 h-3.5 text-amber-400" /> 放行局域网端口
+              </button>
+              <button onClick={refreshEnv} disabled={envLoading} className="af-btn-ghost text-xs py-1.5 px-2.5">
+                <RefreshCw className={`w-3.5 h-3.5 ${envLoading ? 'animate-spin' : ''}`} /> 刷新体检
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {envInfo.checks.map((c) => (
+              <div
+                key={c.key}
+                className={`rounded-xl border px-3 py-2.5 text-xs flex items-start gap-2.5 ${
+                  c.ok
+                    ? 'bg-emerald-500/[0.05] border-emerald-500/20'
+                    : 'bg-amber-500/[0.06] border-amber-500/25'
+                }`}
+              >
+                {c.ok ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                )}
+                <div className="min-w-0">
+                  <div className="font-medium text-slate-100">{c.label}</div>
+                  <div className="text-[11px] text-slate-400 mt-0.5 leading-snug">{c.detail}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Global Variables & Encrypted Secrets Vault */}
         <div className="lg:col-span-6 space-y-4">
@@ -244,10 +335,24 @@ export const VaultView: React.FC<Props> = ({ onNotify }) => {
                     <input className="af-input font-mono text-xs" value={cfg.notify_webhook_url || ''} onChange={(e) => setCfg({ ...cfg, notify_webhook_url: e.target.value })} placeholder="https://api.day.app/你的Key/ 或 飞书Webhook" />
                   </div>
                 </div>
-                <div>
-                  <label className="af-label">固定公网域名（可选：若自建 FRP / Cloudflare 固定隧道 / Tailscale 填此处，二维码与推送自动优先使用）</label>
-                  <input className="af-input font-mono text-xs" value={cfg.public_base_url || ''} onChange={(e) => setCfg({ ...cfg, public_base_url: e.target.value })} placeholder="例如 https://bot.yourdomain.com（留空则可在「手机端」一键开启穿透）" />
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div>
+                    <label className="af-label">固定公网域名（可选：配置固定隧道或自有域名后，重启永不变换）</label>
+                    <input className="af-input font-mono text-xs" value={cfg.public_base_url || ''} onChange={(e) => setCfg({ ...cfg, public_base_url: e.target.value })} placeholder="例如 https://bot.yourdomain.com" />
+                  </div>
+                  <div>
+                    <label className="af-label">Cloudflare 固定隧道 Token（选填 · 免费实现重启域名永不变）</label>
+                    <input type="password" className="af-input font-mono text-xs" value={cfg.cloudflare_tunnel_token || ''} onChange={(e) => setCfg({ ...cfg, cloudflare_tunnel_token: e.target.value })} placeholder="eyJhIjoi..." />
+                  </div>
                 </div>
+                <label className="flex items-center gap-2 text-xs text-sky-200 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(cfg.auto_start_tunnel)}
+                    onChange={(e) => setCfg({ ...cfg, auto_start_tunnel: e.target.checked })}
+                  />
+                  <span>关机重启电脑后自动恢复 4G/5G 公网穿透并开启断网自动重连守护</span>
+                </label>
                 <div className="af-subcard p-3.5 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-sky-300">多用户云端中继服务（Cloud Relay · 4G/5G 零配置直连）</span>
