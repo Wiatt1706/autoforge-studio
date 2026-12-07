@@ -62,11 +62,11 @@ export const UpdateModal: React.FC<Props> = ({ info, onClose, onRecheck }) => {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/65 backdrop-blur-md flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-900/35 backdrop-blur-sm flex items-center justify-center p-4"
       onClick={() => !busy && onClose()}
     >
       <div
-        className="w-full max-w-lg rounded-2xl border border-white/[0.12] bg-[#0e1422]/95 backdrop-blur-2xl shadow-glass overflow-hidden"
+        className="af-modal w-full max-w-lg overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -125,7 +125,7 @@ export const UpdateModal: React.FC<Props> = ({ info, onClose, onRecheck }) => {
 
           {/* Live Download & Verify Progress */}
           {prog && prog.status !== 'idle' && (
-            <div className="rounded-xl bg-[#090d16] border border-white/[0.08] p-3.5 space-y-2">
+            <div className="rounded-xl bg-[#f8fafd] border border-slate-200 p-3.5 space-y-2">
               <div className="flex items-center justify-between text-xs">
                 <span className={prog.status === 'error' ? 'text-rose-400' : 'text-sky-300'}>
                   {prog.message || (prog.status === 'downloading' ? '正在下载...' : prog.status)}

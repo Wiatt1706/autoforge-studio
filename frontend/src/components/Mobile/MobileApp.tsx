@@ -381,15 +381,15 @@ export const MobileApp: React.FC = () => {
   // First-Run Onboarding Screen for freshly installed Android APK (1-Step QR Scan or 1-Tap Paste!)
   if (needsInitialHost) {
     return (
-      <div className="min-h-[100dvh] w-screen af-ambient-bg text-slate-100 flex flex-col justify-center p-5">
-        <div className="w-full max-w-md mx-auto rounded-2xl border border-white/[0.12] bg-[#0f1524]/92 backdrop-blur-2xl shadow-glass p-6 space-y-5">
+      <div className="min-h-[100dvh] w-screen af-ambient-bg text-[#202124] flex flex-col justify-center p-5">
+        <div className="w-full max-w-md mx-auto rounded-3xl border border-slate-200/90 bg-white shadow-[0_12px_36px_rgba(32,33,36,0.1)] p-6 space-y-5">
           <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-sky-400 to-blue-600 flex items-center justify-center shadow-[0_6px_20px_rgba(56,189,248,0.3)] shrink-0">
+            <div className="w-11 h-11 rounded-2xl bg-[#1a73e8] flex items-center justify-center shadow-[0_6px_20px_rgba(26,115,232,0.28)] shrink-0 af-on-color">
               <Sparkles className="w-5 h-5 text-white" />
             </div>
             <div>
-              <h1 className="text-base font-bold text-white">连接你的 AutoForge 电脑</h1>
-              <p className="text-[11.5px] text-slate-400">扫一扫二维码或粘贴配对链接，1 步秒连</p>
+              <h1 className="text-base font-bold text-[#202124]">连接你的 AutoForge 电脑</h1>
+              <p className="text-[11.5px] text-[#5f6368]">扫一扫二维码或粘贴配对链接，1 步秒连</p>
             </div>
           </div>
 
@@ -401,7 +401,7 @@ export const MobileApp: React.FC = () => {
               setHostTestMsg(null)
               setShowQrScanner(true)
             }}
-            className="w-full py-3.5 px-4 rounded-xl bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white text-sm font-semibold shadow-[0_8px_24px_rgba(56,189,248,0.28)] flex items-center justify-center gap-2 transition active:scale-[0.99]"
+            className="w-full py-3.5 px-4 rounded-full bg-[#1a73e8] hover:bg-[#1765cc] text-white af-on-color text-sm font-semibold shadow-[0_6px_20px_rgba(26,115,232,0.28)] flex items-center justify-center gap-2 transition active:scale-[0.99]"
           >
             <QrCode className="w-5 h-5" /> 扫一扫电脑二维码连接
           </button>
@@ -546,10 +546,10 @@ export const MobileApp: React.FC = () => {
         )}
 
         {showUpdateModal && mobileUpdate && (
-          <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4" onClick={() => setShowUpdateModal(false)}>
-            <div className="w-full max-w-sm rounded-2xl border border-white/[0.14] bg-[#0f1626]/95 backdrop-blur-2xl shadow-glass p-5 space-y-3" onClick={(e) => e.stopPropagation()}>
-              <div className="text-sm font-semibold text-white">发现新版伴侣 App v{mobileUpdate.latestVersion}</div>
-              <pre className="text-xs text-slate-200 whitespace-pre-wrap font-sans leading-relaxed max-h-40 overflow-y-auto m-0">
+          <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setShowUpdateModal(false)}>
+            <div className="w-full max-w-sm rounded-3xl border border-slate-200 bg-white shadow-2xl p-5 space-y-3" onClick={(e) => e.stopPropagation()}>
+              <div className="text-sm font-semibold text-[#202124]">发现新版伴侣 App v{mobileUpdate.latestVersion}</div>
+              <pre className="text-xs text-[#3c4043] whitespace-pre-wrap font-sans leading-relaxed max-h-40 overflow-y-auto m-0">
                 {mobileUpdate.notes?.trim() || '包含连接体验升级、稳定性提升与问题修复。'}
               </pre>
               <div className="flex justify-end gap-2 pt-2">
@@ -614,7 +614,7 @@ export const MobileApp: React.FC = () => {
 
       {/* Toast */}
       {toast && (
-        <div className={`mx-4 mt-2 px-3.5 py-2.5 rounded-xl text-xs font-medium border ${toast.ok ? 'bg-emerald-950/90 border-emerald-500/50 text-emerald-200' : 'bg-rose-950/90 border-rose-500/50 text-rose-200'}`}>
+        <div className={`mx-4 mt-2 px-3.5 py-2.5 rounded-2xl text-xs font-medium border shadow-sm ${toast.ok ? 'bg-[#e6f4ea] border-[#a8dab5] text-[#137333]' : 'bg-[#fce8e6] border-[#f6aea9] text-[#c5221f]'}`}>
           {toast.msg}
         </div>
       )}
@@ -1019,11 +1019,11 @@ export const MobileApp: React.FC = () => {
       {/* Mobile App Auto-Update Modal */}
       {showUpdateModal && mobileUpdate && (
         <div
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4"
           onClick={() => setShowUpdateModal(false)}
         >
           <div
-            className="w-full max-w-sm rounded-2xl border border-white/[0.14] bg-[#0f1626]/95 backdrop-blur-2xl shadow-glass overflow-hidden"
+            className="af-modal w-full max-w-sm overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between">
@@ -1078,8 +1078,8 @@ export const MobileApp: React.FC = () => {
         </div>
       )}
 
-      {/* Bottom Native App Navigation Bar — Frosted Glass */}
-      <nav className="shrink-0 bg-[#0c111b]/85 backdrop-blur-2xl border-t border-white/[0.08] grid grid-cols-4 pb-[env(safe-area-inset-bottom)]">
+      {/* Bottom Native App Navigation Bar — Google Material 3 White */}
+      <nav className="shrink-0 bg-white/95 backdrop-blur-xl border-t border-slate-200 grid grid-cols-4 pb-[env(safe-area-inset-bottom)]">
         {[
           { id: 'approvals', label: '协助', icon: BellRing, badge: pendingApprovals.length },
           { id: 'pools', label: '数据池', icon: Database, badge: 0 },
@@ -1092,17 +1092,17 @@ export const MobileApp: React.FC = () => {
             <button
               key={item.id}
               onClick={() => setTab(item.id as any)}
-              className={`py-2.5 flex flex-col items-center justify-center gap-1 relative transition ${active ? 'text-sky-400' : 'text-slate-500'}`}
+              className={`py-2.5 flex flex-col items-center justify-center gap-1 relative transition ${active ? 'text-[#1967d2]' : 'text-[#5f6368]'}`}
             >
-              <div className={`relative px-3.5 py-0.5 rounded-full transition ${active ? 'bg-sky-500/15' : ''}`}>
+              <div className={`relative px-4 py-1 rounded-full transition ${active ? 'bg-[#e8f0fe]' : ''}`}>
                 <Icon className="w-5 h-5" />
                 {item.badge > 0 && (
-                  <span className="absolute -top-1 right-0.5 px-1 min-w-[16px] h-4 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                  <span className="absolute -top-1 right-0.5 px-1 min-w-[16px] h-4 rounded-full bg-[#d93025] text-white af-on-color text-[10px] font-bold flex items-center justify-center tabular-nums">
                     {item.badge}
                   </span>
                 )}
               </div>
-              <span className="text-[10.5px] font-medium">{item.label}</span>
+              <span className="text-[11px] font-medium">{item.label}</span>
             </button>
           )
         })}

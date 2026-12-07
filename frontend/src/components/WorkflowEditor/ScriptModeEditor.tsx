@@ -143,9 +143,9 @@ export const ScriptModeEditor: React.FC<Props> = ({ code, cdpUrl, onChange, onNo
   }
 
   return (
-    <div className="h-full flex flex-col bg-[#080b11]">
+    <div className="h-full flex flex-col bg-white">
       {/* Quick Code-Insert Toolbar */}
-      <div className="px-3.5 py-2 border-b border-white/[0.06] bg-[#0c111b]/70 backdrop-blur-xl flex items-center justify-between gap-2 flex-wrap">
+      <div className="px-3.5 py-2 border-b border-slate-200 bg-[#f8fafd] flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-1.5 flex-wrap">
           <button onClick={pickPointToCode} disabled={!!busy} className="af-btn-secondary text-xs py-1 px-2.5">
             {busy === 'pick' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Crosshair className="w-3.5 h-3.5 text-sky-400" />}
@@ -200,7 +200,7 @@ export const ScriptModeEditor: React.FC<Props> = ({ code, cdpUrl, onChange, onNo
           <Editor
             height="100%"
             defaultLanguage="python"
-            theme="vs-dark"
+            theme="light"
             value={code}
             onChange={(v) => onChange(v || '')}
             beforeMount={handleBeforeMount}
@@ -219,16 +219,16 @@ export const ScriptModeEditor: React.FC<Props> = ({ code, cdpUrl, onChange, onNo
         </div>
 
         {showDocs && (
-          <div className="w-80 border-l border-white/[0.07] bg-[#0c111b]/80 backdrop-blur-xl p-3 overflow-y-auto text-xs space-y-2">
-            <div className="font-semibold text-sky-300 mb-2">AutoForge Python SDK (ctx) 速查</div>
+          <div className="w-80 border-l border-slate-200 bg-[#f8fafd] p-3 overflow-y-auto text-xs space-y-2">
+            <div className="font-semibold text-[#1a73e8] mb-2">AutoForge Python SDK (ctx) 速查</div>
             {CTX_COMPLETIONS.map((c) => (
               <div
                 key={c.label}
                 onClick={() => insertAtCursor(c.insertText.replace(/\$\{\d+:([^}]+)\}/g, '$1'))}
-                className="af-subcard p-2.5 hover:border-white/[0.15] cursor-pointer transition"
+                className="bg-white border border-slate-200 rounded-xl p-2.5 hover:border-[#1a73e8] hover:shadow-sm cursor-pointer transition"
               >
-                <div className="font-mono text-sky-300 text-[11px]">{c.label}()</div>
-                <div className="text-slate-400 mt-0.5 text-[11px]">{c.detail}</div>
+                <div className="font-mono text-[#1967d2] text-[11px] font-medium">{c.label}()</div>
+                <div className="text-[#5f6368] mt-0.5 text-[11px]">{c.detail}</div>
               </div>
             ))}
           </div>

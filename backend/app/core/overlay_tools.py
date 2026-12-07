@@ -172,7 +172,7 @@ def _main_pick_point() -> None:
     from PIL import ImageTk
     from app.core.window_engine import get_window_at_point, UIAEngine
 
-    time.sleep(0.18)
+    time.sleep(0.04)
     img, vx, vy, vw, vh = _capture_virtual_pil()
 
     root = tk.Tk()
@@ -302,7 +302,7 @@ def _main_crop_region(save_name: str = "") -> None:
     from PIL import ImageEnhance, ImageTk
     from app.core.window_engine import get_window_at_point
 
-    time.sleep(0.18)
+    time.sleep(0.04)
     img, vx, vy, vw, vh = _capture_virtual_pil()
     dimmed = ImageEnhance.Brightness(img).enhance(0.42)
 
@@ -1808,15 +1808,18 @@ def run_overlay_cli(argv: list[str]) -> None:
     elif mode == "crop_region":
         _main_crop_region(argv[1] if len(argv) > 1 else "")
     elif mode == "hud":
-        _main_hud(
+        from app.core.overlay_ui import main_hud_light
+        main_hud_light(
             argv[1] if len(argv) > 1 else "AutoForge",
             argv[2] if len(argv) > 2 else f"http://127.0.0.1:{SERVER_PORT}",
             argv[3] if len(argv) > 3 else "",
         )
     elif mode == "recorder_pill":
-        _main_recorder_pill(argv[1] if len(argv) > 1 else f"http://127.0.0.1:{SERVER_PORT}")
+        from app.core.overlay_ui import main_recorder_pill_light
+        main_recorder_pill_light(argv[1] if len(argv) > 1 else f"http://127.0.0.1:{SERVER_PORT}")
     elif mode == "toolbox":
-        _main_toolbox(
+        from app.core.overlay_ui import main_toolbox_light
+        main_toolbox_light(
             argv[1] if len(argv) > 1 else f"http://127.0.0.1:{SERVER_PORT}",
             argv[2] if len(argv) > 2 else "",
         )

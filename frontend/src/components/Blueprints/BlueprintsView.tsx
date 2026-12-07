@@ -190,8 +190,8 @@ export const BlueprintsView: React.FC<Props> = ({
                   onClick={() => setSelectedId(bp.id)}
                   className={`p-4 rounded-2xl border cursor-pointer transition duration-150 ${
                     active
-                      ? 'bg-[#152033]/80 backdrop-blur-xl border-sky-400/45 shadow-glass'
-                      : 'bg-[#101624]/55 backdrop-blur-lg border-white/[0.07] hover:border-white/[0.14] hover:bg-[#131b2c]/70'
+                      ? 'bg-[#e8f0fe] border-[#1a73e8]/60 shadow-sm'
+                      : 'bg-white border-slate-200/90 hover:border-slate-300 hover:shadow-sm'
                   }`}
                 >
                   <div className="flex items-start gap-3">
@@ -327,7 +327,7 @@ export const BlueprintsView: React.FC<Props> = ({
                   {detailTab === 'structure' ? (
                     <div className="af-card p-4">
                       {activeBp.mode === 'script' ? (
-                        <pre className="p-3.5 rounded-xl bg-[#070a10] border border-white/[0.06] font-mono text-[12px] text-slate-200 overflow-x-auto leading-relaxed">
+                        <pre className="p-3.5 rounded-xl bg-[#f8fafd] border border-slate-200 font-mono text-[12px] text-[#202124] overflow-x-auto leading-relaxed">
                           {activeBp.workflow.script_code}
                         </pre>
                       ) : (

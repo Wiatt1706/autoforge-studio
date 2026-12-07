@@ -246,8 +246,63 @@ class ActionRecorder:
 
         self._target_workflow_id: Optional[str] = None
         self._insert_after_step_id: Optional[str] = None
+        self._active_scope: Optional[dict[str, str]] = None  # {"step_id": ..., "branch": "then"|"else", "label": ...}
         self._on_change_cb: Optional[Any] = None
         self._on_finish_cb: Optional[Any] = None
+
+    @staticmethod
+    def _find_step_by_id(steps: list[dict[str, Any]], step_id: str) -> Optional[dict[str, Any]]:
+        for s in steps:
+            if s.get("id") == step_id:
+                return s
+            for key in ("children", "else_children"):
+                sub = s.get(key)
+                if isinstance(sub, list) and sub:
+                    found = ActionRecorder._find_step_by_id(sub, step_id)
+                    if found:
+                        return found
+        return None
+
+    @staticmethod
+    def _count_steps(steps: list[dict[str, Any]]) -> int:
+        total = 0
+        for s in steps:
+            total += 1
+            for key in ("children", "else_children"):
+                sub = s.get(key)
+                if isinstance(sub, list) and sub:
+                    total += ActionRecorder._count_steps(sub)
+        return total
+
+    def _target_list(self) -> list[dict[str, Any]]:
+        """Returns the active step list: either top-level _steps or the active condition_if branch list!"""
+        if self._active_scope:
+            sid = self._active_scope.get("step_id", "")
+            branch = self._active_scope.get("branch", "")
+            node = self._find_step_by_id(self._steps, sid) if sid else None
+            if node and branch in ("then", "else"):
+                key = "children" if branch == "then" else "else_children"
+                if not isinstance(node.get(key), list):
+                    node[key] = []
+                return node[key]
+            # Fallback safely if target step was undone/removed
+            self._active_scope = None
+        return self._steps
+
+    def set_scope(self, branch: str = "main", step_id: str = "", label: str = "") -> dict[str, Any]:
+        with self._lock:
+            self._flush_text_buffer()
+            if branch in ("then", "else") and step_id and self._find_step_by_id(self._steps, step_id):
+                self._active_scope = {
+                    "step_id": step_id,
+                    "branch": branch,
+                    "label": label or ("异常分支" if branch == "then" else "正常分支"),
+                }
+            else:
+                self._active_scope = None
+            st = self.status()
+        self._notify_change()
+        return st
 
     @property
     def is_recording(self) -> bool:
@@ -259,17 +314,19 @@ class ActionRecorder:
 
     def status(self) -> dict[str, Any]:
         with self._lock:
-            last_name = self._steps[-1]["name"] if self._steps else ""
+            target = self._target_list()
+            last_name = target[-1]["name"] if target else (self._steps[-1]["name"] if self._steps else "")
             if self._text_buffer:
                 preview = self._ime_committed_text or "".join(self._text_buffer)
                 last_name = f"正在输入: {preview[-16:]}"
             return {
                 "recording": self._recording,
                 "paused": self._paused,
-                "step_count": len(self._steps) + (1 if self._text_buffer else 0),
+                "step_count": self._count_steps(self._steps) + (1 if self._text_buffer else 0),
                 "last_step": last_name,
                 "last_click_xy": list(self._last_target_click_xy) if self._last_target_click_xy else None,
-                "recent_steps": [{"id": s["id"], "type": s["type"], "name": s["name"]} for s in self._steps[-6:]],
+                "active_scope": dict(self._active_scope) if self._active_scope else None,
+                "recent_steps": [{"id": s["id"], "type": s["type"], "name": s["name"]} for s in target[-6:]],
                 "steps": list(self._steps),
                 "target_workflow_id": self._target_workflow_id,
                 "insert_after_step_id": self._insert_after_step_id,
@@ -306,6 +363,7 @@ class ActionRecorder:
             if self._recording:
                 return self.status()
             self._steps = []
+            self._active_scope = None
             self._text_buffer = []
             self._text_before_uia = None
             self._ime_committed_text = None
@@ -366,30 +424,44 @@ class ActionRecorder:
         self._notify_change()
         return st
 
-    def insert_steps(self, raw_steps: list[dict[str, Any]]) -> dict[str, Any]:
-        """Inject rich smart steps (Approval/Captcha, Data Pool pop+input, Image Click, Secret) mid-recording!"""
+    def insert_steps(self, raw_steps: list[dict[str, Any]], enter_branch: str = "", branch_label: str = "") -> dict[str, Any]:
+        """Inject rich smart steps (Approval/Captcha, Data Pool pop+input, Vision Patrol, Image Click, Secret) mid-recording!"""
         with self._lock:
             self._flush_text_buffer()
+            target = self._target_list()
+            last_cond_id = ""
             for raw in raw_steps:
                 s = WorkflowStep(**raw) if not isinstance(raw, WorkflowStep) else raw
-                self._steps.append(s.model_dump())
+                d = s.model_dump()
+                target.append(d)
+                if d.get("type") == "condition_if":
+                    last_cond_id = str(d.get("id") or "")
+            if enter_branch in ("then", "else") and last_cond_id:
+                self._active_scope = {
+                    "step_id": last_cond_id,
+                    "branch": enter_branch,
+                    "label": branch_label or ("异常分支" if enter_branch == "then" else "正常分支"),
+                }
             self._last_event_time = time.time()
             st = self.status()
         self._notify_change()
         return st
 
     def undo_last_step(self) -> dict[str, Any]:
-        """Undo the most recently captured step right while recording."""
+        """Undo the most recently captured step right while recording (respecting active branch scope)."""
         with self._lock:
+            target = self._target_list()
             if self._text_buffer:
                 self._text_buffer.clear()
                 self._ime_committed_text = None
                 self._ime_dirty = False
-            elif self._steps:
-                self._steps.pop()
-                # Also drop an orphaned wait step right before it
-                if self._steps and self._steps[-1]["type"] == "wait":
-                    self._steps.pop()
+            elif target:
+                target.pop()
+                if target and target[-1]["type"] == "wait":
+                    target.pop()
+            elif self._active_scope:
+                # If current branch is empty, exit back to main flow cleanly
+                self._active_scope = None
             st = self.status()
         self._notify_change()
         return st
@@ -401,7 +473,7 @@ class ActionRecorder:
                     "recording": False,
                     "discarded": discard,
                     "steps": [] if discard else list(self._steps),
-                    "step_count": 0 if discard else len(self._steps),
+                    "step_count": 0 if discard else self._count_steps(self._steps),
                     "target_workflow_id": self._target_workflow_id,
                     "insert_after_step_id": self._insert_after_step_id,
                 }
@@ -433,7 +505,7 @@ class ActionRecorder:
                 "recording": False,
                 "discarded": discard,
                 "steps": final_steps,
-                "step_count": len(final_steps),
+                "step_count": self._count_steps(final_steps),
                 "target_workflow_id": self._target_workflow_id,
                 "insert_after_step_id": self._insert_after_step_id,
             }
@@ -581,12 +653,13 @@ class ActionRecorder:
         ).model_dump()
 
     def _append_step(self, step: WorkflowStep, gap_ms: int = 0) -> None:
+        target = self._target_list()
         if gap_ms >= self._min_delay_ms:
             if self._delay_mode == "inline":
                 step.delay_before_ms = min(gap_ms, 1500)
             else:
-                self._steps.append(self._make_wait_step(gap_ms))
-        self._steps.append(step.model_dump())
+                target.append(self._make_wait_step(gap_ms))
+        target.append(step.model_dump())
 
     def _maybe_record_window_switch(self, win: Optional[dict[str, Any]], gap_ms: int) -> int:
         if not self._auto_window_activate or not win:
@@ -662,7 +735,7 @@ class ActionRecorder:
                 "char_delay_ms": avg_char_ms,
             },
         )
-        self._steps.append(step.model_dump())
+        self._target_list().append(step.model_dump())
         self._last_event_time = time.time()
 
     def _handle_click(self, ts: float, x: int, y: int, button: mouse.Button, pressed: bool) -> None:
@@ -857,7 +930,7 @@ class ActionRecorder:
                 if not self._text_buffer:
                     gap_ms = self._consume_gap_ms(ts)
                     if gap_ms >= self._min_delay_ms and self._delay_mode == "wait_step":
-                        self._steps.append(self._make_wait_step(gap_ms))
+                        self._target_list().append(self._make_wait_step(gap_ms))
                     self._text_start_time = ts
                     self._text_before_uia = _read_focused_uia_text()
                     self._ime_committed_text = None

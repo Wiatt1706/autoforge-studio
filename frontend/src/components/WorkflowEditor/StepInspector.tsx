@@ -52,9 +52,42 @@ export const StepInspector: React.FC<Props> = ({
   const [busyTool, setBusyTool] = useState<string>('')
   const [testResult, setTestResult] = useState<{ ok: boolean; duration_ms: number; result?: any; error?: string } | null>(null)
   const [showAdvanced, setShowAdvanced] = useState(false)
+  const [showComment, setShowComment] = useState(false)
+  const [showRawCondition, setShowRawCondition] = useState(false)
+  const [condMode, setCondMode] = useState<'ocr_any' | 'var_contains' | 'var_equals'>('ocr_any')
+  const [condVar, setCondVar] = useState('screen_text')
+  const [condKeywords, setCondKeywords] = useState('错误, 报错, 失败, 超时, 验证码')
 
   useEffect(() => {
     setTestResult(null)
+    setShowComment(!!step?.comment)
+    setShowRawCondition(false)
+    if (step?.type === 'condition_if') {
+      const expr = String(step.params?.expression || '')
+      // Parse existing visual patrol expression: any(k in str(vars.get('VAR', '')) for k in [...])
+      const mAny = expr.match(/any\(k\s+in\s+str\(vars\.get\(['"]([^'"]+)['"],\s*''\)\)\s+for\s+k\s+in\s+\[([^\]]*)\]\)/)
+      const mContains = expr.match(/^['"]([^'"]*)['"]\s+in\s+str\(vars\.get\(['"]([^'"]+)['"],\s*''\)\)$/)
+      const mEq = expr.match(/^str\(vars\.get\(['"]([^'"]+)['"],\s*''\)\)\s*==\s*['"]([^'"]*)['"]$/)
+      if (mAny) {
+        setCondMode('ocr_any')
+        setCondVar(mAny[1])
+        const kws = mAny[2]
+          .split(',')
+          .map((s) => s.trim().replace(/^['"]|['"]$/g, ''))
+          .filter(Boolean)
+        setCondKeywords(kws.join(', '))
+      } else if (mContains) {
+        setCondMode('var_contains')
+        setCondVar(mContains[2])
+        setCondKeywords(mContains[1])
+      } else if (mEq) {
+        setCondMode('var_equals')
+        setCondVar(mEq[1])
+        setCondKeywords(mEq[2])
+      } else if (expr.trim()) {
+        setShowRawCondition(true)
+      }
+    }
   }, [step?.id])
 
   const loadAuxData = async () => {
@@ -254,7 +287,7 @@ export const StepInspector: React.FC<Props> = ({
               key={c.label}
               type="button"
               onClick={() => updateParam(field, c.expr)}
-              className="px-2 py-0.5 rounded bg-cyan-950/80 hover:bg-cyan-800/60 border border-cyan-500/30 text-[10px] font-mono text-cyan-200 transition"
+              className="px-2 py-0.5 rounded-full bg-[#e8f0fe] hover:bg-[#d2e3fc] border border-[#c2e7ff] text-[10.5px] font-mono text-[#1967d2] transition"
               title={`点击将输入框内容替换为 ${c.expr}`}
             >
               {c.label}
@@ -265,7 +298,7 @@ export const StepInspector: React.FC<Props> = ({
               key={v}
               type="button"
               onClick={() => updateParam(field, `{{${v}}}`)}
-              className="px-2 py-0.5 rounded bg-fuchsia-950/80 hover:bg-fuchsia-800/60 border border-fuchsia-500/30 text-[10px] font-mono text-fuchsia-200 transition"
+              className="px-2 py-0.5 rounded-full bg-[#f3e8fd] hover:bg-[#e9d2fd] border border-[#d7aefb] text-[10.5px] font-mono text-[#7627bb] transition"
             >
               📱 {`{{${v}}}`}
             </button>
@@ -275,7 +308,7 @@ export const StepInspector: React.FC<Props> = ({
               key={c.expr}
               type="button"
               onClick={() => updateParam(field, c.expr)}
-              className="px-2 py-0.5 rounded bg-emerald-950/80 hover:bg-emerald-800/60 border border-emerald-500/30 text-[10px] font-mono text-emerald-200 transition"
+              className="px-2 py-0.5 rounded-full bg-[#e6f4ea] hover:bg-[#ceead6] border border-[#a8dab5] text-[10.5px] font-mono text-[#137333] transition"
             >
               {c.label}
             </button>
@@ -311,13 +344,13 @@ export const StepInspector: React.FC<Props> = ({
   )
 
   return (
-    <div className="h-full flex flex-col bg-[#0c111b]/60 backdrop-blur-xl">
+    <div className="h-full flex flex-col bg-white">
       {/* Header */}
-      <div className="px-4 py-3 border-b border-white/[0.06] space-y-2.5">
+      <div className="px-4 py-3 border-b border-slate-200/80 space-y-2.5 bg-[#f8fafd]">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <div className="text-[10.5px] font-mono text-sky-400 uppercase tracking-wider">{step.type}</div>
-            <div className="text-[13.5px] font-semibold text-slate-100 truncate">{def?.label || step.type}</div>
+            <div className="text-[10.5px] font-mono text-[#1a73e8] uppercase tracking-wider">{step.type}</div>
+            <div className="text-[14px] font-semibold text-[#202124] truncate">{def?.label || step.type}</div>
           </div>
           <button
             onClick={handleTestStep}
@@ -360,44 +393,57 @@ export const StepInspector: React.FC<Props> = ({
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
         {/* Live Step Error / Status Banner */}
         {stepState?.error && (
-          <div className="p-2.5 rounded-lg bg-rose-950/60 border border-rose-500/50 text-xs text-rose-200">
-            <div className="font-semibold text-rose-300 mb-0.5">本步最近报错：</div>
+          <div className="p-3 rounded-xl bg-[#fce8e6] border border-[#f6aea9] text-xs text-[#c5221f]">
+            <div className="font-semibold mb-0.5">本步最近报错：</div>
             <div className="font-mono text-[11px] break-all">{stepState.error}</div>
           </div>
         )}
 
         {/* Click Visual Thumbnail Preview */}
         {step.thumbnail && (
-          <div className="p-2 rounded-lg bg-obsidian-950/90 border border-slate-800 flex items-center gap-3">
+          <div className="p-2.5 rounded-xl bg-[#f8fafd] border border-slate-200 flex items-center gap-3">
             <img
               src={`/media/thumbnails/${step.thumbnail}`}
               alt="click anchor"
-              className="w-24 h-14 object-cover rounded border border-slate-700 shrink-0"
+              className="w-24 h-14 object-cover rounded-lg border border-slate-200 shrink-0"
             />
-            <div className="text-[11px] text-slate-400">
-              <div className="font-semibold text-slate-200">录制点击现场锚点</div>
+            <div className="text-[11px] text-[#5f6368]">
+              <div className="font-semibold text-[#202124]">录制点击现场锚点</div>
               <div className="mt-0.5">红圈即为录制时实际点击的界面位置</div>
             </div>
           </div>
         )}
 
-        {def?.desc && <p className="text-[11.5px] text-slate-400 af-subcard px-3 py-2 leading-relaxed">{def.desc}</p>}
+        {def?.desc && <p className="text-[11.5px] text-[#5f6368] bg-[#f8fafd] border border-slate-200/80 rounded-xl px-3 py-2 leading-relaxed">{def.desc}</p>}
 
-        {/* Step Name & Ergonomic Comment */}
-        <div className="space-y-2.5">
+        {/* Step Name & Optional Comment */}
+        <div className="space-y-2">
           <div>
-            <label className="af-label">步骤名称</label>
+            <div className="flex items-center justify-between">
+              <label className="af-label">步骤名称</label>
+              {!showComment && (
+                <button
+                  type="button"
+                  onClick={() => setShowComment(true)}
+                  className="text-[11px] text-[#1a73e8] hover:underline mb-1"
+                >
+                  + 添加备注
+                </button>
+              )}
+            </div>
             <input className="af-input" value={step.name} onChange={(e) => onChange({ ...step, name: e.target.value })} />
           </div>
-          <div>
-            <label className="af-label">步骤注释（选填，便于团队或后续维护理解意图）</label>
-            <input
-              className="af-input text-xs text-slate-300"
-              value={step.comment || ''}
-              onChange={(e) => onChange({ ...step, comment: e.target.value })}
-              placeholder="例如：填入复合框第二段，勿全选清空"
-            />
-          </div>
+          {showComment && (
+            <div>
+              <label className="af-label">备注（选填）</label>
+              <input
+                className="af-input text-xs"
+                value={step.comment || ''}
+                onChange={(e) => onChange({ ...step, comment: e.target.value })}
+                placeholder="例如：确认提交前停顿一秒"
+              />
+            </div>
+          )}
         </div>
 
         {/* ---- Remote Human Assistance / Screenshot Feedback Inspector ---- */}
@@ -906,8 +952,8 @@ export const StepInspector: React.FC<Props> = ({
 
         {step.type === 'web_eval_js' && (
           <div className="space-y-3">
-            <div className="border border-slate-700/80 rounded-lg overflow-hidden h-44">
-              <Editor height="100%" defaultLanguage="javascript" theme="vs-dark" value={p.script ?? ''} onChange={(v) => updateParam('script', v || '')} options={{ minimap: { enabled: false }, fontSize: 12, lineNumbers: 'off', scrollBeyondLastLine: false }} />
+            <div className="border border-slate-200 rounded-xl overflow-hidden h-44">
+              <Editor height="100%" defaultLanguage="javascript" theme="light" value={p.script ?? ''} onChange={(v) => updateParam('script', v || '')} options={{ minimap: { enabled: false }, fontSize: 12, lineNumbers: 'off', scrollBeyondLastLine: false }} />
             </div>
             <div><label className="af-label">返回值存入变量</label><input className="af-input font-mono" value={p.save_to ?? 'js_result'} onChange={(e) => updateParam('save_to', e.target.value)} /></div>
           </div>
@@ -929,34 +975,73 @@ export const StepInspector: React.FC<Props> = ({
 
         {step.type === 'wait' && (
           <div className="space-y-3">
-            <label className="flex items-start gap-2 p-2.5 rounded-xl bg-sky-500/10 border border-sky-400/25 text-xs text-sky-100 cursor-pointer">
+            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#e8f0fe] border border-[#c2e7ff] text-xs text-[#174ea6] cursor-pointer">
               <input
                 type="checkbox"
-                className="mt-0.5"
+                className="mt-0.5 accent-[#1a73e8]"
                 checked={!!p.smart_wait}
                 onChange={(e) => updateParam('smart_wait', e.target.checked)}
               />
               <div>
-                <div className="font-medium">⚡ 启用智能自适应等待（去除发呆冗余，加载慢则耐心等）</div>
-                <div className="text-[11px] text-slate-400 mt-0.5">
-                  自动监测下一步目标窗口、控件锚点或画面稳定：就绪立即执行，网页/远程卡顿时最长等到上限。
+                <div className="font-semibold">⚡ 智能加速等待（自动去掉发呆时间，加载慢则耐心等）</div>
+                <div className="text-[11px] text-[#3c4043] mt-0.5">
+                  检测到下一步按钮/画面就绪立刻继续；网络慢或卡顿时最长等到上限，不误操作。
                 </div>
               </div>
             </label>
             {p.smart_wait ? (
-              <div className="grid grid-cols-3 gap-2">
-                <div><label className="af-label">最短缓冲(ms)</label><input type="number" className="af-input font-mono text-xs" value={p.min_ms || 240} onChange={(e) => updateParam('min_ms', Number(e.target.value))} /></div>
-                <div><label className="af-label">发呆封顶(ms)</label><input type="number" className="af-input font-mono text-xs" value={p.idle_cap_ms ?? 1400} onChange={(e) => updateParam('idle_cap_ms', Number(e.target.value))} /></div>
-                <div><label className="af-label">加载上限(ms)</label><input type="number" className="af-input font-mono text-xs" value={p.max_wait_ms ?? 10000} onChange={(e) => updateParam('max_wait_ms', Number(e.target.value))} /></div>
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { label: '⚡ 极速 (0.8s封顶)', min_ms: 180, idle_cap_ms: 800, max_wait_ms: 8000 },
+                    { label: '✨ 推荐 (1.4s封顶)', min_ms: 240, idle_cap_ms: 1400, max_wait_ms: 10000 },
+                    { label: '🛡 防卡顿 (2.5s封顶)', min_ms: 350, idle_cap_ms: 2500, max_wait_ms: 15000 },
+                  ].map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => updateParams({ min_ms: preset.min_ms, idle_cap_ms: preset.idle_cap_ms, max_wait_ms: preset.max_wait_ms })}
+                      className={`px-2.5 py-1 rounded-full text-[11px] border transition ${
+                        (p.idle_cap_ms ?? 1400) === preset.idle_cap_ms
+                          ? 'bg-[#e8f0fe] border-[#1a73e8] text-[#1967d2] font-medium'
+                          : 'bg-[#f8fafd] border-slate-200 text-[#5f6368] hover:bg-[#f1f3f4]'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <div><label className="af-label">最短缓冲(ms)</label><input type="number" className="af-input font-mono text-xs" value={p.min_ms || 240} onChange={(e) => updateParam('min_ms', Number(e.target.value))} /></div>
+                  <div><label className="af-label">发呆封顶(ms)</label><input type="number" className="af-input font-mono text-xs" value={p.idle_cap_ms ?? 1400} onChange={(e) => updateParam('idle_cap_ms', Number(e.target.value))} /></div>
+                  <div><label className="af-label">加载上限(ms)</label><input type="number" className="af-input font-mono text-xs" value={p.max_wait_ms ?? 10000} onChange={(e) => updateParam('max_wait_ms', Number(e.target.value))} /></div>
+                </div>
               </div>
             ) : (
-              <>
-                <div><label className="af-label">固定等待毫秒 (ms)</label><input type="number" className="af-input font-mono" value={p.ms ?? 1000} onChange={(e) => updateParam('ms', Number(e.target.value))} /></div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div><label className="af-label">随机最小(ms)</label><input className="af-input font-mono" value={p.min_ms ?? ''} onChange={(e) => updateParam('min_ms', e.target.value)} /></div>
-                  <div><label className="af-label">随机最大(ms)</label><input className="af-input font-mono" value={p.max_ms ?? ''} onChange={(e) => updateParam('max_ms', e.target.value)} /></div>
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { label: '0.5 秒', ms: 500 },
+                    { label: '1 秒', ms: 1000 },
+                    { label: '2 秒', ms: 2000 },
+                    { label: '5 秒', ms: 5000 },
+                  ].map((chip) => (
+                    <button
+                      key={chip.ms}
+                      type="button"
+                      onClick={() => updateParam('ms', chip.ms)}
+                      className={`px-3 py-1 rounded-full text-xs border transition ${
+                        Number(p.ms ?? 1000) === chip.ms
+                          ? 'bg-[#e8f0fe] border-[#1a73e8] text-[#1967d2] font-medium'
+                          : 'bg-[#f8fafd] border-slate-200 text-[#5f6368] hover:bg-[#f1f3f4]'
+                      }`}
+                    >
+                      {chip.label}
+                    </button>
+                  ))}
                 </div>
-              </>
+                <div><label className="af-label">自定义时长（毫秒）</label><input type="number" className="af-input font-mono" value={p.ms ?? 1000} onChange={(e) => updateParam('ms', Number(e.target.value))} /></div>
+              </div>
             )}
           </div>
         )}
@@ -965,11 +1050,123 @@ export const StepInspector: React.FC<Props> = ({
           <div className="space-y-3">
             <div><label className="af-label">变量名</label><input className="af-input font-mono" value={p.key ?? ''} onChange={(e) => updateParam('key', e.target.value)} /></div>
             <div><label className="af-label">变量值 / 表达式</label><input className="af-input font-mono text-xs" value={p.value ?? ''} onChange={(e) => updateParam('value', e.target.value)} /></div>
-            <label className="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" checked={!!p.is_expression} onChange={(e) => updateParam('is_expression', e.target.checked)} /> Python 表达式</label>
+            <label className="flex items-center gap-2 text-xs text-[#3c4043]"><input type="checkbox" checked={!!p.is_expression} onChange={(e) => updateParam('is_expression', e.target.checked)} /> Python 表达式</label>
           </div>
         )}
 
-        {step.type === 'condition_if' && <div><label className="af-label">Python 条件表达式</label><input className="af-input font-mono text-xs" value={p.expression ?? ''} onChange={(e) => updateParam('expression', e.target.value)} /></div>}
+        {step.type === 'condition_if' && (() => {
+          const applyVisualCond = (mode: 'ocr_any' | 'var_contains' | 'var_equals', vname: string, kwStr: string) => {
+            setCondMode(mode)
+            setCondVar(vname)
+            setCondKeywords(kwStr)
+            const cleanVar = (vname || 'screen_text').trim().replace(/['"]/g, '')
+            if (mode === 'ocr_any') {
+              const kws = kwStr
+                .replace(/，/g, ',')
+                .split(',')
+                .map((s) => s.trim())
+                .filter(Boolean)
+              const listStr = `[${kws.map((k) => `'${k.replace(/'/g, "\\'")}'`).join(', ')}]`
+              updateParam('expression', `any(k in str(vars.get('${cleanVar}', '')) for k in ${listStr})`)
+            } else if (mode === 'var_contains') {
+              updateParam('expression', `'${kwStr.trim().replace(/'/g, "\\'")}' in str(vars.get('${cleanVar}', ''))`)
+            } else {
+              updateParam('expression', `str(vars.get('${cleanVar}', '')) == '${kwStr.trim().replace(/'/g, "\\'")}'`)
+            }
+          }
+          return (
+            <div className="space-y-3 p-3.5 rounded-2xl bg-[#f8fafd] border border-slate-200">
+              <div className="text-xs font-semibold text-[#202124]">✨ 可视化条件判断（免写代码）</div>
+              <div className="text-[11px] text-[#5f6368] leading-relaxed">
+                满足条件走 <span className="font-semibold text-[#1967d2]">THEN 满足分支</span>，否则走 <span className="font-semibold text-[#b06000]">ELSE 否则分支</span>。
+              </div>
+
+              <div>
+                <label className="af-label">判断方式</label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {[
+                    { id: 'ocr_any', label: '包含任一词' },
+                    { id: 'var_contains', label: '包含指定词' },
+                    { id: 'var_equals', label: '完全等于' },
+                  ].map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => applyVisualCond(m.id as any, condVar, condKeywords)}
+                      className={`py-1.5 px-2 rounded-full text-[11px] border transition ${
+                        condMode === m.id
+                          ? 'bg-[#e8f0fe] border-[#1a73e8] text-[#1967d2] font-semibold'
+                          : 'bg-white border-slate-200 text-[#5f6368] hover:bg-[#f1f3f4]'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="af-label">检查哪个变量（视觉巡检默认 screen_text）</label>
+                <input
+                  className="af-input font-mono text-xs"
+                  value={condVar}
+                  onChange={(e) => applyVisualCond(condMode, e.target.value, condKeywords)}
+                  placeholder="screen_text"
+                />
+              </div>
+
+              <div>
+                <label className="af-label">
+                  {condMode === 'ocr_any' ? '触发关键词（逗号隔开，命中任意一个即成立）' : condMode === 'var_contains' ? '必须包含的文字' : '必须完全等于的值'}
+                </label>
+                <input
+                  className="af-input text-xs"
+                  value={condKeywords}
+                  onChange={(e) => applyVisualCond(condMode, condVar, e.target.value)}
+                  placeholder="例如：错误, 失败, 验证码, 超时"
+                />
+                {condMode === 'ocr_any' && (
+                  <div className="flex flex-wrap gap-1.5 mt-2">
+                    {[
+                      { label: '🚨 报错/验证码', val: '错误, 报错, 失败, 超时, 验证码, 异常' },
+                      { label: '🔐 掉线/需登录', val: '请登录, 登录过期, 重新登录, 会话超时' },
+                      { label: '✅ 成功完成', val: '成功, 已提交, 完成' },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => applyVisualCond('ocr_any', condVar, preset.val)}
+                        className="px-2.5 py-0.5 rounded-full bg-white hover:bg-[#e8f0fe] border border-slate-200 text-[11px] text-[#3c4043] hover:text-[#1967d2] transition"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="pt-1 border-t border-slate-200/80">
+                <button
+                  type="button"
+                  onClick={() => setShowRawCondition(!showRawCondition)}
+                  className="text-[11px] text-[#5f6368] hover:text-[#1a73e8]"
+                >
+                  {showRawCondition ? '▾ 收起底层 Python 表达式' : '▸ 高级：查看或自定义 Python 条件表达式'}
+                </button>
+                {showRawCondition && (
+                  <div className="mt-2">
+                    <input
+                      className="af-input font-mono text-xs"
+                      value={p.expression ?? ''}
+                      onChange={(e) => updateParam('expression', e.target.value)}
+                      placeholder="any(k in str(vars.get('screen_text', '')) for k in ['错误'])"
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+          )
+        })()}
 
         {step.type === 'loop' && (
           <div className="space-y-3">
@@ -1016,8 +1213,8 @@ export const StepInspector: React.FC<Props> = ({
         {step.type === 'python_script' && (
           <div>
             <label className="af-label">嵌入式 Python 代码</label>
-            <div className="border border-slate-700/80 rounded-lg overflow-hidden h-64">
-              <Editor height="100%" defaultLanguage="python" theme="vs-dark" value={p.code ?? ''} onChange={(v) => updateParam('code', v || '')} options={{ minimap: { enabled: false }, fontSize: 12, tabSize: 4, scrollBeyondLastLine: false, automaticLayout: true }} />
+            <div className="border border-slate-200 rounded-xl overflow-hidden h-64">
+              <Editor height="100%" defaultLanguage="python" theme="light" value={p.code ?? ''} onChange={(v) => updateParam('code', v || '')} options={{ minimap: { enabled: false }, fontSize: 12, tabSize: 4, scrollBeyondLastLine: false, automaticLayout: true }} />
             </div>
           </div>
         )}
@@ -1061,9 +1258,9 @@ export const StepInspector: React.FC<Props> = ({
         </div>
 
         {testResult && (
-          <div className={`p-3 rounded-lg border text-xs ${testResult.ok ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-200' : 'bg-rose-950/40 border-rose-500/40 text-rose-200'}`}>
+          <div className={`p-3 rounded-xl border text-xs ${testResult.ok ? 'bg-[#e6f4ea] border-[#a8dab5] text-[#137333]' : 'bg-[#fce8e6] border-[#f6aea9] text-[#c5221f]'}`}>
             <div className="flex items-center gap-1.5 font-semibold mb-1">
-              {testResult.ok ? <CheckCircle2 className="w-4 h-4 text-emerald-400" /> : <XCircle className="w-4 h-4 text-rose-400" />}
+              {testResult.ok ? <CheckCircle2 className="w-4 h-4 text-[#1e8e3e]" /> : <XCircle className="w-4 h-4 text-[#d93025]" />}
               {testResult.ok ? `单步试跑通过 (${testResult.duration_ms}ms)` : `单步试跑失败 (${testResult.duration_ms}ms)`}
             </div>
             <pre className="font-mono text-[11px] whitespace-pre-wrap break-all max-h-36 overflow-y-auto opacity-90">

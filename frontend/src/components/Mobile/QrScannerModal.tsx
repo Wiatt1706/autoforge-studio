@@ -123,7 +123,7 @@ export const QrScannerModal: React.FC<Props> = ({ onDecoded, onClose }) => {
   }
 
   return (
-    <div className="fixed inset-0 z-[60] bg-black/90 backdrop-blur-xl flex flex-col">
+    <div className="af-dark-surface fixed inset-0 z-[60] bg-black/90 backdrop-blur-xl flex flex-col">
       <div className="px-4 py-3.5 flex items-center justify-between border-b border-white/10">
         <div className="flex items-center gap-2 text-sm font-semibold text-white">
           <Camera className="w-4 h-4 text-sky-400" /> 扫一扫配对电脑

@@ -7,8 +7,9 @@
   body,
   #root {
     height: 100%;
-    background-color: #080b11;
-    color: #e6edf7;
+    background-color: #f6f8fc;
+    color: #202124;
+    color-scheme: light;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
@@ -16,7 +17,7 @@
 
   * {
     scrollbar-width: thin;
-    scrollbar-color: rgba(148, 163, 184, 0.22) transparent;
+    scrollbar-color: rgba(95, 99, 104, 0.28) transparent;
   }
 
   ::-webkit-scrollbar {
@@ -29,99 +30,217 @@
   }
 
   ::-webkit-scrollbar-thumb {
-    background: rgba(148, 163, 184, 0.2);
+    background: rgba(95, 99, 104, 0.22);
     border-radius: 999px;
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background: rgba(148, 163, 184, 0.36);
+    background: rgba(95, 99, 104, 0.42);
   }
 
-  input[type='checkbox'] {
-    accent-color: #38bdf8;
+  input[type='checkbox'],
+  input[type='radio'] {
+    accent-color: #1a73e8;
     border-radius: 4px;
   }
 }
 
-/* Subtle calm ambient glass mesh — refined optical depth without visual fatigue */
+/* Google Workspace Daylight Soft Frosted Canvas */
 .af-ambient-bg {
-  background-color: #080b11;
+  background-color: #f6f8fc;
   background-image:
-    radial-gradient(ellipse 65% 50% at 14% -8%, rgba(56, 189, 248, 0.085), transparent 62%),
-    radial-gradient(ellipse 55% 45% at 88% 104%, rgba(99, 102, 241, 0.075), transparent 60%),
-    radial-gradient(ellipse 40% 35% at 50% 45%, rgba(15, 23, 42, 0.35), transparent 70%);
+    radial-gradient(ellipse 65% 45% at 12% -6%, rgba(26, 115, 232, 0.06), transparent 60%),
+    radial-gradient(ellipse 55% 40% at 90% 102%, rgba(52, 168, 83, 0.045), transparent 58%);
 }
 
-/* Frosted glass structural chrome (IDEA sidebar / topbar / drawers) */
+/* Frosted white chrome (Google Sidebar / Topbar) */
 .af-glass-chrome {
-  @apply bg-[#0c111b]/75 backdrop-blur-xl border-white/[0.07];
+  @apply bg-white/85 backdrop-blur-xl border-slate-200/80;
 }
 
-/* Primary frosted glass card island */
+/* Clean Google Material 3 Elevated Surface Card */
 .af-card {
-  @apply bg-[#111826]/65 backdrop-blur-xl border border-white/[0.08] rounded-2xl shadow-glass transition-colors duration-150;
+  @apply bg-white/95 backdrop-blur-md border border-slate-200/90 rounded-2xl shadow-glass transition-all duration-150;
 }
 
 .af-card-interactive {
-  @apply af-card hover:bg-[#141d2e]/75 hover:border-white/[0.14];
+  @apply af-card hover:bg-white hover:border-blue-300/80 hover:shadow-[0_6px_22px_-4px_rgba(26,115,232,0.12)];
 }
 
-/* Quiet inset sub-surface (replaces noisy boxed nesting) */
+/* Quiet tonal sub-surface */
 .af-subcard {
-  @apply bg-[#080c14]/60 border border-white/[0.06] rounded-xl;
+  @apply bg-slate-50/90 border border-slate-200/75 rounded-xl;
 }
 
-/* Elevated modal glass sheet */
+/* Elevated Google Dialog Sheet */
 .af-modal {
-  @apply bg-[#101624]/90 backdrop-blur-2xl border border-white/[0.12] rounded-2xl shadow-glass-lg;
+  @apply bg-white/[0.98] backdrop-blur-2xl border border-slate-200/90 rounded-3xl shadow-glass-lg;
 }
 
-/* Tactile Google Material 3 inspired input */
+/* Google Material 3 Outlined Input */
 .af-input {
-  @apply w-full bg-[#080c14]/80 border border-white/[0.09] hover:border-white/[0.16] rounded-xl px-3 py-1.5 text-[13px] text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-400/75 focus:ring-2 focus:ring-sky-400/20 transition duration-150;
+  @apply w-full bg-white border border-slate-300/90 hover:border-slate-400 rounded-xl px-3.5 py-2 text-[13px] text-[#202124] placeholder-slate-400 focus:outline-none focus:border-[#1a73e8] focus:ring-2 focus:ring-[#1a73e8]/15 transition duration-150;
 }
 
-/* Restrained high-craft primary CTA */
+/* Signature Google Blue Primary CTA */
 .af-btn-primary {
-  @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-xl text-[13px] font-medium bg-gradient-to-b from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white shadow-btn-primary transition duration-150 active:scale-[0.98] disabled:opacity-45 disabled:pointer-events-none;
+  @apply inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full text-[13px] font-medium bg-[#1a73e8] hover:bg-[#1557b0] text-white shadow-btn-primary transition duration-150 active:scale-[0.98] disabled:opacity-45 disabled:pointer-events-none;
 }
 
-/* Frosted secondary action */
+/* Google Tonal / Outlined Secondary Action */
 .af-btn-secondary {
-  @apply inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-[13px] font-medium bg-white/[0.045] hover:bg-white/[0.09] text-slate-200 border border-white/[0.09] hover:border-white/[0.16] backdrop-blur-md transition duration-150 active:scale-[0.98] disabled:opacity-45 disabled:pointer-events-none;
+  @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-full text-[13px] font-medium bg-white hover:bg-[#f1f3f4] text-[#3c4043] border border-slate-300/90 hover:border-slate-300 transition duration-150 active:scale-[0.98] disabled:opacity-45 disabled:pointer-events-none;
 }
 
-/* IDEA-style subtle ghost button for dense toolbars */
+/* Clean Ghost Toolbar Button */
 .af-btn-ghost {
-  @apply inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-slate-100 hover:bg-white/[0.06] transition duration-150 active:scale-[0.98] disabled:opacity-40;
+  @apply inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-medium text-[#5f6368] hover:text-[#202124] hover:bg-[#f1f3f4] transition duration-150 active:scale-[0.98] disabled:opacity-40;
 }
 
-/* Restrained danger button */
+/* Tonal Coral Danger Button */
 .af-btn-danger {
-  @apply inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-[13px] font-medium bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-500/35 hover:border-rose-400/55 transition duration-150 active:scale-[0.98] disabled:opacity-45;
+  @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-full text-[13px] font-medium bg-[#fce8e6] hover:bg-[#fad2cf] text-[#c5221f] border border-[#f6aea9] transition duration-150 active:scale-[0.98] disabled:opacity-45;
 }
 
-/* Google Material 3 segmented pill bar */
+/* Google Material 3 Segmented Pill Bar */
 .af-segmented {
-  @apply inline-flex items-center gap-1 p-1 rounded-xl bg-white/[0.035] border border-white/[0.07] backdrop-blur-md;
+  @apply inline-flex items-center gap-1 p-1 rounded-full bg-[#f1f3f4] border border-slate-200/80;
 }
 
 .af-segmented-item {
-  @apply inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-slate-100 transition duration-150;
+  @apply inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium text-[#5f6368] hover:text-[#202124] transition duration-150;
 }
 
 .af-segmented-item-active {
-  @apply bg-white/[0.1] text-white shadow-[0_1px_3px_rgba(0,0,0,0.3),inset_0_1px_0_rgba(255,255,255,0.08)];
+  @apply bg-white text-[#1967d2] shadow-[0_1px_3px_rgba(60,64,67,0.16)];
 }
 
 .af-label {
-  @apply block text-[11px] font-medium text-slate-400 mb-1.5 tracking-wide;
+  @apply block text-[11.5px] font-medium text-[#5f6368] mb-1.5;
 }
 
 .af-kbd {
-  @apply inline-flex items-center px-1.5 py-0.5 rounded-md bg-white/[0.06] border border-white/[0.1] font-mono text-[10px] text-slate-300 leading-none;
+  @apply inline-flex items-center px-1.5 py-0.5 rounded-md bg-[#f1f3f4] border border-slate-300/80 font-mono text-[10px] text-[#5f6368] leading-none;
 }
 
 .af-badge {
-  @apply inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border;
+  @apply inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium border;
 }
+
+/* =========================================================================
+   Cohesive Google Material 3 Light-Mode Token Harmonizer across all views
+   Ensures high contrast, airy daylight surfaces, and zero dark-on-light glitches
+   ========================================================================= */
+.af-light-theme .text-white:not(.af-btn-primary):not(.af-on-color):not([class*="from-"]):not([class*="bg-[#1a73e8]"]):not([class*="bg-blue-600"]):not([class*="bg-rose-500"]):not([class*="bg-emerald-600"]):not([class*="bg-sky-500"]) {
+  color: #202124;
+}
+.af-light-theme .af-btn-primary,
+.af-light-theme .af-btn-primary *,
+.af-light-theme .af-on-color,
+.af-light-theme .af-on-color * {
+  color: #ffffff;
+}
+.af-light-theme .text-slate-100,
+.af-light-theme .text-slate-200 {
+  color: #202124;
+}
+.af-light-theme .text-slate-300 {
+  color: #3c4043;
+}
+.af-light-theme .text-slate-400 {
+  color: #5f6368;
+}
+.af-light-theme .text-slate-500 {
+  color: #70757a;
+}
+
+/* Crisp Google Tonal Accent Inks on White */
+.af-light-theme .text-sky-200,
+.af-light-theme .text-sky-300,
+.af-light-theme .text-sky-400,
+.af-light-theme .text-cyan-200,
+.af-light-theme .text-cyan-300,
+.af-light-theme .text-cyan-400 {
+  color: #1967d2;
+}
+.af-light-theme .text-emerald-100,
+.af-light-theme .text-emerald-200,
+.af-light-theme .text-emerald-300,
+.af-light-theme .text-emerald-400 {
+  color: #137333;
+}
+.af-light-theme .text-amber-100,
+.af-light-theme .text-amber-200,
+.af-light-theme .text-amber-300,
+.af-light-theme .text-amber-400 {
+  color: #b06000;
+}
+.af-light-theme .text-rose-100,
+.af-light-theme .text-rose-200,
+.af-light-theme .text-rose-300,
+.af-light-theme .text-rose-400 {
+  color: #c5221f;
+}
+.af-light-theme .text-violet-200,
+.af-light-theme .text-violet-300,
+.af-light-theme .text-violet-400,
+.af-light-theme .text-fuchsia-200,
+.af-light-theme .text-fuchsia-300,
+.af-light-theme .text-indigo-300,
+.af-light-theme .text-indigo-400 {
+  color: #7627bb;
+}
+
+/* Harmonize legacy dark container surfaces & borders cleanly into Google Light Surfaces */
+.af-light-theme [class*="bg-[#0"],
+.af-light-theme [class*="bg-[#1"],
+.af-light-theme [class*="bg-[#2"],
+.af-light-theme .bg-slate-950,
+.af-light-theme .bg-slate-900 {
+  background-color: #ffffff;
+}
+.af-light-theme .bg-slate-800,
+.af-light-theme .bg-slate-800\/80,
+.af-light-theme .bg-slate-800\/60,
+.af-light-theme [class*="bg-white/["] {
+  background-color: #f1f3f4;
+}
+.af-light-theme [class*="border-white/["],
+.af-light-theme .border-slate-800,
+.af-light-theme .border-slate-700 {
+  border-color: #e2e8f0;
+}
+.af-light-theme .bg-sky-500\/15,
+.af-light-theme .bg-sky-500\/12,
+.af-light-theme .bg-sky-500\/10,
+.af-light-theme .bg-cyan-500\/15,
+.af-light-theme .bg-cyan-500\/10 {
+  background-color: #e8f0fe;
+}
+.af-light-theme .bg-emerald-500\/15,
+.af-light-theme .bg-emerald-500\/10 {
+  background-color: #e6f4ea;
+}
+.af-light-theme .bg-amber-500\/15,
+.af-light-theme .bg-amber-500\/10 {
+  background-color: #fef7e0;
+}
+.af-light-theme .bg-rose-500\/15,
+.af-light-theme .bg-rose-500\/10 {
+  background-color: #fce8e6;
+}
+.af-light-theme .bg-violet-500\/15,
+.af-light-theme .bg-violet-500\/10 {
+  background-color: #f3e8fd;
+}
+
+/* Preserve dark console & camera scanner intentionally */
+.af-light-theme .af-dark-surface {
+  background-color: #1e293b !important;
+  color: #e2e8f0 !important;
+  border-color: #334155 !important;
+}
+.af-light-theme .af-dark-surface .text-slate-200 { color: #e2e8f0 !important; }
+.af-light-theme .af-dark-surface .text-emerald-400 { color: #6ee7b7 !important; }
+.af-light-theme .af-dark-surface .text-amber-300 { color: #fcd34d !important; }
+.af-light-theme .af-dark-surface .text-rose-400 { color: #fda4af !important; }

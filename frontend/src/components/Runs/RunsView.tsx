@@ -58,8 +58,8 @@ export const RunsView: React.FC<Props> = ({ runs, queue, selectedRunId, liveLogs
   return (
     <div className="h-full flex min-h-0">
       {/* Left Run History List */}
-      <div className="w-80 shrink-0 border-r border-white/[0.06] bg-[#0c111b]/55 backdrop-blur-lg flex flex-col">
-        <div className="p-3 border-b border-white/[0.06] space-y-2.5">
+      <div className="w-80 shrink-0 border-r border-slate-200/80 bg-white flex flex-col">
+        <div className="p-3 border-b border-slate-100 space-y-2.5">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">运行审计记录 ({filteredRuns.length})</span>
             <button onClick={onRefresh} className="af-btn-ghost p-1" title="刷新">
@@ -101,8 +101,8 @@ export const RunsView: React.FC<Props> = ({ runs, queue, selectedRunId, liveLogs
                 onClick={() => onSelectRun(r.id)}
                 className={`p-3 rounded-xl border cursor-pointer transition duration-150 ${
                   active
-                    ? 'bg-white/[0.09] border-sky-400/45 shadow-glass'
-                    : 'bg-[#0b1019]/50 border-white/[0.06] hover:border-white/[0.14]'
+                    ? 'bg-[#e8f0fe] border-[#1a73e8]/50 shadow-sm'
+                    : 'bg-white border-slate-200/80 hover:border-slate-300'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
@@ -294,7 +294,7 @@ export const RunsView: React.FC<Props> = ({ runs, queue, selectedRunId, liveLogs
                     </button>
                   </div>
                 </div>
-                <div className="flex-1 overflow-y-auto p-3 font-mono text-xs space-y-1 bg-[#070a10]/70">
+                <div className="flex-1 overflow-y-auto p-3 font-mono text-xs space-y-1 bg-[#f8fafd]">
                   {filteredLogs.map((l, idx) => (
                     <div key={l.id || idx} className="flex items-start gap-2 leading-relaxed">
                       <span className="text-slate-600 shrink-0">{l.timestamp}</span>

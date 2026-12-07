@@ -108,6 +108,8 @@ def recorder_start(req: RecorderStartReq = RecorderStartReq()):
             status_code=409,
             detail="当前后端运行在受限/非交互桌面会话中，无法捕获本机键鼠！请双击项目目录下的「双击启动_AutoForge.bat」在真实桌面启动服务。",
         )
+    if req.show_pill:
+        toolbox_manager.open_recorder_pill()
     st = recorder.start(
         record_delays=req.record_delays,
         min_delay_ms=req.min_delay_ms,
@@ -119,8 +121,6 @@ def recorder_start(req: RecorderStartReq = RecorderStartReq()):
         target_workflow_id=req.target_workflow_id,
         insert_after_step_id=req.insert_after_step_id,
     )
-    if req.show_pill:
-        toolbox_manager.open_recorder_pill()
     return st
 
 
@@ -136,11 +136,20 @@ def recorder_resume():
 
 class RecorderInsertReq(BaseModel):
     steps: list[dict[str, Any]]
+    enter_branch: str = ""  # "" | "then" | "else"
+    branch_label: str = ""
     live_type_text: str = ""
+    live_click_only: bool = False
     live_click_x: Optional[int] = None
     live_click_y: Optional[int] = None
     live_clear_before: bool = False
     live_press_enter: bool = False
+
+
+class RecorderScopeReq(BaseModel):
+    branch: str = "main"  # main | then | else
+    step_id: str = ""
+    label: str = ""
 
 
 class RecorderLiveApprovalReq(BaseModel):
@@ -178,33 +187,42 @@ _live_apr_cancel_ev = None
 
 @router.post("/recorder/insert-step")
 def recorder_insert_step(req: RecorderInsertReq):
-    """Mid-recording director injection with exact click-segment targeting (fixes multi-segment inputs!)."""
-    st = recorder.insert_steps(req.steps)
-    if req.live_type_text:
+    """Mid-recording director injection with exact click-segment targeting & seamless live click/type execution!"""
+    st = recorder.insert_steps(req.steps, enter_branch=req.enter_branch, branch_label=req.branch_label)
+    if req.live_type_text or (req.live_click_only and req.live_click_x is not None and req.live_click_y is not None):
         was_paused = st.get("paused", False)
         if not was_paused:
             recorder.pause()
         try:
             from app.core.input_engine import InputEngine
-            time.sleep(0.14)
+            time.sleep(0.12)
             cx = req.live_click_x
             cy = req.live_click_y
             if cx is None or cy is None:
                 last_xy = st.get("last_click_xy")
                 if last_xy and len(last_xy) == 2:
                     cx, cy = int(last_xy[0]), int(last_xy[1])
-            InputEngine(human_like=False).smart_input(
-                req.live_type_text,
-                mode="auto",
-                click_x=cx,
-                click_y=cy,
-                clear_before=req.live_clear_before,
-                press_enter=req.live_press_enter,
-            )
+            inp = InputEngine(human_like=False)
+            if req.live_type_text:
+                inp.smart_input(
+                    req.live_type_text,
+                    mode="auto",
+                    click_x=cx,
+                    click_y=cy,
+                    clear_before=req.live_clear_before,
+                    press_enter=req.live_press_enter,
+                )
+            elif req.live_click_only and cx is not None and cy is not None:
+                inp.click(int(cx), int(cy), button="left", clicks=1)
         finally:
             if not was_paused:
                 recorder.resume()
     return recorder.status()
+
+
+@router.post("/recorder/scope")
+def recorder_set_scope(req: RecorderScopeReq):
+    return recorder.set_scope(branch=req.branch, step_id=req.step_id, label=req.label)
 
 
 @router.post("/recorder/live-approval")

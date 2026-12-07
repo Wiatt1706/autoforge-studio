@@ -143,6 +143,11 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   const [recPaused, setRecPaused] = useState(false)
   const [recCount, setRecCount] = useState(0)
   const [recLastStep, setRecLastStep] = useState('')
+  const [recScope, setRecScope] = useState<{ branch: 'main' | 'then' | 'else'; step_id: string; label: string }>({
+    branch: 'main',
+    step_id: '',
+    label: '主流程',
+  })
   const [recOpts, setRecOpts] = useState({
     record_delays: true,
     min_delay_ms: 400,
@@ -194,6 +199,15 @@ export const WorkflowWorkbench: React.FC<Props> = ({
         setRecPaused(!!st.paused)
         setRecCount(st.step_count || 0)
         setRecLastStep(st.last_step || '')
+        if (st.active_scope) {
+          setRecScope({
+            branch: st.active_scope.branch || 'main',
+            step_id: st.active_scope.step_id || '',
+            label: st.active_scope.label || '主流程',
+          })
+        } else {
+          setRecScope({ branch: 'main', step_id: '', label: '主流程' })
+        }
       } catch {
         // ignore
       }
@@ -597,18 +611,18 @@ export const WorkflowWorkbench: React.FC<Props> = ({
             e.stopPropagation()
             setSelectedStepId(step.id)
           }}
-          className={`group flex items-center gap-2.5 px-3 py-2.5 rounded-xl border cursor-pointer transition duration-150 ${
+          className={`group flex items-center gap-2.5 px-3 py-2.5 rounded-2xl border cursor-pointer transition duration-150 ${
             stName === 'running'
-              ? 'bg-sky-500/12 border-sky-400/60 shadow-glass'
+              ? 'bg-[#e8f0fe] border-[#1a73e8] shadow-sm'
               : stName === 'error' || stName === 'error_paused'
-              ? 'bg-rose-500/12 border-rose-500/60'
+              ? 'bg-[#fce8e6] border-[#d93025]'
               : stName === 'paused'
-              ? 'bg-amber-500/12 border-amber-400/60'
+              ? 'bg-[#fef7e0] border-[#f9ab00]'
               : stName === 'waiting_approval'
-              ? 'bg-violet-500/12 border-violet-400/60'
+              ? 'bg-[#f3e8fd] border-[#9334e6]'
               : isSelected
-              ? 'bg-[#162236]/80 backdrop-blur-lg border-sky-400/50 shadow-glass'
-              : 'bg-[#111826]/60 backdrop-blur-md border-white/[0.07] hover:border-white/[0.15] hover:bg-[#141d2e]/70'
+              ? 'bg-[#e8f0fe]/70 border-[#1a73e8]/60 shadow-[0_2px_10px_rgba(26,115,232,0.12)]'
+              : 'bg-white border-slate-200/90 hover:border-slate-300 hover:shadow-sm'
           } ${!step.enabled ? 'opacity-45' : ''}`}
         >
           {/* Breakpoint Gutter Dot */}
@@ -632,7 +646,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
           </button>
 
           {/* Step Index / Status Icon */}
-          <span className="w-5 h-5 rounded-md bg-obsidian-950 text-[11px] font-mono text-slate-400 flex items-center justify-center shrink-0">
+          <span className="w-6 h-6 rounded-lg bg-[#f1f3f4] text-[11px] font-mono text-[#5f6368] flex items-center justify-center shrink-0">
             {stName === 'ok' ? (
               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
             ) : stName === 'error' || stName === 'error_paused' ? (
@@ -846,10 +860,10 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   return (
     <div className="h-full flex min-h-0">
       {/* Column 1: Workflow Preset Library */}
-      <div className="w-56 shrink-0 border-r border-white/[0.06] bg-[#0c111b]/55 backdrop-blur-lg flex flex-col">
-        <div className="p-3 border-b border-white/[0.06] space-y-2">
+      <div className="w-56 shrink-0 border-r border-slate-200/80 bg-white flex flex-col">
+        <div className="p-3 border-b border-slate-100 space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">流程预设库</span>
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#5f6368]">我的流程库</span>
             <div className="flex items-center gap-0.5">
               {onOpenBlueprints && (
                 <button onClick={onOpenBlueprints} className="af-btn-ghost p-1" title="从标准案例库一键导入">
@@ -881,8 +895,8 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 onClick={() => onSelect(w.id)}
                 className={`group p-2.5 rounded-xl border cursor-pointer transition duration-150 ${
                   active
-                    ? 'bg-white/[0.09] border-sky-400/40 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
-                    : 'bg-transparent border-transparent hover:bg-white/[0.045] text-slate-300'
+                    ? 'bg-[#e8f0fe] border-[#c2e7ff] text-[#1967d2]'
+                    : 'bg-transparent border-transparent hover:bg-[#f1f3f4] text-[#3c4043]'
                 }`}
               >
                 <div className="flex items-center justify-between gap-1">
@@ -911,10 +925,10 @@ export const WorkflowWorkbench: React.FC<Props> = ({
       ) : (
         <div className="flex-1 flex flex-col min-w-0 min-h-0">
           {/* Workflow Header Bar */}
-          <div className="px-4 py-2 border-b border-white/[0.06] bg-[#0c111b]/65 backdrop-blur-xl flex items-center justify-between gap-2 flex-wrap">
+          <div className="px-4 py-2 border-b border-slate-200/80 bg-white flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2.5 min-w-0 flex-1">
               <input
-                className="bg-transparent text-[13.5px] font-semibold text-white focus:outline-none focus:bg-black/40 rounded-lg px-2 py-1 min-w-[160px] max-w-xs border border-transparent focus:border-sky-400/50 transition"
+                className="bg-transparent text-[14px] font-semibold text-[#202124] focus:outline-none focus:bg-[#f8fafd] rounded-xl px-2.5 py-1 min-w-[160px] max-w-xs border border-transparent focus:border-[#1a73e8] transition"
                 value={draft.name}
                 onChange={(e) => patchDraft({ name: e.target.value })}
               />
@@ -988,10 +1002,10 @@ export const WorkflowWorkbench: React.FC<Props> = ({
           {isCurrentWfRunning && activeRun && (
             <div className={`px-4 py-2 border-b flex items-center justify-between gap-3 flex-wrap ${
               activeRun.paused_reason === 'error'
-                ? 'bg-rose-950/60 border-rose-500/50'
+                ? 'bg-[#fce8e6] border-[#f6aea9]'
                 : activeRun.paused
-                ? 'bg-amber-950/50 border-amber-500/50'
-                : 'bg-cyan-950/40 border-cyan-500/40'
+                ? 'bg-[#fef7e0] border-[#fdd663]'
+                : 'bg-[#e8f0fe] border-[#c2e7ff]'
             }`}>
               <div className="flex items-center gap-2 text-xs min-w-0">
                 <span className={`w-2 h-2 rounded-full shrink-0 ${activeRun.paused_reason === 'error' ? 'bg-rose-400' : activeRun.paused ? 'bg-amber-400' : 'bg-cyan-400 animate-ping'}`} />
@@ -1057,8 +1071,8 @@ export const WorkflowWorkbench: React.FC<Props> = ({
           ) : (
             <div className="flex-1 flex min-h-0">
               {/* Action Palette */}
-              <div className="w-52 shrink-0 border-r border-white/[0.06] bg-[#0a0f18]/50 backdrop-blur-lg flex flex-col">
-                <div className="p-2.5 border-b border-white/[0.06]">
+              <div className="w-52 shrink-0 border-r border-slate-200/80 bg-[#f8fafd] flex flex-col">
+                <div className="p-2.5 border-b border-slate-200/70">
                   <div className="relative">
                     <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
                     <input className="af-input pl-8 text-xs py-1.5" placeholder="搜索动作/协助/数据池" value={paletteQuery} onChange={(e) => setPaletteQuery(e.target.value)} />
@@ -1120,16 +1134,16 @@ export const WorkflowWorkbench: React.FC<Props> = ({
               </div>
 
               {/* Center Step Canvas */}
-              <div className="flex-1 flex flex-col min-w-0 bg-transparent">
+              <div className="flex-1 flex flex-col min-w-0 bg-[#f6f8fc]">
                 {/* Enhanced Recorder & Replay-Then-Record Bar */}
-                <div className="px-3.5 py-2 border-b border-white/[0.06] bg-[#0c111b]/45 backdrop-blur-md space-y-2">
+                <div className="px-3.5 py-2.5 border-b border-slate-200/80 bg-white space-y-2">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <button
                       onClick={() => toggleRecording(false)}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition ${
                         recording
-                          ? 'bg-rose-600 text-white animate-pulse shadow-lg shadow-rose-600/30'
-                          : 'bg-rose-500/15 text-rose-300 border border-rose-500/30 hover:bg-rose-500/25'
+                          ? 'bg-[#d93025] text-white af-on-color animate-pulse shadow-md'
+                          : 'bg-[#fce8e6] text-[#c5221f] border border-[#f6aea9] hover:bg-[#fad2cf]'
                       }`}
                     >
                       {recording ? <Square className="w-3.5 h-3.5 fill-current" /> : <CircleDot className="w-3.5 h-3.5" />}
@@ -1215,20 +1229,40 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                   </div>
 
                   {recording && (
-                    <div className="px-3 py-2 rounded-lg bg-rose-950/45 border border-rose-500/40 flex items-center justify-between gap-2 text-xs">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className={`w-2 h-2 rounded-full shrink-0 ${recPaused ? 'bg-amber-400' : 'bg-rose-500 animate-ping'}`} />
-                        <span className="font-semibold text-rose-200 shrink-0">
-                          {recPaused ? '录制已暂停' : `正在捕获桌面操作 · 已录 ${recCount} 步`}
+                    <div className="px-3.5 py-2 rounded-xl bg-[#fce8e6] border border-[#f6aea9] flex items-center justify-between gap-2 text-xs flex-wrap">
+                      <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                        <span className={`w-2 h-2 rounded-full shrink-0 ${recPaused ? 'bg-[#f9ab00]' : 'bg-[#d93025] animate-ping'}`} />
+                        <span className="font-semibold text-[#c5221f] shrink-0">
+                          {recPaused ? '录制已暂停' : `正在实时录制 · 已录 ${recCount} 步`}
                         </span>
-                        {recLastStep && <span className="font-mono text-slate-300 truncate">最新：{recLastStep}</span>}
+                        {recScope.branch !== 'main' && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await api.recorderScope('main')
+                                setRecScope({ branch: 'main', step_id: '', label: '主流程' })
+                                onNotify('已退出分支，后续操作将录回主流程', 'info')
+                              } catch {}
+                            }}
+                            className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition ${
+                              recScope.branch === 'else'
+                                ? 'bg-[#e6f4ea] border-[#a8dab5] text-[#137333] hover:bg-[#ceead6]'
+                                : 'bg-[#fef7e0] border-[#fdd663] text-[#b06000] hover:bg-[#feefc3]'
+                            }`}
+                            title="点击退出当前条件分支，回到主流程继续录"
+                          >
+                            {recScope.branch === 'else' ? '🟢 正在录正常分支' : '🟠 正在录异常分支'} · 点此退回主流程
+                          </button>
+                        )}
+                        {recLastStep && <span className="font-mono text-[#3c4043] truncate">最新：{recLastStep}</span>}
                       </div>
-                      <span className="text-[11px] text-slate-400 shrink-0">按键盘 ESC 键或点「完成并保存」写入画布</span>
+                      <span className="text-[11px] text-[#5f6368] shrink-0">按键盘 ESC 键或点「完成并保存」</span>
                     </div>
                   )}
 
                   {showRecConfig && (
-                    <div className="p-2.5 rounded-lg bg-obsidian-950/90 border border-slate-800 flex flex-wrap items-center gap-4 text-xs text-slate-300">
+                    <div className="p-2.5 rounded-xl bg-[#f8fafd] border border-slate-200 flex flex-wrap items-center gap-4 text-xs text-[#3c4043]">
                       <label className="flex items-center gap-1.5">
                         <input type="checkbox" checked={recOpts.record_delays} onChange={(e) => setRecOpts({ ...recOpts, record_delays: e.target.checked })} />
                         录制真实停顿间隙 (&ge;
@@ -1288,14 +1322,14 @@ export const WorkflowWorkbench: React.FC<Props> = ({
 
                 {/* IDEA-Style Collapsible Pre-Flight Problems Panel */}
                 {diagOpen && diag && (
-                  <div className="border-t border-white/[0.08] bg-[#0a0f18]/85 backdrop-blur-xl max-h-52 flex flex-col">
-                    <div className="px-4 py-2 border-b border-white/[0.06] flex items-center justify-between gap-2 text-xs">
+                  <div className="border-t border-slate-200 bg-white max-h-52 flex flex-col shadow-sm">
+                    <div className="px-4 py-2 border-b border-slate-100 flex items-center justify-between gap-2 text-xs bg-[#f8fafd]">
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="font-semibold text-white">运行前静态诊断</span>
-                        <span className="font-mono text-[11px] px-2 py-0.5 rounded-md bg-white/[0.06] text-sky-300">
+                        <span className="font-semibold text-[#202124]">运行前静态诊断</span>
+                        <span className="font-mono text-[11px] px-2 py-0.5 rounded-full bg-[#e8f0fe] text-[#1967d2]">
                           {diag.lane_label}
                         </span>
-                        <span className="font-mono text-[11px] text-slate-400">
+                        <span className="font-mono text-[11px] text-[#5f6368]">
                           健康分 {diag.score} · {diag.summary.errors} 错 / {diag.summary.warnings} 警 / {diag.summary.infos} 提示
                         </span>
                       </div>
@@ -1347,7 +1381,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
               </div>
 
               {/* Right Step Inspector */}
-              <div className="w-[380px] shrink-0 border-l border-white/[0.06]">
+              <div className="w-[380px] shrink-0 border-l border-slate-200/80">
                 <StepInspector
                   step={selectedStep}
                   stepState={selectedStep ? stepStates[selectedStep.id] : undefined}

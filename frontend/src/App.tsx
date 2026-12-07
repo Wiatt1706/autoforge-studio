@@ -80,14 +80,14 @@ export default function App() {
 }
 
 const TAB_TITLES: Record<StudioTab, { title: string; desc: string }> = {
-  dashboard: { title: '总控台', desc: '全局状态、快捷启动与精选标准案例' },
-  editor: { title: '流程与脚本工坊', desc: '高保真录制 · 断点热修调试 · 动态 Python SDK' },
-  blueprints: { title: '标准案例模板库', desc: '覆盖桌面、网页、数据池、手机协作与 AI 的开箱范例' },
-  approvals: { title: '远程协助与数据池', desc: '区域截图手机反馈闭环 · 用完即消动态配置队列' },
-  scheduler: { title: '定时触发调度', desc: 'Cron / 间隔 / 单次无人值守与防重入保护' },
-  lab: { title: '视觉与拾取实验室', desc: '屏幕取点 · Windows UIA · OpenCV 模板 · RapidOCR · Chrome CDP' },
-  runs: { title: '运行监控与审计', desc: '步级日志时间线 · 运行变量快照 · 异常截图回溯' },
-  vault: { title: '系统与凭据配置', desc: 'Fernet 加密凭据 · AI 视觉模型底座 · 手机口令与推送' },
+  dashboard: { title: '首页', desc: '快捷录制与一键运行我的自动化流程' },
+  editor: { title: '流程工坊', desc: '边录边编 · 智能辅助 · 断点调试' },
+  blueprints: { title: '模板中心', desc: '开箱即用的 6 套标准行业模板' },
+  approvals: { title: '协助与数据', desc: '手机截图审批反馈与批量数据池' },
+  scheduler: { title: '定时任务', desc: '无人值守自动运行计划' },
+  lab: { title: '拾取工具', desc: '高级取点、元素拾取与浏览器调试' },
+  runs: { title: '运行记录', desc: '执行历史、防冲突队列与日志回溯' },
+  vault: { title: '系统设置', desc: '环境自检 · 开机自启 · 密码库与 AI 模型' },
 }
 
 function DesktopStudioApp() {
@@ -364,6 +364,35 @@ function DesktopStudioApp() {
   const activeRuns = stats?.active_runs || []
   const pendingApprovals = stats?.pending_approvals || approvals.filter((a) => a.status === 'pending').length
 
+  const quickStartRecording = async () => {
+    try {
+      const now = new Date()
+      const hh = String(now.getHours()).padStart(2, '0')
+      const mm = String(now.getMinutes()).padStart(2, '0')
+      const wf = await api.createWorkflow({
+        name: `录制流程 ${hh}:${mm}`,
+        description: '通过白色悬浮控制条一键录制生成',
+        steps: [],
+      })
+      await refreshAll()
+      setSelectedWorkflowId(wf.id)
+      setActiveTab('editor')
+      await api.recorderStart({
+        record_delays: true,
+        min_delay_ms: 400,
+        delay_mode: 'wait_step',
+        auto_window_activate: true,
+        capture_thumbnails: true,
+        ignore_studio: true,
+        target_workflow_id: wf.id,
+        show_pill: true,
+      })
+      notify('已开始录制！顶部白色悬浮条支持随时找图点、视觉巡检与插数据池，按 ESC 完成', 'success')
+    } catch (e: any) {
+      notify(e.message || '启动录制失败', 'error')
+    }
+  }
+
   const navGroups: {
     label: string
     items: { id: StudioTab; label: string; icon: any; badge?: number; subtleTag?: string }[]
@@ -371,24 +400,24 @@ function DesktopStudioApp() {
     {
       label: '工作区',
       items: [
-        { id: 'dashboard', label: '总控台', icon: LayoutDashboard },
-        { id: 'editor', label: '流程与脚本', icon: WorkflowIcon, subtleTag: workflows.length ? String(workflows.length) : undefined },
-        { id: 'blueprints', label: '标准案例库', icon: BookOpenCheck, subtleTag: blueprints.length ? String(blueprints.length) : '6' },
+        { id: 'dashboard', label: '首页', icon: LayoutDashboard },
+        { id: 'editor', label: '流程工坊', icon: WorkflowIcon, subtleTag: workflows.length ? String(workflows.length) : undefined },
+        { id: 'blueprints', label: '模板中心', icon: BookOpenCheck, subtleTag: blueprints.length ? String(blueprints.length) : '6' },
       ],
     },
     {
-      label: '协同与调度',
+      label: '自动化',
       items: [
-        { id: 'approvals', label: '协助与数据池', icon: Smartphone, badge: pendingApprovals },
-        { id: 'scheduler', label: '定时触发', icon: Clock, subtleTag: stats?.active_schedules ? String(stats.active_schedules) : undefined },
+        { id: 'approvals', label: '协助与数据', icon: Smartphone, badge: pendingApprovals },
+        { id: 'scheduler', label: '定时任务', icon: Clock, subtleTag: stats?.active_schedules ? String(stats.active_schedules) : undefined },
+        { id: 'runs', label: '运行记录', icon: Terminal, badge: activeRuns.length },
       ],
     },
     {
-      label: '底层与系统',
+      label: '系统',
       items: [
-        { id: 'lab', label: '视觉与拾取', icon: ScanEye },
-        { id: 'runs', label: '运行监控', icon: Terminal, badge: activeRuns.length },
-        { id: 'vault', label: '系统与凭据', icon: ShieldCheck },
+        { id: 'vault', label: '系统设置', icon: ShieldCheck },
+        { id: 'lab', label: '拾取工具', icon: ScanEye },
       ],
     },
   ]
@@ -479,23 +508,23 @@ function DesktopStudioApp() {
   }
 
   return (
-    <div className="h-screen w-screen flex af-ambient-bg text-slate-100 overflow-hidden select-none">
-      {/* Left Navigation Sidebar — IDEA New UI Restraint + Frosted Glass */}
-      <aside className="w-[216px] shrink-0 border-r af-glass-chrome flex flex-col">
-        <div className="h-14 px-4 border-b border-white/[0.06] flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-sky-400 to-blue-600 flex items-center justify-center shadow-[0_2px_10px_rgba(56,189,248,0.28)]">
+    <div className="h-screen w-screen flex af-ambient-bg text-[#202124] overflow-hidden select-none">
+      {/* Left Navigation Sidebar — Google Workspace Light Minimalism */}
+      <aside className="w-[224px] shrink-0 border-r border-slate-200/80 bg-white/90 backdrop-blur-xl flex flex-col">
+        <div className="h-14 px-4 border-b border-slate-100 flex items-center gap-2.5">
+          <div className="w-8 h-8 rounded-xl bg-[#1a73e8] flex items-center justify-center shadow-[0_2px_10px_rgba(26,115,232,0.28)] af-on-color">
             <Cpu className="w-4 h-4 text-white" />
           </div>
           <div className="min-w-0">
-            <div className="text-[13.5px] font-semibold tracking-tight text-white leading-none">AutoForge</div>
-            <div className="text-[10px] font-mono text-slate-400 mt-1 tracking-wide">STUDIO · v2.1</div>
+            <div className="text-[14px] font-semibold tracking-tight text-[#202124] leading-none">AutoForge</div>
+            <div className="text-[10px] font-mono text-[#5f6368] mt-1 tracking-wide">STUDIO · v{APP_VERSION}</div>
           </div>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-2.5 py-3 space-y-4">
+        <nav className="flex-1 overflow-y-auto px-3 py-3.5 space-y-5">
           {navGroups.map((group) => (
             <div key={group.label} className="space-y-0.5">
-              <div className="px-2.5 pb-1 text-[10px] font-medium uppercase tracking-wider text-slate-500">
+              <div className="px-3 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-[#80868b]">
                 {group.label}
               </div>
               {group.items.map((item) => {
@@ -505,27 +534,24 @@ function DesktopStudioApp() {
                   <button
                     key={item.id}
                     onClick={() => setActiveTab(item.id)}
-                    className={`group relative w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[12.5px] font-medium transition duration-150 ${
+                    className={`group relative w-full flex items-center gap-2.5 px-3 py-2 rounded-full text-[13px] font-medium transition duration-150 ${
                       active
-                        ? 'bg-white/[0.09] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
-                        : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.045]'
+                        ? 'bg-[#e8f0fe] text-[#1967d2]'
+                        : 'text-[#3c4043] hover:bg-[#f1f3f4] hover:text-[#202124]'
                     }`}
                   >
-                    {active && (
-                      <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-sky-400" />
-                    )}
-                    <Icon className={`w-4 h-4 shrink-0 transition ${active ? 'text-sky-400' : 'text-slate-500 group-hover:text-slate-300'}`} />
+                    <Icon className={`w-4 h-4 shrink-0 transition ${active ? 'text-[#1967d2]' : 'text-[#5f6368] group-hover:text-[#202124]'}`} />
                     <span className="truncate">{item.label}</span>
                     {item.badge && item.badge > 0 ? (
                       <span
-                        className={`ml-auto px-1.5 py-0.5 text-[10px] font-mono rounded-full font-semibold tabular-nums ${
-                          item.id === 'approvals' ? 'bg-rose-500 text-white' : 'bg-sky-500/25 text-sky-200 border border-sky-400/30'
+                        className={`ml-auto px-2 py-0.5 text-[10px] font-mono rounded-full font-semibold tabular-nums ${
+                          item.id === 'approvals' ? 'bg-[#ea4335] text-white af-on-color' : 'bg-[#d2e3fc] text-[#174ea6]'
                         }`}
                       >
                         {item.badge}
                       </span>
                     ) : item.subtleTag ? (
-                      <span className="ml-auto text-[10px] font-mono text-slate-500 tabular-nums">
+                      <span className="ml-auto text-[10.5px] font-mono text-[#80868b] tabular-nums">
                         {item.subtleTag}
                       </span>
                     ) : null}
@@ -536,20 +562,20 @@ function DesktopStudioApp() {
           ))}
         </nav>
 
-        {/* Quiet Engine Status Footer */}
-        <div className="p-3 border-t border-white/[0.06] text-[11px] space-y-2">
-          <div className="flex items-center justify-between text-slate-400">
+        {/* Clean Engine Status Footer */}
+        <div className="p-3.5 border-t border-slate-100 text-[11px] space-y-2 bg-slate-50/60">
+          <div className="flex items-center justify-between text-[#5f6368]">
             <span>引擎状态</span>
-            <span className={`flex items-center gap-1.5 font-mono text-[10.5px] ${wsConnected ? 'text-emerald-400' : 'text-rose-400'}`}>
-              <span className={`w-1.5 h-1.5 rounded-full ${wsConnected ? 'bg-emerald-400' : 'bg-rose-400'}`} />
-              {wsConnected ? 'READY' : 'OFFLINE'}
+            <span className={`flex items-center gap-1.5 font-mono text-[10.5px] font-medium ${wsConnected ? 'text-[#137333]' : 'text-[#c5221f]'}`}>
+              <span className={`w-1.5 h-1.5 rounded-full ${wsConnected ? 'bg-[#34a853]' : 'bg-[#ea4335]'}`} />
+              {wsConnected ? '就绪' : '离线'}
             </span>
           </div>
-          <div className="flex items-center justify-between text-slate-500">
-            <span>全局搜索 / 急停</span>
+          <div className="flex items-center justify-between text-[#5f6368]">
+            <span>搜索 / 急停</span>
             <div className="flex items-center gap-1">
               <kbd className="af-kbd">Ctrl+K</kbd>
-              <kbd className="af-kbd text-rose-300/90">F12</kbd>
+              <kbd className="af-kbd text-[#c5221f]">F12</kbd>
             </div>
           </div>
         </div>
@@ -562,15 +588,15 @@ function DesktopStudioApp() {
           <div className="flex items-center gap-3 min-w-0">
             {activeRuns.length > 0 ? (
               <div className="flex items-center gap-2">
-                <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-sky-500/12 border border-sky-400/30 text-xs">
-                  <span className={`w-2 h-2 rounded-full ${activeRuns[0].paused ? 'bg-amber-400' : 'bg-sky-400 animate-pulse'}`} />
-                  <span className="text-sky-100 font-medium truncate max-w-xs">
+                <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#e8f0fe] border border-[#c2e7ff] text-xs">
+                  <span className={`w-2 h-2 rounded-full ${activeRuns[0].paused ? 'bg-[#f9ab00]' : 'bg-[#1a73e8] animate-pulse'}`} />
+                  <span className="text-[#174ea6] font-medium truncate max-w-xs">
                     {activeRuns[0].paused ? '已暂停 · ' : '执行中 · '}
                     {activeRuns[0].workflow_name}
                   </span>
                   <button
                     onClick={() => (activeRuns[0].paused ? api.resumeRun(activeRuns[0].run_id) : api.pauseRun(activeRuns[0].run_id))}
-                    className="p-0.5 rounded hover:bg-white/10 text-slate-200"
+                    className="p-0.5 rounded hover:bg-[#d2e3fc] text-[#1967d2]"
                     title={activeRuns[0].paused ? '继续执行' : '暂停'}
                   >
                     {activeRuns[0].paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
@@ -579,7 +605,7 @@ function DesktopStudioApp() {
                 {(stats?.queue?.queued_count || 0) > 0 && (
                   <button
                     onClick={() => setActiveTab('runs')}
-                    className="px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-400/35 text-[11px] text-amber-200 font-mono hover:bg-amber-500/25 transition"
+                    className="px-2.5 py-1 rounded-full bg-[#fef7e0] border border-[#fdd663] text-[11px] text-[#b06000] font-mono hover:bg-[#feefc3] transition"
                     title="点击查看排队详情、插队或取消排队"
                   >
                     排队中 +{stats?.queue?.queued_count}
@@ -589,8 +615,8 @@ function DesktopStudioApp() {
             ) : (
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <span className="text-[13.5px] font-semibold text-white truncate">{TAB_TITLES[activeTab].title}</span>
-                  <span className="hidden xl:inline text-xs text-slate-500 truncate">· {TAB_TITLES[activeTab].desc}</span>
+                  <span className="text-[14px] font-semibold text-[#202124] truncate">{TAB_TITLES[activeTab].title}</span>
+                  <span className="hidden xl:inline text-xs text-[#5f6368] truncate">· {TAB_TITLES[activeTab].desc}</span>
                 </div>
               </div>
             )}
@@ -604,15 +630,15 @@ function DesktopStudioApp() {
                 setCmdQuery('')
                 setCmdIndex(0)
               }}
-              className="hidden md:flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.075] border border-white/[0.08] text-xs text-slate-400 hover:text-slate-200 transition w-56 lg:w-64"
+              className="hidden md:flex items-center gap-2.5 px-3.5 py-1.5 rounded-full bg-[#f1f3f4] hover:bg-[#e8eaed] border border-transparent text-xs text-[#5f6368] hover:text-[#202124] transition w-56 lg:w-64"
               title="按 Ctrl+K 快速搜索流程、标准案例与工具"
             >
-              <Search className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              <Search className="w-3.5 h-3.5 text-[#5f6368] shrink-0" />
               <span className="truncate">搜索流程、案例或指令...</span>
               <kbd className="af-kbd ml-auto shrink-0">Ctrl K</kbd>
             </button>
 
-            <div className="h-5 w-px bg-white/[0.08] mx-0.5 hidden md:block" />
+            <div className="h-5 w-px bg-slate-200 mx-0.5 hidden md:block" />
 
             <button
               onClick={openFloatingToolbox}
@@ -677,10 +703,10 @@ function DesktopStudioApp() {
 
         {/* Non-interactive Windows Session Warning Banner */}
         {!desktopInteractive && (
-          <div className="px-5 py-2 bg-amber-500/10 border-b border-amber-500/25 text-xs text-amber-200 flex items-center justify-between gap-3 backdrop-blur-md">
+          <div className="px-5 py-2 bg-[#fef7e0] border-b border-[#fdd663] text-xs text-[#b06000] flex items-center justify-between gap-3">
             <span>
               当前后端运行在隔离桌面会话中（无法捕获真实键鼠）。请在 Windows 桌面双击{' '}
-              <code className="px-1.5 py-0.5 rounded bg-black/40 font-mono text-amber-300">双击启动_AutoForge.bat</code> 启动服务。
+              <code className="px-1.5 py-0.5 rounded bg-white border border-[#fdd663] font-mono text-[#b06000]">双击启动_AutoForge.bat</code> 启动服务。
             </span>
           </div>
         )}
@@ -691,14 +717,12 @@ function DesktopStudioApp() {
             <DashboardView
               stats={stats}
               workflows={workflows}
-              blueprints={blueprints}
-              schedules={schedules}
               runs={runs}
               onOpenWorkflow={(id) => {
                 setSelectedWorkflowId(id)
                 setActiveTab('editor')
               }}
-              onInstallBlueprint={(bp) => handleInstallBlueprint(bp, true)}
+              onQuickRecord={quickStartRecording}
               onNavigate={(tab) => setActiveTab(tab as StudioTab)}
               onOpenMobileModal={openMobileModal}
               onRunStarted={(rid) => {
@@ -778,13 +802,13 @@ function DesktopStudioApp() {
           {activeTab === 'vault' && <VaultView onNotify={notify} />}
         </main>
 
-        {/* Collapsible Live Log Terminal Drawer — IDEA Bottom Tool Window Style */}
+        {/* Collapsible Live Log Terminal Drawer — Clean Google Console Drawer */}
         {consoleOpen && (
-          <div className="h-44 shrink-0 border-t border-white/[0.08] bg-[#070a10]/90 backdrop-blur-xl flex flex-col select-text">
-            <div className="px-4 py-1.5 border-b border-white/[0.06] flex items-center justify-between text-xs">
-              <span className="font-medium text-slate-300 flex items-center gap-1.5">
-                <Terminal className="w-3.5 h-3.5 text-sky-400" /> 实时遥测终端
-                <span className="font-mono text-[10px] text-slate-500">({liveLogs.length})</span>
+          <div className="h-44 shrink-0 border-t border-slate-200 bg-white flex flex-col select-text">
+            <div className="px-4 py-1.5 border-b border-slate-100 bg-[#f8fafd] flex items-center justify-between text-xs">
+              <span className="font-medium text-[#202124] flex items-center gap-1.5">
+                <Terminal className="w-3.5 h-3.5 text-[#1a73e8]" /> 实时运行日志
+                <span className="font-mono text-[10px] text-[#5f6368]">({liveLogs.length})</span>
               </span>
               <div className="flex items-center gap-2">
                 <button onClick={() => setLiveLogs([])} className="af-btn-ghost py-0.5 px-2 text-[11px]">
@@ -795,22 +819,22 @@ function DesktopStudioApp() {
                 </button>
               </div>
             </div>
-            <div className="flex-1 overflow-y-auto px-4 py-2 font-mono text-[11.5px] space-y-0.5">
+            <div className="flex-1 overflow-y-auto px-4 py-2 font-mono text-[11.5px] space-y-0.5 bg-[#fcfdff]">
               {liveLogs.length === 0 ? (
-                <div className="text-slate-600">等待任务执行输出...</div>
+                <div className="text-[#80868b]">等待任务执行输出...</div>
               ) : (
                 liveLogs.map((l, i) => (
                   <div key={i} className="flex items-start gap-2.5 leading-relaxed">
-                    <span className="text-slate-600 shrink-0 tabular-nums">{l.timestamp}</span>
+                    <span className="text-[#80868b] shrink-0 tabular-nums">{l.timestamp}</span>
                     <span
                       className={
                         l.level === 'error'
-                          ? 'text-rose-400'
+                          ? 'text-[#c5221f]'
                           : l.level === 'warn'
-                          ? 'text-amber-300'
+                          ? 'text-[#b06000]'
                           : l.level === 'success'
-                          ? 'text-emerald-400'
-                          : 'text-slate-200'
+                          ? 'text-[#137333]'
+                          : 'text-[#202124]'
                       }
                     >
                       {l.message}
@@ -822,8 +846,8 @@ function DesktopStudioApp() {
           </div>
         )}
 
-        {/* JetBrains IDEA-Style Engineering Bottom Status Bar */}
-        <footer className="h-7 shrink-0 px-4 border-t border-white/[0.07] bg-[#0a0e17]/85 backdrop-blur-xl flex items-center justify-between gap-4 text-[11px] font-mono text-slate-400 select-none">
+        {/* Clean Google-Style Bottom Status Bar */}
+        <footer className="h-7 shrink-0 px-4 border-t border-slate-200/80 bg-white flex items-center justify-between gap-4 text-[11px] font-mono text-[#5f6368] select-none">
           <div className="flex items-center gap-4 min-w-0">
             <span className={`flex items-center gap-1.5 ${wsConnected ? 'text-emerald-400' : 'text-rose-400'}`}>
               <span className={`w-1.5 h-1.5 rounded-full ${wsConnected ? 'bg-emerald-400' : 'bg-rose-400'}`} />
@@ -1104,33 +1128,33 @@ function DesktopStudioApp() {
         </div>
       )}
 
-      {/* Restrained Frosted Toast Stack */}
+      {/* Google Material 3 Light Toast Stack */}
       <div className="fixed bottom-5 right-5 z-50 space-y-2 max-w-sm pointer-events-none">
         {toasts.map((t) => (
           <div
             key={t.id}
-            className={`px-3.5 py-2.5 rounded-xl border text-xs shadow-glass backdrop-blur-2xl pointer-events-auto flex items-center gap-2 ${
+            className={`px-4 py-2.5 rounded-2xl border text-xs shadow-[0_8px_24px_rgba(32,33,36,0.14)] bg-white pointer-events-auto flex items-center gap-2.5 ${
               t.level === 'success'
-                ? 'bg-[#0d1f1a]/90 border-emerald-500/35 text-emerald-100'
+                ? 'border-[#a8dab5] text-[#137333]'
                 : t.level === 'error'
-                ? 'bg-[#221016]/90 border-rose-500/40 text-rose-100'
+                ? 'border-[#f6aea9] text-[#c5221f]'
                 : t.level === 'warn'
-                ? 'bg-[#211a0e]/90 border-amber-500/35 text-amber-100'
-                : 'bg-[#111827]/90 border-white/[0.12] text-slate-100'
+                ? 'border-[#fdd663] text-[#b06000]'
+                : 'border-slate-200 text-[#202124]'
             }`}
           >
             <span
-              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+              className={`w-2 h-2 rounded-full shrink-0 ${
                 t.level === 'success'
-                  ? 'bg-emerald-400'
+                  ? 'bg-[#1e8e3e]'
                   : t.level === 'error'
-                  ? 'bg-rose-400'
+                  ? 'bg-[#d93025]'
                   : t.level === 'warn'
-                  ? 'bg-amber-400'
-                  : 'bg-sky-400'
+                  ? 'bg-[#f9ab00]'
+                  : 'bg-[#1a73e8]'
               }`}
             />
-            <span>{t.message}</span>
+            <span className="font-medium">{t.message}</span>
           </div>
         ))}
       </div>

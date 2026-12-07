@@ -27,6 +27,7 @@ export const SchedulerView: React.FC<Props> = ({ schedules, workflows, onRefresh
   const [intervalSec, setIntervalSec] = useState(300)
   const [runAt, setRunAt] = useState('')
   const [varsJson, setVarsJson] = useState('{}')
+  const [showAdvancedVars, setShowAdvancedVars] = useState(false)
   const [preventOverlap, setPreventOverlap] = useState(true)
   const [preview, setPreview] = useState<{ valid: boolean; next_times: string[]; error?: string }>({ valid: true, next_times: [] })
 
@@ -158,13 +159,17 @@ export const SchedulerView: React.FC<Props> = ({ schedules, workflows, onRefresh
                     key={p.label}
                     type="button"
                     onClick={() => setCronExpr(p.expr)}
-                    className="px-2 py-1 text-[11px] rounded bg-slate-800 hover:bg-slate-700 text-cyan-300"
+                    className={`px-3 py-1 text-xs rounded-full border transition ${
+                      cronExpr === p.expr
+                        ? 'bg-[#e8f0fe] border-[#1a73e8] text-[#1967d2] font-medium'
+                        : 'bg-[#f8fafd] border-slate-200 text-[#3c4043] hover:bg-[#f1f3f4]'
+                    }`}
                   >
                     {p.label}
                   </button>
                 ))}
               </div>
-              <div className="p-3 rounded-lg bg-obsidian-950/80 border border-slate-800 text-xs">
+              <div className="p-3 rounded-xl bg-[#f8fafd] border border-slate-200 text-xs">
                 {preview.valid ? (
                   <>
                     <div className="flex items-center gap-1.5 text-emerald-400 font-medium mb-1.5">
@@ -196,7 +201,16 @@ export const SchedulerView: React.FC<Props> = ({ schedules, workflows, onRefresh
                   { l: '每 30 分钟', v: 1800 },
                   { l: '每 2 小时', v: 7200 },
                 ].map((q) => (
-                  <button key={q.l} type="button" onClick={() => setIntervalSec(q.v)} className="px-2 py-1 text-[11px] rounded bg-slate-800 hover:bg-slate-700 text-cyan-300">
+                  <button
+                    key={q.l}
+                    type="button"
+                    onClick={() => setIntervalSec(q.v)}
+                    className={`px-3 py-1 text-xs rounded-full border transition ${
+                      intervalSec === q.v
+                        ? 'bg-[#e8f0fe] border-[#1a73e8] text-[#1967d2] font-medium'
+                        : 'bg-[#f8fafd] border-slate-200 text-[#3c4043] hover:bg-[#f1f3f4]'
+                    }`}
+                  >
                     {q.l}
                   </button>
                 ))}
@@ -212,8 +226,22 @@ export const SchedulerView: React.FC<Props> = ({ schedules, workflows, onRefresh
           )}
 
           <div>
-            <label className="af-label">本次定时附带变量 JSON（可选）</label>
-            <textarea rows={2} className="af-input font-mono text-xs" value={varsJson} onChange={(e) => setVarsJson(e.target.value)} />
+            <button
+              type="button"
+              onClick={() => setShowAdvancedVars(!showAdvancedVars)}
+              className="text-xs text-[#5f6368] hover:text-[#1a73e8] transition"
+            >
+              {showAdvancedVars ? '▾ 收起高级自定义参数' : '▸ 高级：附带自定义变量 (选填)'}
+            </button>
+            {showAdvancedVars && (
+              <textarea
+                rows={2}
+                className="af-input font-mono text-xs mt-2"
+                value={varsJson}
+                onChange={(e) => setVarsJson(e.target.value)}
+                placeholder='{"env": "prod"}'
+              />
+            )}
           </div>
 
           <label className="flex items-center gap-2 text-xs text-slate-300">

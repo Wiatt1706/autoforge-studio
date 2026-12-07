@@ -274,6 +274,11 @@ export const api = {
     req<any>('/api/tools/recorder/start', { method: 'POST', body: JSON.stringify(opts) }),
   recorderPause: () => req<any>('/api/tools/recorder/pause', { method: 'POST' }),
   recorderResume: () => req<any>('/api/tools/recorder/resume', { method: 'POST' }),
+  recorderScope: (branch: 'main' | 'then' | 'else', step_id = '', label = '') =>
+    req<any>('/api/tools/recorder/scope', {
+      method: 'POST',
+      body: JSON.stringify({ branch, step_id, label }),
+    }),
   recorderStop: (discard = false) =>
     req<{ recording: boolean; steps: WorkflowStep[]; step_count: number; workflow?: Workflow }>(
       `/api/tools/recorder/stop?discard=${discard}`,

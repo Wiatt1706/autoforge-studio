@@ -538,8 +538,8 @@ export const ApprovalsPoolsView: React.FC<Props> = ({
                         key={it.id}
                         className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs font-mono ${
                           it.status === 'available'
-                            ? 'bg-[#080c14]/70 border-white/[0.07] text-slate-100'
-                            : 'bg-[#080c14]/35 border-white/[0.04] text-slate-500 line-through'
+                            ? 'bg-white border-slate-200 text-[#202124]'
+                            : 'bg-[#f8fafd] border-slate-100 text-[#80868b] line-through'
                         }`}
                       >
                         <div className="min-w-0 flex items-center gap-2">
