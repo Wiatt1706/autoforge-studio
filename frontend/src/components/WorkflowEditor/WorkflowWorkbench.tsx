@@ -713,6 +713,10 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     const p = step.params || {}
     switch (step.type) {
       case 'mouse_click':
+        if (p.relative_to_card) {
+          return `卡片内偏移 Δ(${Number(p.card_offset_x || 0) >= 0 ? '+' : ''}${p.card_offset_x || 0}, ${Number(p.card_offset_y || 0) >= 0 ? '+' : ''}${p.card_offset_y || 0}) · 跟随当前卡片`
+        }
+        if (p.tab_name) return `切换页签「${p.tab_name}」`
         return p.relative_to_window
           ? `相对「${p.window_title?.slice(0, 14)}」(${p.rel_x}, ${p.rel_y})`
           : `坐标 (${p.x}, ${p.y}) · ${p.button === 'right' ? '右键' : '左键'}${p.clicks > 1 ? ` ×${p.clicks}` : ''}`
@@ -763,13 +767,67 @@ export const WorkflowWorkbench: React.FC<Props> = ({
             ? `找字「${p.query || '待填'}」`
             : sm === 'image_items'
             ? `找图 ${p.template || '待框选'}`
-            : `步进 Δ(${p.step_x || 0},${p.step_y || 90})`
-        const flags = [p.dedupe !== false ? '防重' : '', p.auto_scroll !== false ? '自动滚屏' : ''].filter(Boolean).join(' · ')
+            : `自适应卡片 Δ(${p.step_x || 0},${p.step_y || 90})`
+        const flags = [
+          p.click_before_children === false ? '卡片内操作' : '点开卡片',
+          p.max_items ? `限${p.max_items}次` : '',
+          p.dedupe !== false ? '防重' : '',
+          p.auto_scroll !== false ? '对齐滚屏' : '',
+        ]
+          .filter(Boolean)
+          .join(' · ')
         return `${targetDesc}${flags ? ` · ${flags}` : ''} → {{${p.item_var || 'card_text'}}}`
       }
-      case 'loop':
-        return p.loop_mode === 'times' ? `重复执行 ${p.times} 次` : p.loop_mode === 'for_each' ? `遍历 ${p.items}` : `while ${p.expression}`
+      case 'loop': {
+        const lm = p.loop_mode || 'times'
+        const lim = p.max_items ? ` · 限${p.max_items}轮` : ''
+        if (lm === 'data_pool') return `遍历数据池「${p.pool_name || '未选'}」→ {{${p.item_var || 'row'}}}${lim}`
+        if (lm === 'text_lines') {
+          const cnt = String(p.items_text || '')
+            .split('\n')
+            .filter((x) => x.trim()).length
+          return `遍历文本清单 (${cnt} 项) → {{${p.item_var || 'kw'}}}${lim}`
+        }
+        if (lm === 'for_each') return `遍历 {{${p.items || 'items'}}} → {{${p.item_var || 'item'}}}${lim}`
+        if (lm === 'while') return `满足条件循环 (最多 ${p.max_items || p.max_iterations || 50} 轮)`
+        return `重复执行 ${p.times ?? 3} 次`
+      }
+      case 'loop_control':
+        return (p.action || 'continue') === 'break' ? '⏹ 提前跳出当前循环 (break)' : '⏭ 跳过本轮剩余步骤，继续下一项 (continue)'
       case 'condition_if': {
+        const ct = p.cond_type || 'expr'
+        const neg = p.negate ? '非 ' : ''
+        if (ct === 'var_check') {
+          const opMap: Record<string, string> = {
+            contains: '包含',
+            not_contains: '不包含',
+            contains_any: '包含任一词',
+            not_contains_any: '均不包含',
+            equals: '等于',
+            not_equals: '不等于',
+            not_empty: '非空',
+            is_empty: '为空',
+            gt: '>',
+            gte: '≥',
+            lt: '<',
+            lte: '≤',
+            regex: '匹配正则',
+          }
+          const opTxt = opMap[p.op || 'contains'] || p.op || '包含'
+          const needsTgt = !['not_empty', 'is_empty'].includes(p.op || 'contains')
+          return `${neg}若 {{${p.var_name || 'card_text'}}} ${opTxt}${needsTgt ? `「${p.target || ''}」` : ''}`
+        }
+        if (ct === 'screen_text') {
+          const scope = p.use_current_card_region ? '当前卡片内' : p.region ? '指定区域' : '屏幕'
+          return `${neg}若${scope}${p.match_mode === 'not_exists' ? '未出现' : '出现'}文字「${p.query || ''}」`
+        }
+        if (ct === 'screen_image') {
+          const scope = p.use_current_card_region ? '当前卡片内' : '屏幕'
+          return `${neg}若${scope}${p.match_mode === 'not_exists' ? '未出现' : '出现'}图片「${p.template || ''}」`
+        }
+        if (ct === 'web_element') {
+          return `${neg}若${p.within_current_card ? '卡片内' : ''}网页元素 ${p.selector || ''} (${p.match_mode || 'exists'})`
+        }
         const expr = String(p.expression || '')
         const mAny = expr.match(/any\(k\s+in\s+str\(vars\.get\(['"]([^'"]+)['"],\s*''\)\)\s+for\s+k\s+in\s+\[([^\]]*)\]\)/)
         if (mAny) {
@@ -1080,11 +1138,18 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                       </>
                     ) : step.type === 'loop_list' ? (
                       <>
-                        <Repeat className="w-3.5 h-3.5" /> 每张卡片执行步骤（单卡循环体）
+                        <Repeat className="w-3.5 h-3.5" />{' '}
+                        {step.params?.click_before_children === false
+                          ? '当前卡片内执行步骤（自动相对定位）'
+                          : '每张卡片执行步骤（单卡循环体）'}
+                      </>
+                    ) : step.params?.loop_mode === 'data_pool' ? (
+                      <>
+                        <Repeat className="w-3.5 h-3.5" /> 数据池每条执行步骤（外层/嵌套循环体）
                       </>
                     ) : (
                       <>
-                        <Repeat className="w-3.5 h-3.5" /> 循环体内步骤
+                        <Repeat className="w-3.5 h-3.5" /> 循环体内步骤（支持嵌套循环与条件）
                       </>
                     )}
                     <span className="text-[10.5px] font-mono text-[#60a5fa]">({(step.children || []).length})</span>

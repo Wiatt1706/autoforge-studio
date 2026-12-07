@@ -410,8 +410,9 @@ class ActionRecorder:
 
         self._target_workflow_id: Optional[str] = None
         self._insert_after_step_id: Optional[str] = None
-        self._active_scope: Optional[dict[str, str]] = None  # {"step_id": ..., "branch": "then"|"else", "label": ...}
-        self._live_vars: dict[str, str] = {}  # mid-recording extracted result variables {name: sample_value}
+        # True unlimited-depth nesting stack: e.g. [Outer Loop, Inner Card Loop, Inner If (Then)]
+        self._scope_stack: list[dict[str, Any]] = []
+        self._live_vars: dict[str, str] = {}  # mid-recording extracted & loop-sample variables {name: sample_value}
         self._on_change_cb: Optional[Any] = None
         self._on_finish_cb: Optional[Any] = None
 
@@ -439,33 +440,86 @@ class ActionRecorder:
                     total += ActionRecorder._count_steps(sub)
         return total
 
+    def _prune_scope_stack(self) -> None:
+        while self._scope_stack:
+            top = self._scope_stack[-1]
+            sid = str(top.get("step_id") or "")
+            br = str(top.get("branch") or "")
+            if sid and br in ("then", "else", "loop") and self._find_step_by_id(self._steps, sid):
+                break
+            self._scope_stack.pop()
+
+    @property
+    def _active_scope(self) -> Optional[dict[str, Any]]:
+        self._prune_scope_stack()
+        return self._scope_stack[-1] if self._scope_stack else None
+
+    def _active_card_scope(self) -> Optional[dict[str, Any]]:
+        """Find nearest enclosing in-card loop_list scope (even across nested condition_if frames!)."""
+        for frame in reversed(self._scope_stack):
+            if frame.get("card_relative") and frame.get("card_anchor"):
+                return frame
+        return None
+
     def _target_list(self) -> list[dict[str, Any]]:
-        """Returns the active step list: top-level _steps, condition_if branch, or loop/loop_list body!"""
-        if self._active_scope:
-            sid = self._active_scope.get("step_id", "")
-            branch = self._active_scope.get("branch", "")
-            node = self._find_step_by_id(self._steps, sid) if sid else None
-            if node and branch in ("then", "else", "loop"):
-                key = "else_children" if branch == "else" else "children"
+        """Returns the active step list at the top of `_scope_stack` (supports arbitrary nested loops & ifs!)."""
+        self._prune_scope_stack()
+        if self._scope_stack:
+            top = self._scope_stack[-1]
+            node = self._find_step_by_id(self._steps, str(top["step_id"]))
+            if node:
+                key = "else_children" if top["branch"] == "else" else "children"
                 if not isinstance(node.get(key), list):
                     node[key] = []
                 return node[key]
-            # Fallback safely if target step was undone/removed
-            self._active_scope = None
         return self._steps
 
-    def set_scope(self, branch: str = "main", step_id: str = "", label: str = "") -> dict[str, Any]:
+    def set_scope(
+        self,
+        branch: str = "main",
+        step_id: str = "",
+        label: str = "",
+        action: str = "",
+        card_anchor: Optional[list[int]] = None,
+        card_relative: bool = False,
+    ) -> dict[str, Any]:
         with self._lock:
             self._flush_text_buffer()
-            if branch in ("then", "else", "loop") and step_id and self._find_step_by_id(self._steps, step_id):
-                default_lbl = "循环录制中" if branch == "loop" else ("异常分支" if branch == "then" else "正常分支")
-                self._active_scope = {
-                    "step_id": step_id,
-                    "branch": branch,
-                    "label": label or default_lbl,
-                }
-            else:
-                self._active_scope = None
+            self._prune_scope_stack()
+            act = (action or "").strip().lower()
+            br = (branch or "").strip().lower()
+
+            if act == "pop" or br == "pop":
+                if self._scope_stack:
+                    self._scope_stack.pop()
+            elif act == "switch_branch" or (br in ("then", "else") and not step_id and self._scope_stack):
+                # Toggle top condition_if frame between `then` and `else` while preserving ALL outer loops!
+                if self._scope_stack and self._scope_stack[-1].get("branch") in ("then", "else"):
+                    new_br = br if br in ("then", "else") else ("else" if self._scope_stack[-1]["branch"] == "then" else "then")
+                    self._scope_stack[-1]["branch"] = new_br
+                    base_lbl = str(self._scope_stack[-1].get("base_label") or self._scope_stack[-1].get("label") or "条件")
+                    self._scope_stack[-1]["base_label"] = base_lbl
+                    self._scope_stack[-1]["label"] = label or f"{base_lbl}·{'满足' if new_br == 'then' else '否则'}"
+            elif act == "root" or (not act and br == "main" and not step_id):
+                self._scope_stack.clear()
+            elif br in ("then", "else", "loop") and step_id:
+                node = self._find_step_by_id(self._steps, step_id)
+                if node:
+                    default_lbl = "循环体" if br == "loop" else ("满足分支" if br == "then" else "否则分支")
+                    frame: dict[str, Any] = {
+                        "step_id": step_id,
+                        "branch": br,
+                        "step_type": str(node.get("type") or ""),
+                        "base_label": label or str(node.get("name") or default_lbl)[:14],
+                        "label": label or default_lbl,
+                        "card_anchor": list(card_anchor) if (card_anchor and len(card_anchor) >= 2) else None,
+                        "card_relative": bool(card_relative and card_anchor and len(card_anchor) >= 2),
+                    }
+                    # If pushing the same step_id again, update top frame instead of duplicating
+                    if self._scope_stack and self._scope_stack[-1].get("step_id") == step_id:
+                        self._scope_stack[-1] = frame
+                    else:
+                        self._scope_stack.append(frame)
             st = self.status()
         self._notify_change()
         return st
@@ -505,13 +559,17 @@ class ActionRecorder:
             if self._text_buffer:
                 preview = self._ime_committed_text or "".join(self._text_buffer)
                 last_name = f"正在输入: {preview[-16:]}"
+            self._prune_scope_stack()
+            top_scope = dict(self._scope_stack[-1]) if self._scope_stack else None
             return {
                 "recording": self._recording,
                 "paused": self._paused,
                 "step_count": self._count_steps(self._steps) + (1 if self._text_buffer else 0),
                 "last_step": last_name,
                 "last_click_xy": list(self._last_target_click_xy) if self._last_target_click_xy else None,
-                "active_scope": dict(self._active_scope) if self._active_scope else None,
+                "active_scope": top_scope,
+                "scope_stack": [dict(f) for f in self._scope_stack],
+                "scope_depth": len(self._scope_stack),
                 "live_vars": dict(self._live_vars),
                 "recent_steps": [{"id": s["id"], "type": s["type"], "name": s["name"]} for s in target[-6:]],
                 "steps": list(self._steps),
@@ -550,7 +608,7 @@ class ActionRecorder:
             if self._recording:
                 return self.status()
             self._steps = []
-            self._active_scope = None
+            self._scope_stack = []
             self._live_vars = {}
             self._text_buffer = []
             self._text_focus_id = None
@@ -615,40 +673,73 @@ class ActionRecorder:
         self._notify_change()
         return st
 
-    def insert_steps(self, raw_steps: list[dict[str, Any]], enter_branch: str = "", branch_label: str = "") -> dict[str, Any]:
-        """Inject rich smart steps (Loop List, Approval/Captcha, Data Pool pop+input, Vision Patrol, Image Click, Secret) mid-recording!"""
+    def insert_steps(
+        self,
+        raw_steps: list[dict[str, Any]],
+        enter_branch: str = "",
+        branch_label: str = "",
+        card_anchor: Optional[list[int]] = None,
+        card_relative: bool = False,
+        live_vars_update: Optional[dict[str, str]] = None,
+    ) -> dict[str, Any]:
+        """Inject rich smart steps (Nested Loops, Conditions, Approvals, Data Pools, Loop Controls) mid-recording!"""
         with self._lock:
             self._flush_text_buffer()
+            if live_vars_update:
+                for k, v in live_vars_update.items():
+                    ck = str(k or "").strip()
+                    if ck:
+                        self._live_vars[ck] = str(v if v is not None else "")
             target = self._target_list()
             last_cond_id = ""
+            last_cond_name = ""
             last_loop_id = ""
+            last_loop_type = ""
+            last_loop_name = ""
             for raw in raw_steps:
                 s = WorkflowStep(**raw) if not isinstance(raw, WorkflowStep) else raw
                 d = s.model_dump()
                 target.append(d)
                 if d.get("type") == "condition_if":
                     last_cond_id = str(d.get("id") or "")
+                    last_cond_name = str(d.get("name") or "条件")
                 elif d.get("type") in ("loop_list", "loop"):
                     last_loop_id = str(d.get("id") or "")
+                    last_loop_type = str(d.get("type") or "")
+                    last_loop_name = str(d.get("name") or "循环")
             if enter_branch in ("then", "else") and last_cond_id:
-                self._active_scope = {
-                    "step_id": last_cond_id,
-                    "branch": enter_branch,
-                    "label": branch_label or ("异常分支" if enter_branch == "then" else "正常分支"),
-                }
+                base_lbl = (branch_label or last_cond_name)[:14]
+                self._scope_stack.append(
+                    {
+                        "step_id": last_cond_id,
+                        "branch": enter_branch,
+                        "step_type": "condition_if",
+                        "base_label": base_lbl,
+                        "label": f"{base_lbl}·{'满足' if enter_branch == 'then' else '否则'}",
+                        "card_anchor": None,
+                        "card_relative": False,
+                    }
+                )
             elif enter_branch == "loop" and last_loop_id:
-                self._active_scope = {
-                    "step_id": last_loop_id,
-                    "branch": "loop",
-                    "label": branch_label or "循环录制中",
-                }
+                lbl = (branch_label or last_loop_name)[:14]
+                self._scope_stack.append(
+                    {
+                        "step_id": last_loop_id,
+                        "branch": "loop",
+                        "step_type": last_loop_type,
+                        "base_label": lbl,
+                        "label": lbl,
+                        "card_anchor": list(card_anchor) if (card_anchor and len(card_anchor) >= 2) else None,
+                        "card_relative": bool(card_relative and card_anchor and len(card_anchor) >= 2),
+                    }
+                )
             self._last_event_time = time.time()
             st = self.status()
         self._notify_change()
         return st
 
     def undo_last_step(self) -> dict[str, Any]:
-        """Undo the most recently captured step right while recording (respecting active branch scope)."""
+        """Undo the most recently captured step right while recording (respecting nested scope stack)."""
         with self._lock:
             target = self._target_list()
             if self._text_buffer:
@@ -662,9 +753,9 @@ class ActionRecorder:
                 target.pop()
                 if target and target[-1]["type"] == "wait":
                     target.pop()
-            elif self._active_scope:
-                # If current branch is empty, exit back to main flow cleanly
-                self._active_scope = None
+            elif self._scope_stack:
+                # If current nested layer is empty, pop ONLY 1 level back to parent scope!
+                self._scope_stack.pop()
             st = self.status()
         self._notify_change()
         return st
@@ -1198,17 +1289,18 @@ class ActionRecorder:
                 self._notify_change()
                 return
 
+            cur_target = self._target_list()
             if (
                 self._last_click
-                and self._steps
-                and self._steps[-1]["type"] == "mouse_click"
+                and cur_target
+                and cur_target[-1]["type"] == "mouse_click"
                 and self._last_click[2] == btn_name
                 and (ts - self._last_click[3]) < 0.42
                 and math.hypot(x - self._last_click[0], y - self._last_click[1]) < 10
             ):
-                self._steps[-1]["params"]["clicks"] = int(self._steps[-1]["params"].get("clicks", 1)) + 1
-                if self._steps[-1]["params"]["clicks"] == 2:
-                    self._steps[-1]["name"] = self._steps[-1]["name"].replace("点击", "双击", 1)
+                cur_target[-1]["params"]["clicks"] = int(cur_target[-1]["params"].get("clicks", 1)) + 1
+                if cur_target[-1]["params"]["clicks"] == 2:
+                    cur_target[-1]["name"] = cur_target[-1]["name"].replace("点击", "双击", 1)
                 self._last_click = None
                 self._notify_change()
                 return
@@ -1218,21 +1310,40 @@ class ActionRecorder:
             rel_y = y - win["rect"]["top"] if win else 0
             short_title = (tab_name[:16] if tab_name else (win_title[:16] if win_title else "桌面"))
             label = "切换浏览器页签" if tab_name else {"left": "左键点击", "right": "右键点击", "middle": "中键点击"}[btn_name]
-            step_name = f"{label}「{short_title}」" if tab_name else f"{label}「{short_title}」({x}, {y})"
+
+            # If recording inside an in-card `loop_list` (`card_relative=True`), auto-capture card-relative offset!
+            card_scope = self._active_card_scope() if not tab_name else None
+            card_rel_params: dict[str, Any] = {}
+            if card_scope and card_scope.get("card_anchor"):
+                ax, ay = int(card_scope["card_anchor"][0]), int(card_scope["card_anchor"][1])
+                cdx, cdy = int(x - ax), int(y - ay)
+                card_rel_params = {
+                    "relative_to_card": True,
+                    "card_offset_x": cdx,
+                    "card_offset_y": cdy,
+                }
+                step_name = f"{label} 卡片内位置 Δ({cdx:+d},{cdy:+d})"
+            else:
+                step_name = f"{label}「{short_title}」" if tab_name else f"{label}「{short_title}」({x}, {y})"
 
             step = WorkflowStep(
                 id=new_id("step"),
                 name=step_name,
                 type="mouse_click",
                 thumbnail=thumb,
-                comment=("智能页签切换：优先按页签名称精准定位，顺序变化也能点中" if tab_name else ""),
+                comment=(
+                    "智能页签切换：优先按页签名称精准定位，顺序变化也能点中"
+                    if tab_name
+                    else ("卡片内相对偏移点击：循环每张卡片时自动跟随当前卡片坐标定位" if card_rel_params else "")
+                ),
                 params={
                     "x": x, "y": y, "button": btn_name, "clicks": 1,
-                    "relative_to_window": self._use_relative_coords and bool(win_title) and not self._is_ephemeral_shell_window(win),
+                    "relative_to_window": (not card_rel_params) and self._use_relative_coords and bool(win_title) and not self._is_ephemeral_shell_window(win),
                     "window_title": "" if self._is_ephemeral_shell_window(win) else win_title,
                     "process_pattern": (win.get("process") or "") if win else "",
                     "rel_x": rel_x, "rel_y": rel_y,
                     "hold_ms": int((ts - t0) * 1000) if (ts - t0) >= 0.35 else 0,
+                    **card_rel_params,
                     **({"tab_name": tab_name, "allow_studio_host": True} if tab_name else {}),
                     **({"ready_patch": patch} if patch else {}),
                 },

@@ -53,6 +53,14 @@ class SkipRemainingError(Exception):
     """Raised cleanly when a step chooses skip_remaining (e.g., empty data pool or rejected approval)."""
 
 
+class _LoopContinueSignal(Exception):
+    """Internal control-flow signal: skip rest of current iteration in the innermost enclosing loop."""
+
+
+class _LoopBreakSignal(Exception):
+    """Internal control-flow signal: exit the innermost enclosing loop cleanly."""
+
+
 class EventBroadcaster:
     """Thread-safe async WebSocket hub pushing real-time telemetry to connected Desktop, Mobile, and Cloud Relay clients."""
 
@@ -1250,7 +1258,7 @@ class WorkflowRunner:
                                 },
                             )
                         break
-                    except (StopRequestedError, SkipRemainingError, TakeoverRecordError):
+                    except (StopRequestedError, SkipRemainingError, TakeoverRecordError, _LoopContinueSignal, _LoopBreakSignal):
                         raise
                     except Exception as e:
                         last_err = e
@@ -1391,15 +1399,19 @@ class WorkflowRunner:
             return ctx._input_engine.move_to(x, y, jitter_px=int(p.get("jitter_px", 0)))
 
         if t == "mouse_click":
-            use_rel = bool(p.get("relative_to_window", False))
-            raw_x = int(p.get("rel_x", p.get("x", 0))) if use_rel else int(p.get("x", 0))
-            raw_y = int(p.get("rel_y", p.get("y", 0))) if use_rel else int(p.get("y", 0))
-            x, y = resolve_coords(
-                raw_x,
-                raw_y,
-                window_title=str(p.get("window_title", "")),
-                relative_to_window=use_rel,
-            )
+            if p.get("relative_to_card") and ctx.current_card and ctx.current_card.get("x") is not None:
+                x = int(ctx.current_card["x"]) + int(p.get("card_offset_x", 0) or 0)
+                y = int(ctx.current_card["y"]) + int(p.get("card_offset_y", 0) or 0)
+            else:
+                use_rel = bool(p.get("relative_to_window", False))
+                raw_x = int(p.get("rel_x", p.get("x", 0))) if use_rel else int(p.get("x", 0))
+                raw_y = int(p.get("rel_y", p.get("y", 0))) if use_rel else int(p.get("y", 0))
+                x, y = resolve_coords(
+                    raw_x,
+                    raw_y,
+                    window_title=str(p.get("window_title", "")),
+                    relative_to_window=use_rel,
+                )
             if p.get("activate_window") and p.get("window_title"):
                 activate_window(
                     title_pattern=str(p["window_title"]),
@@ -1702,16 +1714,20 @@ class WorkflowRunner:
             )
 
         if t == "web_click":
+            card = ctx.current_card if p.get("within_current_card") else None
             return ctx.web.click(
                 selector=str(p.get("selector", "")),
                 button=str(p.get("button", "left")),
                 clicks=int(p.get("clicks", 1)),
                 force=bool(p.get("force", False)),
                 timeout_ms=int(p.get("timeout_ms", 10000)),
+                parent_selector=str(card.get("selector", "")) if card else "",
+                parent_index=card.get("index") if card else None,
             )
 
         if t == "web_input":
             final_text = _coerce_input_text(raw_params.get("text"), p.get("text", ""), log_fn, step.id, step.name)
+            card = ctx.current_card if p.get("within_current_card") else None
             return ctx.web.input_text(
                 selector=str(p.get("selector", "")),
                 text=final_text,
@@ -1720,6 +1736,8 @@ class WorkflowRunner:
                 press_enter=bool(p.get("press_enter", False)),
                 delay_ms=int(p.get("delay_ms", 35)),
                 timeout_ms=int(p.get("timeout_ms", 10000)),
+                parent_selector=str(card.get("selector", "")) if card else "",
+                parent_index=card.get("index") if card else None,
             )
 
         if t == "web_wait":
@@ -1910,53 +1928,31 @@ class WorkflowRunner:
             ctx.vars[key] = val
             return {key: val}
 
+        if t == "loop_control":
+            act = str(p.get("action") or "continue").strip().lower()
+            if act == "break":
+                log_fn("⏹ 触发跳出当前循环 (break)", "info", step.id, step.name)
+                if handle:
+                    handle.step_states[step.id] = {"status": "ok", "duration_ms": 0}
+                raise _LoopBreakSignal()
+            log_fn("⏭ 跳过本轮剩余步骤，继续下一项 (continue)", "info", step.id, step.name)
+            if handle:
+                handle.step_states[step.id] = {"status": "ok", "duration_ms": 0}
+            raise _LoopContinueSignal()
+
         if t == "condition_if":
-            expr = str(p.get("expression", "True"))
-            cond = bool(self._eval_expr(expr, ctx))
-            log_fn(f"条件 [{expr}] 结果: {cond}", "info", step.id, step.name)
+            cond, desc = self._eval_structured_condition(p, ctx)
+            log_fn(f"条件 [{desc}] → {'成立 (走满足分支)' if cond else '不成立 (走否则分支)'}", "info", step.id, step.name)
             branch = step.children if cond else step.else_children
             if branch:
                 self._run_steps_list(branch, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
-            return {"condition": cond}
+            return {"condition": cond, "desc": desc}
 
         if t == "loop_list":
             return self._execute_loop_list(step, p, ctx, settings, handle, depth, log_fn, workflow_id=workflow_id)
 
         if t == "loop":
-            loop_mode = str(p.get("loop_mode", "times"))
-            if loop_mode == "for_each":
-                items = p.get("items")
-                if isinstance(items, str):
-                    items = ctx.vars.get(items, [])
-                if not isinstance(items, list):
-                    items = list(items) if items else []
-                item_var = str(p.get("item_var", "item"))
-                for idx, item in enumerate(items):
-                    if handle:
-                        handle.check_stop()
-                    ctx.vars["loop_index"] = idx
-                    ctx.vars[item_var] = item
-                    self._run_steps_list(step.children, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
-                return {"iterations": len(items)}
-            elif loop_mode == "while":
-                expr = str(raw_params.get("expression", "False"))
-                max_iter = int(p.get("max_iterations", 100))
-                i = 0
-                while i < max_iter and bool(self._eval_expr(expr, ctx)):
-                    if handle:
-                        handle.check_stop()
-                    ctx.vars["loop_index"] = i
-                    self._run_steps_list(step.children, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
-                    i += 1
-                return {"iterations": i}
-            else:
-                times = int(p.get("times", 3))
-                for i in range(times):
-                    if handle:
-                        handle.check_stop()
-                    ctx.vars["loop_index"] = i
-                    self._run_steps_list(step.children, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
-                return {"iterations": times}
+            return self._execute_generic_loop(step, p, raw_params, ctx, settings, handle, depth, log_fn, workflow_id=workflow_id)
 
         if t == "http_request":
             headers = p.get("headers") or {}
@@ -2021,6 +2017,222 @@ class WorkflowRunner:
 
         raise ValueError(f"不支持的步骤类型: {t}")
 
+    def _eval_structured_condition(self, p: dict[str, Any], ctx: ExecutionContext) -> tuple[bool, str]:
+        """
+        Unified visual + expression condition evaluator for `condition_if` and `loop(while)`.
+        Supports: `var_check`, `screen_text`, `screen_image`, `web_element`, and raw Python `expr`.
+        """
+        ctype = str(p.get("cond_type") or "expr").strip().lower()
+        negate = bool(p.get("negate", False))
+
+        if ctype == "var_check":
+            vname = str(p.get("var_name") or "card_text").strip()
+            op = str(p.get("op") or "contains").strip()
+            tgt = render_template(p.get("target", ""), ctx.vars, ctx.secrets)
+            ok = ctx.check_var(vname, op=op, target=tgt)
+            op_lbl = {
+                "contains": "包含", "not_contains": "不包含", "contains_any": "包含任一词",
+                "not_contains_any": "均不包含", "equals": "等于", "not_equals": "不等于",
+                "not_empty": "非空", "is_empty": "为空", "gt": ">", "gte": "≥",
+                "lt": "<", "lte": "≤", "regex": "匹配正则",
+            }.get(op, op)
+            desc = f"变量 {vname} {op_lbl}" + (f" 「{str(tgt)[:24]}」" if op not in ("not_empty", "is_empty") else "")
+        elif ctype == "screen_text":
+            q = str(render_template(p.get("query", ""), ctx.vars, ctx.secrets))
+            mm = str(p.get("match_mode") or "exists")
+            cur_card = bool(p.get("use_current_card_region", False))
+            reg = p.get("region") if isinstance(p.get("region"), dict) else None
+            ok = ctx.check_screen_text(
+                query=q,
+                match_mode=mm,
+                region=reg,
+                current_card=cur_card,
+                window_title=str(p.get("window_title") or ""),
+                exact=bool(p.get("exact", False)),
+            )
+            scope_lbl = "当前卡片内" if cur_card else ("指定区域" if reg else "屏幕")
+            desc = f"{scope_lbl}{'未出现' if mm == 'not_exists' else '出现'}文字「{q[:24]}」"
+        elif ctype == "screen_image":
+            tpl = str(p.get("template") or "")
+            conf = float(p.get("confidence", 0.82) or 0.82)
+            mm = str(p.get("match_mode") or "exists")
+            cur_card = bool(p.get("use_current_card_region", False))
+            reg = p.get("region") if isinstance(p.get("region"), dict) else None
+            ok = ctx.check_image(
+                template=tpl,
+                confidence=conf,
+                match_mode=mm,
+                region=reg,
+                current_card=cur_card,
+                window_title=str(p.get("window_title") or ""),
+            )
+            desc = f"{'未出现' if mm == 'not_exists' else '出现'}图片「{tpl[:20]}」"
+        elif ctype == "web_element":
+            sel = str(render_template(p.get("selector", ""), ctx.vars, ctx.secrets))
+            mm = str(p.get("match_mode") or "exists")
+            tgt = str(render_template(p.get("target", ""), ctx.vars, ctx.secrets))
+            wcard = bool(p.get("within_current_card", False))
+            ok = ctx.check_web(selector=sel, match_mode=mm, target=tgt, within_current_card=wcard)
+            desc = f"网页元素 {sel[:24]} ({mm})"
+        else:
+            expr = str(p.get("expression") or "True").strip() or "True"
+            ok = bool(self._eval_expr(expr, ctx))
+            desc = expr[:42]
+
+        if negate:
+            ok = not ok
+            desc = f"非({desc})"
+        return ok, desc
+
+    def _execute_generic_loop(
+        self,
+        step: WorkflowStep,
+        p: dict[str, Any],
+        raw_params: dict[str, Any],
+        ctx: ExecutionContext,
+        settings: WorkflowSettings,
+        handle: Optional[ActiveRunHandle],
+        depth: int,
+        log_fn: Callable[..., None],
+        workflow_id: str = "",
+    ) -> dict[str, Any]:
+        """
+        Universal Nestable Loop Engine (`loop`):
+        Supports 5 modes:
+          - `data_pool`: Iterate dynamic Data Pool rows into `{{item_var}}` (supports `{{row.field}}`!)
+          - `text_lines`: Iterate inline multi-line keywords/values
+          - `for_each`: Iterate list variable (or JSON/multi-line string variable)
+          - `times`: Fixed N iterations
+          - `while`: Repeat while visual/expression condition holds
+        Preserves outer `loop_index` across arbitrary nesting depth & honors `continue`/`break` + `max_items`!
+        """
+        loop_mode = str(p.get("loop_mode") or "times").strip().lower()
+        item_var = str(p.get("item_var") or ("row" if loop_mode == "data_pool" else "item")).strip() or "item"
+        on_item_error = str(p.get("on_item_error") or "continue_item").strip()
+        raw_max = p.get("max_items", p.get("max_iterations", 50))
+        max_cap = 500 if int(raw_max or 0) <= 0 else max(1, min(500, int(raw_max)))
+
+        has_prev_idx = "loop_index" in ctx.vars
+        prev_idx = ctx.vars.get("loop_index")
+        iterations = 0
+        failed_items = 0
+
+        def _run_one_iteration(idx_num: int, label_str: str) -> str:
+            """Returns 'ok' | 'continue' | 'break'."""
+            nonlocal failed_items
+            ctx.vars["loop_index"] = idx_num
+            log_fn(f"▶ 循环第 {idx_num + 1} 轮{f'：{label_str}' if label_str else ''}", "info", step.id, step.name)
+            try:
+                if step.children:
+                    self._run_steps_list(step.children, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
+                return "ok"
+            except _LoopContinueSignal:
+                return "continue"
+            except _LoopBreakSignal:
+                return "break"
+            except (StopRequestedError, SkipRemainingError, TakeoverRecordError):
+                raise
+            except Exception as item_err:
+                if on_item_error == "continue_item":
+                    failed_items += 1
+                    log_fn(f"⚠ 第 {idx_num + 1} 轮执行异常，已跳过继续下一轮：{item_err}", "warn", step.id, step.name)
+                    return "continue"
+                raise
+
+        try:
+            if loop_mode == "data_pool":
+                pool_name = str(p.get("pool_name") or "").strip()
+                if not pool_name:
+                    raise ValueError("请在循环步骤中选择一个动态数据池")
+                for idx in range(max_cap):
+                    if handle:
+                        handle.check_stop()
+                    item = db.pop_pool_item(pool_name, run_id=ctx.run_id)
+                    if item is None:
+                        log_fn(f"📦 数据池「{pool_name}」已全部遍历完毕（共 {iterations} 条）", "info", step.id, step.name)
+                        break
+                    val = _maybe_parse_json_container(item["value"])
+                    ctx.vars[item_var] = val
+                    ctx.vars[f"{item_var}_remaining"] = item["remaining"]
+                    sig = _run_one_iteration(idx, f"「{pool_name}」{str(item.get('raw_text', ''))[:32]} (余{item['remaining']})")
+                    iterations += 1
+                    if sig == "break":
+                        break
+                log_fn(f"✓ 数据池循环完成：共执行 {iterations} 轮" + (f"（跳过异常 {failed_items} 轮）" if failed_items else ""), "success", step.id, step.name)
+                return {"iterations": iterations, "failed_items": failed_items, "loop_mode": loop_mode}
+
+            if loop_mode == "text_lines":
+                raw_txt = str(p.get("items_text") or "")
+                lines_list = [ln.strip() for ln in raw_txt.replace("\r\n", "\n").splitlines() if ln.strip()]
+                for idx, val in enumerate(lines_list[:max_cap]):
+                    if handle:
+                        handle.check_stop()
+                    ctx.vars[item_var] = val
+                    sig = _run_one_iteration(idx, val[:32])
+                    iterations += 1
+                    if sig == "break":
+                        break
+                log_fn(f"✓ 清单循环完成：共执行 {iterations} 轮", "success", step.id, step.name)
+                return {"iterations": iterations, "failed_items": failed_items, "loop_mode": loop_mode}
+
+            if loop_mode == "for_each":
+                items_raw = p.get("items")
+                if isinstance(items_raw, str):
+                    resolved = ctx.resolve_var_path(items_raw)
+                    items_obj = resolved if resolved not in ("", None) else _maybe_parse_json_container(items_raw)
+                else:
+                    items_obj = items_raw
+                if isinstance(items_obj, str):
+                    items_list = [ln.strip() for ln in items_obj.replace("\r\n", "\n").splitlines() if ln.strip()]
+                elif isinstance(items_obj, list):
+                    items_list = items_obj
+                elif isinstance(items_obj, dict):
+                    items_list = list(items_obj.values())
+                else:
+                    items_list = list(items_obj) if items_obj else []
+                for idx, item in enumerate(items_list[:max_cap]):
+                    if handle:
+                        handle.check_stop()
+                    ctx.vars[item_var] = item
+                    sig = _run_one_iteration(idx, str(item)[:32])
+                    iterations += 1
+                    if sig == "break":
+                        break
+                return {"iterations": iterations, "failed_items": failed_items, "loop_mode": loop_mode}
+
+            if loop_mode == "while":
+                cond_params = dict(raw_params)
+                if not cond_params.get("cond_type"):
+                    cond_params["cond_type"] = "expr"
+                while iterations < max_cap:
+                    if handle:
+                        handle.check_stop()
+                    ok, desc = self._eval_structured_condition(cond_params, ctx)
+                    if not ok:
+                        log_fn(f"While 条件 [{desc}] 不再成立，循环结束（共 {iterations} 轮）", "info", step.id, step.name)
+                        break
+                    sig = _run_one_iteration(iterations, desc[:28])
+                    iterations += 1
+                    if sig == "break":
+                        break
+                return {"iterations": iterations, "failed_items": failed_items, "loop_mode": loop_mode}
+
+            # Default: `times`
+            times = max(0, min(500, int(p.get("times", 3) or 0)))
+            for idx in range(times):
+                if handle:
+                    handle.check_stop()
+                sig = _run_one_iteration(idx, f"第 {idx + 1}/{times} 次")
+                iterations += 1
+                if sig == "break":
+                    break
+            return {"iterations": iterations, "failed_items": failed_items, "loop_mode": "times"}
+        finally:
+            if has_prev_idx:
+                ctx.vars["loop_index"] = prev_idx
+            else:
+                ctx.vars.pop("loop_index", None)
+
     def _execute_loop_list(
         self,
         step: WorkflowStep,
@@ -2059,6 +2271,47 @@ class WorkflowRunner:
         skipped_dupes = 0
         failed_items = 0
         empty_scrolls = 0
+
+        has_prev_loop_idx = "loop_index" in ctx.vars
+        prev_loop_idx = ctx.vars.get("loop_index")
+        has_prev_card_idx = "card_index" in ctx.vars
+        prev_card_idx = ctx.vars.get("card_index")
+
+        def _restore_outer_indices() -> None:
+            if has_prev_loop_idx:
+                ctx.vars["loop_index"] = prev_loop_idx
+            else:
+                ctx.vars.pop("loop_index", None)
+            if has_prev_card_idx:
+                ctx.vars["card_index"] = prev_card_idx
+            else:
+                ctx.vars.pop("card_index", None)
+
+        def _make_card_region(cx: int, cy: int, slot_top: Optional[int] = None, slot_bot: Optional[int] = None) -> dict[str, int]:
+            if region and region.get("width", 0) > 0 and region.get("height", 0) > 0:
+                rl, rt = int(region["left"]), int(region["top"])
+                rw, rh = int(region["width"]), int(region["height"])
+                t_y = max(rt, (slot_top - 6) if slot_top is not None else (cy - 48))
+                b_y = min(rt + rh, (slot_bot + 6) if slot_bot is not None else (cy + 48))
+                return {"left": rl, "top": t_y, "width": max(40, rw), "height": max(32, b_y - t_y)}
+            t_y = max(0, (slot_top - 6) if slot_top is not None else (cy - 48))
+            b_y = (slot_bot + 6) if slot_bot is not None else (cy + 48)
+            return {"left": max(0, cx - 220), "top": t_y, "width": 440, "height": max(32, b_y - t_y)}
+
+        def _push_card_ctx(card_dict: dict[str, Any]) -> None:
+            reg_c = card_dict.get("region") or {}
+            ctx.vars["card_x"] = int(card_dict.get("x", 0) or 0)
+            ctx.vars["card_y"] = int(card_dict.get("y", 0) or 0)
+            ctx.vars["card_left"] = int(reg_c.get("left", 0) or 0)
+            ctx.vars["card_top"] = int(reg_c.get("top", 0) or 0)
+            ctx.vars["card_width"] = int(reg_c.get("width", 0) or 0)
+            ctx.vars["card_height"] = int(reg_c.get("height", 0) or 0)
+            if hasattr(ctx, "_card_stack"):
+                ctx._card_stack.append(card_dict)
+
+        def _pop_card_ctx() -> None:
+            if hasattr(ctx, "_card_stack") and ctx._card_stack:
+                ctx._card_stack.pop()
 
         def _get_screen_bounds() -> tuple[int, int]:
             try:
@@ -2207,17 +2460,55 @@ class WorkflowRunner:
                 card_label = target["text"][:32] or f"#{target['index'] + 1}"
                 log_fn(f"▶ 开始处理第 {processed + 1} 张网页卡片：{card_label}", "info", step.id, step.name)
 
+                card_rect = {
+                    "left": int(target.get("left", 0) or 0),
+                    "top": int(target.get("top", 0) or 0),
+                    "width": int(target.get("width", 0) or 0),
+                    "height": int(target.get("height", 0) or 0),
+                }
+                _push_card_ctx(
+                    {
+                        "x": card_rect["left"] + card_rect["width"] // 2,
+                        "y": card_rect["top"] + card_rect["height"] // 2,
+                        "region": card_rect if card_rect["width"] > 0 else None,
+                        "selector": selector,
+                        "index": target["index"],
+                        "text": target["text"],
+                    }
+                )
+                break_requested = False
                 try:
                     if click_before:
                         ctx.web.click_nth(selector, target["index"])
                         if after_click_wait_ms > 0:
                             ctx.sleep(after_click_wait_ms / 1000.0)
+                    else:
+                        # In-card mode: center card cleanly in viewport without opening detail page!
+                        fresh_r = ctx.web.center_nth(selector, target["index"])
+                        if fresh_r and fresh_r.get("width", 0) > 0:
+                            ctx.vars["card_x"] = fresh_r["left"] + fresh_r["width"] // 2
+                            ctx.vars["card_y"] = fresh_r["top"] + fresh_r["height"] // 2
+                            if hasattr(ctx, "_card_stack") and ctx._card_stack:
+                                ctx._card_stack[-1]["x"] = ctx.vars["card_x"]
+                                ctx._card_stack[-1]["y"] = ctx.vars["card_y"]
+                                ctx._card_stack[-1]["region"] = fresh_r
                     if step.children:
                         self._run_steps_list(step.children, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
                     if return_mode in ("close_new_tab", "browser_back"):
                         ctx.web.return_to_list_page(list_page, return_mode=return_mode)
                         ctx.sleep(0.35)
                     processed += 1
+                except _LoopContinueSignal:
+                    processed += 1
+                    if return_mode in ("close_new_tab", "browser_back"):
+                        ctx.web.return_to_list_page(list_page, return_mode=return_mode)
+                        ctx.sleep(0.35)
+                except _LoopBreakSignal:
+                    processed += 1
+                    break_requested = True
+                    if return_mode in ("close_new_tab", "browser_back"):
+                        ctx.web.return_to_list_page(list_page, return_mode=return_mode)
+                        ctx.sleep(0.35)
                 except (StopRequestedError, SkipRemainingError, TakeoverRecordError):
                     raise
                 except Exception as item_err:
@@ -2228,9 +2519,14 @@ class WorkflowRunner:
                         if eff_ret in ("close_new_tab", "browser_back"):
                             ctx.web.return_to_list_page(list_page, return_mode=eff_ret)
                             ctx.sleep(0.35)
-                        continue
-                    raise
+                    else:
+                        raise
+                finally:
+                    _pop_card_ctx()
+                if break_requested:
+                    break
 
+            _restore_outer_indices()
             log_fn(
                 f"✓ 网页卡片循环完成：共处理 {processed} 张"
                 + (f"，跳过重复 {skipped_dupes} 次" if skipped_dupes else "")
@@ -2312,6 +2608,9 @@ class WorkflowRunner:
                 ctx.vars[item_var] = summary or str(hit.get("text") or "")
                 log_fn(f"▶ 开始处理第 {processed + 1} 张屏幕卡片 ({hit['cx']},{hit['cy']}) {summary[:28]}", "info", step.id, step.name)
 
+                card_reg = _make_card_region(int(hit["cx"]), int(hit["cy"]))
+                _push_card_ctx({"x": int(hit["cx"]), "y": int(hit["cy"]), "region": card_reg, "text": summary})
+                break_requested = False
                 try:
                     if click_before:
                         ctx._input_engine.click(int(hit["cx"]) + ox, int(hit["cy"]) + oy)
@@ -2320,15 +2619,25 @@ class WorkflowRunner:
                     if step.children:
                         self._run_steps_list(step.children, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
                     processed += 1
+                except _LoopContinueSignal:
+                    processed += 1
+                except _LoopBreakSignal:
+                    processed += 1
+                    break_requested = True
                 except (StopRequestedError, SkipRemainingError, TakeoverRecordError):
                     raise
                 except Exception as item_err:
                     if on_item_error == "continue_item":
                         failed_items += 1
                         log_fn(f"⚠ 第 {processed + 1} 张卡片执行失败，已跳过继续下一张：{item_err}", "warn", step.id, step.name)
-                        continue
-                    raise
+                    else:
+                        raise
+                finally:
+                    _pop_card_ctx()
+                if break_requested:
+                    break
 
+            _restore_outer_indices()
             log_fn(
                 f"✓ 屏幕列表循环完成：共处理 {processed} 张"
                 + (f"，跳过重复 {skipped_dupes} 次" if skipped_dupes else "")
@@ -2385,7 +2694,7 @@ class WorkflowRunner:
                             break
                     candidate_slots.append({"cx": tx, "cy": ty, "text": ""})
 
-            picked_slot: Optional[tuple[int, int, str, str]] = None
+            picked_slot: Optional[tuple[int, int, str, str, Optional[int], Optional[int]]] = None
             for sl in candidate_slots:
                 tx, ty = int(sl["cx"]), int(sl["cy"])
                 if not _is_in_safe_viewport(tx, ty):
@@ -2395,13 +2704,13 @@ class WorkflowRunner:
                     if not summary and sl.get("text"):
                         summary = str(sl["text"])[:120]
                         fp = summary[:90].lower()
-                    if ctx.vision.is_fingerprint_seen(fp, seen_fps):
+                    if _VE.is_fingerprint_seen(fp, seen_fps):
                         skipped_dupes += 1
                         continue
                 else:
                     summary = str(sl.get("text") or "")
                     fp = f"grid_{page_no}_{tx}_{ty}"
-                picked_slot = (tx, ty, summary, fp)
+                picked_slot = (tx, ty, summary, fp, sl.get("top"), sl.get("bottom"))
                 break
 
             if picked_slot is None:
@@ -2418,7 +2727,7 @@ class WorkflowRunner:
                     break
                 continue
 
-            tx, ty, summary, fp = picked_slot
+            tx, ty, summary, fp, sl_top, sl_bot = picked_slot
             empty_scrolls = 0
             seen_fps.add(fp)
             last_xy = (tx, ty)
@@ -2426,6 +2735,9 @@ class WorkflowRunner:
             ctx.vars["card_index"] = processed + 1
             ctx.vars[item_var] = summary
             log_fn(f"▶ 智能定位处理第 {processed + 1} 张卡片 ({tx},{ty}) {summary[:26]}", "info", step.id, step.name)
+            card_reg = _make_card_region(tx, ty, slot_top=sl_top, slot_bot=sl_bot)
+            _push_card_ctx({"x": tx, "y": ty, "region": card_reg, "text": summary})
+            break_requested = False
             try:
                 if click_before:
                     ctx._input_engine.click(tx, ty)
@@ -2434,15 +2746,25 @@ class WorkflowRunner:
                 if step.children:
                     self._run_steps_list(step.children, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
                 processed += 1
+            except _LoopContinueSignal:
+                processed += 1
+            except _LoopBreakSignal:
+                processed += 1
+                break_requested = True
             except (StopRequestedError, SkipRemainingError, TakeoverRecordError):
                 raise
             except Exception as item_err:
                 if on_item_error == "continue_item":
                     failed_items += 1
                     log_fn(f"⚠ 第 {processed + 1} 张卡片异常已跳过：{item_err}", "warn", step.id, step.name)
-                    continue
-                raise
+                else:
+                    raise
+            finally:
+                _pop_card_ctx()
+            if break_requested:
+                break
 
+        _restore_outer_indices()
         log_fn(
             f"✓ 自适应卡片循环完成：共处理 {processed} 张"
             + (f"，跳过重复 {skipped_dupes} 次" if skipped_dupes else "")

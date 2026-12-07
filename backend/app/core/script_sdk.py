@@ -24,8 +24,9 @@ from app.models import WorkflowStep
 
 
 class _MouseFacade:
-    def __init__(self, inp: InputEngine) -> None:
+    def __init__(self, inp: InputEngine, ctx_ref: Optional[Any] = None) -> None:
         self._inp = inp
+        self._ctx = ctx_ref
 
     def pos(self) -> tuple[int, int]:
         return get_cursor_pos()
@@ -46,6 +47,25 @@ class _MouseFacade:
         if x is not None and y is not None and relative and window_title:
             x, y = resolve_coords(x, y, window_title=window_title, relative_to_window=True)
         return self._inp.click(x, y, button=button, clicks=clicks, jitter_px=jitter_px)
+
+    def click_card_offset(
+        self,
+        dx: int = 0,
+        dy: int = 0,
+        button: str = "left",
+        clicks: int = 1,
+        fallback_x: Optional[int] = None,
+        fallback_y: Optional[int] = None,
+    ) -> tuple[int, int]:
+        """Click at offset `(dx, dy)` relative to the current active card inside `loop_list`!"""
+        card = self._ctx.current_card if self._ctx else None
+        if card and card.get("x") is not None and card.get("y") is not None:
+            tx = int(card["x"]) + int(dx)
+            ty = int(card["y"]) + int(dy)
+            return self._inp.click(tx, ty, button=button, clicks=clicks)
+        if fallback_x is not None and fallback_y is not None:
+            return self._inp.click(int(fallback_x), int(fallback_y), button=button, clicks=clicks)
+        raise RuntimeError("当前不在卡片循环内，无法按卡片相对偏移点击")
 
     def double_click(self, x: Optional[int] = None, y: Optional[int] = None) -> tuple[int, int]:
         return self._inp.click(x, y, button="left", clicks=2)
@@ -256,7 +276,8 @@ class ExecutionContext:
         self.env = dict(os.environ)
 
         self._input_engine = input_engine
-        self.mouse = _MouseFacade(input_engine)
+        self._card_stack: list[dict[str, Any]] = []
+        self.mouse = _MouseFacade(input_engine, ctx_ref=self)
         self.keyboard = _KeyboardFacade(input_engine)
         self.input = _InputFacade(input_engine)
         self.window = _WindowFacade()
@@ -290,6 +311,193 @@ class ExecutionContext:
 
     def screenshot(self, filename: Optional[str] = None, region: Optional[dict[str, int]] = None, window_title: str = "") -> dict[str, Any]:
         return capture_to_file(filename=filename, region=region, window_title=window_title)
+
+    @property
+    def current_card(self) -> Optional[dict[str, Any]]:
+        return self._card_stack[-1] if self._card_stack else None
+
+    def resolve_var_path(self, path: str) -> Any:
+        """Resolve dotted variable path like `row.keyword`, `card_text`, or `{{row.price}}`."""
+        key = str(path or "").strip()
+        if key.startswith("{{") and key.endswith("}}"):
+            key = key[2:-2].strip()
+        if not key:
+            return ""
+        if key in self.vars:
+            return self.vars[key]
+        parts = key.split(".")
+        cur: Any = self.vars
+        for part in parts:
+            if isinstance(cur, dict) and part in cur:
+                cur = cur[part]
+            elif isinstance(cur, list) and part.isdigit() and 0 <= int(part) < len(cur):
+                cur = cur[int(part)]
+            else:
+                return ""
+        return cur
+
+    def check_var(self, var_name: str, op: str = "contains", target: Any = "") -> bool:
+        """Unified zero-code variable condition evaluator (identical in Steps Flow & Python Code)."""
+        import re as _re
+
+        val = self.resolve_var_path(var_name)
+        sval = "" if val is None else str(val)
+        stgt = "" if target is None else str(target)
+        o = (op or "contains").strip().lower()
+
+        if o == "not_empty":
+            return bool(sval.strip())
+        if o == "is_empty":
+            return not bool(sval.strip())
+        if o == "contains":
+            return stgt in sval
+        if o == "not_contains":
+            return stgt not in sval
+        if o == "contains_any":
+            kws = [k.strip() for k in stgt.replace("，", ",").split(",") if k.strip()]
+            return any(k in sval for k in kws)
+        if o == "not_contains_any":
+            kws = [k.strip() for k in stgt.replace("，", ",").split(",") if k.strip()]
+            return not any(k in sval for k in kws)
+        if o == "equals":
+            return sval.strip() == stgt.strip()
+        if o == "not_equals":
+            return sval.strip() != stgt.strip()
+        if o == "regex":
+            try:
+                return bool(_re.search(stgt, sval, _re.IGNORECASE))
+            except Exception:
+                return False
+        if o in ("gt", "gte", "lt", "lte"):
+            def _to_num(x: str) -> Optional[float]:
+                m = _re.search(r"[-+]?\d+(?:\.\d+)?", x.replace(",", ""))
+                return float(m.group(0)) if m else None
+
+            n1, n2 = _to_num(sval), _to_num(stgt)
+            if n1 is None or n2 is None:
+                return False
+            if o == "gt":
+                return n1 > n2
+            if o == "gte":
+                return n1 >= n2
+            if o == "lt":
+                return n1 < n2
+            return n1 <= n2
+        return bool(val)
+
+    def check_screen_text(
+        self,
+        query: str,
+        match_mode: str = "exists",
+        region: Optional[dict[str, int]] = None,
+        current_card: bool = False,
+        window_title: str = "",
+        exact: bool = False,
+    ) -> bool:
+        """Live OCR text presence check (optionally scoped to the active loop card's bounding box!)."""
+        eff_region = region
+        if current_card and self.current_card and self.current_card.get("region"):
+            eff_region = self.current_card["region"]
+        txt = self.vision.read_text(region=eff_region, window_title="" if eff_region else window_title, clean_mode="single_line")
+        kws = [k.strip() for k in str(query or "").replace("，", ",").split(",") if k.strip()]
+        if not kws:
+            matched = bool(txt.strip())
+        elif exact:
+            matched = any(txt.strip().lower() == k.lower() for k in kws)
+        else:
+            matched = any(k.lower() in txt.lower() for k in kws)
+        return (not matched) if match_mode == "not_exists" else matched
+
+    def check_image(
+        self,
+        template: str,
+        confidence: float = 0.82,
+        match_mode: str = "exists",
+        region: Optional[dict[str, int]] = None,
+        current_card: bool = False,
+        window_title: str = "",
+    ) -> bool:
+        """Live OpenCV template check (optionally scoped to the active loop card's bounding box!)."""
+        eff_region = region
+        if current_card and self.current_card and self.current_card.get("region"):
+            eff_region = self.current_card["region"]
+        found = bool(
+            self.vision.find_image(
+                template=template,
+                confidence=confidence,
+                region=eff_region,
+                window_title="" if eff_region else window_title,
+                find_all=False,
+            )
+        )
+        return (not found) if match_mode == "not_exists" else found
+
+    def check_web(
+        self,
+        selector: str,
+        match_mode: str = "exists",
+        target: str = "",
+        within_current_card: bool = False,
+    ) -> bool:
+        """Live CDP DOM check (optionally scoped inside the currently active web card!)."""
+        sel = str(selector or "").strip()
+        if not sel:
+            return False
+        try:
+            page = self.web._ensure_page()
+            card = self.current_card
+            if within_current_card and card and card.get("selector") and card.get("index") is not None:
+                csel = str(card["selector"]).strip()
+                base = page.locator(f"xpath={csel}") if csel.startswith(("//", "(//")) else page.locator(csel)
+                root = base.nth(int(card["index"]))
+                loc = root.locator(f"xpath={sel}") if sel.startswith(("//", "(//")) else root.locator(sel)
+            else:
+                loc = page.locator(f"xpath={sel}") if sel.startswith(("//", "(//")) else page.locator(sel)
+            cnt = loc.count()
+            if match_mode == "not_exists":
+                return cnt == 0
+            if cnt == 0:
+                return False
+            if match_mode in ("text_contains", "text_not_contains"):
+                txt = (loc.first.inner_text(timeout=2000) or "").strip()
+                has = str(target or "") in txt
+                return (not has) if match_mode == "text_not_contains" else has
+            return True
+        except Exception:
+            return match_mode == "not_exists"
+
+    def iter_pool(self, pool_name: str, max_items: int = 50):
+        """Yield parsed items from a Data Pool up to `max_items` (0 = up to 500)."""
+        cap = 500 if int(max_items or 0) <= 0 else max(1, min(500, int(max_items)))
+        for idx in range(cap):
+            self._stop_checker()
+            item = db.pop_pool_item(pool_name, run_id=self.run_id)
+            if item is None:
+                break
+            val = item["value"]
+            if isinstance(val, str):
+                s = val.strip()
+                if (s.startswith("{") and s.endswith("}")) or (s.startswith("[") and s.endswith("]")):
+                    try:
+                        val = json.loads(s)
+                    except Exception:
+                        pass
+            self.vars["loop_index"] = idx
+            yield val
+
+    def iter_lines(self, items: Any, max_items: int = 50):
+        """Yield non-empty items from a list or newline/comma-separated text up to `max_items`."""
+        cap = 500 if int(max_items or 0) <= 0 else max(1, min(500, int(max_items)))
+        if isinstance(items, str):
+            raw_list = [ln.strip() for ln in items.replace("\r\n", "\n").splitlines() if ln.strip()]
+        elif isinstance(items, list):
+            raw_list = list(items)
+        else:
+            raw_list = list(items) if items else []
+        for idx, it in enumerate(raw_list[:cap]):
+            self._stop_checker()
+            self.vars["loop_index"] = idx
+            yield it
 
     def call_workflow(self, workflow_id: str, variables: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         if not self._call_workflow_fn:

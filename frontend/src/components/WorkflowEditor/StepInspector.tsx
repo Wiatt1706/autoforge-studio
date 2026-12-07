@@ -61,41 +61,10 @@ export const StepInspector: React.FC<Props> = ({
   const [testResult, setTestResult] = useState<{ ok: boolean; duration_ms: number; result?: any; error?: string } | null>(null)
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [showComment, setShowComment] = useState(false)
-  const [showRawCondition, setShowRawCondition] = useState(false)
-  const [condMode, setCondMode] = useState<'ocr_any' | 'var_contains' | 'var_equals'>('ocr_any')
-  const [condVar, setCondVar] = useState('screen_text')
-  const [condKeywords, setCondKeywords] = useState('错误, 报错, 失败, 超时, 验证码')
 
   useEffect(() => {
     setTestResult(null)
     setShowComment(!!step?.comment)
-    setShowRawCondition(false)
-    if (step?.type === 'condition_if') {
-      const expr = String(step.params?.expression || '')
-      // Parse existing visual patrol expression: any(k in str(vars.get('VAR', '')) for k in [...])
-      const mAny = expr.match(/any\(k\s+in\s+str\(vars\.get\(['"]([^'"]+)['"],\s*''\)\)\s+for\s+k\s+in\s+\[([^\]]*)\]\)/)
-      const mContains = expr.match(/^['"]([^'"]*)['"]\s+in\s+str\(vars\.get\(['"]([^'"]+)['"],\s*''\)\)$/)
-      const mEq = expr.match(/^str\(vars\.get\(['"]([^'"]+)['"],\s*''\)\)\s*==\s*['"]([^'"]*)['"]$/)
-      if (mAny) {
-        setCondMode('ocr_any')
-        setCondVar(mAny[1])
-        const kws = mAny[2]
-          .split(',')
-          .map((s) => s.trim().replace(/^['"]|['"]$/g, ''))
-          .filter(Boolean)
-        setCondKeywords(kws.join(', '))
-      } else if (mContains) {
-        setCondMode('var_contains')
-        setCondVar(mContains[2])
-        setCondKeywords(mContains[1])
-      } else if (mEq) {
-        setCondMode('var_equals')
-        setCondVar(mEq[1])
-        setCondKeywords(mEq[2])
-      } else if (expr.trim()) {
-        setShowRawCondition(true)
-      }
-    }
   }, [step?.id])
 
   const loadAuxData = async () => {
@@ -791,11 +760,27 @@ export const StepInspector: React.FC<Props> = ({
               {busyTool === 'coord' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Crosshair className="w-4 h-4" />}
               屏幕十字准星取点（同时捕获窗口与相对坐标）
             </button>
-            <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-              <input type="checkbox" checked={!!p.relative_to_window} onChange={(e) => updateParam('relative_to_window', e.target.checked)} />
-              使用相对窗口坐标（窗口被拖动也能精准点中！）
-            </label>
-            {p.relative_to_window ? (
+            <div className="flex flex-wrap gap-3 text-xs text-[#3f3f46]">
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input type="checkbox" checked={!!p.relative_to_window} onChange={(e) => updateParams({ relative_to_window: e.target.checked, ...(e.target.checked ? { relative_to_card: false } : {}) })} />
+                相对窗口坐标
+              </label>
+              {step.type === 'mouse_click' && (
+                <label className="flex items-center gap-1.5 cursor-pointer text-[#15803d] font-medium">
+                  <input type="checkbox" checked={!!p.relative_to_card} onChange={(e) => updateParams({ relative_to_card: e.target.checked, ...(e.target.checked ? { relative_to_window: false } : {}) })} />
+                  相对当前循环卡片偏移（卡片内多处填值/点击）
+                </label>
+              )}
+            </div>
+            {p.relative_to_card && step.type === 'mouse_click' ? (
+              <div className="p-2.5 rounded-xl bg-[#f0fdf4] border border-[#bbf7d0] space-y-2">
+                <div className="text-[11px] text-[#166534]">运行时会自动加到当前循环卡片的锚点坐标 (card_x, card_y) 上，滚屏与不等高卡片也精准命中。</div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div><label className="af-label">卡片偏移 ΔX</label><input type="number" className="af-input font-mono text-xs" value={p.card_offset_x ?? 0} onChange={(e) => updateParam('card_offset_x', Number(e.target.value))} /></div>
+                  <div><label className="af-label">卡片偏移 ΔY</label><input type="number" className="af-input font-mono text-xs" value={p.card_offset_y ?? 0} onChange={(e) => updateParam('card_offset_y', Number(e.target.value))} /></div>
+                </div>
+              </div>
+            ) : p.relative_to_window ? (
               <>
                 {renderWindowPicker('window_title', '基准窗口标题')}
                 <div className="grid grid-cols-2 gap-2">
@@ -1326,115 +1311,228 @@ export const StepInspector: React.FC<Props> = ({
         )}
 
         {step.type === 'condition_if' && (() => {
-          const applyVisualCond = (mode: 'ocr_any' | 'var_contains' | 'var_equals', vname: string, kwStr: string) => {
-            setCondMode(mode)
-            setCondVar(vname)
-            setCondKeywords(kwStr)
-            const cleanVar = (vname || 'screen_text').trim().replace(/['"]/g, '')
-            if (mode === 'ocr_any') {
-              const kws = kwStr
-                .replace(/，/g, ',')
-                .split(',')
-                .map((s) => s.trim())
-                .filter(Boolean)
-              const listStr = `[${kws.map((k) => `'${k.replace(/'/g, "\\'")}'`).join(', ')}]`
-              updateParam('expression', `any(k in str(vars.get('${cleanVar}', '')) for k in ${listStr})`)
-            } else if (mode === 'var_contains') {
-              updateParam('expression', `'${kwStr.trim().replace(/'/g, "\\'")}' in str(vars.get('${cleanVar}', ''))`)
-            } else {
-              updateParam('expression', `str(vars.get('${cleanVar}', '')) == '${kwStr.trim().replace(/'/g, "\\'")}'`)
-            }
-          }
+          const condType = (p.cond_type || 'expr') as 'var_check' | 'screen_text' | 'screen_image' | 'web_element' | 'expr'
           return (
-            <div className="space-y-3 p-3.5 rounded-2xl bg-[#f8fafd] border border-slate-200">
-              <div className="text-xs font-semibold text-[#202124]">✨ 可视化条件判断（免写代码）</div>
-              <div className="text-[11px] text-[#5f6368] leading-relaxed">
-                满足条件走 <span className="font-semibold text-[#1967d2]">THEN 满足分支</span>，否则走 <span className="font-semibold text-[#b06000]">ELSE 否则分支</span>。
-              </div>
-
-              <div>
-                <label className="af-label">判断方式</label>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {[
-                    { id: 'ocr_any', label: '包含任一词' },
-                    { id: 'var_contains', label: '包含指定词' },
-                    { id: 'var_equals', label: '完全等于' },
-                  ].map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => applyVisualCond(m.id as any, condVar, condKeywords)}
-                      className={`py-1.5 px-2 rounded-full text-[11px] border transition ${
-                        condMode === m.id
-                          ? 'bg-[#e8f0fe] border-[#1a73e8] text-[#1967d2] font-semibold'
-                          : 'bg-white border-slate-200 text-[#5f6368] hover:bg-[#f1f3f4]'
-                      }`}
-                    >
-                      {m.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <label className="af-label">检查哪个变量（视觉巡检默认 screen_text）</label>
-                <input
-                  className="af-input font-mono text-xs"
-                  value={condVar}
-                  onChange={(e) => applyVisualCond(condMode, e.target.value, condKeywords)}
-                  placeholder="screen_text"
-                />
-              </div>
-
-              <div>
-                <label className="af-label">
-                  {condMode === 'ocr_any' ? '触发关键词（逗号隔开，命中任意一个即成立）' : condMode === 'var_contains' ? '必须包含的文字' : '必须完全等于的值'}
+            <div className="space-y-3 p-3.5 rounded-2xl bg-[#f8fafd] border border-[#e4e4e7]">
+              <div className="flex items-center justify-between">
+                <div className="text-xs font-semibold text-[#18181b]">可视化条件判断（免写代码）</div>
+                <label className="flex items-center gap-1.5 text-[11px] text-[#52525b] cursor-pointer">
+                  <input type="checkbox" checked={!!p.negate} onChange={(e) => updateParam('negate', e.target.checked)} />
+                  结果取反 (NOT)
                 </label>
-                <input
-                  className="af-input text-xs"
-                  value={condKeywords}
-                  onChange={(e) => applyVisualCond(condMode, condVar, e.target.value)}
-                  placeholder="例如：错误, 失败, 验证码, 超时"
-                />
-                {condMode === 'ocr_any' && (
-                  <div className="flex flex-wrap gap-1.5 mt-2">
-                    {[
-                      { label: '🚨 报错/验证码', val: '错误, 报错, 失败, 超时, 验证码, 异常' },
-                      { label: '🔐 掉线/需登录', val: '请登录, 登录过期, 重新登录, 会话超时' },
-                      { label: '✅ 成功完成', val: '成功, 已提交, 完成' },
-                    ].map((preset) => (
-                      <button
-                        key={preset.label}
-                        type="button"
-                        onClick={() => applyVisualCond('ocr_any', condVar, preset.val)}
-                        className="px-2.5 py-0.5 rounded-full bg-white hover:bg-[#e8f0fe] border border-slate-200 text-[11px] text-[#3c4043] hover:text-[#1967d2] transition"
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
+              </div>
+              <div className="text-[11px] text-[#52525b] leading-relaxed">
+                满足走 <span className="font-semibold text-[#1d4ed8]">THEN 满足分支</span>，否则走 <span className="font-semibold text-[#b45309]">ELSE 否则分支</span>（分支里可放「跳过本项 / 跳出循环」）。
               </div>
 
-              <div className="pt-1 border-t border-slate-200/80">
-                <button
-                  type="button"
-                  onClick={() => setShowRawCondition(!showRawCondition)}
-                  className="text-[11px] text-[#5f6368] hover:text-[#1a73e8]"
-                >
-                  {showRawCondition ? '▾ 收起底层 Python 表达式' : '▸ 高级：查看或自定义 Python 条件表达式'}
-                </button>
-                {showRawCondition && (
-                  <div className="mt-2">
+              <div>
+                <label className="af-label">判断依据</label>
+                <SimpleSelect
+                  className="text-xs"
+                  value={condType}
+                  onValueChange={(v) => updateParam('cond_type', v)}
+                  options={[
+                    { value: 'var_check', label: '变量 / 当前卡片文字（如 card_text 包含/不包含）' },
+                    { value: 'screen_text', label: '屏幕或当前卡片内是否出现文字（实时 OCR）' },
+                    { value: 'screen_image', label: '屏幕或当前卡片内是否出现图标/图片' },
+                    { value: 'web_element', label: '网页元素是否存在 / 文本包含（CDP）' },
+                    { value: 'expr', label: '自定义 Python 条件表达式（高级）' },
+                  ]}
+                />
+              </div>
+
+              {condType === 'var_check' && (
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="af-label">变量名（支持点路径）</label>
+                      <input
+                        className="af-input font-mono text-xs"
+                        value={p.var_name ?? 'card_text'}
+                        onChange={(e) => updateParam('var_name', e.target.value)}
+                        placeholder="card_text / row.status"
+                      />
+                    </div>
+                    <div>
+                      <label className="af-label">比较方式</label>
+                      <SimpleSelect
+                        className="text-xs"
+                        value={p.op || 'contains'}
+                        onValueChange={(v) => updateParam('op', v)}
+                        options={[
+                          { value: 'contains', label: '包含' },
+                          { value: 'not_contains', label: '不包含' },
+                          { value: 'contains_any', label: '包含任一词 (逗号隔开)' },
+                          { value: 'not_contains_any', label: '均不包含 (逗号隔开)' },
+                          { value: 'equals', label: '完全等于' },
+                          { value: 'not_equals', label: '不等于' },
+                          { value: 'not_empty', label: '非空' },
+                          { value: 'is_empty', label: '为空' },
+                          { value: 'gt', label: '数值 >' },
+                          { value: 'gte', label: '数值 ≥' },
+                          { value: 'lt', label: '数值 <' },
+                          { value: 'lte', label: '数值 ≤' },
+                          { value: 'regex', label: '正则匹配' },
+                        ]}
+                      />
+                    </div>
+                  </div>
+                  {!['not_empty', 'is_empty'].includes(p.op || 'contains') && (
+                    <div>
+                      <label className="af-label">目标内容（支持 {'{{变量}}'}）</label>
+                      <input
+                        className="af-input text-xs"
+                        value={p.target ?? ''}
+                        onChange={(e) => updateParam('target', e.target.value)}
+                        placeholder="例如：在线, 活跃 或 已沟通"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {condType === 'screen_text' && (
+                <div className="space-y-2.5">
+                  <div>
+                    <label className="af-label">检测关键词（逗号隔开，命中任一即成立）</label>
                     <input
-                      className="af-input font-mono text-xs"
-                      value={p.expression ?? ''}
-                      onChange={(e) => updateParam('expression', e.target.value)}
-                      placeholder="any(k in str(vars.get('screen_text', '')) for k in ['错误'])"
+                      className="af-input text-xs"
+                      value={p.query ?? ''}
+                      onChange={(e) => updateParam('query', e.target.value)}
+                      placeholder="例如：已沟通, 立即沟通, 验证码"
                     />
                   </div>
-                )}
-              </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="af-label">判断条件</label>
+                      <SimpleSelect
+                        className="text-xs"
+                        value={p.match_mode || 'exists'}
+                        onValueChange={(v) => updateParam('match_mode', v)}
+                        options={[
+                          { value: 'exists', label: '出现该文字' },
+                          { value: 'not_exists', label: '未出现该文字' },
+                        ]}
+                      />
+                    </div>
+                    <div className="flex items-end pb-1.5">
+                      <label className="flex items-center gap-1.5 text-xs text-[#15803d] font-medium cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={!!p.use_current_card_region}
+                          onChange={(e) => updateParam('use_current_card_region', e.target.checked)}
+                        />
+                        仅查当前循环卡片内
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {condType === 'screen_image' && (
+                <div className="space-y-2.5">
+                  <div className="flex items-center gap-2">
+                    <button type="button" onClick={() => handleCropTemplate(true)} disabled={!!busyTool} className="af-btn-primary py-1.5 px-3 text-xs">
+                      <Crop className="w-3.5 h-3.5" /> 框选判断模板
+                    </button>
+                    <label className="flex items-center gap-1.5 text-xs text-[#15803d] font-medium cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={!!p.use_current_card_region}
+                        onChange={(e) => updateParam('use_current_card_region', e.target.checked)}
+                      />
+                      仅查当前卡片内
+                    </label>
+                  </div>
+                  <div>
+                    <label className="af-label">图标/图片模板</label>
+                    <SimpleSelect
+                      className="text-xs"
+                      value={p.template || ''}
+                      onValueChange={(v) => updateParam('template', v)}
+                      options={[
+                        { value: '', label: '-- 选择或框选模板 --' },
+                        ...templates.map((t) => ({ value: t.filename, label: `${t.name} (${t.width}×${t.height})` })),
+                      ]}
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <SimpleSelect
+                      className="text-xs"
+                      value={p.match_mode || 'exists'}
+                      onValueChange={(v) => updateParam('match_mode', v)}
+                      options={[
+                        { value: 'exists', label: '画面出现该图' },
+                        { value: 'not_exists', label: '画面未出现该图' },
+                      ]}
+                    />
+                    <input
+                      type="number"
+                      step="0.02"
+                      min={0.5}
+                      max={0.98}
+                      className="af-input font-mono text-xs"
+                      value={p.confidence ?? 0.82}
+                      onChange={(e) => updateParam('confidence', Number(e.target.value))}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {condType === 'web_element' && (
+                <div className="space-y-2.5">
+                  <div>
+                    <label className="af-label">网页元素选择器 (CSS / XPath)</label>
+                    <input
+                      className="af-input font-mono text-xs"
+                      value={p.selector ?? ''}
+                      onChange={(e) => updateParam('selector', e.target.value)}
+                      placeholder=".badge-online 或 button.chat"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <SimpleSelect
+                      className="text-xs"
+                      value={p.match_mode || 'exists'}
+                      onValueChange={(v) => updateParam('match_mode', v)}
+                      options={[
+                        { value: 'exists', label: '元素存在' },
+                        { value: 'not_exists', label: '元素不存在' },
+                        { value: 'text_contains', label: '元素文字包含' },
+                        { value: 'text_not_contains', label: '元素文字不含' },
+                      ]}
+                    />
+                    <label className="flex items-center gap-1.5 text-xs text-[#15803d] font-medium cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={!!p.within_current_card}
+                        onChange={(e) => updateParam('within_current_card', e.target.checked)}
+                      />
+                      限定当前卡片内
+                    </label>
+                  </div>
+                  {(p.match_mode === 'text_contains' || p.match_mode === 'text_not_contains') && (
+                    <input
+                      className="af-input text-xs"
+                      value={p.target ?? ''}
+                      onChange={(e) => updateParam('target', e.target.value)}
+                      placeholder="匹配文字内容"
+                    />
+                  )}
+                </div>
+              )}
+
+              {condType === 'expr' && (
+                <div>
+                  <label className="af-label">Python 条件表达式</label>
+                  <input
+                    className="af-input font-mono text-xs"
+                    value={p.expression ?? ''}
+                    onChange={(e) => updateParam('expression', e.target.value)}
+                    placeholder="any(k in str(vars.get('card_text', '')) for k in ['在线'])"
+                  />
+                </div>
+              )}
             </div>
           )
         })()}
@@ -1657,28 +1755,106 @@ export const StepInspector: React.FC<Props> = ({
         {step.type === 'loop' && (
           <div className="space-y-3">
             <div>
-              <label className="af-label">循环模式</label>
+              <label className="af-label">循环驱动方式（支持多层嵌套循环与条件判断）</label>
               <SimpleSelect
                 className="text-xs"
                 value={p.loop_mode || 'times'}
                 onValueChange={(v) => updateParam('loop_mode', v)}
                 options={[
-                  { value: 'times', label: '固定次数' },
-                  { value: 'for_each', label: '遍历列表' },
-                  { value: 'while', label: 'While 条件' },
+                  { value: 'data_pool', label: '遍历动态数据池（批量搜索/填表推荐）' },
+                  { value: 'text_lines', label: '遍历多行文本清单（每行一条关键词）' },
+                  { value: 'for_each', label: '遍历流程列表变量 (for_each)' },
+                  { value: 'times', label: '固定重复次数' },
+                  { value: 'while', label: '满足条件持续循环 (While)' },
                 ]}
               />
             </div>
-            {p.loop_mode === 'for_each' ? (
-              <div className="grid grid-cols-2 gap-2">
-                <div><label className="af-label">列表变量</label><input className="af-input font-mono" value={p.items ?? ''} onChange={(e) => updateParam('items', e.target.value)} /></div>
-                <div><label className="af-label">项变量名</label><input className="af-input font-mono" value={p.item_var ?? 'item'} onChange={(e) => updateParam('item_var', e.target.value)} /></div>
+
+            {p.loop_mode === 'data_pool' ? (
+              <div className="space-y-2.5 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">
+                <div>
+                  <label className="af-label">选择动态数据池</label>
+                  <SimpleSelect
+                    className="text-xs"
+                    value={p.pool_name || ''}
+                    onValueChange={(v) => updateParam('pool_name', v)}
+                    options={[
+                      { value: '', label: '-- 请选择数据池 --' },
+                      ...pools.map((pl) => ({
+                        value: pl.name,
+                        label: `${pl.name} (余 ${pl.available_count} 条)`,
+                      })),
+                    ]}
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="af-label">当前行变量名</label>
+                    <input className="af-input font-mono text-xs" value={p.item_var ?? 'row'} onChange={(e) => updateParam('item_var', e.target.value)} />
+                  </div>
+                  <div>
+                    <label className="af-label">最大循环次数 (0=不限)</label>
+                    <input type="number" min={0} max={500} className="af-input font-mono text-xs" value={p.max_items ?? 50} onChange={(e) => updateParam('max_items', Number(e.target.value))} />
+                  </div>
+                </div>
+                <div className="text-[11px] text-[#52525b] bg-white p-2 rounded-lg border border-[#eceef2]">
+                  循环体内可用 <code className="text-[#1d4ed8]">{`{{${p.item_var || 'row'}}}`}</code> 或字段 <code className="text-[#1d4ed8]">{`{{${p.item_var || 'row'}.keyword}}`}</code> 直接填入搜索框！
+                </div>
+              </div>
+            ) : p.loop_mode === 'text_lines' ? (
+              <div className="space-y-2.5 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">
+                <div>
+                  <label className="af-label">待遍历清单（每行一项）</label>
+                  <textarea rows={4} className="af-input font-mono text-xs" value={p.items_text ?? ''} onChange={(e) => updateParam('items_text', e.target.value)} placeholder={'关键词1\n关键词2\n关键词3'} />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="af-label">当前项变量名</label>
+                    <input className="af-input font-mono text-xs" value={p.item_var ?? 'kw'} onChange={(e) => updateParam('item_var', e.target.value)} />
+                  </div>
+                  <div>
+                    <label className="af-label">最大循环次数</label>
+                    <input type="number" min={0} max={500} className="af-input font-mono text-xs" value={p.max_items ?? 50} onChange={(e) => updateParam('max_items', Number(e.target.value))} />
+                  </div>
+                </div>
+              </div>
+            ) : p.loop_mode === 'for_each' ? (
+              <div className="grid grid-cols-3 gap-2">
+                <div><label className="af-label">列表变量</label><input className="af-input font-mono text-xs" value={p.items ?? ''} onChange={(e) => updateParam('items', e.target.value)} /></div>
+                <div><label className="af-label">项变量名</label><input className="af-input font-mono text-xs" value={p.item_var ?? 'item'} onChange={(e) => updateParam('item_var', e.target.value)} /></div>
+                <div><label className="af-label">上限次数</label><input type="number" min={0} max={500} className="af-input font-mono text-xs" value={p.max_items ?? 50} onChange={(e) => updateParam('max_items', Number(e.target.value))} /></div>
               </div>
             ) : p.loop_mode === 'while' ? (
-              <div><label className="af-label">While 表达式</label><input className="af-input font-mono text-xs" value={p.expression ?? ''} onChange={(e) => updateParam('expression', e.target.value)} /></div>
+              <div className="space-y-2.5">
+                <div><label className="af-label">While 条件表达式</label><input className="af-input font-mono text-xs" value={p.expression ?? ''} onChange={(e) => updateParam('expression', e.target.value)} placeholder="ctx.check_screen_text('下一页')" /></div>
+                <div><label className="af-label">最大循环保护次数</label><input type="number" min={1} max={500} className="af-input font-mono text-xs" value={p.max_items ?? p.max_iterations ?? 50} onChange={(e) => updateParams({ max_items: Number(e.target.value), max_iterations: Number(e.target.value) })} /></div>
+              </div>
             ) : (
-              <div><label className="af-label">重复次数</label><input type="number" min={1} className="af-input font-mono" value={p.times ?? 3} onChange={(e) => updateParam('times', Number(e.target.value))} /></div>
+              <div><label className="af-label">重复次数</label><input type="number" min={1} max={500} className="af-input font-mono" value={p.times ?? 3} onChange={(e) => updateParam('times', Number(e.target.value))} /></div>
             )}
+
+            <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#fafafa] border border-[#eceef2] text-xs text-[#27272a]">
+              <span>单轮出错时跳过并继续下一轮</span>
+              <Switch
+                checked={(p.on_item_error || 'continue_item') === 'continue_item'}
+                onCheckedChange={(v) => updateParam('on_item_error', v ? 'continue_item' : 'fail')}
+              />
+            </label>
+          </div>
+        )}
+
+        {step.type === 'loop_control' && (
+          <div className="space-y-3 p-3.5 rounded-2xl bg-[#f8fafd] border border-[#e4e4e7]">
+            <label className="af-label">循环控制动作（作用于当前最近一层循环）</label>
+            <SimpleSelect
+              className="text-xs"
+              value={p.action || 'continue'}
+              onValueChange={(v) => updateParam('action', v)}
+              options={[
+                { value: 'continue', label: '⏭ 跳过本轮剩余步骤，继续下一项 (continue)' },
+                { value: 'break', label: '⏹ 提前结束并跳出当前循环 (break)' },
+              ]}
+            />
           </div>
         )}
 

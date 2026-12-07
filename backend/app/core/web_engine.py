@@ -550,8 +550,21 @@ class WebSession:
             self.connect()
         return self._page
 
-    def _locator(self, page: Any, selector: str) -> Any:
+    def _locator(
+        self,
+        page: Any,
+        selector: str,
+        parent_selector: str = "",
+        parent_index: Optional[int] = None,
+    ) -> Any:
         sel = selector.strip()
+        if parent_selector and parent_index is not None:
+            psel = parent_selector.strip()
+            pbase = page.locator(f"xpath={psel}") if psel.startswith(("//", "(//")) else page.locator(psel)
+            proot = pbase.nth(int(parent_index))
+            if sel.startswith("//") or sel.startswith("(//"):
+                return proot.locator(f"xpath={sel}").first
+            return proot.locator(sel).first
         if sel.startswith("//") or sel.startswith("(//"):
             return page.locator(f"xpath={sel}").first
         return page.locator(sel).first
@@ -570,9 +583,11 @@ class WebSession:
         clicks: int = 1,
         force: bool = False,
         timeout_ms: int = 10000,
+        parent_selector: str = "",
+        parent_index: Optional[int] = None,
     ) -> dict[str, Any]:
         page = self._ensure_page()
-        loc = self._locator(page, selector)
+        loc = self._locator(page, selector, parent_selector=parent_selector, parent_index=parent_index)
         loc.wait_for(state="visible", timeout=timeout_ms)
         if clicks == 2:
             loc.dblclick(button=button, force=force, timeout=timeout_ms)
@@ -589,9 +604,11 @@ class WebSession:
         press_enter: bool = False,
         delay_ms: int = 35,
         timeout_ms: int = 10000,
+        parent_selector: str = "",
+        parent_index: Optional[int] = None,
     ) -> dict[str, Any]:
         page = self._ensure_page()
-        loc = self._locator(page, selector)
+        loc = self._locator(page, selector, parent_selector=parent_selector, parent_index=parent_index)
         loc.wait_for(state="visible", timeout=timeout_ms)
         loc.click(timeout=timeout_ms)
 
@@ -711,7 +728,9 @@ class WebSession:
                         did: did.slice(0, 80),
                         visible: r.width > 1 && r.height > 1,
                         top: Math.round(r.top),
-                        left: Math.round(r.left)
+                        left: Math.round(r.left),
+                        width: Math.round(r.width),
+                        height: Math.round(r.height)
                       };
                     }"""
                 )
@@ -726,11 +745,32 @@ class WebSession:
                         "fingerprint": fp,
                         "top": info.get("top", 0),
                         "left": info.get("left", 0),
+                        "width": info.get("width", 0),
+                        "height": info.get("height", 0),
                     }
                 )
             except Exception:
                 continue
         return items
+
+    def center_nth(self, selector: str, index: int) -> dict[str, int]:
+        """Scroll the `index`-th matching card to viewport center WITHOUT clicking it (for in-card multi-field fill!)."""
+        page = self._ensure_page()
+        sel = selector.strip()
+        all_loc = page.locator(f"xpath={sel}") if sel.startswith(("//", "(//")) else page.locator(sel)
+        loc = all_loc.nth(index)
+        try:
+            rect = loc.evaluate(
+                """(el) => {
+                  el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+                  const r = el.getBoundingClientRect();
+                  return { left: Math.round(r.left), top: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
+                }"""
+            )
+            time.sleep(0.10)
+            return rect or {"left": 0, "top": 0, "width": 0, "height": 0}
+        except Exception:
+            return {"left": 0, "top": 0, "width": 0, "height": 0}
 
     def click_nth(self, selector: str, index: int, timeout_ms: int = 10000) -> dict[str, Any]:
         """Center the `index`-th matching card in viewport (immune to irregular heights / sticky headers) and click it."""

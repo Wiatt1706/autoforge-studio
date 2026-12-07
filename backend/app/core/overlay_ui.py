@@ -1349,8 +1349,10 @@ def main_recorder_pill_light(api_base: str) -> None:
         "blink": True,
         "last_pause_icon": "pause",
         "last_branch_key": "",
+        "last_switch_key": "",
         "last_var_cnt": 0,
         "active_scope": None,
+        "scope_stack": [],
         "live_vars": {},
         "extract_seq": 0,
     }
@@ -1409,12 +1411,23 @@ def main_recorder_pill_light(api_base: str) -> None:
         threading.Thread(target=_stop, daemon=True).start()
 
     def exit_branch():
-        post_bg("/api/tools/recorder/scope", {"branch": "main"}, lambda _r: step_lbl.config(text="已退回主流程", fg=C_GREEN_INK))
+        def _after_pop(res):
+            depth_now = len((res or {}).get("scope_stack") or [])
+            msg = f"已返回第 {depth_now} 层" if depth_now > 0 else "已退回主流程"
+            step_lbl.config(text=msg, fg=C_GREEN_INK)
+        post_bg("/api/tools/recorder/scope", {"action": "pop"}, _after_pop)
 
-    # Dynamic branch exit pill (shown ONLY when inside THEN / ELSE branch!)
+    def switch_if_branch():
+        def _after_sw(res):
+            sc = (res or {}).get("active_scope") or {}
+            br = sc.get("branch", "")
+            step_lbl.config(text=("已切到「否则」分支" if br == "else" else "已切到「满足」分支"), fg=C_AMBER_INK if br == "else" else C_BLUE_INK)
+        post_bg("/api/tools/recorder/scope", {"action": "switch_branch"}, _after_sw)
+
+    # Dynamic nested scope exit pill (pops 1 layer at a time for nested Loop / If!)
     branch_pill = CanvasPillButton(
         bar,
-        text="正常分支 · 退出",
+        text="L1·循环 · 退出本层",
         command=exit_branch,
         bg=C_GREEN_TINT,
         hover_bg="#DCFCE7",
@@ -1423,6 +1436,21 @@ def main_recorder_pill_light(api_base: str) -> None:
         height=28,
         radius=14,
         padx=10,
+        bold=True,
+    )
+
+    # Dynamic THEN <-> ELSE toggle pill (appears ONLY when top of scope_stack is condition_if!)
+    switch_branch_pill = CanvasPillButton(
+        bar,
+        text="切否则",
+        command=switch_if_branch,
+        bg=C_AMBER_TINT,
+        hover_bg="#FEF3C7",
+        fg=C_AMBER_INK,
+        border=C_AMBER_BORDER,
+        height=28,
+        radius=14,
+        padx=9,
         bold=True,
     )
 
@@ -1971,17 +1999,23 @@ def main_recorder_pill_light(api_base: str) -> None:
         finalize_size()
 
     # ========================================================================
-    # TOOL 1.5: 循环列表 / 批量卡片遍历 (网页同类卡片 + 通用桌面/远控屏幕列表!)
+    # TOOL 1.5: 万能循环设计器（数据池遍历 / 页面卡片遍历 / 文本清单 / 次数条件 · 支持任意多层嵌套！）
     # ========================================================================
     def open_loop_list_popover():
         if active_drawer["kind"] == "loop_list":
             close_active_drawer(resume=True)
             return
+        cur_depth = len(state.get("scope_stack") or [])
+        subtitle = (
+            f"当前已位于第 {cur_depth} 层内，本次新建的循环将自动嵌套进当前层！"
+            if cur_depth > 0
+            else "支持遍历动态数据池搜索、遍历页面卡片（点开或卡片内填值）以及任意多层嵌套循环"
+        )
         dlg, body, footer, close_holder, finalize_size = create_popover_sheet(
             "loop_list",
-            "循环遍历列表 / 卡片（只示范 1 张自动跑完全部）",
-            "自动识别动态查询出的所有卡片，进入循环体后按正常习惯聊完第 1 张并返回列表，点「退出循环」即完成",
-            width=540,
+            f"新建循环（第 {cur_depth + 1} 层）" if cur_depth > 0 else "万能循环设计器（数据池 · 卡片 · 嵌套）",
+            subtitle,
+            width=556,
             accent_color=C_GREEN_INK,
         )
 
@@ -2000,8 +2034,14 @@ def main_recorder_pill_light(api_base: str) -> None:
         close_holder["fn"] = lambda: close_me(resume=True)
         dlg.bind("<Escape>", lambda _e: close_me(resume=True))
 
+        # Smart default tab: if already inside a data_pool/outer loop, default to `cards` (inner card loop); else `cards` or `data_pool`
+        has_outer_pool_loop = any(f.get("step_type") == "loop" for f in (state.get("scope_stack") or []))
+        initial_top = "cards" if has_outer_pool_loop else "data_pool"
+
         ls: dict[str, Any] = {
-            "mode": "web_cards",
+            "top_tab": initial_top,  # data_pool | cards | text_lines | times_while
+            "card_mode": "web_cards",  # web_cards | ocr_items | image_items | grid_step
+            "card_action": "open_card",  # open_card (click_before=True) | in_card (click_before=False, card_relative=True)
             "selector": "",
             "template": "",
             "region": None,
@@ -2010,43 +2050,172 @@ def main_recorder_pill_light(api_base: str) -> None:
             "first_xy": None,
             "count": 0,
             "return_mode": "none",
+            "selected_pool": None,  # dict from /context-data
+            "pools": [],
+            "tw_sub": "times",  # times | while_text
         }
 
-        tab_web = tk.Frame(body, bg=C_BG)
-        tab_ocr = tk.Frame(body, bg=C_BG)
-        tab_img = tk.Frame(body, bg=C_BG)
-        tab_grid = tk.Frame(body, bg=C_BG)
-        tabs_map = {"web_cards": tab_web, "ocr_items": tab_ocr, "image_items": tab_img, "grid_step": tab_grid}
+        tab_pool = tk.Frame(body, bg=C_BG)
+        tab_cards = tk.Frame(body, bg=C_BG)
+        tab_lines = tk.Frame(body, bg=C_BG)
+        tab_tw = tk.Frame(body, bg=C_BG)
+        top_map = {"data_pool": tab_pool, "cards": tab_cards, "text_lines": tab_lines, "times_while": tab_tw}
 
-        status_lbl = tk.Label(body, text="", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8), anchor="w", justify="left", wraplength=490)
+        status_lbl = tk.Label(body, text="", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8), anchor="w", justify="left", wraplength=510)
 
-        def switch_tab(m: str):
-            ls["mode"] = m
-            for f in tabs_map.values():
+        def switch_top(t: str):
+            ls["top_tab"] = t
+            for f in top_map.values():
                 f.pack_forget()
-            tabs_map[m].pack(fill="x", pady=(8, 4), before=common_box)
+            top_map[t].pack(fill="x", pady=(8, 4), before=status_lbl)
             finalize_size()
 
-        mode_seg = CanvasSegmentControl(
+        CanvasSegmentControl(
             body,
+            options=[
+                ("data_pool", "遍历数据池"),
+                ("cards", "遍历页面卡片"),
+                ("text_lines", "文本清单"),
+                ("times_while", "次数 / 条件"),
+            ],
+            initial=initial_top,
+            on_change=switch_top,
+        ).pack(anchor="w")
+
+        # ==================== TOP TAB 1: DATA POOL LOOP (Batch Search / Multi-Field Form!) ====================
+        pool_list_box = tk.Frame(tab_pool, bg=C_SUB, highlightbackground=C_BORDER, highlightthickness=1, padx=8, pady=6)
+        pool_list_box.pack(fill="x", pady=(0, 8))
+        pool_loading_lbl = tk.Label(pool_list_box, text="正在读取已配置的动态数据池...", fg=C_MUTED, bg=C_SUB, font=(UI_FONT, 8), anchor="w")
+        pool_loading_lbl.pack(fill="x")
+
+        pool_cfg_row = tk.Frame(tab_pool, bg=C_BG)
+        pool_cfg_row.pack(fill="x", pady=(0, 6))
+        tk.Label(pool_cfg_row, text="当前行变量：", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold")).pack(side="left")
+        pool_var_in = RoundedInput(pool_cfg_row, initial="row", mono=True)
+        pool_var_in.pack(side="left", fill="x", expand=True, padx=(4, 12))
+        tk.Label(pool_cfg_row, text="最大循环次数：", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold")).pack(side="left")
+        pool_max_in = RoundedInput(pool_cfg_row, initial="50", mono=True)
+        pool_max_in.frame.config(width=76)
+        pool_max_in.pack(side="left")
+
+        pool_preview_lbl = tk.Label(
+            tab_pool,
+            text="进入循环后会自动载入首条样本到「用变量」，直接点击搜索框再用 {{row.字段}} 即可边录边搜！",
+            fg=C_BLUE_INK,
+            bg=C_BLUE_TINT,
+            font=(UI_FONT, 8),
+            anchor="w",
+            justify="left",
+            wraplength=500,
+            padx=10,
+            pady=6,
+        )
+        pool_preview_lbl.pack(fill="x")
+
+        def _render_pool_choices():
+            if not dlg.winfo_exists():
+                return
+            for w in pool_list_box.winfo_children():
+                w.destroy()
+            pls = ls["pools"]
+            if not pls:
+                tk.Label(
+                    pool_list_box,
+                    text="暂无数据池 · 可在主界面「协助与数据」创建清单，或切到右侧「文本清单」直接粘贴多行关键词",
+                    fg=C_MUTED, bg=C_SUB, font=(UI_FONT, 8), anchor="w", wraplength=490, justify="left",
+                ).pack(fill="x", pady=4)
+                finalize_size()
+                return
+            if ls["selected_pool"] is None:
+                ls["selected_pool"] = pls[0]
+            for pl in pls[:6]:
+                is_sel = ls["selected_pool"] and ls["selected_pool"]["name"] == pl["name"]
+                row_f = tk.Frame(
+                    pool_list_box,
+                    bg=C_BLUE_TINT if is_sel else C_BG,
+                    highlightbackground=C_BLUE_BORDER if is_sel else C_BORDER,
+                    highlightthickness=1,
+                    padx=9,
+                    pady=5,
+                    cursor="hand2",
+                )
+                row_f.pack(fill="x", pady=2)
+                flds = pl.get("fields") or []
+                f_hint = f" · 字段: {', '.join(flds[:4])}" if flds else ""
+                l1 = tk.Label(
+                    row_f,
+                    text=f"{'● ' if is_sel else '○ '}{pl['name']}（余 {pl.get('available_count', 0)} 条{f_hint}）",
+                    fg=C_BLUE_INK if is_sel else C_INK,
+                    bg=C_BLUE_TINT if is_sel else C_BG,
+                    font=(UI_FONT, 8, "bold" if is_sel else "normal"),
+                    anchor="w",
+                    cursor="hand2",
+                )
+                l1.pack(fill="x")
+
+                def _pick_pl(_e: Any = None, p_obj=pl):
+                    ls["selected_pool"] = p_obj
+                    _render_pool_choices()
+
+                row_f.bind("<Button-1>", _pick_pl)
+                l1.bind("<Button-1>", _pick_pl)
+
+            sel_p = ls["selected_pool"]
+            if sel_p:
+                vname = pool_var_in.get().strip() or "row"
+                flds = sel_p.get("fields") or []
+                if flds:
+                    ex = "  ".join(f"{{{{{vname}.{f}}}}}" for f in flds[:3])
+                    pool_preview_lbl.config(text=f"✓ 已选「{sel_p['name']}」· 循环内点「用变量」可直接填入：{ex}")
+                else:
+                    s_txt = str(sel_p.get("sample_value") or "")[:24]
+                    pool_preview_lbl.config(text=f"✓ 已选「{sel_p['name']}」· 首条样本「{s_txt}」将自动载入 {{{{{vname}}}}}")
+            finalize_size()
+
+        def _load_pools_bg():
+            try:
+                cd = http.get_json("/api/tools/recorder/context-data", timeout=4.0)
+                ls["pools"] = cd.get("pools") or []
+            except Exception:
+                ls["pools"] = []
+            root.after(0, _render_pool_choices)
+
+        threading.Thread(target=_load_pools_bg, daemon=True).start()
+
+        # ==================== TOP TAB 2: PAGE DYNAMIC CARDS / ELEMENTS LOOP ====================
+        sub_web = tk.Frame(tab_cards, bg=C_BG)
+        sub_ocr = tk.Frame(tab_cards, bg=C_BG)
+        sub_img = tk.Frame(tab_cards, bg=C_BG)
+        sub_grid = tk.Frame(tab_cards, bg=C_BG)
+        card_subs = {"web_cards": sub_web, "ocr_items": sub_ocr, "image_items": sub_img, "grid_step": sub_grid}
+
+        def switch_card_sub(m: str):
+            ls["card_mode"] = m
+            for f in card_subs.values():
+                f.pack_forget()
+            card_subs[m].pack(fill="x", pady=(6, 4), before=card_behavior_box)
+            finalize_size()
+
+        card_mode_seg = CanvasSegmentControl(
+            tab_cards,
             options=[
                 ("web_cards", "智能点2张识别"),
                 ("ocr_items", "找字遍历"),
                 ("image_items", "找图遍历"),
-                ("grid_step", "步进坐标"),
+                ("grid_step", "步进/不等高"),
             ],
             initial="web_cards",
-            on_change=switch_tab,
+            on_change=switch_card_sub,
         )
-        mode_seg.pack(anchor="w")
+        card_mode_seg.pack(anchor="w")
 
-        # --- Tab 1: Smart 2-Click Card Picker (Auto CDP if live, seamless Zero-CDP fallback on regular Chrome/Desktop!) ---
-        web_card = tk.Frame(tab_web, bg=C_SUB, highlightbackground=C_BORDER, highlightthickness=1, padx=12, pady=10)
-        web_card.pack(fill="x", pady=(0, 6))
+        # Sub-tab 2.1: Smart 2-Click Card Picker (Auto CDP / Zero-CDP!)
+        web_card = tk.Frame(sub_web, bg=C_SUB, highlightbackground=C_BORDER, highlightthickness=1, padx=10, pady=8)
+        web_card.pack(fill="x", pady=(0, 5))
         web_info = tk.Label(
             web_card,
-            text="直接点第 1 张卡片 → 再点第 2 张卡片，自动适配普通浏览器 / CDP / 桌面列表（免配置）",
-            fg=C_SEC, bg=C_SUB, font=(UI_FONT, 8), anchor="w", wraplength=335, justify="left",
+            text="点第 1 张卡片 → 再点第 2 张卡片，自动适配普通浏览器 / CDP / 桌面列表",
+            fg=C_SEC, bg=C_SUB, font=(UI_FONT, 8), anchor="w", wraplength=355, justify="left",
         )
         web_info.pack(side="left", fill="x", expand=True)
 
@@ -2076,25 +2245,24 @@ def main_recorder_pill_light(api_base: str) -> None:
                             dlg.deiconify()
                             dlg.lift()
                         if not err and not res.get("cancelled") and res.get("selector"):
-                            ls["mode"] = "web_cards"
+                            ls["card_mode"] = "web_cards"
                             ls["selector"] = res["selector"]
                             ls["count"] = int(res.get("count", 0))
+                            fr = res.get("first_rect") or {}
+                            if fr.get("width"):
+                                ls["first_xy"] = [int(fr["left"]) + int(fr["width"]) // 2, int(fr["top"]) + int(fr["height"]) // 2]
                             samples = " / ".join(s[:12] for s in (res.get("sample_texts") or [])[:3] if s)
                             if dlg.winfo_exists():
                                 web_sel_in.set(res["selector"])
-                                web_info.config(
-                                    text=f"✓ CDP 已识别 {ls['count']} 张同类卡片" + (f"：{samples}" if samples else ""),
-                                    fg=C_GREEN_INK,
-                                )
+                                web_info.config(text=f"✓ CDP 识别 {ls['count']} 张同类卡片" + (f"：{samples}" if samples else ""), fg=C_GREEN_INK)
                                 finalize_size()
                         elif err and dlg.winfo_exists():
-                            web_info.config(text="CDP 拾取未响应，已切换免 CDP 两点识别，请重试", fg=C_AMBER_INK)
+                            web_info.config(text="CDP 未响应，请重按按钮走免 CDP 识别", fg=C_AMBER_INK)
 
                     root.after(0, _done_cdp)
                     return
 
-                # Seamless Zero-CDP 2-click picker (exact same magic as Extract Web Element!)
-                def _launch_zero_cdp_two_clicks():
+                def _launch_zero_cdp():
                     def _on_p1(r1: dict[str, Any]):
                         if r1.get("cancelled"):
                             root.deiconify()
@@ -2125,7 +2293,7 @@ def main_recorder_pill_light(api_base: str) -> None:
                                 except Exception as exc:
                                     res2 = {"ok": False, "detail": str(exc)}
 
-                                def _apply_zero_cdp():
+                                def _apply():
                                     if not dlg.winfo_exists():
                                         return
                                     if not res2.get("ok"):
@@ -2136,49 +2304,39 @@ def main_recorder_pill_light(api_base: str) -> None:
                                     ls["first_xy"] = res2.get("first_xy") or [p1[0], p1[1]]
                                     if rmode == "ocr_items":
                                         ocr_q_in.set(res2.get("query", ""))
-                                        mode_seg.set("ocr_items")
+                                        card_mode_seg.set("ocr_items")
                                         status_lbl.config(text=f"✓ {res2.get('summary', '')}", fg=C_GREEN_INK)
                                     else:
                                         ls["pt1"] = p1
                                         ls["pt2"] = p2
                                         grid_info.config(text=f"✓ {res2.get('summary', '')}", fg=C_GREEN_INK)
-                                        mode_seg.set("grid_step")
-                                        status_lbl.config(text="✓ 免 CDP 步进已就绪，可直接点击右下角进入循环体录制", fg=C_GREEN_INK)
+                                        card_mode_seg.set("grid_step")
+                                        status_lbl.config(text="✓ 已启用不等高卡片自适应聚类 + 对齐滚屏", fg=C_GREEN_INK)
                                     finalize_size()
 
-                                root.after(0, _apply_zero_cdp)
+                                root.after(0, _apply)
 
                             threading.Thread(target=_resolve_two, daemon=True).start()
 
-                        _open_inline_point_picker(root, _on_p2, hint="免 CDP 识别 (2/2)：左键点击【第 2 张同类卡片】或按钮  ·  ESC 取消")
+                        _open_inline_point_picker(root, _on_p2, hint="免 CDP 识别 (2/2)：点击【第 2 张同类卡片】位置  ·  ESC 取消")
 
-                    _open_inline_point_picker(root, _on_p1, hint="免 CDP 识别 (1/2)：左键点击【第 1 张卡片】或卡片上的入口按钮  ·  ESC 取消")
+                    _open_inline_point_picker(root, _on_p1, hint="免 CDP 识别 (1/2)：点击【第 1 张卡片】位置  ·  ESC 取消")
 
-                root.after(0, _launch_zero_cdp_two_clicks)
+                root.after(0, _launch_zero_cdp)
 
             threading.Thread(target=_check_and_pick, daemon=True).start()
 
         CanvasPillButton(
             web_card, "点2张识别", do_pick_web_similar, icon="spark",
-            bg=C_BLUE, hover_bg=C_BLUE_HOVER, fg="#FFFFFF", parent_bg=C_SUB, height=30, radius=10, padx=12, bold=True,
+            bg=C_BLUE, hover_bg=C_BLUE_HOVER, fg="#FFFFFF", parent_bg=C_SUB, height=28, radius=9, padx=11, bold=True,
         ).pack(side="right", padx=(8, 0))
+        web_sel_in = RoundedInput(sub_web, initial="", mono=True, placeholder="CSS 选择器（免 CDP 时点上方「点2张识别」自动适配）")
+        web_sel_in.pack(fill="x")
 
-        web_sel_in = RoundedInput(tab_web, initial="", mono=True, placeholder="CDP 模式下自动生成 CSS 选择器（免 CDP 时点上方按钮自动适配）")
-        web_sel_in.pack(fill="x", pady=(0, 6))
-
-        tk.Label(tab_web, text="单张卡片操作完如何返回列表？", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 3))
-        CanvasSegmentControl(
-            tab_web,
-            options=[("none", "我自己录返回动作"), ("close_new_tab", "自动关新页签"), ("browser_back", "自动浏览器后退")],
-            initial="none",
-            on_change=lambda v: ls.update(return_mode=v),
-        ).pack(anchor="w")
-
-        # --- Tab 2: Screen Multi-OCR (Zero CDP) ---
-        tk.Label(tab_ocr, text="每张卡片共有的入口按钮文字（如：立即沟通、打招呼、查看）", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 3))
-        ocr_row = tk.Frame(tab_ocr, bg=C_BG)
-        ocr_row.pack(fill="x", pady=(0, 6))
-        ocr_q_in = RoundedInput(ocr_row, initial="")
+        # Sub-tab 2.2: OCR items
+        ocr_row = tk.Frame(sub_ocr, bg=C_BG)
+        ocr_row.pack(fill="x")
+        ocr_q_in = RoundedInput(ocr_row, initial="", placeholder="每张卡片共有的按钮文字（如：立即沟通、打招呼、查看）")
         ocr_q_in.pack(side="left", fill="x", expand=True)
 
         def preview_ocr_list():
@@ -2186,11 +2344,9 @@ def main_recorder_pill_light(api_base: str) -> None:
             if not q:
                 status_lbl.config(text="请先输入按钮文字再扫描", fg=C_AMBER_INK)
                 return
-            status_lbl.config(text="正在扫描屏幕卡片...", fg=C_BLUE_INK)
             dlg.withdraw()
 
             def _go():
-                res = {}
                 try:
                     res = http.post_json("/api/tools/list/preview", {"source_mode": "ocr_items", "query": q, "region": ls["region"]}, timeout=20.0)
                 except Exception as exc:
@@ -2203,7 +2359,7 @@ def main_recorder_pill_light(api_base: str) -> None:
                         if res.get("ok"):
                             ls["count"] = int(res.get("count", 0))
                             ls["first_xy"] = res.get("first_xy")
-                            status_lbl.config(text=f"✓ 当前屏识别到 {ls['count']} 张卡片（将按从上到下依次遍历）", fg=C_GREEN_INK if ls["count"] else C_AMBER_INK)
+                            status_lbl.config(text=f"✓ 当前屏识别到 {ls['count']} 张卡片", fg=C_GREEN_INK if ls["count"] else C_AMBER_INK)
                         else:
                             status_lbl.config(text=f"扫描失败：{res.get('detail', '')[:45]}", fg=C_RED_INK)
                         finalize_size()
@@ -2214,10 +2370,10 @@ def main_recorder_pill_light(api_base: str) -> None:
 
         CanvasPillButton(ocr_row, "扫描", preview_ocr_list, icon="eye", bg=C_SUB, hover_bg=C_MUTED_BG, fg=C_BLUE_INK, border=C_BLUE_BORDER, height=30, radius=9, padx=10).pack(side="right", padx=(6, 0))
 
-        # --- Tab 3: Screen Multi-Image (Zero CDP) ---
-        img_card = tk.Frame(tab_img, bg=C_SUB, highlightbackground=C_BORDER, highlightthickness=1, padx=10, pady=8)
-        img_card.pack(fill="x", pady=(0, 6))
-        img_info = tk.Label(img_card, text="框选每张卡片上重复出现的按钮或图标（如聊天气泡图标）", fg=C_SEC, bg=C_SUB, font=(UI_FONT, 8), anchor="w")
+        # Sub-tab 2.3: Image items
+        img_card = tk.Frame(sub_img, bg=C_SUB, highlightbackground=C_BORDER, highlightthickness=1, padx=10, pady=8)
+        img_card.pack(fill="x")
+        img_info = tk.Label(img_card, text="框选每张卡片上重复出现的按钮或图标", fg=C_SEC, bg=C_SUB, font=(UI_FONT, 8), anchor="w")
         img_info.pack(side="left", fill="x", expand=True)
 
         def crop_card_icon():
@@ -2241,10 +2397,10 @@ def main_recorder_pill_light(api_base: str) -> None:
 
         CanvasPillButton(img_card, "框选模板", crop_card_icon, icon="crop", bg=C_BLUE, hover_bg=C_BLUE_HOVER, fg="#FFFFFF", parent_bg=C_SUB, height=28, radius=9, padx=10, bold=True).pack(side="right", padx=(8, 0))
 
-        # --- Tab 4: Two-Point Equal-Step Grid (Zero CDP, works on ANY app/RD!) ---
-        grid_card = tk.Frame(tab_grid, bg=C_SUB, highlightbackground=C_BORDER, highlightthickness=1, padx=10, pady=8)
-        grid_card.pack(fill="x", pady=(0, 6))
-        grid_info = tk.Label(grid_card, text="依次点选第 1 张卡片、第 2 张卡片，自动计算间距步进", fg=C_SEC, bg=C_SUB, font=(UI_FONT, 8), anchor="w")
+        # Sub-tab 2.4: Irregular/Grid step
+        grid_card = tk.Frame(sub_grid, bg=C_SUB, highlightbackground=C_BORDER, highlightthickness=1, padx=10, pady=8)
+        grid_card.pack(fill="x")
+        grid_info = tk.Label(grid_card, text="点选第 1、2 张卡片，纵向列表自动开启不等高聚类防漂移", fg=C_SEC, bg=C_SUB, font=(UI_FONT, 8), anchor="w")
         grid_info.pack(side="left", fill="x", expand=True)
 
         def pick_two_grid_pts():
@@ -2270,10 +2426,7 @@ def main_recorder_pill_light(api_base: str) -> None:
                         dx = ls["pt2"][0] - ls["pt1"][0]
                         dy = ls["pt2"][1] - ls["pt1"][1]
                         if dlg.winfo_exists():
-                            grid_info.config(
-                                text=f"✓ 首卡 {ls['pt1']} · 步进 Δ=({dx:+d}, {dy:+d})px",
-                                fg=C_GREEN_INK,
-                            )
+                            grid_info.config(text=f"✓ 首卡 {ls['pt1']} · 间距 Δ=({dx:+d}, {dy:+d})px（支持不等高）", fg=C_GREEN_INK)
                             finalize_size()
 
                 _open_inline_point_picker(root, _on_p2, hint="步骤 2/2：左键点击【第 2 张同类卡片】位置  ·  ESC 取消")
@@ -2282,32 +2435,44 @@ def main_recorder_pill_light(api_base: str) -> None:
 
         CanvasPillButton(grid_card, "点选两张卡", pick_two_grid_pts, icon="crop", bg=C_BLUE, hover_bg=C_BLUE_HOVER, fg="#FFFFFF", parent_bg=C_SUB, height=28, radius=9, padx=10, bold=True).pack(side="right", padx=(8, 0))
 
-        # --- Clean Primary Action + Collapsible Advanced Options (Progressive Disclosure!) ---
-        common_box = tk.Frame(body, bg=C_BG)
-        common_box.pack(fill="x", pady=(4, 0))
+        # --- Card Action Mode (Click to Open vs Direct In-Card Multi-Field Fill!) + Max Limit ---
+        card_behavior_box = tk.Frame(tab_cards, bg=C_BG)
+        card_behavior_box.pack(fill="x", pady=(4, 0))
 
-        click_first_sw = CanvasToggleSwitch(common_box, "立即点开第 1 张卡片，并进入循环体示范录制", initial=True)
-        click_first_sw.pack(fill="x", pady=(2, 4))
+        beh_row = tk.Frame(card_behavior_box, bg=C_BG)
+        beh_row.pack(fill="x", pady=(2, 6))
+        CanvasSegmentControl(
+            beh_row,
+            options=[
+                ("open_card", "点开每张卡（进详情）"),
+                ("in_card", "卡片内直接操作 / 多处填值"),
+            ],
+            initial="open_card",
+            on_change=lambda v: ls.update(card_action=v),
+        ).pack(side="left")
 
+        max_wrap = tk.Frame(beh_row, bg=C_BG)
+        max_wrap.pack(side="right")
+        tk.Label(max_wrap, text="最多(张)：", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold")).pack(side="left")
+        card_max_in = RoundedInput(max_wrap, initial="30", mono=True)
+        card_max_in.frame.config(width=62)
+        card_max_in.pack(side="left")
+
+        # Collapsible Advanced Options for Cards (clean progressive disclosure!)
         adv_open = {"v": False}
-        adv_hdr = tk.Frame(common_box, bg=C_BG, cursor="hand2")
+        adv_hdr = tk.Frame(card_behavior_box, bg=C_BG, cursor="hand2")
         adv_hdr.pack(fill="x", pady=(2, 2))
         adv_lbl = tk.Label(
             adv_hdr,
-            text="▸ 更多选项（已默认开启：防重去重 · 自动滚屏 · 全屏范围）",
-            fg=C_MUTED,
-            bg=C_BG,
-            font=(UI_FONT, 8),
-            anchor="w",
-            cursor="hand2",
+            text="▸ 更多选项（已默认开启：防重去重 · 对齐滚屏 · 防鼠标误触停泊）",
+            fg=C_MUTED, bg=C_BG, font=(UI_FONT, 8), anchor="w", cursor="hand2",
         )
         adv_lbl.pack(side="left", fill="x", expand=True)
 
-        adv_body = tk.Frame(common_box, bg=C_SUB, highlightbackground=C_BORDER, highlightthickness=1, padx=10, pady=8)
-
+        adv_body = tk.Frame(card_behavior_box, bg=C_SUB, highlightbackground=C_BORDER, highlightthickness=1, padx=10, pady=8)
         reg_row = tk.Frame(adv_body, bg=C_SUB)
         reg_row.pack(fill="x", pady=(0, 6))
-        reg_lbl = tk.Label(reg_row, text="限定区域：全屏（可选框选列表区更精准）", fg=C_SEC, bg=C_SUB, font=(UI_FONT, 8), anchor="w")
+        reg_lbl = tk.Label(reg_row, text="限定区域：全屏（推荐框选列表区更精准）", fg=C_SEC, bg=C_SUB, font=(UI_FONT, 8), anchor="w")
         reg_lbl.pack(side="left", fill="x", expand=True)
 
         def pick_list_region():
@@ -2329,9 +2494,20 @@ def main_recorder_pill_light(api_base: str) -> None:
 
         CanvasPillButton(reg_row, "框选列表区", pick_list_region, icon="crop", bg=C_BG, hover_bg=C_MUTED_BG, fg=C_BLUE_INK, border=C_BLUE_BORDER, parent_bg=C_SUB, height=25, radius=8, padx=8).pack(side="right")
 
-        dedupe_sw = CanvasToggleSwitch(adv_body, "防重复去重（返回刷新绝不重复处理同一张卡）", initial=True, bg=C_SUB)
+        ret_row = tk.Frame(adv_body, bg=C_SUB)
+        ret_row.pack(fill="x", pady=(0, 6))
+        tk.Label(ret_row, text="网页返回：", fg=C_SEC, bg=C_SUB, font=(UI_FONT, 8)).pack(side="left", padx=(0, 6))
+        CanvasSegmentControl(
+            ret_row,
+            options=[("none", "自己录返回"), ("close_new_tab", "自动关新页签"), ("browser_back", "自动后退")],
+            initial="none",
+            on_change=lambda v: ls.update(return_mode=v),
+            parent_bg=C_SUB,
+        ).pack(side="left")
+
+        dedupe_sw = CanvasToggleSwitch(adv_body, "防重复处理去重（模糊指纹，返回刷新绝不重复）", initial=True, bg=C_SUB)
         dedupe_sw.pack(fill="x", pady=(2, 2))
-        scroll_sw = CanvasToggleSwitch(adv_body, "当前屏完成后自动滚屏加载更多，到底自动结束", initial=True, bg=C_SUB)
+        scroll_sw = CanvasToggleSwitch(adv_body, "当前屏完成后自动重叠滚屏，触底自动结束", initial=True, bg=C_SUB)
         scroll_sw.pack(fill="x", pady=(2, 0))
 
         def _toggle_adv(_e: Any = None):
@@ -2340,96 +2516,264 @@ def main_recorder_pill_light(api_base: str) -> None:
                 adv_lbl.config(text="▾ 收起更多选项", fg=C_BLUE_INK)
                 adv_body.pack(fill="x", pady=(4, 4), after=adv_hdr)
             else:
-                adv_lbl.config(text="▸ 更多选项（已默认开启：防重去重 · 自动滚屏 · 全屏范围）", fg=C_MUTED)
+                adv_lbl.config(text="▸ 更多选项（已默认开启：防重去重 · 对齐滚屏 · 防鼠标误触停泊）", fg=C_MUTED)
                 adv_body.pack_forget()
             finalize_size()
 
         adv_hdr.bind("<Button-1>", _toggle_adv)
         adv_lbl.bind("<Button-1>", _toggle_adv)
 
-        status_lbl.pack(fill="x", pady=(4, 0))
+        sub_web.pack(fill="x", pady=(6, 4), before=card_behavior_box)
 
-        tab_web.pack(fill="x", pady=(8, 4), before=common_box)
+        # ==================== TOP TAB 3: QUICK TEXT LINES LIST LOOP ====================
+        tk.Label(tab_lines, text="粘贴要遍历搜索/处理的清单（每行一条，支持动态逐条填入输入框）", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 4))
+        lines_frame = tk.Frame(tab_lines, bg=C_BG, highlightbackground=C_BORDER, highlightthickness=1)
+        lines_frame.pack(fill="x", pady=(0, 8))
+        lines_text = tk.Text(lines_frame, height=4, bg=C_BG, fg=C_INK, insertbackground=C_BLUE, relief="flat", bd=0, font=(MONO_FONT, 9), padx=8, pady=6)
+        lines_text.pack(fill="x")
+
+        lines_cfg = tk.Frame(tab_lines, bg=C_BG)
+        lines_cfg.pack(fill="x")
+        tk.Label(lines_cfg, text="当前项变量：", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold")).pack(side="left")
+        lines_var_in = RoundedInput(lines_cfg, initial="kw", mono=True)
+        lines_var_in.pack(side="left", fill="x", expand=True, padx=(4, 12))
+        tk.Label(lines_cfg, text="最大次数：", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold")).pack(side="left")
+        lines_max_in = RoundedInput(lines_cfg, initial="50", mono=True)
+        lines_max_in.frame.config(width=70)
+        lines_max_in.pack(side="left")
+
+        # ==================== TOP TAB 4: FIXED TIMES / WHILE CONDITION ====================
+        tw_times_box = tk.Frame(tab_tw, bg=C_BG)
+        tw_while_box = tk.Frame(tab_tw, bg=C_BG)
+
+        def _sw_tw(m: str):
+            ls["tw_sub"] = m
+            tw_times_box.pack_forget()
+            tw_while_box.pack_forget()
+            (tw_times_box if m == "times" else tw_while_box).pack(fill="x", pady=(8, 0))
+            finalize_size()
+
+        CanvasSegmentControl(tab_tw, options=[("times", "固定重复次数"), ("while_text", "满足屏幕文字时循环 (While)")], initial="times", on_change=_sw_tw).pack(anchor="w")
+        tk.Label(tw_times_box, text="重复执行次数：", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 4))
+        times_in = RoundedInput(tw_times_box, initial="5", mono=True)
+        times_in.pack(fill="x")
+
+        tk.Label(tw_while_box, text="当屏幕持续出现以下文字时继续循环（如：下一页、加载更多）", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 4))
+        while_q_in = RoundedInput(tw_while_box, initial="下一页")
+        while_q_in.pack(fill="x", pady=(0, 6))
+        wmax_row = tk.Frame(tw_while_box, bg=C_BG)
+        wmax_row.pack(fill="x")
+        tk.Label(wmax_row, text="最大保护轮数：", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold")).pack(side="left")
+        while_max_in = RoundedInput(wmax_row, initial="30", mono=True)
+        while_max_in.frame.config(width=80)
+        while_max_in.pack(side="left", padx=(4, 0))
+
+        tw_times_box.pack(fill="x", pady=(8, 0))
+
+        status_lbl.pack(fill="x", pady=(4, 0))
+        top_map[initial_top].pack(fill="x", pady=(8, 4), before=status_lbl)
+
+        def _safe_int(val_s: str, default: int) -> int:
+            try:
+                return int(val_s.strip())
+            except Exception:
+                return default
 
         def on_enter_loop():
-            m = ls["mode"]
-            params: dict[str, Any] = {
-                "source_mode": m,
-                "item_var": "card_text",
-                "click_before_children": True,
-                "after_click_wait_ms": 600,
-                "dedupe": dedupe_sw.get(),
-                "auto_scroll": scroll_sw.get(),
-                "max_items": 30,
-                "on_item_error": "continue_item",
-                "return_mode": ls["return_mode"] if m == "web_cards" else "none",
-                "region": ls["region"],
-            }
-            step_name = "遍历列表卡片"
-            live_web_sel = ""
-            live_xy = None
+            tt = ls["top_tab"]
+            live_vars_upd: dict[str, str] = {}
+            payload: dict[str, Any] = {"enter_branch": "loop"}
 
-            if m == "web_cards":
-                sel = web_sel_in.get().strip() or ls["selector"]
-                if not sel:
-                    status_lbl.config(text="请先点击「点2张识别」或填写同类卡片选择器", fg=C_AMBER_INK)
+            if tt == "data_pool":
+                pl = ls["selected_pool"]
+                if not pl:
+                    status_lbl.config(text="请先选择一个动态数据池，或切换到「文本清单」直接输入", fg=C_AMBER_INK)
                     return
-                params["selector"] = sel
-                step_name = f"遍历网页卡片（{ls['count'] or '动态'}张 · {sel[:18]}）"
-                live_web_sel = sel if click_first_sw.get() else ""
-            elif m == "ocr_items":
-                q = ocr_q_in.get().strip()
-                if not q:
-                    status_lbl.config(text="请填写卡片入口按钮文字（如：立即沟通）", fg=C_AMBER_INK)
+                vname = pool_var_in.get().strip() or "row"
+                mcap = max(0, _safe_int(pool_max_in.get(), 50))
+                pname = pl["name"]
+                sample = pl.get("sample_value")
+                if isinstance(sample, dict):
+                    live_vars_upd[vname] = json.dumps(sample, ensure_ascii=False)
+                    for fk, fv in sample.items():
+                        live_vars_upd[f"{vname}.{fk}"] = str(fv)
+                elif sample not in (None, ""):
+                    live_vars_upd[vname] = str(sample)
+                step_obj = {
+                    "name": f"遍历数据池「{pname[:14]}」→ {{{{{vname}}}}}",
+                    "type": "loop",
+                    "comment": f"动态数据池外层/嵌套循环（最多 {mcap or '不限'} 轮），循环内可直接用 {{{{{vname}}}}} 或其字段搜索",
+                    "params": {
+                        "loop_mode": "data_pool",
+                        "pool_name": pname,
+                        "item_var": vname,
+                        "max_items": mcap,
+                        "on_item_error": "continue_item",
+                    },
+                    "children": [],
+                }
+                payload["steps"] = [step_obj]
+                payload["branch_label"] = f"池:{pname[:8]}"
+                if live_vars_upd:
+                    payload["live_vars_update"] = live_vars_upd
+
+            elif tt == "text_lines":
+                raw_txt = lines_text.get("1.0", "end").strip()
+                items_l = [ln.strip() for ln in raw_txt.splitlines() if ln.strip()]
+                if not items_l:
+                    status_lbl.config(text="请至少输入一行待遍历的内容", fg=C_AMBER_INK)
                     return
-                params["query"] = q
-                params["exact"] = False
-                step_name = f"遍历找字卡片「{q[:14]}」"
-                live_xy = ls["first_xy"] if click_first_sw.get() else None
-            elif m == "image_items":
-                if not ls["template"]:
-                    status_lbl.config(text="请先点击「框选模板」截取卡片共有图标/按钮", fg=C_AMBER_INK)
-                    return
-                params["template"] = ls["template"]
-                params["confidence"] = 0.82
-                step_name = f"遍历找图卡片「{ls['template'].replace('.png', '')[:14]}」"
-                live_xy = ls["first_xy"] if click_first_sw.get() else None
+                vname = lines_var_in.get().strip() or "kw"
+                mcap = max(0, _safe_int(lines_max_in.get(), 50))
+                live_vars_upd[vname] = items_l[0]
+                step_obj = {
+                    "name": f"遍历清单 ({len(items_l)}项) → {{{{{vname}}}}}",
+                    "type": "loop",
+                    "params": {
+                        "loop_mode": "text_lines",
+                        "items_text": "\n".join(items_l),
+                        "item_var": vname,
+                        "max_items": mcap,
+                        "on_item_error": "continue_item",
+                    },
+                    "children": [],
+                }
+                payload["steps"] = [step_obj]
+                payload["branch_label"] = f"清单({len(items_l)})"
+                payload["live_vars_update"] = live_vars_upd
+
+            elif tt == "times_while":
+                if ls["tw_sub"] == "times":
+                    n = max(1, min(500, _safe_int(times_in.get(), 5)))
+                    step_obj = {
+                        "name": f"重复循环 {n} 次",
+                        "type": "loop",
+                        "params": {"loop_mode": "times", "times": n, "on_item_error": "continue_item"},
+                        "children": [],
+                    }
+                    payload["steps"] = [step_obj]
+                    payload["branch_label"] = f"循环{n}次"
+                else:
+                    wq = while_q_in.get().strip()
+                    if not wq:
+                        status_lbl.config(text="请填写 While 循环检测的屏幕文字", fg=C_AMBER_INK)
+                        return
+                    mcap = max(1, min(500, _safe_int(while_max_in.get(), 30)))
+                    step_obj = {
+                        "name": f"出现「{wq[:10]}」时循环",
+                        "type": "loop",
+                        "params": {
+                            "loop_mode": "while",
+                            "cond_type": "screen_text",
+                            "query": wq,
+                            "match_mode": "exists",
+                            "max_items": mcap,
+                            "max_iterations": mcap,
+                            "on_item_error": "continue_item",
+                        },
+                        "children": [],
+                    }
+                    payload["steps"] = [step_obj]
+                    payload["branch_label"] = f"While:{wq[:6]}"
+
             else:
-                if not ls["pt1"] or not ls["pt2"]:
-                    status_lbl.config(text="请先点击「点选两张卡」标定第 1、2 张卡片位置", fg=C_AMBER_INK)
-                    return
-                params["start_x"] = ls["pt1"][0]
-                params["start_y"] = ls["pt1"][1]
-                params["step_x"] = ls["pt2"][0] - ls["pt1"][0]
-                params["step_y"] = ls["pt2"][1] - ls["pt1"][1]
-                params["count"] = 6
-                step_name = f"步进遍历卡片 Δ({params['step_x']:+d},{params['step_y']:+d})"
-                live_xy = list(ls["pt1"]) if click_first_sw.get() else None
+                # Dynamic Page Cards / Elements Loop (`loop_list`)
+                m = ls["card_mode"]
+                is_in_card = ls["card_action"] == "in_card"
+                mcap = max(0, _safe_int(card_max_in.get(), 30))
+                params: dict[str, Any] = {
+                    "source_mode": m,
+                    "item_var": "card_text",
+                    "click_before_children": not is_in_card,
+                    "after_click_wait_ms": 600,
+                    "dedupe": dedupe_sw.get(),
+                    "auto_scroll": scroll_sw.get(),
+                    "scroll_clicks": -4,
+                    "max_items": mcap,
+                    "on_item_error": "continue_item",
+                    "return_mode": ls["return_mode"] if (m == "web_cards" and not is_in_card) else "none",
+                    "region": ls["region"],
+                }
+                step_name = "遍历列表卡片"
+                live_web_sel = ""
+                live_xy = None
 
-            step_obj = {
-                "name": step_name,
-                "type": "loop_list",
-                "comment": "单张卡片循环体：运行时自动逐张点开卡片、去重防重发、滚屏翻页并执行子步骤",
-                "params": params,
-                "children": [],
-            }
-            payload: dict[str, Any] = {
-                "steps": [step_obj],
-                "enter_branch": "loop",
-                "branch_label": "循环录制中",
-            }
-            if live_web_sel:
-                payload["live_click_web_selector"] = live_web_sel
-            elif live_xy and len(live_xy) == 2:
-                payload["live_click_only"] = True
-                payload["live_click_x"] = int(live_xy[0])
-                payload["live_click_y"] = int(live_xy[1])
+                if m == "web_cards":
+                    sel = web_sel_in.get().strip() or ls["selector"]
+                    if not sel:
+                        status_lbl.config(text="请先点击「点2张识别」或填写同类卡片选择器", fg=C_AMBER_INK)
+                        return
+                    params["selector"] = sel
+                    step_name = f"遍历网页卡片（限{mcap or '不限'} · {sel[:16]}）"
+                    live_web_sel = sel if not is_in_card else ""
+                elif m == "ocr_items":
+                    q = ocr_q_in.get().strip()
+                    if not q:
+                        status_lbl.config(text="请填写卡片入口按钮文字（如：立即沟通）", fg=C_AMBER_INK)
+                        return
+                    params["query"] = q
+                    params["exact"] = False
+                    step_name = f"遍历找字卡片「{q[:12]}」"
+                    live_xy = ls["first_xy"] if not is_in_card else None
+                elif m == "image_items":
+                    if not ls["template"]:
+                        status_lbl.config(text="请先点击「框选模板」截取卡片特征图标/按钮", fg=C_AMBER_INK)
+                        return
+                    params["template"] = ls["template"]
+                    params["confidence"] = 0.82
+                    step_name = f"遍历找图卡片「{ls['template'].replace('.png', '')[:12]}」"
+                    live_xy = ls["first_xy"] if not is_in_card else None
+                else:
+                    if not ls["pt1"] or not ls["pt2"]:
+                        status_lbl.config(text="请先点击「点选两张卡」标定第 1、2 张卡片位置", fg=C_AMBER_INK)
+                        return
+                    params["start_x"] = ls["pt1"][0]
+                    params["start_y"] = ls["pt1"][1]
+                    params["step_x"] = ls["pt2"][0] - ls["pt1"][0]
+                    params["step_y"] = ls["pt2"][1] - ls["pt1"][1]
+                    params["count"] = 6
+                    step_name = f"自适应遍历卡片 Δ({params['step_x']:+d},{params['step_y']:+d})"
+                    live_xy = list(ls["pt1"]) if not is_in_card else None
+
+                step_obj = {
+                    "name": step_name,
+                    "type": "loop_list",
+                    "comment": (
+                        "卡片内直接操作模式：循环体内点击自动记录相对第1张卡的偏移，适配不等高与滚屏！"
+                        if is_in_card
+                        else "点开卡片详情模式：自动逐张点开、去重防重发、防误触停泊与对齐滚屏"
+                    ),
+                    "params": params,
+                    "children": [],
+                }
+                payload["steps"] = [step_obj]
+                payload["branch_label"] = "卡片内循环" if is_in_card else "卡片循环"
+                payload["live_vars_update"] = {"card_text": "（当前卡片文字摘要）"}
+                if is_in_card and ls["first_xy"] and len(ls["first_xy"]) == 2:
+                    payload["card_relative"] = True
+                    payload["card_anchor"] = [int(ls["first_xy"][0]), int(ls["first_xy"][1])]
+                elif live_web_sel:
+                    payload["live_click_web_selector"] = live_web_sel
+                elif live_xy and len(live_xy) == 2:
+                    payload["live_click_only"] = True
+                    payload["live_click_x"] = int(live_xy[0])
+                    payload["live_click_y"] = int(live_xy[1])
 
             close_me(resume=False)
             post_bg(
                 "/api/tools/recorder/insert-step",
                 payload,
-                lambda _r: (step_lbl.config(text="循环中：请示范聊完1张并返回", fg=C_GREEN_INK), resume_after_modal()),
+                lambda _r: (
+                    step_lbl.config(
+                        text=(
+                            f"已入循环：点「用变量」可填数据"
+                            if tt in ("data_pool", "text_lines")
+                            else ("卡片内录制：请在第1张卡内操作" if (tt == "cards" and ls["card_action"] == "in_card") else "循环中：请示范处理第1项")
+                        ),
+                        fg=C_GREEN_INK,
+                    ),
+                    resume_after_modal(),
+                ),
             )
 
         CanvasPillButton(footer, "取消", lambda: close_me(resume=True), bg=C_BG, hover_bg=C_MUTED_BG, fg=C_SEC, border=C_BORDER, parent_bg=C_SUB, height=30, radius=15, padx=14).pack(side="left")
@@ -2477,17 +2821,24 @@ def main_recorder_pill_light(api_base: str) -> None:
         _open_inline_cropper(root, _on_cropped, save_name=f"btn_{int(time.time()) % 10000}")
 
     # ========================================================================
-    # TOOL 3: 视觉巡检 + 分支录制 / 找字点
+    # TOOL 3: 条件判断与分支录制（支持在循环内判断当前卡片 · 跳过/跳出/分支/手机协助 + 找字点）
     # ========================================================================
     def open_vision_popover():
         if active_drawer["kind"] == "vision":
             close_active_drawer(resume=True)
             return
+        in_card_loop = any(f.get("step_type") == "loop_list" for f in (state.get("scope_stack") or []))
+        in_any_loop = any(f.get("branch") == "loop" for f in (state.get("scope_stack") or []))
+
         dlg, body, footer, close_holder, finalize_size = create_popover_sheet(
             "vision",
-            "视觉巡检与找字点击",
-            "自动识字判断异常并唤起手机决策；支持指定接下来录进哪条逻辑分支",
-            width=520,
+            "条件判断 / 分支控制",
+            (
+                "当前位于循环内：可按当前卡片文字/画面筛选，符合条件才执行，否则跳过或走其他步骤"
+                if in_any_loop
+                else "免写代码设置判断条件，支持录制「满足 / 否则」双分支，以及屏幕找字点击"
+            ),
+            width=548,
             accent_color=C_BLUE,
         )
 
@@ -2506,126 +2857,194 @@ def main_recorder_pill_light(api_base: str) -> None:
         close_holder["fn"] = lambda: close_me(resume=True)
         dlg.bind("<Escape>", lambda _e: close_me(resume=True))
 
-        mode_state = {"tab": "patrol", "region": None}
-        tab_patrol = tk.Frame(body, bg=C_BG)
-        tab_ocr = tk.Frame(body, bg=C_BG)
+        cs: dict[str, Any] = {
+            "tab": "var_check" if in_card_loop else "screen_text",
+            "var_op": "contains",
+            "text_mm": "exists",
+            "img_mm": "exists",
+            "region": None,
+            "template": "",
+            "action": "enter_then",  # enter_then | continue | break | phone_help
+        }
 
-        def switch_tab(t: str):
-            mode_state["tab"] = t
-            tab_patrol.pack_forget()
-            tab_ocr.pack_forget()
-            (tab_patrol if t == "patrol" else tab_ocr).pack(fill="x", pady=(8, 0))
+        tab_var = tk.Frame(body, bg=C_BG)
+        tab_txt = tk.Frame(body, bg=C_BG)
+        tab_img = tk.Frame(body, bg=C_BG)
+        tab_ocr_click = tk.Frame(body, bg=C_BG)
+        c_tabs = {"var_check": tab_var, "screen_text": tab_txt, "screen_image": tab_img, "ocr_click": tab_ocr_click}
+
+        action_box = tk.Frame(body, bg=C_BG)
+        c_status = tk.Label(body, text="", fg=C_AMBER_INK, bg=C_BG, font=(UI_FONT, 8), anchor="w")
+
+        def switch_ctab(t: str):
+            cs["tab"] = t
+            for f in c_tabs.values():
+                f.pack_forget()
+            c_tabs[t].pack(fill="x", pady=(8, 6), before=action_box)
+            if t == "ocr_click":
+                action_box.pack_forget()
+                confirm_btn.configure_style(text="找字并点击")
+            else:
+                if not action_box.winfo_ismapped():
+                    action_box.pack(fill="x", pady=(2, 2), before=c_status)
+                _refresh_confirm_lbl()
             finalize_size()
 
         CanvasSegmentControl(
             body,
-            options=[("patrol", "异常巡检 + 手机决策"), ("ocr_click", "屏幕找字并立刻点击")],
-            initial="patrol",
-            on_change=switch_tab,
+            options=[
+                ("var_check", "变量 / 卡片文字"),
+                ("screen_text", "屏幕出现文字"),
+                ("screen_image", "屏幕出现图片"),
+                ("ocr_click", "找字点"),
+            ],
+            initial=cs["tab"],
+            on_change=switch_ctab,
         ).pack(anchor="w")
 
-        # --- Tab 1: Patrol ---
-        rg_row = tk.Frame(tab_patrol, bg=C_SUB, highlightbackground=C_BORDER, highlightthickness=1, padx=10, pady=7)
-        rg_row.pack(fill="x", pady=(4, 8))
-        rg_lbl = tk.Label(rg_row, text="巡检范围：全屏（推荐点右侧框选重点区域）", fg=C_SEC, bg=C_SUB, font=(UI_FONT, 8), anchor="w")
-        rg_lbl.pack(side="left", fill="x", expand=True)
+        # --- Cond Tab 1: Variable / Card Text ---
+        vrow = tk.Frame(tab_var, bg=C_BG)
+        vrow.pack(fill="x", pady=(0, 6))
+        tk.Label(vrow, text="检查变量：", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold")).pack(side="left")
+        c_var_in = RoundedInput(vrow, initial="card_text" if in_card_loop else "result_1", mono=True)
+        c_var_in.pack(side="left", fill="x", expand=True, padx=(4, 0))
 
-        def pick_patrol_region():
+        # Quick variable pills (card_text + live extracted/loop vars)
+        qvars = ["card_text"] + [k for k in (state.get("live_vars") or {}).keys() if k != "card_text"]
+        if qvars:
+            chip_r = tk.Frame(tab_var, bg=C_BG)
+            chip_r.pack(fill="x", pady=(0, 6))
+            for qk in qvars[:5]:
+                CanvasPillButton(
+                    chip_r, text=qk[:14], command=lambda k=qk: c_var_in.set(k),
+                    bg=C_SUB, hover_bg=C_BLUE_TINT, fg=C_BLUE_INK, border=C_BORDER, height=22, radius=7, padx=7,
+                ).pack(side="left", padx=(0, 4))
+
+        CanvasSegmentControl(
+            tab_var,
+            options=[
+                ("contains", "包含"),
+                ("not_contains", "不包含"),
+                ("contains_any", "含任一词"),
+                ("equals", "等于"),
+                ("not_empty", "非空"),
+            ],
+            initial="contains",
+            on_change=lambda o: cs.update(var_op=o),
+        ).pack(anchor="w", pady=(0, 6))
+
+        c_var_tgt = RoundedInput(tab_var, initial="", placeholder="目标关键词（如：在线 / 已沟通，多个词用逗号隔开）")
+        c_var_tgt.pack(fill="x")
+
+        # --- Cond Tab 2: Live Screen / Card OCR Text ---
+        c_txt_in = RoundedInput(tab_txt, initial="", placeholder="输入要检测的文字（如：已沟通, 验证码, 失败，逗号隔开）")
+        c_txt_in.pack(fill="x", pady=(0, 6))
+
+        txt_opt_row = tk.Frame(tab_txt, bg=C_BG)
+        txt_opt_row.pack(fill="x", pady=(0, 4))
+        CanvasSegmentControl(
+            txt_opt_row,
+            options=[("exists", "出现该文字"), ("not_exists", "未出现该文字")],
+            initial="exists",
+            on_change=lambda m: cs.update(text_mm=m),
+        ).pack(side="left")
+
+        rg_btn_lbl = tk.StringVar(value="限定区域")
+        def _pick_cond_reg():
             dlg.withdraw()
             root.withdraw()
-
-            def _on_c(r: dict[str, Any]):
+            def _on_r(r: dict[str, Any]):
                 root.deiconify()
                 if dlg.winfo_exists():
                     dlg.deiconify()
                     dlg.lift()
                 if not r.get("cancelled") and r.get("region"):
-                    mode_state["region"] = r["region"]
-                    rg = r["region"]
+                    cs["region"] = r["region"]
+                    txt_card_sw.set(False)
+                    rg_btn_lbl.set(f"✓ {r['region']['width']}×{r['region']['height']}")
+                    reg_pick_btn.configure_style(text=rg_btn_lbl.get(), fg=C_GREEN_INK, border=C_GREEN_BORDER)
+            _open_inline_cropper(root, _on_r)
+
+        reg_pick_btn = CanvasPillButton(txt_opt_row, "框选区域", _pick_cond_reg, icon="crop", bg=C_SUB, hover_bg=C_MUTED_BG, fg=C_BLUE_INK, border=C_BLUE_BORDER, height=28, radius=8, padx=9)
+        reg_pick_btn.pack(side="right")
+
+        txt_card_sw = CanvasToggleSwitch(tab_txt, "仅检测当前循环卡片范围内（防误扫其他卡片）", initial=in_card_loop)
+        txt_card_sw.pack(fill="x", pady=(4, 0))
+
+        # --- Cond Tab 3: Live Screen / Card Image ---
+        img_row = tk.Frame(tab_img, bg=C_SUB, highlightbackground=C_BORDER, highlightthickness=1, padx=10, pady=8)
+        img_row.pack(fill="x", pady=(0, 6))
+        c_img_lbl = tk.Label(img_row, text="框选用于条件判断的标志图标/徽章", fg=C_SEC, bg=C_SUB, font=(UI_FONT, 8), anchor="w")
+        c_img_lbl.pack(side="left", fill="x", expand=True)
+
+        def _crop_cond_img():
+            dlg.withdraw()
+            root.withdraw()
+            def _on_c(r: dict[str, Any]):
+                root.deiconify()
+                if dlg.winfo_exists():
+                    dlg.deiconify()
+                    dlg.lift()
+                if not r.get("cancelled") and r.get("filename"):
+                    cs["template"] = r["filename"]
                     if dlg.winfo_exists():
-                        rg_lbl.config(text=f"✓ 已框选 ({rg['left']},{rg['top']}) {rg['width']}×{rg['height']}", fg=C_GREEN_INK)
+                        c_img_lbl.config(text=f"✓ 已捕获判断图：{r['filename']}", fg=C_GREEN_INK)
+                        finalize_size()
+            _open_inline_cropper(root, _on_c, save_name=f"cond_{int(time.time()) % 10000}")
 
-            _open_inline_cropper(root, _on_c)
+        CanvasPillButton(img_row, "框选图片", _crop_cond_img, icon="crop", bg=C_BLUE, hover_bg=C_BLUE_HOVER, fg="#FFFFFF", parent_bg=C_SUB, height=28, radius=9, padx=10, bold=True).pack(side="right", padx=(8, 0))
 
-        CanvasPillButton(rg_row, "框选区域", pick_patrol_region, icon="crop", bg=C_BG, hover_bg=C_MUTED_BG, fg=C_BLUE_INK, border=C_BLUE_BORDER, parent_bg=C_SUB, height=26, radius=8, padx=9).pack(side="right")
+        img_opt_r = tk.Frame(tab_img, bg=C_BG)
+        img_opt_r.pack(fill="x")
+        CanvasSegmentControl(img_opt_r, options=[("exists", "出现该图"), ("not_exists", "未出现该图")], initial="exists", on_change=lambda m: cs.update(img_mm=m)).pack(side="left")
+        img_card_sw = CanvasToggleSwitch(tab_img, "仅检测当前循环卡片范围内", initial=in_card_loop)
+        img_card_sw.pack(fill="x", pady=(6, 0))
 
-        tk.Label(tab_patrol, text="触发异常的关键词（逗号分隔，命中任意词即推送手机）", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(2, 4))
-        kw_in = RoundedInput(tab_patrol, initial="错误, 报错, 失败, 超时, 验证码, 异常")
-        kw_in.pack(fill="x", pady=(0, 8))
+        # --- Cond Tab 4: Quick OCR Click ---
+        tk.Label(tab_ocr_click, text="查找屏幕文字并立即点击（如：确认、下一步、发送）", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 4))
+        ocr_in = RoundedInput(tab_ocr_click, initial="")
+        ocr_in.pack(fill="x", pady=(0, 6))
+        ocr_live_toggle = CanvasToggleSwitch(tab_ocr_click, "插入后立即识别并点击它，无缝进入下一步", initial=True)
+        ocr_live_toggle.pack(fill="x")
 
-        tk.Label(tab_patrol, text="插入巡检判断后，接下来录制的步骤放到哪条分支？", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(2, 5))
-        branch_seg = CanvasSegmentControl(
-            tab_patrol,
-            options=[
-                ("else", "录进正常分支 (推荐)"),
-                ("then", "录进异常分支"),
-                ("main", "继续录主流程"),
-            ],
-            initial="else",
-        )
-        branch_seg.pack(anchor="w", pady=(0, 4))
+        # --- Shared "When Condition Matches, What Should Happen?" Action Selector ---
+        tk.Frame(action_box, bg=C_BORDER, height=1).pack(fill="x", pady=(4, 7))
+        tk.Label(action_box, text="满足条件时做什么？（支持切「否则」分支录制备选步骤）", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 4))
 
-        # --- Tab 2: OCR Click ---
-        tk.Label(tab_ocr, text="要查找并点击的屏幕文字（如：确认、下一步、提交）", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(4, 4))
-        ocr_in = RoundedInput(tab_ocr, initial="")
-        ocr_in.pack(fill="x", pady=(0, 8))
-        ocr_live_toggle = CanvasToggleSwitch(tab_ocr, "插入后立即识别并点击它，无缝进入下一步", initial=True)
-        ocr_live_toggle.pack(fill="x", pady=(0, 4))
+        def _refresh_confirm_lbl():
+            lbl_map = {
+                "enter_then": "进入「满足」分支录制",
+                "continue": "插入判断并继续录",
+                "break": "插入判断并继续录",
+                "phone_help": "插入手机协助判断",
+            }
+            confirm_btn.configure_style(text=lbl_map.get(cs["action"], "确认插入"))
 
-        tab_patrol.pack(fill="x", pady=(8, 0))
+        act_opts = [
+            ("enter_then", "录满足分支"),
+            ("continue", "跳过本项"),
+            ("break", "跳出循环"),
+            ("phone_help", "发手机协助"),
+        ]
+        CanvasSegmentControl(
+            action_box,
+            options=act_opts,
+            initial="enter_then",
+            on_change=lambda a: (cs.update(action=a), _refresh_confirm_lbl()),
+        ).pack(anchor="w")
+
+        action_box.pack(fill="x", pady=(2, 2))
+        c_status.pack(fill="x", pady=(2, 0))
+        c_tabs[cs["tab"]].pack(fill="x", pady=(8, 6), before=action_box)
 
         def on_confirm():
-            if mode_state["tab"] == "patrol":
-                kws = [k.strip() for k in kw_in.get().replace("，", ",").split(",") if k.strip()] or ["错误", "失败", "验证码"]
-                expr = f"any(k in str(vars.get('screen_text', '')) for k in {kws!r})"
-                steps = [
-                    {
-                        "name": "视觉巡检识字 → {{screen_text}}",
-                        "type": "ocr_read",
-                        "params": {"region": mode_state["region"], "window_title": "", "save_to": "screen_text", "clean_mode": "trim"},
-                    },
-                    {
-                        "name": f"异常检测（命中 {', '.join(kws[:3])}）",
-                        "type": "condition_if",
-                        "params": {"expression": expr},
-                        "children": [
-                            {
-                                "name": "异常推送手机决策",
-                                "type": "human_approval",
-                                "params": {
-                                    "title": "巡检发现界面异常，请决策",
-                                    "prompt": "识别内容：{{screen_text}}",
-                                    "approval_type": "confirm",
-                                    "capture_mode": "region" if mode_state["region"] else "full_screen",
-                                    "region": mode_state["region"],
-                                    "save_to": "patrol_decision",
-                                    "on_reject": "fail",
-                                },
-                            }
-                        ],
-                        "else_children": [],
-                    },
-                ]
-                br = branch_seg.get()
-                close_me(resume=False)
-                post_bg(
-                    "/api/tools/recorder/insert-step",
-                    {
-                        "steps": steps,
-                        "enter_branch": "" if br == "main" else br,
-                        "branch_label": "正常分支" if br == "else" else ("异常分支" if br == "then" else ""),
-                    },
-                    lambda _r: resume_after_modal(),
-                )
-            else:
+            t = cs["tab"]
+            if t == "ocr_click":
                 q = ocr_in.get().strip()
                 if not q:
+                    c_status.config(text="请填写要查找点击的文字")
                     return
-                step = {
-                    "name": f"找字点击「{q[:14]}」",
-                    "type": "ocr_click",
-                    "params": {"query": q, "timeout_sec": 8, "exact": False},
-                }
+                step = {"name": f"找字点击「{q[:14]}」", "type": "ocr_click", "params": {"query": q, "timeout_sec": 8, "exact": False}}
                 do_live = ocr_live_toggle.get()
                 close_me(resume=False)
 
@@ -2647,9 +3066,98 @@ def main_recorder_pill_light(api_base: str) -> None:
                         root.after(0, resume_after_modal)
 
                 threading.Thread(target=_run_ocr, daemon=True).start()
+                return
+
+            cond_params: dict[str, Any] = {}
+            cond_name = "条件判断"
+            if t == "var_check":
+                vn = c_var_in.get().strip() or "card_text"
+                op = cs["var_op"]
+                tgt = c_var_tgt.get().strip()
+                if op not in ("not_empty", "is_empty") and not tgt:
+                    c_status.config(text="请填写目标关键词或数值")
+                    return
+                cond_params = {"cond_type": "var_check", "var_name": vn, "op": op, "target": tgt}
+                cond_name = f"若 {vn} {op}「{tgt[:10]}」"
+            elif t == "screen_text":
+                q = c_txt_in.get().strip()
+                if not q:
+                    c_status.config(text="请填写要检测的屏幕文字")
+                    return
+                cond_params = {
+                    "cond_type": "screen_text",
+                    "query": q,
+                    "match_mode": cs["text_mm"],
+                    "use_current_card_region": txt_card_sw.get(),
+                    "region": None if txt_card_sw.get() else cs["region"],
+                }
+                cond_name = f"若{'未见' if cs['text_mm'] == 'not_exists' else '见'}「{q[:10]}」"
+            else:
+                if not cs["template"]:
+                    c_status.config(text="请先点击「框选图片」截取判断模板")
+                    return
+                cond_params = {
+                    "cond_type": "screen_image",
+                    "template": cs["template"],
+                    "confidence": 0.82,
+                    "match_mode": cs["img_mm"],
+                    "use_current_card_region": img_card_sw.get(),
+                }
+                cond_name = f"若{'未见' if cs['img_mm'] == 'not_exists' else '见'}图「{cs['template'].replace('.png', '')[:10]}」"
+
+            act = cs["action"]
+            children: list[dict[str, Any]] = []
+            enter_br = ""
+            if act == "enter_then":
+                enter_br = "then"
+            elif act == "continue":
+                children.append({"name": "跳过本项继续下一轮 (continue)", "type": "loop_control", "params": {"action": "continue"}})
+            elif act == "break":
+                children.append({"name": "提前跳出当前循环 (break)", "type": "loop_control", "params": {"action": "break"}})
+            elif act == "phone_help":
+                children.append(
+                    {
+                        "name": "条件命中推送手机决策",
+                        "type": "human_approval",
+                        "params": {
+                            "title": f"命中条件：{cond_name}",
+                            "prompt": "请查看截图并决定是否继续",
+                            "approval_type": "confirm",
+                            "capture_mode": "region" if cs["region"] else "full_screen",
+                            "region": cs["region"],
+                            "save_to": "patrol_decision",
+                            "on_reject": "fail",
+                        },
+                    }
+                )
+
+            step_obj = {
+                "name": cond_name,
+                "type": "condition_if",
+                "params": cond_params,
+                "children": children,
+                "else_children": [],
+            }
+            close_me(resume=False)
+            post_bg(
+                "/api/tools/recorder/insert-step",
+                {
+                    "steps": [step_obj],
+                    "enter_branch": enter_br,
+                    "branch_label": cond_name[:12],
+                },
+                lambda _r: (
+                    step_lbl.config(
+                        text=("已进「满足」分支（可点顶栏切否则）" if enter_br else f"已插入：{cond_name[:12]}"),
+                        fg=C_BLUE_INK,
+                    ),
+                    resume_after_modal(),
+                ),
+            )
 
         CanvasPillButton(footer, "取消", lambda: close_me(resume=True), bg=C_BG, hover_bg=C_MUTED_BG, fg=C_SEC, border=C_BORDER, parent_bg=C_SUB, height=30, radius=15, padx=14).pack(side="left")
-        CanvasPillButton(footer, "插入并继续录", on_confirm, icon="check", bg=C_BLUE, hover_bg=C_BLUE_HOVER, fg="#FFFFFF", parent_bg=C_SUB, height=30, radius=15, padx=16, bold=True).pack(side="right")
+        confirm_btn = CanvasPillButton(footer, "进入「满足」分支录制", on_confirm, icon="check", bg=C_BLUE, hover_bg=C_BLUE_HOVER, fg="#FFFFFF", parent_bg=C_SUB, height=30, radius=15, padx=16, bold=True)
+        confirm_btn.pack(side="right")
         finalize_size()
 
     # ========================================================================
@@ -3152,7 +3660,7 @@ def main_recorder_pill_light(api_base: str) -> None:
 
     loop_list_btn = CanvasPillButton(
         bar,
-        text="循环列表",
+        text="循环",
         icon="loop",
         command=open_loop_list_popover,
         bg=C_GREEN_TINT,
@@ -3168,6 +3676,24 @@ def main_recorder_pill_light(api_base: str) -> None:
     loop_list_btn.pack(side="left", padx=(0, 5))
     tab_buttons["loop_list"] = (loop_list_btn, {"bg": C_GREEN_TINT, "hover_bg": "#DCFCE7", "fg": C_GREEN_INK, "border": C_GREEN_BORDER, "bold": True})
 
+    vision_btn = CanvasPillButton(
+        bar,
+        text="条件判断",
+        icon="eye",
+        command=open_vision_popover,
+        bg=C_AMBER_TINT,
+        hover_bg="#FEF3C7",
+        fg=C_AMBER_INK,
+        icon_color=C_AMBER_INK,
+        border=C_AMBER_BORDER,
+        height=32,
+        radius=16,
+        padx=10,
+        bold=True,
+    )
+    vision_btn.pack(side="left", padx=(0, 5))
+    tab_buttons["vision"] = (vision_btn, {"bg": C_AMBER_TINT, "hover_bg": "#FEF3C7", "fg": C_AMBER_INK, "border": C_AMBER_BORDER, "bold": True})
+
     CanvasPillButton(
         bar,
         text="找图点",
@@ -3182,23 +3708,6 @@ def main_recorder_pill_light(api_base: str) -> None:
         radius=16,
         padx=10,
     ).pack(side="left", padx=(0, 5))
-
-    vision_btn = CanvasPillButton(
-        bar,
-        text="视觉巡检",
-        icon="eye",
-        command=open_vision_popover,
-        bg=C_BG,
-        hover_bg=C_MUTED_BG,
-        fg=C_INK,
-        icon_color=C_BLUE,
-        border=C_BORDER,
-        height=32,
-        radius=16,
-        padx=10,
-    )
-    vision_btn.pack(side="left", padx=(0, 5))
-    tab_buttons["vision"] = (vision_btn, {"bg": C_BG, "hover_bg": C_MUTED_BG, "fg": C_INK, "border": C_BORDER, "bold": False})
 
     vars_btn = CanvasPillButton(
         bar,
@@ -3310,7 +3819,11 @@ def main_recorder_pill_light(api_base: str) -> None:
                         cnt = int(st.get("step_count", 0))
                         last = str(st.get("last_step", "") or "请操作目标窗口")
                         scope = st.get("active_scope")
+                        sstack = st.get("scope_stack") or ([] if not scope else [scope])
                         lvars = st.get("live_vars") or {}
+                        state["active_scope"] = scope
+                        state["scope_stack"] = sstack
+                        state["live_vars"] = lvars
 
                         count_lbl.config(text=f"{cnt} 步")
                         if not state["modal_open"]:
@@ -3327,32 +3840,54 @@ def main_recorder_pill_light(api_base: str) -> None:
                             state["last_pause_icon"] = want_icon
                             pause_btn.configure_style(icon=want_icon)
 
-                        # Dynamic branch / loop scope pill (redraw ONLY when changed!)
-                        bkey = f"{scope.get('branch', '')}" if scope and scope.get("branch") in ("then", "else", "loop") else ""
+                        # Dynamic nested scope breadcrumb + exit-1-layer pill (redraw ONLY when changed!)
+                        sdepth = len(sstack)
+                        top_br = str(scope.get("branch", "")) if scope else ""
+                        top_lbl = str(scope.get("label", ""))[:10] if scope else ""
+                        bkey = f"{sdepth}:{top_br}:{top_lbl}" if sdepth > 0 else ""
                         if bkey != state["last_branch_key"]:
                             state["last_branch_key"] = bkey
                             if bkey:
-                                if bkey == "loop":
+                                exit_word = "退出本层" if sdepth > 1 else "退出"
+                                if top_br == "loop":
                                     branch_pill.configure_style(
-                                        text="循环中 · 退出循环",
+                                        text=f"L{sdepth}·{top_lbl or '循环'} {exit_word}",
                                         bg=C_GREEN_TINT,
                                         hover_bg="#DCFCE7",
                                         fg=C_GREEN_INK,
                                         border=C_GREEN_BORDER,
                                     )
                                 else:
-                                    is_else = bkey == "else"
+                                    is_else = top_br == "else"
                                     branch_pill.configure_style(
-                                        text=("正常分支 · 退出" if is_else else "异常分支 · 退出"),
-                                        bg=C_GREEN_TINT if is_else else C_AMBER_TINT,
-                                        hover_bg="#DCFCE7" if is_else else "#FEF3C7",
-                                        fg=C_GREEN_INK if is_else else C_AMBER_INK,
-                                        border=C_GREEN_BORDER if is_else else C_AMBER_BORDER,
+                                        text=f"L{sdepth}·{'否则' if is_else else '满足'} {exit_word}",
+                                        bg=C_AMBER_TINT if is_else else C_BLUE_TINT,
+                                        hover_bg="#FEF3C7" if is_else else "#DBEAFE",
+                                        fg=C_AMBER_INK if is_else else C_BLUE_INK,
+                                        border=C_AMBER_BORDER if is_else else C_BLUE_BORDER,
                                     )
                                 if not branch_pill.canvas.winfo_ismapped():
                                     branch_pill.pack(side="left", after=left_box, padx=(4, 0))
                             elif branch_pill.canvas.winfo_ismapped():
                                 branch_pill.pack_forget()
+
+                        # Dynamic THEN <-> ELSE 1-click toggle pill when top frame is `condition_if`!
+                        sw_key = top_br if top_br in ("then", "else") else ""
+                        if sw_key != state["last_switch_key"]:
+                            state["last_switch_key"] = sw_key
+                            if sw_key:
+                                switch_branch_pill.configure_style(
+                                    text=("切满足" if sw_key == "else" else "切否则"),
+                                    bg=C_BLUE_TINT if sw_key == "else" else C_AMBER_TINT,
+                                    hover_bg="#DBEAFE" if sw_key == "else" else "#FEF3C7",
+                                    fg=C_BLUE_INK if sw_key == "else" else C_AMBER_INK,
+                                    border=C_BLUE_BORDER if sw_key == "else" else C_AMBER_BORDER,
+                                )
+                                if not switch_branch_pill.canvas.winfo_ismapped():
+                                    anchor_w = branch_pill.canvas if branch_pill.canvas.winfo_ismapped() else left_box
+                                    switch_branch_pill.pack(side="left", after=anchor_w, padx=(3, 0))
+                            elif switch_branch_pill.canvas.winfo_ismapped():
+                                switch_branch_pill.pack_forget()
 
                         # Dynamic extracted-vars pill (redraw ONLY when count changed!)
                         vcnt = len(lvars)

@@ -142,6 +142,8 @@ export function getStepVisualMeta(type: string): StepVisualMeta {
       return { icon: Repeat, iconBg: 'bg-[#f0fdf4]', iconColor: 'text-[#15803d]', accentBorder: 'border-[#bbf7d0]', tagLabel: '遍历卡片' }
     case 'loop':
       return { icon: Repeat, iconBg: 'bg-[#f5f3ff]', iconColor: 'text-[#6d28d9]', accentBorder: 'border-[#ddd6fe]', tagLabel: '循环' }
+    case 'loop_control':
+      return { icon: GitBranch, iconBg: 'bg-[#fffbeb]', iconColor: 'text-[#b45309]', accentBorder: 'border-[#fde68a]', tagLabel: '跳过/跳出' }
     case 'human_approval':
       return { icon: Smartphone, iconBg: 'bg-[#fdf4ff]', iconColor: 'text-[#a21caf]', accentBorder: 'border-[#f5d0fe]', tagLabel: '手机协助' }
     case 'pool_pop':

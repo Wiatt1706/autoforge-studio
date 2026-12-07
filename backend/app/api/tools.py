@@ -141,8 +141,11 @@ def recorder_resume():
 
 class RecorderInsertReq(BaseModel):
     steps: list[dict[str, Any]]
-    enter_branch: str = ""  # "" | "then" | "else"
+    enter_branch: str = ""  # "" | "then" | "else" | "loop"
     branch_label: str = ""
+    card_anchor: Optional[list[int]] = None
+    card_relative: bool = False
+    live_vars_update: Optional[dict[str, str]] = None
     live_type_text: str = ""
     live_click_only: bool = False
     live_click_x: Optional[int] = None
@@ -154,9 +157,12 @@ class RecorderInsertReq(BaseModel):
 
 
 class RecorderScopeReq(BaseModel):
-    branch: str = "main"  # main | then | else
+    branch: str = "main"  # main | pop | then | else | loop
     step_id: str = ""
     label: str = ""
+    action: str = ""  # "" | pop | root | switch_branch | push
+    card_anchor: Optional[list[int]] = None
+    card_relative: bool = False
 
 
 class RecorderLiveApprovalReq(BaseModel):
@@ -223,8 +229,15 @@ _live_apr_cancel_ev = None
 
 @router.post("/recorder/insert-step")
 def recorder_insert_step(req: RecorderInsertReq):
-    """Mid-recording director injection with exact click-segment targeting & seamless live click/type execution!"""
-    st = recorder.insert_steps(req.steps, enter_branch=req.enter_branch, branch_label=req.branch_label)
+    """Mid-recording director injection with nested scope stack, card-relative offset, & seamless live click/type!"""
+    st = recorder.insert_steps(
+        req.steps,
+        enter_branch=req.enter_branch,
+        branch_label=req.branch_label,
+        card_anchor=req.card_anchor,
+        card_relative=req.card_relative,
+        live_vars_update=req.live_vars_update,
+    )
     if (
         req.live_type_text
         or req.live_click_web_selector
@@ -273,7 +286,14 @@ def recorder_insert_step(req: RecorderInsertReq):
 
 @router.post("/recorder/scope")
 def recorder_set_scope(req: RecorderScopeReq):
-    return recorder.set_scope(branch=req.branch, step_id=req.step_id, label=req.label)
+    return recorder.set_scope(
+        branch=req.branch,
+        step_id=req.step_id,
+        label=req.label,
+        action=req.action,
+        card_anchor=req.card_anchor,
+        card_relative=req.card_relative,
+    )
 
 
 @router.post("/recorder/live-extract")

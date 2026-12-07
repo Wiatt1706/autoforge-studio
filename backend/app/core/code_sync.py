@@ -39,6 +39,11 @@ def _render_step_body_lines(s: WorkflowStep) -> list[str]:
     if t == "mouse_click":
         btn = p.get("button", "left")
         clicks = int(p.get("clicks", 1) or 1)
+        if p.get("relative_to_card"):
+            return [
+                f"ctx.mouse.click_card_offset({int(p.get('card_offset_x', 0) or 0)}, "
+                f"{int(p.get('card_offset_y', 0) or 0)}, button={btn!r}, clicks={clicks})"
+            ]
         if p.get("relative_to_window") and p.get("window_title"):
             return [
                 f"ctx.mouse.click({int(p.get('rel_x', 0))}, {int(p.get('rel_y', 0))}, "
@@ -263,6 +268,10 @@ def _render_step_body_lines(s: WorkflowStep) -> list[str]:
             vars_obj = vars_raw or {}
         return [f"ctx.call_workflow({wf_id!r}, {vars_obj!r})"]
 
+    if t == "loop_control":
+        act = str(p.get("action") or "continue").strip().lower()
+        return ["break" if act == "break" else "continue"]
+
     if t == "log_message":
         lvl = p.get("level", "info")
         if lvl != "info":
@@ -282,6 +291,129 @@ def _render_step_body_lines(s: WorkflowStep) -> list[str]:
         return [f"ctx.vars[{var_name!r}] = ctx.ai.see({p.get('prompt', '')!r}, window_title={p.get('window_title', '')!r})"]
 
     return [f"ctx.log('执行步骤 {s.name}: ' + {json.dumps(p, ensure_ascii=False)!r})"]
+
+
+def _render_condition_expr(p: dict[str, Any]) -> str:
+    """Render structured visual `condition_if` / `loop(while)` params into clean executable Python."""
+    ctype = str(p.get("cond_type") or "expr").strip().lower()
+    neg = bool(p.get("negate", False))
+    if ctype == "var_check":
+        vname = str(p.get("var_name") or "card_text").strip()
+        op = str(p.get("op") or "contains").strip()
+        tgt = str(p.get("target") or "")
+        expr = f"ctx.check_var({vname!r}, {op!r}, {tgt!r})"
+    elif ctype == "screen_text":
+        q = str(p.get("query") or "")
+        mm = str(p.get("match_mode") or "exists")
+        kw = [f"{q!r}"]
+        if mm != "exists":
+            kw.append(f"match_mode={mm!r}")
+        if p.get("use_current_card_region"):
+            kw.append("current_card=True")
+        elif p.get("region"):
+            kw.append(f"region={p['region']!r}")
+        expr = f"ctx.check_screen_text({', '.join(kw)})"
+    elif ctype == "screen_image":
+        tpl = str(p.get("template") or "")
+        conf = float(p.get("confidence", 0.82) or 0.82)
+        mm = str(p.get("match_mode") or "exists")
+        kw = [f"{tpl!r}", f"confidence={conf}"]
+        if mm != "exists":
+            kw.append(f"match_mode={mm!r}")
+        if p.get("use_current_card_region"):
+            kw.append("current_card=True")
+        elif p.get("region"):
+            kw.append(f"region={p['region']!r}")
+        expr = f"ctx.check_image({', '.join(kw)})"
+    elif ctype == "web_element":
+        sel = str(p.get("selector") or "")
+        mm = str(p.get("match_mode") or "exists")
+        tgt = str(p.get("target") or "")
+        kw = [f"{sel!r}"]
+        if mm != "exists":
+            kw.append(f"match_mode={mm!r}")
+        if tgt:
+            kw.append(f"target={tgt!r}")
+        if p.get("within_current_card"):
+            kw.append("within_current_card=True")
+        expr = f"ctx.check_web({', '.join(kw)})"
+    else:
+        expr = str(p.get("expression") or "True").strip() or "True"
+    return f"not ({expr})" if neg else expr
+
+
+def _parse_condition_test(test_node: ast.AST, expr_src: str) -> tuple[dict[str, Any], str]:
+    """Reverse-parse `if [not] ctx.check_*` back into structured visual condition params (or `expr`)."""
+    negate = False
+    node = test_node
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        negate = True
+        node = node.operand
+
+    if isinstance(node, ast.Call):
+        ch = _attr_chain(node.func)
+        pos, kw = _extract_call_args(node)
+        if not any(not ok for ok, _ in pos) and not any(not ok for ok, _ in kw.values()):
+            if ch == ["ctx", "check_var"]:
+                vname = str(_arg_val(pos, kw, 0, "var_name", "card_text") or "card_text")
+                op = str(_arg_val(pos, kw, 1, "op", "contains") or "contains")
+                tgt = str(_arg_val(pos, kw, 2, "target", "") or "")
+                return (
+                    {"cond_type": "var_check", "var_name": vname, "op": op, "target": tgt, "negate": negate},
+                    f"判断 {vname} ({op} {tgt[:12]})",
+                )
+            if ch == ["ctx", "check_screen_text"]:
+                q = str(_arg_val(pos, kw, 0, "query", "") or "")
+                mm = str(_arg_val(pos, kw, 1, "match_mode", "exists") or "exists")
+                cur_c = bool(_arg_val(pos, kw, 3, "current_card", False))
+                reg = _arg_val(pos, kw, 2, "region", None)
+                return (
+                    {
+                        "cond_type": "screen_text",
+                        "query": q,
+                        "match_mode": mm,
+                        "use_current_card_region": cur_c,
+                        "region": reg if isinstance(reg, dict) else None,
+                        "negate": negate,
+                    },
+                    f"判断{'卡片内' if cur_c else '屏幕'}文字「{q[:14]}」",
+                )
+            if ch == ["ctx", "check_image"]:
+                tpl = str(_arg_val(pos, kw, 0, "template", "") or "")
+                conf = float(_arg_val(pos, kw, 1, "confidence", 0.82) or 0.82)
+                mm = str(_arg_val(pos, kw, 2, "match_mode", "exists") or "exists")
+                cur_c = bool(_arg_val(pos, kw, 4, "current_card", False))
+                reg = _arg_val(pos, kw, 3, "region", None)
+                return (
+                    {
+                        "cond_type": "screen_image",
+                        "template": tpl,
+                        "confidence": conf,
+                        "match_mode": mm,
+                        "use_current_card_region": cur_c,
+                        "region": reg if isinstance(reg, dict) else None,
+                        "negate": negate,
+                    },
+                    f"判断出现图片「{tpl[:14]}」",
+                )
+            if ch == ["ctx", "check_web"]:
+                sel = str(_arg_val(pos, kw, 0, "selector", "") or "")
+                mm = str(_arg_val(pos, kw, 1, "match_mode", "exists") or "exists")
+                tgt = str(_arg_val(pos, kw, 2, "target", "") or "")
+                wc = bool(_arg_val(pos, kw, 3, "within_current_card", False))
+                return (
+                    {
+                        "cond_type": "web_element",
+                        "selector": sel,
+                        "match_mode": mm,
+                        "target": tgt,
+                        "within_current_card": wc,
+                        "negate": negate,
+                    },
+                    f"判断网页元素 {sel[:16]}",
+                )
+
+    return {"cond_type": "expr", "expression": expr_src}, f"条件分支 ({expr_src[:20]})"
 
 
 def steps_to_python(steps: list[WorkflowStep], indent: int = 0) -> str:
@@ -346,6 +478,8 @@ def steps_to_python(steps: list[WorkflowStep], indent: int = 0) -> str:
                 kw_parts.append(f"step_x={int(p.get('step_x', 0))}")
                 kw_parts.append(f"step_y={int(p.get('step_y', 90))}")
                 kw_parts.append(f"count={int(p.get('count', 6))}")
+            if p.get("click_before_children") is False:
+                kw_parts.append("click_before_children=False")
             kw_parts.append(f"dedupe={bool(p.get('dedupe', True))}")
             kw_parts.append(f"auto_scroll={bool(p.get('auto_scroll', True))}")
             kw_parts.append(f"max_items={int(p.get('max_items', 30) or 30)}")
@@ -359,13 +493,24 @@ def steps_to_python(steps: list[WorkflowStep], indent: int = 0) -> str:
 
         if t == "loop":
             lmode = p.get("loop_mode", "times")
-            if lmode == "for_each":
+            max_items_v = int(p.get("max_items", p.get("max_iterations", 50)) or 50)
+            if lmode == "data_pool":
+                item_var = str(p.get("item_var") or "row").strip() or "row"
+                pool_name = str(p.get("pool_name") or "").strip()
+                lines.append(f"{pad}for {item_var} in ctx.iter_pool({pool_name!r}, max_items={max_items_v}):")
+                lines.append(f"{pad}    ctx.vars[{item_var!r}] = {item_var}")
+            elif lmode == "text_lines":
+                item_var = str(p.get("item_var") or "kw").strip() or "kw"
+                raw_lines = [ln.strip() for ln in str(p.get("items_text") or "").replace("\r\n", "\n").splitlines() if ln.strip()]
+                lines.append(f"{pad}for {item_var} in ctx.iter_lines({raw_lines!r}, max_items={max_items_v}):")
+                lines.append(f"{pad}    ctx.vars[{item_var!r}] = {item_var}")
+            elif lmode == "for_each":
                 item_var = str(p.get("item_var") or "item").strip() or "item"
                 items_key = str(p.get("items") or "items").strip()
                 lines.append(f"{pad}for {item_var} in ctx.vars.get({items_key!r}, []):")
                 lines.append(f"{pad}    ctx.vars[{item_var!r}] = {item_var}")
             elif lmode == "while":
-                expr = str(p.get("expression") or "True").strip() or "True"
+                expr = _render_condition_expr(p)
                 lines.append(f"{pad}while {expr}:")
             else:
                 times = int(p.get("times", 3) or 3)
@@ -379,7 +524,7 @@ def steps_to_python(steps: list[WorkflowStep], indent: int = 0) -> str:
             continue
 
         if t == "condition_if":
-            expr = str(p.get("expression") or "True").strip() or "True"
+            expr = _render_condition_expr(p)
             lines.append(f"{pad}if {expr}:")
             if s.children:
                 lines.append(steps_to_python(s.children, indent=indent + 4))
@@ -497,6 +642,19 @@ def _parse_ctx_call(call: ast.Call, save_to: Optional[str] = None) -> Optional[t
             "jitter_px": jitter,
         }
         return "mouse_click", f"{lbl} ({x}, {y})", params
+
+    if chain == ["ctx", "mouse", "click_card_offset"]:
+        dx = int(_arg_val(pos, kw, 0, "dx", 0) or 0)
+        dy = int(_arg_val(pos, kw, 1, "dy", 0) or 0)
+        btn = str(_arg_val(pos, kw, 2, "button", "left") or "left")
+        clicks = int(_arg_val(pos, kw, 3, "clicks", 1) or 1)
+        return "mouse_click", f"点击卡片内位置 Δ({dx:+d},{dy:+d})", {
+            "relative_to_card": True,
+            "card_offset_x": dx,
+            "card_offset_y": dy,
+            "button": btn,
+            "clicks": clicks,
+        }
 
     if chain == ["ctx", "mouse", "double_click"]:
         x = int(_arg_val(pos, kw, 0, "x", 0) or 0)
@@ -1131,10 +1289,32 @@ def _parse_block(
                 prev_end = stmt_end
                 continue
 
-        # 3) `if <expr>: ... [else: ...]` -> condition_if
+        # 2.5) `continue` / `break` -> loop_control
+        if isinstance(stmt, ast.Continue):
+            flush_raw_py()
+            steps.append(
+                _merge_with_existing(
+                    existing_by_id, sid, "loop_control", hname, "跳过本轮继续下一项 (continue)", {"action": "continue"}, bp
+                )
+            )
+            prev_end = stmt_end
+            continue
+
+        if isinstance(stmt, ast.Break):
+            flush_raw_py()
+            steps.append(
+                _merge_with_existing(
+                    existing_by_id, sid, "loop_control", hname, "跳出当前循环 (break)", {"action": "break"}, bp
+                )
+            )
+            prev_end = stmt_end
+            continue
+
+        # 3) `if <expr>: ... [else: ...]` -> condition_if (recognizes structured ctx.check_* AND raw Python!)
         if isinstance(stmt, ast.If):
             flush_raw_py()
             expr_src = (ast.get_source_segment(code, stmt.test) or "True").strip()
+            cond_params, cond_default_name = _parse_condition_test(stmt.test, expr_src)
             body_end = (stmt.orelse[0].lineno - 1) if stmt.orelse else stmt_end
             children = _parse_block(
                 stmt.body, code, lines, existing_by_id,
@@ -1142,7 +1322,12 @@ def _parse_block(
             )
             else_children: list[WorkflowStep] = []
             if stmt.orelse:
-                else_start = stmt.orelse[0].lineno - 1
+                # Find the `else:` line above `stmt.orelse[0]` so header comments right below `else:` are preserved!
+                else_start = stmt.lineno
+                for ln_no in range(stmt.orelse[0].lineno - 1, stmt.lineno, -1):
+                    if lines[ln_no - 1].strip().startswith("else:"):
+                        else_start = ln_no
+                        break
                 else_children = _parse_block(
                     stmt.orelse, code, lines, existing_by_id,
                     else_start, stmt_end + 1, indent_col + 4,
@@ -1153,8 +1338,8 @@ def _parse_block(
                     sid,
                     "condition_if",
                     hname,
-                    f"条件分支 ({expr_src[:20]})",
-                    {"expression": expr_src},
+                    cond_default_name,
+                    cond_params,
                     bp,
                     children=children,
                     else_children=else_children,
@@ -1208,7 +1393,20 @@ def _parse_block(
 
             if isinstance(stmt.iter, ast.Call):
                 iter_chain = _attr_chain(stmt.iter.func)
-                if iter_chain == ["range"] and len(stmt.iter.args) == 1:
+                if iter_chain == ["ctx", "iter_pool"]:
+                    pos_p, kw_p = _extract_call_args(stmt.iter)
+                    pname = str(_arg_val(pos_p, kw_p, 0, "pool_name", "") or "")
+                    m_cap = int(_arg_val(pos_p, kw_p, 1, "max_items", 50) or 50)
+                    loop_params = {"loop_mode": "data_pool", "pool_name": pname, "item_var": loop_var, "max_items": m_cap}
+                    loop_default_name = f"遍历数据池「{pname[:14]}」"
+                elif iter_chain == ["ctx", "iter_lines"]:
+                    pos_l2, kw_l2 = _extract_call_args(stmt.iter)
+                    raw_items = _arg_val(pos_l2, kw_l2, 0, "items", [])
+                    m_cap = int(_arg_val(pos_l2, kw_l2, 1, "max_items", 50) or 50)
+                    items_txt = "\n".join(str(x) for x in raw_items) if isinstance(raw_items, list) else str(raw_items or "")
+                    loop_params = {"loop_mode": "text_lines", "items_text": items_txt, "item_var": loop_var, "max_items": m_cap}
+                    loop_default_name = f"遍历清单 ({len(items_txt.splitlines())} 项)"
+                elif iter_chain == ["range"] and len(stmt.iter.args) == 1:
                     ok, n_val = _lit(stmt.iter.args[0])
                     if ok and isinstance(n_val, int):
                         loop_params = {"loop_mode": "times", "times": max(1, n_val)}
@@ -1250,10 +1448,11 @@ def _parse_block(
                 prev_end = stmt_end
                 continue
 
-        # 5) `while <expr>:` -> loop (while mode)
+        # 5) `while <expr>:` -> loop (while mode, preserves structured conditions too!)
         if isinstance(stmt, ast.While) and not stmt.orelse:
             flush_raw_py()
             expr_src = (ast.get_source_segment(code, stmt.test) or "True").strip()
+            w_cond_params, _ = _parse_condition_test(stmt.test, expr_src)
             children = _parse_block(
                 stmt.body, code, lines, existing_by_id,
                 stmt.lineno, stmt_end + 1, indent_col + 4,
@@ -1265,7 +1464,7 @@ def _parse_block(
                     "loop",
                     hname,
                     f"循环 while {expr_src[:18]}",
-                    {"loop_mode": "while", "expression": expr_src},
+                    {"loop_mode": "while", **w_cond_params},
                     bp,
                     children=children,
                 )
