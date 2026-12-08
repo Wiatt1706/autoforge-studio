@@ -3,7 +3,7 @@
 ; full PE version metadata, and %APPDATA%\AutoForgeStudio\data isolation across upgrades.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "2.5.2"
+  #define MyAppVersion "2.6.0"
 #endif
 
 #define MyAppName "AutoForge Studio"
