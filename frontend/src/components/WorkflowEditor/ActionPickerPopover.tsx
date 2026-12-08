@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from 'react'
-import { Plus, Search, ChevronDown } from 'lucide-react'
-import { ACTION_CATEGORIES, ACTION_DEFS } from '../../constants/actions'
+import { ChevronDown, Plus, Search, Sparkles, X } from 'lucide-react'
+import { ACTION_CATEGORIES, ACTION_DEFS, type ActionCategoryId, type ActionDef } from '../../constants/actions'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
 import { getStepVisualMeta } from '../ui/BrandIcons'
+import { getStepAccent } from './stepRegistry'
 import { cn } from '../../lib/utils'
 
 interface Props {
@@ -12,6 +13,28 @@ interface Props {
   title?: string
 }
 
+const SHORT_CAT_LABELS: Record<ActionCategoryId, string> = {
+  mouse_key: '键鼠',
+  input: '输入',
+  window_uia: '窗口',
+  vision_ocr: '视觉OCR',
+  web: '网页',
+  human_pool: '协助/池',
+  control: '逻辑流',
+  code_ai: '脚本/AI',
+}
+
+const POPULAR_TYPES = [
+  'mouse_click',
+  'text_input',
+  'web_click',
+  'ocr_click',
+  'condition_if',
+  'loop_list',
+  'wait',
+  'human_approval',
+]
+
 export const ActionPickerPopover: React.FC<Props> = ({
   onSelect,
   trigger,
@@ -20,82 +43,235 @@ export const ActionPickerPopover: React.FC<Props> = ({
 }) => {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
+  const [activeCat, setActiveCat] = useState<'all' | ActionCategoryId>('all')
   const [showAdvanced, setShowAdvanced] = useState(false)
+  const [activeIdx, setActiveIdx] = useState(0)
+
+  const popularItems = useMemo(
+    () => POPULAR_TYPES.map((t) => ACTION_DEFS.find((a) => a.type === t)).filter(Boolean) as ActionDef[],
+    []
+  )
 
   const groups = useMemo(() => {
     const q = query.trim().toLowerCase()
-    return ACTION_CATEGORIES.map((cat) => {
-      const items = ACTION_DEFS.filter(
-        (a) =>
-          a.category === cat.id &&
-          (q || showAdvanced || !a.advanced) &&
-          (!q ||
-            a.label.toLowerCase().includes(q) ||
-            a.type.toLowerCase().includes(q) ||
-            a.desc.toLowerCase().includes(q))
-      )
-      return { cat, items }
-    }).filter((g) => g.items.length > 0)
-  }, [query, showAdvanced])
+    return ACTION_CATEGORIES.filter((c) => activeCat === 'all' || c.id === activeCat)
+      .map((cat) => {
+        const items = ACTION_DEFS.filter(
+          (a) =>
+            a.category === cat.id &&
+            (q || activeCat !== 'all' || showAdvanced || !a.advanced) &&
+            (!q ||
+              a.label.toLowerCase().includes(q) ||
+              a.type.toLowerCase().includes(q) ||
+              a.desc.toLowerCase().includes(q) ||
+              cat.label.toLowerCase().includes(q))
+        )
+        return { cat, items }
+      })
+      .filter((g) => g.items.length > 0)
+  }, [query, activeCat, showAdvanced])
 
+  const flatItems = useMemo(() => groups.flatMap((g) => g.items), [groups])
   const advancedCount = useMemo(() => ACTION_DEFS.filter((a) => a.advanced).length, [])
+
+  const pick = (type: string) => {
+    onSelect(type)
+    setOpen(false)
+    setQuery('')
+    setActiveCat('all')
+    setActiveIdx(0)
+  }
 
   return (
     <Popover
       open={open}
       onOpenChange={(v) => {
         setOpen(v)
-        if (!v) setQuery('')
+        if (!v) {
+          setQuery('')
+          setActiveCat('all')
+          setActiveIdx(0)
+        }
       }}
     >
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-      <PopoverContent align={align} className="w-[340px] p-0 overflow-hidden">
-        <div className="px-3 py-2.5 border-b border-[#f4f4f5] bg-[#fafafa]">
-          <div className="text-[11px] font-semibold text-[#71717a] mb-1.5">{title}</div>
+      <PopoverContent
+        align={align}
+        className="w-[416px] max-w-[92vw] p-0 overflow-hidden rounded-2xl border-[#e2e5ed] shadow-[0_20px_50px_-14px_rgba(15,23,42,0.2)]"
+      >
+        {/* Top Search & Title */}
+        <div className="px-3.5 pt-3 pb-2.5 border-b border-[#eef0f5] bg-[#fafbfd] space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[11.5px] font-semibold text-[#18181b]">{title}</span>
+            <span className="text-[10px] font-mono text-[#94a3b8]">↑↓ 选择 · Enter 插入</span>
+          </div>
           <div className="relative">
-            <Search className="w-3.5 h-3.5 text-[#a1a1aa] absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <Search className="w-3.5 h-3.5 text-[#94a3b8] absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
               autoFocus
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索点击、识字取数、网页提取、条件判断..."
-              className="w-full h-8 pl-8 pr-2.5 rounded-lg border border-[#e4e4e7] bg-white text-xs text-[#18181b] placeholder:text-[#a1a1aa] focus:outline-none focus:border-[#1a73e8] focus:ring-2 focus:ring-[#1a73e8]/15"
+              onChange={(e) => {
+                setQuery(e.target.value)
+                setActiveIdx(0)
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault()
+                  setActiveIdx((i) => (flatItems.length ? (i + 1) % flatItems.length : 0))
+                } else if (e.key === 'ArrowUp') {
+                  e.preventDefault()
+                  setActiveIdx((i) => (flatItems.length ? (i - 1 + flatItems.length) % flatItems.length : 0))
+                } else if (e.key === 'Enter' && flatItems[activeIdx]) {
+                  e.preventDefault()
+                  pick(flatItems[activeIdx].type)
+                }
+              }}
+              placeholder="搜索点击、智能输入、找图、OCR、条件、循环、AI..."
+              className="w-full h-8 pl-8 pr-7 rounded-xl border border-[#dfe3ec] bg-white text-xs text-[#18181b] placeholder:text-[#94a3b8] focus:outline-none focus:border-[#2563eb] focus:ring-2 focus:ring-[#2563eb]/15 transition"
             />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-[#94a3b8] hover:text-[#18181b]"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
+
+          {/* Category Quick-Filter Pills */}
+          {!query && (
+            <div className="flex items-center gap-1 flex-wrap">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveCat('all')
+                  setActiveIdx(0)
+                }}
+                className={cn(
+                  'px-2 py-0.5 rounded-full text-[10.5px] font-medium transition border',
+                  activeCat === 'all'
+                    ? 'bg-[#18181b] text-white af-on-color border-[#18181b]'
+                    : 'bg-white text-[#52525b] border-[#e4e6ed] hover:bg-[#f4f5f8]'
+                )}
+              >
+                全部
+              </button>
+              {ACTION_CATEGORIES.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveCat(c.id)
+                    setActiveIdx(0)
+                  }}
+                  className={cn(
+                    'px-2 py-0.5 rounded-full text-[10.5px] font-medium transition border',
+                    activeCat === c.id
+                      ? 'bg-[#2563eb] text-white af-on-color border-[#2563eb]'
+                      : 'bg-white text-[#52525b] border-[#e4e6ed] hover:bg-[#f4f5f8]'
+                  )}
+                >
+                  {SHORT_CAT_LABELS[c.id]}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
-        <div className="max-h-[360px] overflow-y-auto p-2 space-y-3">
+        {/* Scrollable Action Catalog */}
+        <div className="max-h-[380px] overflow-y-auto p-2.5 space-y-3.5">
+          {/* Quick Favorites Grid (default unfiltered state) */}
+          {!query && activeCat === 'all' && (
+            <div>
+              <div className="px-1.5 pb-1.5 flex items-center gap-1 text-[10.5px] font-semibold tracking-wide text-[#64748b]">
+                <Sparkles className="w-3 h-3 text-[#2563eb]" /> 高频常用
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {popularItems.map((a) => {
+                  const vis = getStepVisualMeta(a.type)
+                  const Icon = vis.icon
+                  const acc = getStepAccent(a.type)
+                  return (
+                    <button
+                      key={a.type}
+                      type="button"
+                      onClick={() => pick(a.type)}
+                      className="flex items-center gap-2 p-2 rounded-xl border border-[#eceef4] bg-[#fafbfd] hover:bg-[#eff6ff]/60 hover:border-[#bfdbfe] text-left transition group"
+                    >
+                      <div
+                        className={cn(
+                          'w-7 h-7 rounded-lg border flex items-center justify-center shrink-0',
+                          acc.iconBg,
+                          acc.iconText,
+                          acc.iconBorder
+                        )}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[12px] font-medium text-[#18181b] truncate group-hover:text-[#1d4ed8]">
+                          {a.label}
+                        </div>
+                        <div className="text-[10px] text-[#94a3b8] truncate">{vis.tagLabel}</div>
+                      </div>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
           {groups.length === 0 ? (
-            <div className="py-8 text-center text-xs text-[#a1a1aa]">未找到匹配步骤</div>
+            <div className="py-10 text-center text-xs text-[#94a3b8]">未找到匹配的动作步骤</div>
           ) : (
             groups.map(({ cat, items }) => (
               <div key={cat.id}>
-                <div className="px-2 pb-1 text-[10.5px] font-semibold tracking-wider text-[#71717a]">
-                  {cat.label}
+                <div className="px-1.5 pb-1 text-[10.5px] font-semibold tracking-wider text-[#64748b] flex items-center justify-between">
+                  <span>{cat.label}</span>
+                  <span className="font-mono text-[10px] text-[#a1a1aa]">{items.length}</span>
                 </div>
                 <div className="space-y-0.5">
                   {items.map((a) => {
                     const vis = getStepVisualMeta(a.type)
                     const Icon = vis.icon
+                    const acc = getStepAccent(a.type)
+                    const flatIndex = flatItems.findIndex((x) => x.type === a.type)
+                    const isHighlighted = query.trim().length > 0 && flatIndex === activeIdx
                     return (
                       <button
                         key={a.type}
                         type="button"
-                        onClick={() => {
-                          onSelect(a.type)
-                          setOpen(false)
-                          setQuery('')
-                        }}
-                        className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg text-left hover:bg-[#f4f4f5] transition-colors group"
+                        onMouseEnter={() => setActiveIdx(flatIndex)}
+                        onClick={() => pick(a.type)}
+                        className={cn(
+                          'w-full flex items-center gap-2.5 px-2 py-1.5 rounded-xl text-left transition-colors group',
+                          isHighlighted ? 'bg-[#eff6ff]' : 'hover:bg-[#f4f5f8]'
+                        )}
                       >
-                        <div className={cn('w-7 h-7 rounded-lg flex items-center justify-center shrink-0 border', vis.iconBg, vis.iconColor, vis.accentBorder)}>
+                        <div
+                          className={cn(
+                            'w-7 h-7 rounded-lg flex items-center justify-center shrink-0 border',
+                            acc.iconBg,
+                            acc.iconText,
+                            acc.iconBorder
+                          )}
+                        >
                           <Icon className="w-3.5 h-3.5" />
                         </div>
                         <div className="min-w-0 flex-1">
-                          <div className="text-[12.5px] font-medium text-[#18181b] truncate">{a.label}</div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[12.5px] font-medium text-[#18181b] truncate">{a.label}</span>
+                            {a.hasChildren && (
+                              <span className="px-1.5 py-0 rounded bg-[#f5f3ff] border border-[#ddd6fe] text-[9.5px] font-medium text-[#6d28d9] shrink-0">
+                                容器
+                              </span>
+                            )}
+                          </div>
                           <div className="text-[11px] text-[#71717a] truncate">{a.desc}</div>
                         </div>
-                        <Plus className="w-3.5 h-3.5 text-[#a1a1aa] opacity-0 group-hover:opacity-100 group-hover:text-[#1a73e8] shrink-0 transition" />
+                        <Plus className="w-3.5 h-3.5 text-[#a1a1aa] opacity-0 group-hover:opacity-100 group-hover:text-[#2563eb] shrink-0 transition" />
                       </button>
                     )
                   })}
@@ -105,12 +281,13 @@ export const ActionPickerPopover: React.FC<Props> = ({
           )}
         </div>
 
-        {!query && (
-          <div className="px-2 py-1.5 border-t border-[#f4f4f5] bg-[#fafafa]">
+        {/* Footer Advanced Toggle */}
+        {!query && activeCat === 'all' && (
+          <div className="px-2.5 py-1.5 border-t border-[#eef0f5] bg-[#fafbfd]">
             <button
               type="button"
               onClick={() => setShowAdvanced((v) => !v)}
-              className="w-full py-1 rounded-md text-[11.5px] text-[#71717a] hover:text-[#18181b] hover:bg-[#f4f4f5] flex items-center justify-center gap-1 transition"
+              className="w-full py-1 rounded-lg text-[11.5px] text-[#64748b] hover:text-[#18181b] hover:bg-white flex items-center justify-center gap-1 transition"
             >
               <span>{showAdvanced ? '收起进阶底层动作' : `展开进阶底层动作 (+${advancedCount})`}</span>
               <ChevronDown className={cn('w-3 h-3 transition-transform', showAdvanced && 'rotate-180')} />

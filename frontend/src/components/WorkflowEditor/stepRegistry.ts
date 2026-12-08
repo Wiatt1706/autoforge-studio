@@ -1,0 +1,822 @@
+import type { WorkflowStep, Workflow } from '../../types'
+import { ACTION_MAP, getStepPresentation, type StepPresentation } from '../../constants/actions'
+
+export type StepAccentFamily =
+  | 'blue'
+  | 'indigo'
+  | 'cyan'
+  | 'amber'
+  | 'emerald'
+  | 'violet'
+  | 'fuchsia'
+  | 'slate'
+  | 'rose'
+
+export interface StepAccentTheme {
+  family: StepAccentFamily
+  /** Thin left semantic stripe on action/aux cards */
+  stripe: string
+  /** Icon container styling */
+  iconBg: string
+  iconBorder: string
+  iconText: string
+  /** Subtle tag / category pill */
+  tagBg: string
+  tagText: string
+  tagBorder: string
+  /** Container framing tokens */
+  containerBorder: string
+  containerBg: string
+  containerHeaderBg: string
+  containerRail: string
+  containerTitle: string
+}
+
+export const ACCENT_THEMES: Record<StepAccentFamily, StepAccentTheme> = {
+  blue: {
+    family: 'blue',
+    stripe: 'bg-[#2563eb]',
+    iconBg: 'bg-gradient-to-b from-[#eff6ff] to-[#dbeafe]/80',
+    iconBorder: 'border-[#bfdbfe]',
+    iconText: 'text-[#1d4ed8]',
+    tagBg: 'bg-[#eff6ff]',
+    tagText: 'text-[#1d4ed8]',
+    tagBorder: 'border-[#dbeafe]',
+    containerBorder: 'border-[#bfdbfe]',
+    containerBg: 'bg-[#f8fbff]',
+    containerHeaderBg: 'bg-gradient-to-r from-[#eff6ff] via-[#f5f9ff] to-white',
+    containerRail: 'bg-[#60a5fa]',
+    containerTitle: 'text-[#1d4ed8]',
+  },
+  indigo: {
+    family: 'indigo',
+    stripe: 'bg-[#4f46e5]',
+    iconBg: 'bg-gradient-to-b from-[#eef2ff] to-[#e0e7ff]/80',
+    iconBorder: 'border-[#c7d2fe]',
+    iconText: 'text-[#4338ca]',
+    tagBg: 'bg-[#eef2ff]',
+    tagText: 'text-[#4338ca]',
+    tagBorder: 'border-[#e0e7ff]',
+    containerBorder: 'border-[#c7d2fe]',
+    containerBg: 'bg-[#f8f9ff]',
+    containerHeaderBg: 'bg-gradient-to-r from-[#eef2ff] via-[#f5f6ff] to-white',
+    containerRail: 'bg-[#818cf8]',
+    containerTitle: 'text-[#4338ca]',
+  },
+  cyan: {
+    family: 'cyan',
+    stripe: 'bg-[#0891b2]',
+    iconBg: 'bg-gradient-to-b from-[#ecfeff] to-[#cffafe]/75',
+    iconBorder: 'border-[#a5f3fc]',
+    iconText: 'text-[#0e7490]',
+    tagBg: 'bg-[#ecfeff]',
+    tagText: 'text-[#0e7490]',
+    tagBorder: 'border-[#cffafe]',
+    containerBorder: 'border-[#a5f3fc]',
+    containerBg: 'bg-[#f6feff]',
+    containerHeaderBg: 'bg-gradient-to-r from-[#ecfeff] via-[#f3feff] to-white',
+    containerRail: 'bg-[#22d3ee]',
+    containerTitle: 'text-[#0e7490]',
+  },
+  amber: {
+    family: 'amber',
+    stripe: 'bg-[#d97706]',
+    iconBg: 'bg-gradient-to-b from-[#fffbeb] to-[#fef3c7]/80',
+    iconBorder: 'border-[#fde68a]',
+    iconText: 'text-[#b45309]',
+    tagBg: 'bg-[#fffbeb]',
+    tagText: 'text-[#b45309]',
+    tagBorder: 'border-[#fef3c7]',
+    containerBorder: 'border-[#fcd34d]/85',
+    containerBg: 'bg-[#fffdf5]',
+    containerHeaderBg: 'bg-gradient-to-r from-[#fffbeb] via-[#fef9e7] to-white',
+    containerRail: 'bg-[#f59e0b]',
+    containerTitle: 'text-[#b45309]',
+  },
+  emerald: {
+    family: 'emerald',
+    stripe: 'bg-[#059669]',
+    iconBg: 'bg-gradient-to-b from-[#ecfdf5] to-[#d1fae5]/80',
+    iconBorder: 'border-[#a7f3d0]',
+    iconText: 'text-[#047857]',
+    tagBg: 'bg-[#ecfdf5]',
+    tagText: 'text-[#047857]',
+    tagBorder: 'border-[#d1fae5]',
+    containerBorder: 'border-[#86efac]/90',
+    containerBg: 'bg-[#f7fef9]',
+    containerHeaderBg: 'bg-gradient-to-r from-[#ecfdf5] via-[#f2fdf7] to-white',
+    containerRail: 'bg-[#10b981]',
+    containerTitle: 'text-[#047857]',
+  },
+  violet: {
+    family: 'violet',
+    stripe: 'bg-[#7c3aed]',
+    iconBg: 'bg-gradient-to-b from-[#f5f3ff] to-[#ede9fe]/80',
+    iconBorder: 'border-[#ddd6fe]',
+    iconText: 'text-[#6d28d9]',
+    tagBg: 'bg-[#f5f3ff]',
+    tagText: 'text-[#6d28d9]',
+    tagBorder: 'border-[#ede9fe]',
+    containerBorder: 'border-[#c4b5fd]/90',
+    containerBg: 'bg-[#faf8ff]',
+    containerHeaderBg: 'bg-gradient-to-r from-[#f5f3ff] via-[#f9f7ff] to-white',
+    containerRail: 'bg-[#8b5cf6]',
+    containerTitle: 'text-[#6d28d9]',
+  },
+  fuchsia: {
+    family: 'fuchsia',
+    stripe: 'bg-[#c026d3]',
+    iconBg: 'bg-gradient-to-b from-[#fdf4ff] to-[#fae8ff]/80',
+    iconBorder: 'border-[#f5d0fe]',
+    iconText: 'text-[#a21caf]',
+    tagBg: 'bg-[#fdf4ff]',
+    tagText: 'text-[#a21caf]',
+    tagBorder: 'border-[#fae8ff]',
+    containerBorder: 'border-[#f0abfc]',
+    containerBg: 'bg-[#fefaff]',
+    containerHeaderBg: 'bg-gradient-to-r from-[#fdf4ff] via-[#fef7ff] to-white',
+    containerRail: 'bg-[#d946ef]',
+    containerTitle: 'text-[#a21caf]',
+  },
+  rose: {
+    family: 'rose',
+    stripe: 'bg-[#e11d48]',
+    iconBg: 'bg-gradient-to-b from-[#fff1f2] to-[#ffe4e6]/80',
+    iconBorder: 'border-[#fecdd3]',
+    iconText: 'text-[#be123c]',
+    tagBg: 'bg-[#fff1f2]',
+    tagText: 'text-[#be123c]',
+    tagBorder: 'border-[#ffe4e6]',
+    containerBorder: 'border-[#fda4af]',
+    containerBg: 'bg-[#fff9fa]',
+    containerHeaderBg: 'bg-gradient-to-r from-[#fff1f2] via-[#fff6f7] to-white',
+    containerRail: 'bg-[#f43f5e]',
+    containerTitle: 'text-[#be123c]',
+  },
+  slate: {
+    family: 'slate',
+    stripe: 'bg-[#71717a]',
+    iconBg: 'bg-gradient-to-b from-[#fafafa] to-[#f4f4f5]',
+    iconBorder: 'border-[#e4e4e7]',
+    iconText: 'text-[#3f3f46]',
+    tagBg: 'bg-[#f4f4f5]',
+    tagText: 'text-[#52525b]',
+    tagBorder: 'border-[#e4e4e7]',
+    containerBorder: 'border-[#d4d4d8]',
+    containerBg: 'bg-[#fafafa]',
+    containerHeaderBg: 'bg-gradient-to-r from-[#f4f4f5] to-white',
+    containerRail: 'bg-[#a1a1aa]',
+    containerTitle: 'text-[#3f3f46]',
+  },
+}
+
+const STEP_ACCENT_BY_TYPE: Record<string, StepAccentFamily> = {
+  mouse_click: 'blue',
+  mouse_move: 'blue',
+  mouse_drag: 'blue',
+  mouse_scroll: 'blue',
+  key_press: 'slate',
+  hotkey: 'slate',
+  text_input: 'indigo',
+  clipboard_get: 'cyan',
+  clipboard_set: 'cyan',
+  app_launch: 'slate',
+  window_activate: 'slate',
+  window_wait: 'slate',
+  uia_click: 'cyan',
+  uia_set_text: 'cyan',
+  uia_get_text: 'cyan',
+  image_click: 'amber',
+  image_wait: 'amber',
+  ocr_click: 'cyan',
+  ocr_read: 'cyan',
+  screenshot: 'amber',
+  web_connect: 'blue',
+  web_goto: 'blue',
+  web_click: 'blue',
+  web_input: 'indigo',
+  web_wait: 'blue',
+  web_extract: 'cyan',
+  web_select: 'blue',
+  web_eval_js: 'violet',
+  web_switch_tab: 'blue',
+  web_scroll: 'blue',
+  human_approval: 'fuchsia',
+  pool_pop: 'emerald',
+  pool_push: 'emerald',
+  wait: 'slate',
+  set_var: 'emerald',
+  condition_if: 'amber',
+  loop_list: 'emerald',
+  loop: 'violet',
+  loop_control: 'amber',
+  http_request: 'emerald',
+  call_workflow: 'indigo',
+  log_message: 'slate',
+  python_script: 'violet',
+  ai_ask: 'violet',
+  ai_vision: 'violet',
+}
+
+export function getStepAccent(type: string): StepAccentTheme {
+  const family = STEP_ACCENT_BY_TYPE[type] || 'slate'
+  return ACCENT_THEMES[family]
+}
+
+/** Structured rich tokens shown on step cards so every step type reads cleanly at a glance */
+export type StepChip =
+  | { kind: 'coord'; label: string }
+  | { kind: 'selector'; label: string; prefix?: string }
+  | { kind: 'keycap'; keys: string[] }
+  | { kind: 'text'; value: string; prefix?: string }
+  | { kind: 'var_out'; name: string }
+  | { kind: 'var_assign'; key: string; value: string; isExpr?: boolean }
+  | { kind: 'method'; method: string; url: string }
+  | { kind: 'condition'; negate?: boolean; left: string; op: string; right?: string }
+  | { kind: 'flag'; label: string; tone?: 'neutral' | 'blue' | 'emerald' | 'amber' | 'violet' | 'rose' | 'fuchsia' }
+  | { kind: 'template'; filename: string; confidence?: number }
+  | { kind: 'code'; lines: string[]; totalLines: number }
+  | { kind: 'target'; label: string; prefix?: string }
+
+export interface StepVisualSummary {
+  tier: StepPresentation
+  accent: StepAccentTheme
+  chips: StepChip[]
+  /** Fallback / accessible plain text summary */
+  plainText: string
+  /** Optional code snippet preview (python_script / web_eval_js) */
+  codePreview?: { lines: string[]; totalLines: number; lang: 'python' | 'js' }
+  /** Optional template image filename to show mini preview */
+  templatePreview?: string
+  /** Variable produced by this step */
+  outputVar?: string
+}
+
+const COND_OP_MAP: Record<string, string> = {
+  contains: '包含',
+  not_contains: '不包含',
+  contains_any: '包含任一',
+  not_contains_any: '均不含',
+  equals: '=',
+  not_equals: '≠',
+  not_empty: '非空',
+  is_empty: '为空',
+  gt: '>',
+  gte: '≥',
+  lt: '<',
+  lte: '≤',
+  regex: '正则匹配',
+}
+
+export function formatDurationCompact(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '0ms'
+  if (ms >= 1000) return `${+(ms / 1000).toFixed(1)}s`
+  return `${Math.round(ms)}ms`
+}
+
+function parseKeysForCap(raw: string): string[] {
+  return String(raw || '')
+    .split('+')
+    .map((k) => k.trim())
+    .filter(Boolean)
+    .map((k) => {
+      const low = k.toLowerCase()
+      if (low === 'ctrl' || low === 'control') return 'Ctrl'
+      if (low === 'alt') return 'Alt'
+      if (low === 'shift') return 'Shift'
+      if (low === 'win' || low === 'meta' || low === 'cmd') return 'Win'
+      if (low === 'enter' || low === 'return') return '↵ Enter'
+      if (low === 'esc' || low === 'escape') return 'Esc'
+      if (low === 'tab') return 'Tab'
+      if (low === 'space') return 'Space'
+      if (low === 'backspace') return '⌫'
+      if (low === 'delete' || low === 'del') return 'Del'
+      return k.length === 1 ? k.toUpperCase() : k[0].toUpperCase() + k.slice(1)
+    })
+}
+
+export function buildStepVisualSummary(
+  step: WorkflowStep,
+  allWorkflows?: Workflow[]
+): StepVisualSummary {
+  const p = step.params || {}
+  const tier = getStepPresentation(step.type)
+  const accent = getStepAccent(step.type)
+  const chips: StepChip[] = []
+  let plainText = ''
+  let codePreview: StepVisualSummary['codePreview']
+  let templatePreview: string | undefined
+  let outputVar: string | undefined
+
+  switch (step.type) {
+    case 'mouse_click': {
+      if (p.relative_to_card) {
+        const dx = Number(p.card_offset_x || 0)
+        const dy = Number(p.card_offset_y || 0)
+        const label = `卡片偏移 Δ(${dx >= 0 ? '+' : ''}${dx}, ${dy >= 0 ? '+' : ''}${dy})`
+        chips.push({ kind: 'flag', label, tone: 'emerald' })
+        plainText = label
+      } else if (p.tab_name) {
+        chips.push({ kind: 'target', prefix: '页签', label: p.tab_name })
+        plainText = `切换页签「${p.tab_name}」`
+      } else if (p.relative_to_window) {
+        if (p.window_title) chips.push({ kind: 'target', prefix: '窗口', label: String(p.window_title).slice(0, 18) })
+        chips.push({ kind: 'coord', label: `相对 (${p.rel_x ?? 0}, ${p.rel_y ?? 0})` })
+        plainText = `相对「${p.window_title || ''}」(${p.rel_x ?? 0}, ${p.rel_y ?? 0})`
+      } else {
+        chips.push({ kind: 'coord', label: `(${p.x ?? 0}, ${p.y ?? 0})` })
+        plainText = `坐标 (${p.x ?? 0}, ${p.y ?? 0})`
+      }
+      if (p.button === 'right') chips.push({ kind: 'flag', label: '右键', tone: 'amber' })
+      else if (p.button === 'middle') chips.push({ kind: 'flag', label: '中键', tone: 'neutral' })
+      if (Number(p.clicks || 1) > 1) chips.push({ kind: 'flag', label: `×${p.clicks} 连击`, tone: 'blue' })
+      if (p.jitter_px > 0) chips.push({ kind: 'flag', label: `±${p.jitter_px}px` })
+      break
+    }
+
+    case 'mouse_move': {
+      const label = p.relative_to_window
+        ? `相对 (${p.rel_x ?? 0}, ${p.rel_y ?? 0})`
+        : `(${p.x ?? 0}, ${p.y ?? 0})`
+      chips.push({ kind: 'coord', label })
+      plainText = `移动到 ${label}`
+      break
+    }
+
+    case 'mouse_drag': {
+      chips.push({ kind: 'coord', label: `(${p.x1 ?? 0}, ${p.y1 ?? 0}) → (${p.x2 ?? 0}, ${p.y2 ?? 0})` })
+      if (p.duration_sec) chips.push({ kind: 'flag', label: `${p.duration_sec}s` })
+      plainText = `拖拽 (${p.x1},${p.y1}) → (${p.x2},${p.y2})`
+      break
+    }
+
+    case 'mouse_scroll': {
+      const clicks = Number(p.clicks ?? -5)
+      const dir = p.horizontal ? (clicks >= 0 ? '向右' : '向左') : clicks >= 0 ? '向上' : '向下'
+      chips.push({ kind: 'flag', label: `${dir} ${Math.abs(clicks)} 格`, tone: 'blue' })
+      if (p.x !== '' && p.x != null && p.y !== '' && p.y != null) {
+        chips.push({ kind: 'coord', label: `(${p.x}, ${p.y})` })
+      }
+      plainText = `${dir}滚动 ${Math.abs(clicks)} 格`
+      break
+    }
+
+    case 'key_press': {
+      const keys = parseKeysForCap(p.key || 'enter')
+      chips.push({ kind: 'keycap', keys })
+      if (Number(p.count || 1) > 1) chips.push({ kind: 'flag', label: `×${p.count}` })
+      plainText = `按键 ${p.key || 'enter'}`
+      break
+    }
+
+    case 'hotkey': {
+      const keys = parseKeysForCap(p.keys || 'ctrl+c')
+      chips.push({ kind: 'keycap', keys })
+      plainText = String(p.keys || '').toUpperCase()
+      break
+    }
+
+    case 'text_input': {
+      if (p.click_first) {
+        chips.push({ kind: 'coord', label: `先点 (${p.x ?? 0}, ${p.y ?? 0})` })
+      }
+      if (p.text) {
+        chips.push({ kind: 'text', value: String(p.text).slice(0, 60) })
+      } else {
+        chips.push({ kind: 'flag', label: '待填文本', tone: 'amber' })
+      }
+      if (p.clear_before) chips.push({ kind: 'flag', label: '先清空' })
+      if (p.press_enter) chips.push({ kind: 'flag', label: '↵ 回车', tone: 'blue' })
+      if (p.mode && p.mode !== 'auto') {
+        const modeMap: Record<string, string> = {
+          hardware_scancode: '硬件扫描码',
+          remote_paste: '远程粘贴',
+          human_unicode: '拟真输入',
+          unicode: '极速输入',
+          clipboard: '剪贴板',
+        }
+        chips.push({ kind: 'flag', label: modeMap[p.mode] || p.mode })
+      }
+      plainText = String(p.text || '')
+      break
+    }
+
+    case 'clipboard_set': {
+      chips.push({ kind: 'text', prefix: '写入', value: String(p.text || '').slice(0, 48) || '(空)' })
+      plainText = `写入剪贴板 ${p.text || ''}`
+      break
+    }
+
+    case 'clipboard_get': {
+      const out = String(p.save_to || 'clip_text')
+      outputVar = out
+      chips.push({ kind: 'flag', label: '读取系统剪贴板' })
+      if (p.clean_mode && p.clean_mode !== 'trim') chips.push({ kind: 'flag', label: p.clean_mode })
+      chips.push({ kind: 'var_out', name: out })
+      plainText = `剪贴板 → {{${out}}}`
+      break
+    }
+
+    case 'app_launch': {
+      chips.push({ kind: 'selector', prefix: '运行', label: p.target || '未指定程序' })
+      if (p.args) chips.push({ kind: 'flag', label: String(p.args).slice(0, 22) })
+      plainText = `启动 ${p.target || ''}`
+      break
+    }
+
+    case 'window_activate':
+    case 'window_wait': {
+      const target = p.title_pattern || p.process_pattern || '未指定窗口'
+      chips.push({ kind: 'target', prefix: step.type === 'window_wait' ? (p.state === 'close' ? '等待关闭' : '等待出现') : '激活', label: target })
+      if (p.maximize) chips.push({ kind: 'flag', label: '最大化', tone: 'blue' })
+      plainText = `窗口「${target}」`
+      break
+    }
+
+    case 'uia_click':
+    case 'uia_set_text':
+    case 'uia_get_text': {
+      const ctrl = p.control_name || p.automation_id || p.control_type || '未拾取控件'
+      chips.push({ kind: 'selector', prefix: 'UIA', label: ctrl })
+      if (p.window_title) chips.push({ kind: 'flag', label: String(p.window_title).slice(0, 16) })
+      if (step.type === 'uia_set_text' && p.text) chips.push({ kind: 'text', value: String(p.text).slice(0, 32) })
+      if (step.type === 'uia_get_text') {
+        const out = String(p.save_to || 'ctrl_text')
+        outputVar = out
+        chips.push({ kind: 'var_out', name: out })
+      }
+      plainText = `控件 ${ctrl}`
+      break
+    }
+
+    case 'image_click':
+    case 'image_wait': {
+      if (p.template) {
+        templatePreview = p.template
+        chips.push({ kind: 'template', filename: p.template, confidence: p.confidence ?? 0.82 })
+      } else {
+        chips.push({ kind: 'flag', label: '待框选找图模板', tone: 'amber' })
+      }
+      if (step.type === 'image_wait') {
+        chips.push({ kind: 'flag', label: p.state === 'disappear' ? '等待消失' : '等待出现', tone: 'blue' })
+      }
+      if (p.save_to) {
+        const out = String(p.save_to)
+        outputVar = out
+        chips.push({ kind: 'var_out', name: out })
+      }
+      plainText = `模板 ${p.template || '未选'}`
+      break
+    }
+
+    case 'ocr_click': {
+      chips.push({ kind: 'text', prefix: '找字', value: p.query || '待填文字' })
+      if (p.exact) chips.push({ kind: 'flag', label: '精确' })
+      if (p.window_title) chips.push({ kind: 'flag', label: String(p.window_title).slice(0, 16) })
+      plainText = `点击文字「${p.query || ''}」`
+      break
+    }
+
+    case 'ocr_read': {
+      const out = String(p.save_to || 'screen_text')
+      outputVar = out
+      const scope = p.region
+        ? `框选区域 ${p.region.width}×${p.region.height}`
+        : p.window_title
+        ? `窗口「${String(p.window_title).slice(0, 16)}」`
+        : '全屏识别'
+      chips.push({ kind: 'flag', label: scope, tone: 'blue' })
+      chips.push({ kind: 'var_out', name: out })
+      plainText = `${scope} → {{${out}}}`
+      break
+    }
+
+    case 'screenshot': {
+      const out = String(p.save_to || 'shot_path')
+      outputVar = out
+      chips.push({ kind: 'flag', label: p.window_title ? `窗口「${String(p.window_title).slice(0, 16)}」` : '全屏留档' })
+      chips.push({ kind: 'var_out', name: out })
+      plainText = `截图 → {{${out}}}`
+      break
+    }
+
+    case 'web_connect': {
+      chips.push({ kind: 'flag', label: p.mode === 'persistent' ? '独立浏览器' : 'CDP 接管', tone: 'blue' })
+      if (p.mode !== 'persistent' && p.cdp_url) chips.push({ kind: 'selector', label: p.cdp_url })
+      plainText = p.mode === 'persistent' ? '启动独立浏览器' : `CDP ${p.cdp_url || ''}`
+      break
+    }
+
+    case 'web_goto': {
+      chips.push({ kind: 'selector', prefix: 'URL', label: p.url || 'https://' })
+      plainText = p.url || ''
+      break
+    }
+
+    case 'web_click':
+    case 'web_wait':
+    case 'web_select': {
+      chips.push({ kind: 'selector', label: p.selector || '未拾取元素' })
+      if (step.type === 'web_wait' && p.state) chips.push({ kind: 'flag', label: p.state })
+      if (step.type === 'web_select' && (p.label || p.value)) chips.push({ kind: 'text', value: p.label || p.value })
+      if (step.type === 'web_click' && Number(p.clicks || 1) > 1) chips.push({ kind: 'flag', label: `×${p.clicks}`, tone: 'blue' })
+      plainText = p.selector || ''
+      break
+    }
+
+    case 'web_input': {
+      chips.push({ kind: 'selector', label: p.selector || '未拾取输入框' })
+      if (p.text) chips.push({ kind: 'text', value: String(p.text).slice(0, 42) })
+      if (p.press_enter) chips.push({ kind: 'flag', label: '↵ 回车', tone: 'blue' })
+      plainText = `${p.selector || ''} ← ${p.text || ''}`
+      break
+    }
+
+    case 'web_extract': {
+      const out = String(p.save_to || 'web_data')
+      outputVar = out
+      chips.push({ kind: 'selector', label: p.selector || '未拾取元素' })
+      chips.push({ kind: 'var_out', name: out })
+      plainText = `提取 ${p.selector || ''} → {{${out}}}`
+      break
+    }
+
+    case 'web_eval_js': {
+      const out = String(p.save_to || 'js_result')
+      outputVar = out
+      const rawLines = String(p.script || '').split('\n')
+      codePreview = { lines: rawLines.slice(0, 2), totalLines: rawLines.length, lang: 'js' }
+      chips.push({ kind: 'var_out', name: out })
+      plainText = `JS → {{${out}}}`
+      break
+    }
+
+    case 'web_switch_tab': {
+      chips.push({ kind: 'target', prefix: p.new_url ? '新建页签' : '切换页签', label: p.new_url || p.match || `#${p.index || 0}` })
+      plainText = p.new_url || p.match || ''
+      break
+    }
+
+    case 'web_scroll': {
+      chips.push(p.selector ? { kind: 'selector', prefix: '滚至', label: p.selector } : { kind: 'flag', label: `ΔY ${p.delta_y ?? 600}px`, tone: 'blue' })
+      plainText = p.selector || `滚动 ${p.delta_y ?? 600}px`
+      break
+    }
+
+    case 'human_approval': {
+      const out = String(p.save_to || 'client_feedback')
+      outputVar = out
+      const typeLabel =
+        p.approval_type === 'text_input'
+          ? '回复反写'
+          : p.approval_type === 'click_point'
+          ? '点图回传'
+          : p.approval_type === 'choice'
+          ? '多选审批'
+          : '确认审批'
+      chips.push({ kind: 'flag', label: typeLabel, tone: 'fuchsia' })
+      if (p.capture_mode && p.capture_mode !== 'none') {
+        const capMap: Record<string, string> = {
+          region: '区域截图',
+          full_screen: '全屏截图',
+          web_selector: '网页截图',
+          window: '窗口截图',
+        }
+        chips.push({ kind: 'flag', label: capMap[p.capture_mode] || p.capture_mode })
+      }
+      chips.push({ kind: 'var_out', name: out })
+      plainText = `${typeLabel} → {{${out}}}`
+      break
+    }
+
+    case 'pool_pop': {
+      const out = String(p.save_to || 'pool_item')
+      outputVar = out
+      chips.push({ kind: 'target', prefix: '数据池', label: p.pool_name || '未选数据池' })
+      chips.push({ kind: 'var_out', name: out })
+      plainText = `取数 ${p.pool_name || ''} → {{${out}}}`
+      break
+    }
+
+    case 'pool_push': {
+      chips.push({ kind: 'target', prefix: '写入池', label: p.pool_name || '未选数据池' })
+      if (p.value) chips.push({ kind: 'text', value: String(p.value).slice(0, 32) })
+      plainText = `写入 ${p.pool_name || ''}`
+      break
+    }
+
+    case 'wait': {
+      const idleCap = Number(p.idle_cap_ms ?? 1400)
+      const ms = Number(p.ms ?? 1000)
+      plainText = p.smart_wait ? `智能等待 ≤${formatDurationCompact(idleCap)} (原 ${formatDurationCompact(ms)})` : `固定等待 ${formatDurationCompact(ms)}`
+      break
+    }
+
+    case 'set_var': {
+      const out = String(p.key || 'my_var')
+      outputVar = out
+      chips.push({
+        kind: 'var_assign',
+        key: out,
+        value: String(p.value ?? '').slice(0, 42) || '""',
+        isExpr: !!p.is_expression,
+      })
+      plainText = `{{${out}}} = ${p.value ?? ''}`
+      break
+    }
+
+    case 'condition_if': {
+      const ct = p.cond_type || 'expr'
+      if (ct === 'var_check') {
+        const opTxt = COND_OP_MAP[p.op || 'contains'] || p.op || '包含'
+        const needsTgt = !['not_empty', 'is_empty'].includes(p.op || 'contains')
+        chips.push({
+          kind: 'condition',
+          negate: !!p.negate,
+          left: `{{${p.var_name || 'card_text'}}}`,
+          op: opTxt,
+          right: needsTgt ? String(p.target || '') : undefined,
+        })
+        plainText = `若 {{${p.var_name || 'card_text'}}} ${opTxt} ${p.target || ''}`
+      } else if (ct === 'screen_text') {
+        const scope = p.use_current_card_region ? '卡片内' : p.region ? '框选区' : '屏幕'
+        chips.push({
+          kind: 'condition',
+          negate: !!p.negate,
+          left: `${scope}文字`,
+          op: p.match_mode === 'not_exists' ? '未出现' : '出现',
+          right: p.query || '',
+        })
+        plainText = `${scope}${p.match_mode === 'not_exists' ? '未出现' : '出现'}「${p.query || ''}」`
+      } else if (ct === 'screen_image') {
+        if (p.template) templatePreview = p.template
+        const scope = p.use_current_card_region ? '卡片内' : '屏幕'
+        chips.push({
+          kind: 'condition',
+          negate: !!p.negate,
+          left: `${scope}图像`,
+          op: p.match_mode === 'not_exists' ? '未出现' : '出现',
+          right: p.template || '未选模板',
+        })
+        plainText = `${scope}图像 ${p.template || ''}`
+      } else if (ct === 'web_element') {
+        chips.push({
+          kind: 'condition',
+          negate: !!p.negate,
+          left: `${p.within_current_card ? '卡片内 ' : ''}${p.selector || '元素'}`,
+          op: p.match_mode || 'exists',
+          right: p.target || undefined,
+        })
+        plainText = `网页元素 ${p.selector || ''}`
+      } else {
+        const expr = String(p.expression || 'True')
+        chips.push({ kind: 'condition', negate: !!p.negate, left: expr, op: '' })
+        plainText = expr
+      }
+      break
+    }
+
+    case 'loop_list': {
+      const out = String(p.item_var || 'card_text')
+      outputVar = out
+      const sm = p.source_mode || 'web_cards'
+      if (sm === 'web_cards') {
+        chips.push({ kind: 'selector', prefix: '网页卡片', label: p.selector || '待拾取' })
+      } else if (sm === 'ocr_items') {
+        chips.push({ kind: 'text', prefix: 'OCR卡片', value: p.query || '待填文字' })
+      } else if (sm === 'image_items') {
+        if (p.template) templatePreview = p.template
+        chips.push({ kind: 'flag', label: `找图 ${p.template || '待框选'}`, tone: 'amber' })
+      } else {
+        chips.push({ kind: 'coord', label: `网格 Δ(${p.step_x || 0}, ${p.step_y || 90})` })
+      }
+      chips.push({ kind: 'flag', label: p.click_before_children === false ? '卡内操作' : '点开卡片', tone: 'emerald' })
+      if (p.max_items) chips.push({ kind: 'flag', label: `限${p.max_items}张` })
+      if (p.dedupe !== false) chips.push({ kind: 'flag', label: '防重' })
+      if (p.auto_scroll !== false) chips.push({ kind: 'flag', label: '滚屏' })
+      chips.push({ kind: 'var_out', name: out })
+      plainText = `遍历卡片 → {{${out}}}`
+      break
+    }
+
+    case 'loop': {
+      const lm = p.loop_mode || 'times'
+      if (lm === 'data_pool') {
+        const out = String(p.item_var || 'row')
+        outputVar = out
+        chips.push({ kind: 'target', prefix: '数据池', label: p.pool_name || '未选' })
+        chips.push({ kind: 'var_out', name: out })
+        if (p.max_items) chips.push({ kind: 'flag', label: `限${p.max_items}轮` })
+      } else if (lm === 'text_lines') {
+        const out = String(p.item_var || 'kw')
+        outputVar = out
+        const cnt = String(p.items_text || '')
+          .split('\n')
+          .filter((x) => x.trim()).length
+        chips.push({ kind: 'flag', label: `文本清单 · ${cnt} 项`, tone: 'violet' })
+        chips.push({ kind: 'var_out', name: out })
+      } else if (lm === 'for_each') {
+        const out = String(p.item_var || 'item')
+        outputVar = out
+        chips.push({ kind: 'flag', label: `遍历 {{${p.items || 'items'}}}`, tone: 'violet' })
+        chips.push({ kind: 'var_out', name: out })
+      } else if (lm === 'while') {
+        chips.push({ kind: 'selector', prefix: 'while', label: p.expression || 'True' })
+        chips.push({ kind: 'flag', label: `上限 ${p.max_items || p.max_iterations || 50} 轮` })
+      } else {
+        chips.push({ kind: 'flag', label: `重复 ${p.times ?? 3} 次`, tone: 'violet' })
+      }
+      plainText = `循环 ${lm}`
+      break
+    }
+
+    case 'loop_control': {
+      const isBreak = (p.action || 'continue') === 'break'
+      chips.push({
+        kind: 'flag',
+        label: isBreak ? '⏹ 跳出当前循环 (break)' : '⏭ 跳过本轮继续下一项 (continue)',
+        tone: isBreak ? 'rose' : 'amber',
+      })
+      plainText = isBreak ? 'break' : 'continue'
+      break
+    }
+
+    case 'http_request': {
+      const out = String(p.save_to || 'http_resp')
+      outputVar = out
+      chips.push({ kind: 'method', method: (p.method || 'GET').toUpperCase(), url: p.url || 'https://' })
+      chips.push({ kind: 'var_out', name: out })
+      plainText = `${p.method || 'GET'} ${p.url || ''}`
+      break
+    }
+
+    case 'call_workflow': {
+      const wfName = allWorkflows?.find((w) => w.id === p.workflow_id)?.name || p.workflow_id || '未选择子流程'
+      chips.push({ kind: 'target', prefix: '子流程', label: wfName })
+      plainText = `调用子流程 ${wfName}`
+      break
+    }
+
+    case 'log_message': {
+      const lvl = p.level || 'info'
+      chips.push({
+        kind: 'flag',
+        label: lvl.toUpperCase(),
+        tone: lvl === 'success' ? 'emerald' : lvl === 'warn' ? 'amber' : 'blue',
+      })
+      chips.push({ kind: 'text', value: String(p.message || '').slice(0, 56) })
+      plainText = String(p.message || '')
+      break
+    }
+
+    case 'python_script': {
+      const rawLines = String(p.code || '')
+        .split('\n')
+        .filter((l) => l.trim().length > 0)
+      codePreview = {
+        lines: rawLines.slice(0, 3),
+        totalLines: String(p.code || '').split('\n').length,
+        lang: 'python',
+      }
+      chips.push({ kind: 'flag', label: `${codePreview.totalLines} 行 Python`, tone: 'violet' })
+      plainText = `${codePreview.totalLines} 行 Python`
+      break
+    }
+
+    case 'ai_ask': {
+      const out = String(p.save_to || 'ai_reply')
+      outputVar = out
+      chips.push({ kind: 'text', value: String(p.prompt || '').slice(0, 52) })
+      if (p.expect_json) chips.push({ kind: 'flag', label: 'JSON', tone: 'violet' })
+      chips.push({ kind: 'var_out', name: out })
+      plainText = String(p.prompt || '')
+      break
+    }
+
+    case 'ai_vision': {
+      const out = String(p.save_to || 'ai_pos')
+      outputVar = out
+      chips.push({ kind: 'text', value: String(p.prompt || '').slice(0, 52) })
+      if (p.auto_click) chips.push({ kind: 'flag', label: '自动点击', tone: 'violet' })
+      chips.push({ kind: 'var_out', name: out })
+      plainText = String(p.prompt || '')
+      break
+    }
+
+    default: {
+      const def = ACTION_MAP[step.type]
+      plainText = def?.desc || step.type
+      break
+    }
+  }
+
+  return {
+    tier,
+    accent,
+    chips,
+    plainText,
+    codePreview,
+    templatePreview,
+    outputVar,
+  }
+}

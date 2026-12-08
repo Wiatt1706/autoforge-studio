@@ -18,6 +18,8 @@ import {
   X,
   Zap,
   Clock,
+  Code2,
+  ChevronRight,
 } from 'lucide-react'
 import { ACTION_MAP } from '../../constants/actions'
 import { api } from '../../api/client'
@@ -26,6 +28,8 @@ import { Switch } from '../ui/switch'
 import { Button } from '../ui/button'
 import { SimpleSelect } from '../ui/select'
 import { getStepVisualMeta } from '../ui/BrandIcons'
+import { getStepAccent } from './stepRegistry'
+import { findStepBreadcrumb } from './stepTree'
 import { cn } from '../../lib/utils'
 
 interface Props {
@@ -35,6 +39,8 @@ interface Props {
   allWorkflows: Workflow[]
   onClose?: () => void
   onChange: (updated: WorkflowStep) => void
+  onSelectStep?: (stepId: string) => void
+  onOpenCode?: (stepId: string) => void
   onRunFromHere: (stepId: string) => void
   onRunToHere: (stepId: string) => void
   onReplayThenRecordAfter: (stepId: string) => void
@@ -49,6 +55,8 @@ export const StepInspector: React.FC<Props> = ({
   allWorkflows,
   onClose,
   onChange,
+  onSelectStep,
+  onOpenCode,
   onRunFromHere,
   onRunToHere,
   onReplayThenRecordAfter,
@@ -93,10 +101,14 @@ export const StepInspector: React.FC<Props> = ({
 
   if (!step) {
     return (
-      <div className="h-full flex flex-col items-center justify-center text-slate-500 p-6 text-center">
-        <Sliders className="w-10 h-10 mb-3 opacity-30" />
-        <p className="text-sm font-medium text-slate-400">选择左侧步骤以编辑属性</p>
-        <p className="text-xs mt-1 text-slate-500">支持断点调试、从此处运行、跑完此处接着录制、手机审批与消费数据池</p>
+      <div className="h-full flex flex-col items-center justify-center p-7 text-center bg-[#fafbfd]">
+        <div className="w-12 h-12 rounded-2xl bg-white border border-[#e4e6ed] shadow-xs flex items-center justify-center mb-3.5 text-[#94a3b8]">
+          <Sliders className="w-5 h-5" />
+        </div>
+        <p className="text-[13.5px] font-semibold text-[#18181b]">选择左侧步骤以编辑属性</p>
+        <p className="text-[11.5px] mt-1.5 text-[#64748b] leading-relaxed max-w-[240px]">
+          支持屏幕拾取、单步试跑、断点调试、从此处运行与代码视图双向联动
+        </p>
       </div>
     )
   }
@@ -409,23 +421,62 @@ export const StepInspector: React.FC<Props> = ({
   )
 
   const visMeta = getStepVisualMeta(step.type)
+  const accMeta = getStepAccent(step.type)
   const StepIconComp = visMeta.icon
+  const breadcrumb = findStepBreadcrumb(workflow.steps, step.id)
 
   return (
     <div className="h-full flex flex-col bg-white">
       {/* Header */}
-      <div className="px-4 py-3 border-b border-[#e4e4e7] space-y-2.5 bg-[#fafafa]">
+      <div className="px-4 py-3 border-b border-[#e5e7ef] space-y-2.5 bg-[#fafbfd]">
+        {breadcrumb && breadcrumb.length > 1 && (
+          <div className="flex items-center gap-1 text-[10.5px] text-[#64748b] flex-wrap">
+            {breadcrumb.slice(0, -1).map((item, idx) => (
+              <React.Fragment key={item.step.id}>
+                {idx > 0 && <ChevronRight className="w-3 h-3 text-[#cbd5e1]" />}
+                <button
+                  type="button"
+                  onClick={() => onSelectStep?.(item.step.id)}
+                  className="hover:text-[#1d4ed8] hover:underline truncate max-w-[130px]"
+                >
+                  {item.step.name}
+                </button>
+              </React.Fragment>
+            ))}
+            <ChevronRight className="w-3 h-3 text-[#cbd5e1]" />
+            <span className="font-medium text-[#1d4ed8]">
+              {breadcrumb[breadcrumb.length - 1].branchFromParent === 'else_children' ? 'ELSE 分支' : '嵌套步骤'}
+            </span>
+          </div>
+        )}
+
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className={cn('w-8 h-8 rounded-lg border flex items-center justify-center shrink-0', visMeta.iconBg, visMeta.iconColor, visMeta.accentBorder)}>
+            <div className={cn('w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.8)]', accMeta.iconBg, accMeta.iconText, accMeta.iconBorder)}>
               <StepIconComp className="w-4 h-4" />
             </div>
-            <div className="min-w-0">
-              <div className="text-[10.5px] font-mono text-[#71717a] uppercase tracking-wider">{step.type}</div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-[10px] font-mono text-[#64748b] uppercase tracking-wider truncate">{step.type}</span>
+                <span className={cn('px-1.5 py-[1px] rounded-full border text-[9.5px] font-medium whitespace-nowrap shrink-0', accMeta.tagBg, accMeta.tagText, accMeta.tagBorder)}>
+                  {visMeta.tagLabel}
+                </span>
+              </div>
               <div className="text-[14px] font-semibold text-[#18181b] truncate">{def?.label || step.type}</div>
             </div>
           </div>
           <div className="flex items-center gap-1 shrink-0">
+            {onOpenCode && (
+              <Button
+                variant="outline"
+                size="xs"
+                onClick={() => onOpenCode(step.id)}
+                title="在分屏/代码视图中定位此步骤对应的 Python 代码"
+              >
+                <Code2 className="w-3 h-3 text-[#2563eb]" />
+                代码
+              </Button>
+            )}
             <Button
               variant="outline"
               size="xs"
@@ -437,7 +488,7 @@ export const StepInspector: React.FC<Props> = ({
               试跑
             </Button>
             {onClose && (
-              <Button variant="ghost" size="iconSm" onClick={onClose} className="xl:hidden">
+              <Button variant="ghost" size="iconSm" onClick={onClose} title="收起属性面板">
                 <X className="w-4 h-4" />
               </Button>
             )}
@@ -451,21 +502,21 @@ export const StepInspector: React.FC<Props> = ({
             className="af-btn-secondary py-1.5 px-2 text-[11px]"
             title="从头运行并在本步骤执行完后停下"
           >
-            <StepForward className="w-3 h-3 text-sky-400" /> 跑至此处
+            <StepForward className="w-3 h-3 text-[#0284c7]" /> 跑至此处
           </button>
           <button
             onClick={() => onRunFromHere(step.id)}
             className="af-btn-secondary py-1.5 px-2 text-[11px]"
             title="跳过前面步骤，直接从本步骤往后运行"
           >
-            <FastForward className="w-3 h-3 text-blue-400" /> 从此运行
+            <FastForward className="w-3 h-3 text-[#2563eb]" /> 从此运行
           </button>
           <button
             onClick={() => onReplayThenRecordAfter(step.id)}
             className="af-btn-secondary py-1.5 px-2 text-[11px]"
             title="先自动复现到这一步，完成后自动进入衔接录制并插在此步后面"
           >
-            <CircleDot className="w-3 h-3 text-rose-400" /> 跑完接录
+            <CircleDot className="w-3 h-3 text-[#dc2626]" /> 跑完接录
           </button>
         </div>
       </div>
@@ -585,7 +636,7 @@ export const StepInspector: React.FC<Props> = ({
             {p.capture_mode === 'web_selector' && (
               <div className="space-y-1.5">
                 <button onClick={() => handlePickWebElement('web_selector')} disabled={!!busyTool} className="af-btn-secondary w-full text-xs">
-                  <Globe className="w-3.5 h-3.5 text-indigo-400" /> 从浏览器拾取目标截图元素
+                  <Globe className="w-3.5 h-3.5 text-[#4f46e5]" /> 从浏览器拾取目标截图元素
                 </button>
                 <input className="af-input font-mono text-xs" value={p.web_selector ?? ''} onChange={(e) => updateParam('web_selector', e.target.value)} placeholder="例如 img.captcha-img 或 .verify-box" />
               </div>
@@ -593,10 +644,10 @@ export const StepInspector: React.FC<Props> = ({
             {p.capture_mode === 'region' && (
               <div className="space-y-1.5">
                 <button onClick={() => handleCropTemplate(false)} disabled={!!busyTool} className="af-btn-secondary w-full text-xs">
-                  <Crop className="w-3.5 h-3.5 text-amber-400" /> ✂ 框选发给手机的屏幕区域
+                  <Crop className="w-3.5 h-3.5 text-[#d97706]" /> ✂ 框选发给手机的屏幕区域
                 </button>
                 {p.region && (
-                  <div className="text-[11px] font-mono text-cyan-300">
+                  <div className="text-[11px] font-mono text-[#0e7490]">
                     已框选：({p.region.left}, {p.region.top}) {p.region.width}×{p.region.height}
                   </div>
                 )}
@@ -643,7 +694,7 @@ export const StepInspector: React.FC<Props> = ({
                       disabled={!!busyTool}
                       className="af-btn-secondary w-full text-xs"
                     >
-                      <Crosshair className="w-3.5 h-3.5 text-cyan-400" />
+                      <Crosshair className="w-3.5 h-3.5 text-[#0891b2]" />
                       {p.target_x != null && p.target_y != null
                         ? `重选目标输入分段 (${p.target_x}, ${p.target_y})`
                         : '拾取目标输入框位置（留空则在当前焦点写入）'}
@@ -676,7 +727,7 @@ export const StepInspector: React.FC<Props> = ({
             )}
 
             {p.approval_type === 'click_point' && (
-              <label className="flex items-center gap-1.5 text-xs text-slate-300">
+              <label className="flex items-center gap-1.5 text-xs text-[#3f3f46]">
                 <input type="checkbox" checked={p.auto_click_point !== false} onChange={(e) => updateParam('auto_click_point', e.target.checked)} />
                 收到手机端标点后，自动在桌面对应物理像素位置拟真点击！
               </label>
@@ -822,8 +873,8 @@ export const StepInspector: React.FC<Props> = ({
         {step.type === 'mouse_drag' && (
           <div className="space-y-3">
             <div className="grid grid-cols-2 gap-2">
-              <button onClick={() => handlePickPoint('drag_start')} className="af-btn-secondary text-xs"><Crosshair className="w-3.5 h-3.5 text-cyan-400" /> 取起点 ({p.x1},{p.y1})</button>
-              <button onClick={() => handlePickPoint('drag_end')} className="af-btn-secondary text-xs"><Crosshair className="w-3.5 h-3.5 text-emerald-400" /> 取终点 ({p.x2},{p.y2})</button>
+              <button onClick={() => handlePickPoint('drag_start')} className="af-btn-secondary text-xs"><Crosshair className="w-3.5 h-3.5 text-[#0891b2]" /> 取起点 ({p.x1},{p.y1})</button>
+              <button onClick={() => handlePickPoint('drag_end')} className="af-btn-secondary text-xs"><Crosshair className="w-3.5 h-3.5 text-[#059669]" /> 取终点 ({p.x2},{p.y2})</button>
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div><label className="af-label">起点 X1</label><input type="number" className="af-input font-mono" value={p.x1 ?? 0} onChange={(e) => updateParam('x1', Number(e.target.value))} /></div>
@@ -839,7 +890,7 @@ export const StepInspector: React.FC<Props> = ({
           <div className="space-y-3">
             <div className="grid grid-cols-2 gap-2">
               <div><label className="af-label">滚动刻度（负向下）</label><input type="number" className="af-input font-mono" value={p.clicks ?? -5} onChange={(e) => updateParam('clicks', Number(e.target.value))} /></div>
-              <div className="flex items-end pb-1.5"><label className="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" checked={!!p.horizontal} onChange={(e) => updateParam('horizontal', e.target.checked)} /> 水平滚轮</label></div>
+              <div className="flex items-end pb-1.5"><label className="flex items-center gap-2 text-xs text-[#3f3f46]"><input type="checkbox" checked={!!p.horizontal} onChange={(e) => updateParam('horizontal', e.target.checked)} /> 水平滚轮</label></div>
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div><label className="af-label">目标 X（留空原地滚）</label><input className="af-input font-mono" value={p.x ?? ''} onChange={(e) => updateParam('x', e.target.value)} /></div>
@@ -893,7 +944,7 @@ export const StepInspector: React.FC<Props> = ({
               </div>
               <div><label className="af-label">字符间隔(ms)</label><input type="number" className="af-input font-mono" value={p.char_delay_ms ?? 22} onChange={(e) => updateParam('char_delay_ms', Number(e.target.value))} /></div>
             </div>
-            <div className="flex flex-wrap gap-4 text-xs text-slate-300">
+            <div className="flex flex-wrap gap-4 text-xs text-[#3f3f46]">
               <label className="flex items-center gap-1.5"><input type="checkbox" checked={!!p.clear_before} onChange={(e) => updateParam('clear_before', e.target.checked)} /> 先清空</label>
               <label className="flex items-center gap-1.5"><input type="checkbox" checked={!!p.press_enter} onChange={(e) => updateParam('press_enter', e.target.checked)} /> 回车</label>
               <label className="flex items-center gap-1.5"><input type="checkbox" checked={!!p.click_first} onChange={(e) => updateParam('click_first', e.target.checked)} /> 先点击聚焦</label>
@@ -947,7 +998,7 @@ export const StepInspector: React.FC<Props> = ({
             <div className="grid grid-cols-2 gap-2">
               <div><label className="af-label">超时（秒）</label><input type="number" className="af-input font-mono" value={p.timeout_sec ?? 5} onChange={(e) => updateParam('timeout_sec', Number(e.target.value))} /></div>
               {step.type === 'window_activate' ? (
-                <div className="flex items-end pb-1.5"><label className="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" checked={!!p.maximize} onChange={(e) => updateParam('maximize', e.target.checked)} /> 最大化</label></div>
+                <div className="flex items-end pb-1.5"><label className="flex items-center gap-2 text-xs text-[#3f3f46]"><input type="checkbox" checked={!!p.maximize} onChange={(e) => updateParam('maximize', e.target.checked)} /> 最大化</label></div>
               ) : (
                 <div>
                   <label className="af-label">等待状态</label>
@@ -1014,7 +1065,7 @@ export const StepInspector: React.FC<Props> = ({
                 <div><label className="af-label">查找并点击的屏幕文字</label><input className="af-input" value={p.query ?? ''} onChange={(e) => updateParam('query', e.target.value)} /></div>
                 <div className="grid grid-cols-2 gap-2">
                   <div><label className="af-label">超时（秒）</label><input type="number" className="af-input font-mono" value={p.timeout_sec ?? 8} onChange={(e) => updateParam('timeout_sec', Number(e.target.value))} /></div>
-                  <div className="flex items-end gap-3 pb-1.5 text-xs text-slate-300">
+                  <div className="flex items-end gap-3 pb-1.5 text-xs text-[#3f3f46]">
                     <label className="flex items-center gap-1"><input type="checkbox" checked={!!p.exact} onChange={(e) => updateParam('exact', e.target.checked)} /> 精确</label>
                     <label className="flex items-center gap-1"><input type="checkbox" checked={!!p.use_regex} onChange={(e) => updateParam('use_regex', e.target.checked)} /> 正则</label>
                   </div>
@@ -1026,15 +1077,15 @@ export const StepInspector: React.FC<Props> = ({
               <div className="space-y-2.5">
                 <div className="af-subcard p-2.5 space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-[11px] text-slate-300 font-medium">巡检识别区域（可选，留空识别整个窗口/全屏）</span>
+                    <span className="text-[11px] text-[#3f3f46] font-medium">巡检识别区域（可选，留空识别整个窗口/全屏）</span>
                     {p.region && (
-                      <button type="button" onClick={() => updateParam('region', null)} className="text-[10.5px] text-slate-400 hover:text-rose-300">
+                      <button type="button" onClick={() => updateParam('region', null)} className="text-[10.5px] text-[#71717a] hover:text-[#dc2626]">
                         清除框选
                       </button>
                     )}
                   </div>
                   <button type="button" onClick={() => handleCropTemplate(false)} disabled={!!busyTool} className="af-btn-secondary w-full text-xs">
-                    <Crop className="w-3.5 h-3.5 text-amber-400" />
+                    <Crop className="w-3.5 h-3.5 text-[#d97706]" />
                     {p.region ? `重选区域 (${p.region.left},${p.region.top} · ${p.region.width}×${p.region.height})` : '✂ 框选局部巡检区域'}
                   </button>
                 </div>
@@ -1101,7 +1152,7 @@ export const StepInspector: React.FC<Props> = ({
                     ]}
                   />
                 </div>
-                <div className="flex items-end pb-1.5"><label className="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" checked={!!p.headless} onChange={(e) => updateParam('headless', e.target.checked)} /> 无头模式</label></div>
+                <div className="flex items-end pb-1.5"><label className="flex items-center gap-2 text-xs text-[#3f3f46]"><input type="checkbox" checked={!!p.headless} onChange={(e) => updateParam('headless', e.target.checked)} /> 无头模式</label></div>
               </div>
             )}
           </div>
@@ -1128,7 +1179,7 @@ export const StepInspector: React.FC<Props> = ({
 
         {(step.type === 'web_click' || step.type === 'web_input' || step.type === 'web_wait' || step.type === 'web_extract' || step.type === 'web_select') && (
           <div className="space-y-3">
-            <button onClick={() => handlePickWebElement('selector')} disabled={!!busyTool} className="w-full af-btn-secondary border-indigo-500/40 text-indigo-300 hover:bg-indigo-500/15 py-2 text-xs">
+            <button onClick={() => handlePickWebElement('selector')} disabled={!!busyTool} className="w-full af-btn-secondary border-[#c7d2fe] bg-[#eef2ff]/60 text-[#4338ca] hover:bg-[#e0e7ff] py-2 text-xs">
               {busyTool === 'webpick' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Globe className="w-4 h-4" />}
               从实时浏览器画面拾取网页元素 (CDP)
             </button>
@@ -1153,7 +1204,7 @@ export const StepInspector: React.FC<Props> = ({
                   </div>
                   <div><label className="af-label">间隔(ms)</label><input type="number" className="af-input font-mono" value={p.delay_ms ?? 35} onChange={(e) => updateParam('delay_ms', Number(e.target.value))} /></div>
                 </div>
-                <div className="flex gap-4 text-xs text-slate-300">
+                <div className="flex gap-4 text-xs text-[#3f3f46]">
                   <label className="flex items-center gap-1.5"><input type="checkbox" checked={!!p.clear_before} onChange={(e) => updateParam('clear_before', e.target.checked)} /> 先清空</label>
                   <label className="flex items-center gap-1.5"><input type="checkbox" checked={!!p.press_enter} onChange={(e) => updateParam('press_enter', e.target.checked)} /> 回车</label>
                 </div>
@@ -1962,11 +2013,11 @@ export const StepInspector: React.FC<Props> = ({
           <div className="space-y-3">
             <div><label className="af-label">AI Prompt</label><textarea rows={4} className="af-input text-xs" value={p.prompt ?? ''} onChange={(e) => updateParam('prompt', e.target.value)} /></div>
             {step.type === 'ai_ask' ? (
-              <label className="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" checked={!!p.expect_json} onChange={(e) => updateParam('expect_json', e.target.checked)} /> 结构化 JSON</label>
+              <label className="flex items-center gap-2 text-xs text-[#3f3f46]"><input type="checkbox" checked={!!p.expect_json} onChange={(e) => updateParam('expect_json', e.target.checked)} /> 结构化 JSON</label>
             ) : (
               <>
                 {renderWindowPicker('window_title', '截图范围窗口')}
-                <label className="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" checked={!!p.auto_click} onChange={(e) => updateParam('auto_click', e.target.checked)} /> 识别到坐标后自动点击</label>
+                <label className="flex items-center gap-2 text-xs text-[#3f3f46]"><input type="checkbox" checked={!!p.auto_click} onChange={(e) => updateParam('auto_click', e.target.checked)} /> 识别到坐标后自动点击</label>
               </>
             )}
             <div><label className="af-label">存入变量</label><input className="af-input font-mono" value={p.save_to ?? (step.type === 'ai_ask' ? 'ai_reply' : 'ai_pos')} onChange={(e) => updateParam('save_to', e.target.value)} /></div>

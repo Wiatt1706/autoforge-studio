@@ -1,23 +1,59 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import Editor, { Monaco } from '@monaco-editor/react'
-import { Crosshair, Crop, Globe, Sparkles, BookOpen, Loader2, Smartphone, Database, RefreshCw, AlertTriangle, CheckCircle2 } from 'lucide-react'
+import {
+  AlertTriangle,
+  BookOpen,
+  CheckCircle2,
+  ChevronRight,
+  Crop,
+  Crosshair,
+  Database,
+  Globe,
+  ListTree,
+  Loader2,
+  RefreshCw,
+  SlidersHorizontal,
+  Smartphone,
+  Sparkles,
+} from 'lucide-react'
 import { api } from '../../api/client'
+import type { StepExecState, WorkflowStep } from '../../types'
+import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
+import { getStepVisualMeta } from '../ui/BrandIcons'
+import { getStepAccent } from './stepRegistry'
+import {
+  findStepAtCodeLine,
+  findStepBreadcrumb,
+  parseCodeStepRanges,
+  type CodeStepRange,
+} from './stepTree'
+import { cn } from '../../lib/utils'
 
 interface Props {
   code: string
   cdpUrl: string
+  steps?: WorkflowStep[]
   stepCount?: number
+  selectedStepId?: string | null
+  hoveredStepId?: string | null
+  activeRunningStepId?: string | null
+  stepStates?: Record<string, StepExecState>
+  focusStepTick?: number
+  compactToolbar?: boolean
   syncError?: string | null
   syncing?: boolean
   onChange: (code: string) => void
   onSyncNow?: () => void
   /** 点击代码行号旁的断点槽 → 与步骤流同一份断点数据双向同步 */
   onToggleBreakpoint?: (stepId: string) => void
+  /** 光标移入某一步骤代码块时通知步骤流联动高亮/选中 */
+  onCursorStepChange?: (stepId: string | null) => void
+  /** 鼠标悬浮某一步骤代码块时通知分屏步骤流轻高亮 */
+  onHoverStepChange?: (stepId: string | null) => void
+  /** 从代码视图一键打开该步骤的可视化属性面板 */
+  onInspectStep?: (stepId: string) => void
   onNotify: (msg: string, level?: 'info' | 'success' | 'warn' | 'error') => void
 }
-
-/** 步骤头部注释：`# [序号] [断点] [已禁用] 名称  @af:step_xxx` —— 与后端 code_sync 保持一致 */
-const STEP_HEADER_RE = /^\s*#\s*\[(\d+)\]\s*((?:\[(?:断点|已禁用)\]\s*)*).*?@af:([A-Za-z0-9_-]+)\s*$/
 
 const CTX_COMPLETIONS = [
   { label: 'ctx.mouse.click', insertText: 'ctx.mouse.click(${1:x}, ${2:y}, button="left", clicks=1)', detail: '拟真贝塞尔移动并点击坐标' },
@@ -52,51 +88,204 @@ const CTX_COMPLETIONS = [
 ]
 
 let completionRegistered = false
+let themeRegistered = false
 
 export const ScriptModeEditor: React.FC<Props> = ({
   code,
   cdpUrl,
+  steps = [],
   stepCount = 0,
+  selectedStepId = null,
+  hoveredStepId = null,
+  activeRunningStepId = null,
+  stepStates = {},
+  focusStepTick = 0,
+  compactToolbar = false,
   syncError,
   syncing,
   onChange,
   onSyncNow,
   onToggleBreakpoint,
+  onCursorStepChange,
+  onHoverStepChange,
+  onInspectStep,
   onNotify,
 }) => {
   const editorRef = useRef<any>(null)
   const decoRef = useRef<string[]>([])
+  const suppressCursorEmitRef = useRef<number>(0)
   const [editorReady, setEditorReady] = useState(false)
   const [busy, setBusy] = useState('')
   const [showDocs, setShowDocs] = useState(false)
+  const [outlineOpen, setOutlineOpen] = useState(false)
 
-  /** 把步骤头部注释里的断点标记渲染成行号旁的红点，与步骤流 gutter 断点一一对应 */
+  const stepRanges = useMemo(() => parseCodeStepRanges(code), [code])
+  const orderedRanges = useMemo(
+    () => Array.from(stepRanges.values()).sort((a, b) => a.headerLine - b.headerLine),
+    [stepRanges]
+  )
+
+  // Always keep latest refs for Monaco event listeners registered once in onMount
+  const rangesRef = useRef<Map<string, CodeStepRange>>(stepRanges)
+  rangesRef.current = stepRanges
+  const cbRef = useRef({ onToggleBreakpoint, onCursorStepChange, onHoverStepChange })
+  cbRef.current = { onToggleBreakpoint, onCursorStepChange, onHoverStepChange }
+
+  const activeStepRange = selectedStepId ? stepRanges.get(selectedStepId) || null : null
+  const activeBreadcrumb = useMemo(
+    () => (selectedStepId && steps.length ? findStepBreadcrumb(steps, selectedStepId) : null),
+    [steps, selectedStepId]
+  )
+
+  /**
+   * Synchronize rich Monaco decorations:
+   * - Step header dividers (`# [N] ... @af:step_id`)
+   * - Breakpoint ruby dots in glyph margin
+   * - Active selected step block highlight (linked from Steps Flow or cursor!)
+   * - Hovered step block soft glow (linked from hovering cards in Split view!)
+   * - Live running / paused / error step highlights during execution
+   */
   useEffect(() => {
     const ed = editorRef.current
     if (!ed || !editorReady) return
     const decos: any[] = []
-    code.split('\n').forEach((ln, i) => {
-      const m = ln.match(STEP_HEADER_RE)
-      if (!m) return
-      const line = i + 1
+
+    for (const r of orderedRanges) {
+      // Header comment subtle tint
       decos.push({
-        range: { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 1 },
-        options: { className: 'af-code-step-header', isWholeLine: true },
+        range: { startLineNumber: r.headerLine, startColumn: 1, endLineNumber: r.headerLine, endColumn: 1 },
+        options: {
+          className: 'af-code-step-header',
+          isWholeLine: true,
+        },
       })
-      if ((m[2] || '').includes('断点')) {
+
+      // Breakpoint glyph margin dot
+      if (r.hasBreakpoint) {
         decos.push({
-          range: { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 1 },
+          range: { startLineNumber: r.headerLine, startColumn: 1, endLineNumber: r.headerLine, endColumn: 1 },
           options: {
             glyphMarginClassName: 'af-code-bp',
             glyphMarginHoverMessage: { value: '断点：运行到该步骤前暂停（点击取消）' },
           },
         })
       }
-    })
+
+      // Live Execution Status Highlight
+      const st = stepStates[r.stepId]
+      const isRunning = activeRunningStepId === r.stepId || st?.status === 'running'
+      if (isRunning) {
+        decos.push({
+          range: { startLineNumber: r.startLine, startColumn: 1, endLineNumber: r.endLine, endColumn: 1 },
+          options: {
+            className: 'af-code-step-running',
+            linesDecorationsClassName: 'af-code-gutter-running',
+            isWholeLine: true,
+          },
+        })
+      } else if (st?.status === 'error' || st?.status === 'error_paused') {
+        decos.push({
+          range: { startLineNumber: r.startLine, startColumn: 1, endLineNumber: r.endLine, endColumn: 1 },
+          options: {
+            className: 'af-code-step-error',
+            linesDecorationsClassName: 'af-code-gutter-error',
+            isWholeLine: true,
+          },
+        })
+      } else if (st?.status === 'paused') {
+        decos.push({
+          range: { startLineNumber: r.startLine, startColumn: 1, endLineNumber: r.endLine, endColumn: 1 },
+          options: {
+            className: 'af-code-step-paused',
+            linesDecorationsClassName: 'af-code-gutter-paused',
+            isWholeLine: true,
+          },
+        })
+      } else if (selectedStepId === r.stepId) {
+        // Selected step block highlight
+        decos.push({
+          range: { startLineNumber: r.startLine, startColumn: 1, endLineNumber: r.endLine, endColumn: 1 },
+          options: {
+            className: 'af-code-step-selected',
+            linesDecorationsClassName: 'af-code-gutter-selected',
+            isWholeLine: true,
+          },
+        })
+      } else if (hoveredStepId === r.stepId) {
+        // Soft hover-linked glow from Steps Flow
+        decos.push({
+          range: { startLineNumber: r.startLine, startColumn: 1, endLineNumber: r.endLine, endColumn: 1 },
+          options: {
+            className: 'af-code-step-hovered',
+            linesDecorationsClassName: 'af-code-gutter-hovered',
+            isWholeLine: true,
+          },
+        })
+      }
+    }
+
     decoRef.current = ed.deltaDecorations(decoRef.current, decos)
-  }, [code, editorReady])
+  }, [orderedRanges, selectedStepId, hoveredStepId, activeRunningStepId, stepStates, editorReady])
+
+  /** Smoothly scroll Monaco to the selected step when triggered by clicking a card or outline item */
+  const revealStepInEditor = (stepId: string, focusEditor = false) => {
+    const ed = editorRef.current
+    if (!ed) return
+    const r = rangesRef.current.get(stepId)
+    if (!r) return
+    suppressCursorEmitRef.current = Date.now() + 350
+    ed.revealLineInCenterIfOutsideViewport(r.headerLine, 0)
+    // Position cursor on the first executable line (or header if single-line)
+    const targetLine = r.endLine > r.headerLine ? r.headerLine + 1 : r.headerLine
+    ed.setPosition({ lineNumber: targetLine, column: r.indent + 1 })
+    if (focusEditor) ed.focus()
+  }
+
+  useEffect(() => {
+    if (!editorReady || !selectedStepId || focusStepTick === 0) return
+    revealStepInEditor(selectedStepId, false)
+  }, [selectedStepId, focusStepTick, editorReady])
+
+  // Auto-reveal running step in Code / Split view
+  useEffect(() => {
+    if (!editorReady || !activeRunningStepId) return
+    const ed = editorRef.current
+    const r = rangesRef.current.get(activeRunningStepId)
+    if (ed && r) {
+      ed.revealLineInCenterIfOutsideViewport(r.headerLine, 0)
+    }
+  }, [activeRunningStepId, editorReady])
 
   const handleBeforeMount = (monaco: Monaco) => {
+    if (!themeRegistered) {
+      themeRegistered = true
+      monaco.editor.defineTheme('autoforge-light', {
+        base: 'vs',
+        inherit: true,
+        rules: [
+          { token: 'comment', foreground: '64748b', fontStyle: 'italic' },
+          { token: 'keyword', foreground: '6d28d9', fontStyle: 'bold' },
+          { token: 'string', foreground: '047857' },
+          { token: 'number', foreground: 'd97706' },
+          { token: 'identifier', foreground: '1e293b' },
+        ],
+        colors: {
+          'editor.background': '#ffffff',
+          'editor.foreground': '#18181b',
+          'editor.lineHighlightBackground': '#f8faff',
+          'editor.lineHighlightBorder': '#eef2ff',
+          'editorLineNumber.foreground': '#94a3b8',
+          'editorLineNumber.activeForeground': '#2563eb',
+          'editorGutter.background': '#fafbfd',
+          'editor.selectionBackground': '#dbeafe',
+          'editor.inactiveSelectionBackground': '#eff6ff',
+          'editorIndentGuide.background1': '#eef0f6',
+          'editorIndentGuide.activeBackground1': '#cbd5e1',
+          'editorCursor.foreground': '#2563eb',
+        },
+      })
+    }
+
     if (!completionRegistered) {
       completionRegistered = true
       monaco.languages.registerCompletionItemProvider('python', {
@@ -190,59 +379,81 @@ export const ScriptModeEditor: React.FC<Props> = ({
   }
 
   return (
-    <div className="h-full flex flex-col bg-white">
+    <div className="h-full flex flex-col bg-white min-w-0">
       {/* Quick Code-Insert & Live Sync Toolbar */}
-      <div className="px-4 py-2 border-b border-[#e4e4e7] bg-[#fafafa] flex items-center justify-between gap-2 flex-wrap">
+      <div className="px-3.5 py-2 border-b border-[#e5e7ef] bg-[#fafbfd] flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-1.5 flex-wrap">
-          <button onClick={pickPointToCode} disabled={!!busy} className="af-btn-secondary text-xs py-1 px-2.5">
-            {busy === 'pick' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Crosshair className="w-3.5 h-3.5 text-sky-400" />}
-            取点代码
+          <button
+            type="button"
+            onClick={pickPointToCode}
+            disabled={!!busy}
+            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-white hover:bg-[#eff6ff] border border-[#e4e6ed] hover:border-[#bfdbfe] text-[11.5px] font-medium text-[#27272a] hover:text-[#1d4ed8] transition"
+          >
+            {busy === 'pick' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Crosshair className="w-3.5 h-3.5 text-[#2563eb]" />}
+            取点
           </button>
-          <button onClick={cropToCode} disabled={!!busy} className="af-btn-secondary text-xs py-1 px-2.5">
-            {busy === 'crop' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Crop className="w-3.5 h-3.5 text-amber-400" />}
-            找图代码
+          <button
+            type="button"
+            onClick={cropToCode}
+            disabled={!!busy}
+            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-white hover:bg-[#fffbeb] border border-[#e4e6ed] hover:border-[#fde68a] text-[11.5px] font-medium text-[#27272a] hover:text-[#b45309] transition"
+          >
+            {busy === 'crop' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Crop className="w-3.5 h-3.5 text-[#d97706]" />}
+            找图
           </button>
-          <button onClick={webPickToCode} disabled={!!busy} className="af-btn-secondary text-xs py-1 px-2.5">
-            {busy === 'web' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Globe className="w-3.5 h-3.5 text-indigo-400" />}
+          <button
+            type="button"
+            onClick={webPickToCode}
+            disabled={!!busy}
+            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-white hover:bg-[#eef2ff] border border-[#e4e6ed] hover:border-[#c7d2fe] text-[11.5px] font-medium text-[#27272a] hover:text-[#4338ca] transition"
+          >
+            {busy === 'web' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Globe className="w-3.5 h-3.5 text-[#4f46e5]" />}
             网页拾取
           </button>
-          <button
-            onClick={() =>
-              insertAtCursor(
-                `ctx.vars['client_feedback'] = ctx.approval.request(title="请查看截图并反馈", prompt="手机回复后自动填入", approval_type="text_input", capture_mode="full_screen").get('text', '')`
-              )
-            }
-            className="af-btn-secondary text-xs py-1 px-2.5"
-          >
-            <Smartphone className="w-3.5 h-3.5 text-fuchsia-400" /> 远程协助
-          </button>
-          <button
-            onClick={() =>
-              insertAtCursor(
-                `ctx.vars['pool_item'] = ctx.pool.pop("案例_批量工单录入队列")\nctx.log("取出数据: {{pool_item}}")`
-              )
-            }
-            className="af-btn-secondary text-xs py-1 px-2.5"
-          >
-            <Database className="w-3.5 h-3.5 text-emerald-400" /> 数据池
-          </button>
-          <button
-            onClick={() =>
-              insertAtCursor(
-                `ctx.vars['ai_pos'] = ctx.ai.see("请定位界面上的目标按钮坐标")`
-              )
-            }
-            className="af-btn-secondary text-xs py-1 px-2.5"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-violet-400" /> AI 视觉
-          </button>
+          {!compactToolbar && (
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  insertAtCursor(
+                    `ctx.vars['client_feedback'] = ctx.approval.request(title="请查看截图并反馈", prompt="手机回复后自动填入", approval_type="text_input", capture_mode="full_screen").get('text', '')`
+                  )
+                }
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-white hover:bg-[#fdf4ff] border border-[#e4e6ed] hover:border-[#f5d0fe] text-[11.5px] font-medium text-[#27272a] hover:text-[#a21caf] transition"
+              >
+                <Smartphone className="w-3.5 h-3.5 text-[#a21caf]" /> 远程协助
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  insertAtCursor(
+                    `ctx.vars['pool_item'] = ctx.pool.pop("案例_批量工单录入队列")\nctx.log("取出数据: {{pool_item}}")`
+                  )
+                }
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-white hover:bg-[#ecfdf5] border border-[#e4e6ed] hover:border-[#a7f3d0] text-[11.5px] font-medium text-[#27272a] hover:text-[#047857] transition"
+              >
+                <Database className="w-3.5 h-3.5 text-[#059669]" /> 数据池
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  insertAtCursor(`ctx.vars['ai_pos'] = ctx.ai.see("请定位界面上的目标按钮坐标")`)
+                }
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-white hover:bg-[#f5f3ff] border border-[#e4e6ed] hover:border-[#ddd6fe] text-[11.5px] font-medium text-[#27272a] hover:text-[#6d28d9] transition"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-[#7c3aed]" /> AI 视觉
+              </button>
+            </>
+          )}
         </div>
-        <div className="flex items-center gap-2">
-          <div className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white border border-[#e4e4e7] text-[11px] text-[#52525b]">
+
+        <div className="flex items-center gap-1.5">
+          {/* Live Bidirectional Sync Status Pill */}
+          <div className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full bg-white border border-[#e4e6ed] text-[11px] text-[#52525b]">
             {syncing ? (
               <>
                 <Loader2 className="w-3 h-3 animate-spin text-[#2563eb]" />
-                <span>同步中...</span>
+                <span>双向同步中...</span>
               </>
             ) : syncError ? (
               <>
@@ -252,19 +463,147 @@ export const ScriptModeEditor: React.FC<Props> = ({
             ) : (
               <>
                 <CheckCircle2 className="w-3 h-3 text-[#16a34a]" />
-                <span>与步骤流同体 · {stepCount} 步</span>
+                <span>步骤同体 · {stepCount} 步</span>
               </>
             )}
           </div>
+
           {onSyncNow && (
-            <button onClick={onSyncNow} disabled={syncing} className="af-btn-ghost text-xs" title="立即解析同步回步骤流并规范代码格式">
-              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} /> 同步整理
+            <button
+              type="button"
+              onClick={onSyncNow}
+              disabled={syncing}
+              className="inline-flex items-center gap-1 h-7 px-2 rounded-lg text-[11.5px] font-medium text-[#52525b] hover:bg-[#eff6ff] hover:text-[#1d4ed8] transition disabled:opacity-40"
+              title="立即解析同步回步骤流并规范代码格式"
+            >
+              <RefreshCw className={cn('w-3.5 h-3.5', syncing && 'animate-spin')} />
+              {!compactToolbar && <span>同步整理</span>}
             </button>
           )}
-          <button onClick={() => setShowDocs(!showDocs)} className="af-btn-ghost text-xs">
-            <BookOpen className="w-3.5 h-3.5 text-sky-400" /> {showDocs ? '收起 SDK' : 'SDK 速查'}
+          <button
+            type="button"
+            onClick={() => setShowDocs(!showDocs)}
+            className={cn(
+              'inline-flex items-center gap-1 h-7 px-2 rounded-lg text-[11.5px] font-medium transition',
+              showDocs ? 'bg-[#eff6ff] text-[#1d4ed8]' : 'text-[#52525b] hover:bg-[#f4f5f8] hover:text-[#18181b]'
+            )}
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            {!compactToolbar && <span>{showDocs ? '收起 SDK' : 'SDK'}</span>}
           </button>
         </div>
+      </div>
+
+      {/* Synchronized Step-Block Breadcrumb & Quick-Jump Outline Bar */}
+      <div className="px-3.5 py-1.5 border-b border-[#eef0f5] bg-white flex items-center justify-between gap-2 text-[11.5px] min-h-[34px]">
+        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+          <Popover open={outlineOpen} onOpenChange={setOutlineOpen}>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#f4f5f8] hover:bg-[#eff6ff] border border-[#e6e8ef] hover:border-[#bfdbfe] text-[11px] font-medium text-[#475569] hover:text-[#1d4ed8] shrink-0 transition"
+                title="按步骤大纲快速跳转代码位置"
+              >
+                <ListTree className="w-3 h-3" />
+                <span>步骤大纲 ({orderedRanges.length})</span>
+              </button>
+            </PopoverTrigger>
+            <PopoverContent align="start" className="w-80 p-1.5 max-h-80 overflow-y-auto">
+              <div className="px-2 py-1 text-[10.5px] font-semibold text-[#64748b] uppercase tracking-wider">
+                点击快速定位代码与步骤卡片
+              </div>
+              {orderedRanges.length === 0 ? (
+                <div className="py-5 text-center text-xs text-[#94a3b8]">暂无已同步步骤</div>
+              ) : (
+                <div className="space-y-0.5 mt-1">
+                  {orderedRanges.map((r) => {
+                    const matched = selectedStepId === r.stepId
+                    return (
+                      <button
+                        key={r.stepId}
+                        type="button"
+                        onClick={() => {
+                          setOutlineOpen(false)
+                          onCursorStepChange?.(r.stepId)
+                          revealStepInEditor(r.stepId, true)
+                        }}
+                        style={{ paddingLeft: `${8 + Math.min(r.indent, 16) * 3}px` }}
+                        className={cn(
+                          'w-full flex items-center gap-2 pr-2 py-1.5 rounded-lg text-left text-xs transition',
+                          matched ? 'bg-[#eff6ff] text-[#1d4ed8] font-medium' : 'hover:bg-[#f4f5f8] text-[#27272a]'
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            'w-1.5 h-1.5 rounded-full shrink-0',
+                            r.hasBreakpoint ? 'bg-[#dc2626]' : matched ? 'bg-[#2563eb]' : 'bg-[#cbd5e1]'
+                          )}
+                        />
+                        <span className="font-mono text-[10.5px] text-[#94a3b8] shrink-0">L{r.headerLine}</span>
+                        <span className="truncate flex-1">{r.title || r.stepId}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </PopoverContent>
+          </Popover>
+
+          {/* Active Step Breadcrumb Trail */}
+          {activeBreadcrumb && activeBreadcrumb.length > 0 ? (
+            <div className="flex items-center gap-1 min-w-0 overflow-hidden">
+              {activeBreadcrumb.map((item, idx) => {
+                const isLast = idx === activeBreadcrumb.length - 1
+                const vis = getStepVisualMeta(item.step.type)
+                const StepIcon = vis.icon
+                const acc = getStepAccent(item.step.type)
+                return (
+                  <React.Fragment key={item.step.id}>
+                    {idx > 0 && <ChevronRight className="w-3 h-3 text-[#cbd5e1] shrink-0" />}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onCursorStepChange?.(item.step.id)
+                        revealStepInEditor(item.step.id, true)
+                      }}
+                      className={cn(
+                        'inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md truncate transition max-w-[200px]',
+                        isLast
+                          ? 'bg-[#eff6ff]/80 text-[#1d4ed8] font-medium border border-[#dbeafe]'
+                          : 'text-[#64748b] hover:bg-[#f4f5f8] hover:text-[#18181b]'
+                      )}
+                    >
+                      {isLast && <StepIcon className={cn('w-3 h-3 shrink-0', acc.iconText)} />}
+                      <span className="truncate text-[11px]">{item.step.name}</span>
+                    </button>
+                  </React.Fragment>
+                )
+              })}
+              {activeStepRange && (
+                <span className="ml-1 font-mono text-[10px] text-[#94a3b8] shrink-0 hidden md:inline">
+                  L{activeStepRange.startLine}
+                  {activeStepRange.endLine > activeStepRange.startLine ? `–${activeStepRange.endLine}` : ''}
+                </span>
+              )}
+            </div>
+          ) : (
+            <span className="text-[11px] text-[#94a3b8] truncate">
+              点击任意代码行即可联动选中对应步骤 · 点击左侧行号槽可同步切换断点
+            </span>
+          )}
+        </div>
+
+        {/* Inspect active step visually */}
+        {selectedStepId && onInspectStep && (
+          <button
+            type="button"
+            onClick={() => onInspectStep(selectedStepId)}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#eff6ff] hover:bg-[#dbeafe] border border-[#bfdbfe] text-[11px] font-medium text-[#1d4ed8] shrink-0 transition"
+          >
+            <SlidersHorizontal className="w-3 h-3" />
+            <span>属性编辑</span>
+          </button>
+        )}
       </div>
 
       {syncError && (
@@ -279,47 +618,82 @@ export const ScriptModeEditor: React.FC<Props> = ({
           <Editor
             height="100%"
             defaultLanguage="python"
-            theme="light"
+            theme="autoforge-light"
             value={code}
             onChange={(v) => onChange(v || '')}
             beforeMount={handleBeforeMount}
             onMount={(ed, monaco) => {
               editorRef.current = ed
               setEditorReady(true)
+
+              // Click glyph margin on ANY line of a step block toggles that step's breakpoint
               ed.onMouseDown((e: any) => {
                 if (e.target?.type !== monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN) return
                 const line = e.target.position?.lineNumber
                 if (!line) return
-                const text = ed.getModel()?.getLineContent(line) || ''
-                const m = text.match(STEP_HEADER_RE)
-                if (m?.[3]) onToggleBreakpoint?.(m[3])
+                const hit = findStepAtCodeLine(rangesRef.current, line)
+                if (hit?.stepId) cbRef.current.onToggleBreakpoint?.(hit.stepId)
+              })
+
+              // Cursor position change → highlight/select corresponding step in Steps Flow
+              ed.onDidChangeCursorPosition((e: any) => {
+                if (Date.now() < suppressCursorEmitRef.current) return
+                const line = e.position?.lineNumber
+                if (!line) return
+                const hit = findStepAtCodeLine(rangesRef.current, line)
+                if (hit?.stepId) {
+                  cbRef.current.onCursorStepChange?.(hit.stepId)
+                }
+              })
+
+              // Mouse move over lines → subtle card glow in Split view
+              ed.onMouseMove((e: any) => {
+                const line = e.target?.position?.lineNumber
+                if (!line) {
+                  cbRef.current.onHoverStepChange?.(null)
+                  return
+                }
+                const hit = findStepAtCodeLine(rangesRef.current, line)
+                cbRef.current.onHoverStepChange?.(hit?.stepId || null)
+              })
+
+              ed.onMouseLeave(() => {
+                cbRef.current.onHoverStepChange?.(null)
               })
             }}
             options={{
-              fontSize: 13.5,
+              fontSize: compactToolbar ? 12.5 : 13.5,
+              lineHeight: compactToolbar ? 21 : 22,
               fontFamily: '"JetBrains Mono", "Cascadia Code", Consolas, monospace',
-              minimap: { enabled: true },
+              minimap: { enabled: !compactToolbar },
               glyphMargin: true,
+              lineDecorationsWidth: 10,
               smoothScrolling: true,
               cursorBlinking: 'smooth',
+              cursorSmoothCaretAnimation: 'on',
+              renderLineHighlight: 'all',
+              roundedSelection: true,
               tabSize: 4,
               automaticLayout: true,
-              padding: { top: 12 },
+              padding: { top: 14, bottom: 20 },
             }}
           />
         </div>
 
         {showDocs && (
-          <div className="w-80 border-l border-[#e4e4e7] bg-[#fafafa] p-3 overflow-y-auto text-xs space-y-2">
-            <div className="font-semibold text-[#1a73e8] mb-2">AutoForge Python SDK (ctx) 速查</div>
+          <div className="w-72 border-l border-[#e5e7ef] bg-[#fafbfd] p-3 overflow-y-auto text-xs space-y-2 shrink-0">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-[#1d4ed8]">AutoForge SDK (ctx)</span>
+              <span className="text-[10px] text-[#94a3b8]">点击插入</span>
+            </div>
             {CTX_COMPLETIONS.map((c) => (
               <div
                 key={c.label}
                 onClick={() => insertAtCursor(c.insertText.replace(/\$\{\d+:([^}]+)\}/g, '$1'))}
-                className="bg-white border border-[#e4e4e7] rounded-xl p-2.5 hover:border-[#2563eb] hover:shadow-sm cursor-pointer transition"
+                className="bg-white border border-[#e4e6ed] rounded-xl p-2.5 hover:border-[#2563eb] hover:shadow-xs cursor-pointer transition"
               >
-                <div className="font-mono text-[#1967d2] text-[11px] font-medium">{c.label}()</div>
-                <div className="text-[#5f6368] mt-0.5 text-[11px]">{c.detail}</div>
+                <div className="font-mono text-[#1d4ed8] text-[11px] font-medium">{c.label}()</div>
+                <div className="text-[#64748b] mt-0.5 text-[11px] leading-snug">{c.detail}</div>
               </div>
             ))}
           </div>

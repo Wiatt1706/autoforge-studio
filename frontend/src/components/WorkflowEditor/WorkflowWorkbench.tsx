@@ -1,60 +1,68 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Play,
-  Bug,
-  Save,
-  Plus,
-  Trash2,
-  Copy,
-  Code2,
-  Layers,
-  CircleDot,
-  Square,
-  Pause,
-  Settings2,
-  Search,
-  ArrowUp,
-  ArrowDown,
-  Power,
-  Download,
-  Upload,
-  Webhook,
-  Check,
-  Loader2,
-  X,
-  StepForward,
-  FastForward,
-  RotateCcw,
-  SkipForward,
-  CheckCircle2,
-  XCircle,
-  Smartphone,
-  SlidersHorizontal,
-  BookOpenCheck,
-  ShieldAlert,
   AlertTriangle,
+  BookOpenCheck,
+  Bug,
+  Check,
+  CheckCircle2,
+  ChevronRight,
+  CircleDot,
+  Code2,
+  Columns2,
+  Copy,
+  Download,
+  GitBranch,
   Info,
+  Layers,
+  Loader2,
   PanelLeft,
   PanelRight,
-  Zap,
-  GitBranch,
+  Pause,
+  Play,
+  Plus,
+  Power,
   Repeat,
-  ChevronRight,
-  Clock,
+  RotateCcw,
+  Save,
+  Search,
+  Settings2,
+  ShieldAlert,
+  SkipForward,
+  SlidersHorizontal,
+  Square,
+  StepForward,
+  Trash2,
+  Upload,
+  Webhook,
+  X,
+  XCircle,
+  Zap,
 } from 'lucide-react'
 import { api } from '../../api/client'
-import { ACTION_MAP, createNewStep, getStepPresentation } from '../../constants/actions'
+import { createNewStep } from '../../constants/actions'
 import type { ActiveRunInfo, StepExecState, Workflow, WorkflowDiagnosis, WorkflowStep } from '../../types'
 import { StepInspector } from './StepInspector'
 import { ScriptModeEditor } from './ScriptModeEditor'
 import { ActionPickerPopover } from './ActionPickerPopover'
+import { StepFlowCanvas } from './StepFlowCanvas'
+import {
+  countAllSteps,
+  deleteManyStepsInTree,
+  deleteStepInTree,
+  duplicateStepInTree,
+  findStepInTree,
+  insertStepAtLocation,
+  moveStepRelative,
+  moveStepToLocation,
+  updateStepInTree,
+  type BranchKey,
+} from './stepTree'
 import { Button } from '../ui/button'
 import { Badge } from '../ui/badge'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
 import { Switch } from '../ui/switch'
 import { SimpleSelect } from '../ui/select'
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip'
-import { getStepVisualMeta } from '../ui/BrandIcons'
 import { cn } from '../../lib/utils'
 
 interface Props {
@@ -71,103 +79,9 @@ interface Props {
   onNotify: (msg: string, level?: 'info' | 'success' | 'warn' | 'error') => void
 }
 
-function updateStepInTree(steps: WorkflowStep[], targetId: string, updater: (s: WorkflowStep) => WorkflowStep): WorkflowStep[] {
-  return steps.map((s) => {
-    if (s.id === targetId) return updater(s)
-    return {
-      ...s,
-      children: s.children?.length ? updateStepInTree(s.children, targetId, updater) : [],
-      else_children: s.else_children?.length ? updateStepInTree(s.else_children, targetId, updater) : [],
-    }
-  })
-}
+type EditorViewMode = 'steps' | 'split' | 'code'
 
-function deleteStepInTree(steps: WorkflowStep[], targetId: string): WorkflowStep[] {
-  return steps
-    .filter((s) => s.id !== targetId)
-    .map((s) => ({
-      ...s,
-      children: s.children?.length ? deleteStepInTree(s.children, targetId) : [],
-      else_children: s.else_children?.length ? deleteStepInTree(s.else_children, targetId) : [],
-    }))
-}
-
-function findStepInTree(steps: WorkflowStep[], targetId: string): WorkflowStep | null {
-  for (const s of steps) {
-    if (s.id === targetId) return s
-    const c1 = findStepInTree(s.children || [], targetId)
-    if (c1) return c1
-    const c2 = findStepInTree(s.else_children || [], targetId)
-    if (c2) return c2
-  }
-  return null
-}
-
-function addChildStepInTree(
-  steps: WorkflowStep[],
-  parentId: string,
-  branch: 'children' | 'else_children',
-  newStep: WorkflowStep,
-  index?: number
-): WorkflowStep[] {
-  return steps.map((s) => {
-    if (s.id === parentId) {
-      const list = [...(s[branch] || [])]
-      if (index !== undefined && index >= 0 && index <= list.length) {
-        list.splice(index, 0, newStep)
-      } else {
-        list.push(newStep)
-      }
-      return { ...s, [branch]: list }
-    }
-    return {
-      ...s,
-      children: s.children?.length ? addChildStepInTree(s.children, parentId, branch, newStep, index) : [],
-      else_children: s.else_children?.length ? addChildStepInTree(s.else_children, parentId, branch, newStep, index) : [],
-    }
-  })
-}
-
-function countAllSteps(steps: WorkflowStep[]): number {
-  let total = 0
-  for (const s of steps) {
-    total += 1
-    if (s.children?.length) total += countAllSteps(s.children)
-    if (s.else_children?.length) total += countAllSteps(s.else_children)
-  }
-  return total
-}
-
-/** 控制容器（判断/循环）的框架色调：一眼区分逻辑结构与普通操作 */
-const CONTAINER_TONES: Record<
-  string,
-  { border: string; bg: string; header: string; headerBorder: string; text: string; rail: string }
-> = {
-  condition_if: {
-    border: 'border-[#fde68a]',
-    bg: 'bg-[#fffbeb]/40',
-    header: 'bg-[#fffbeb]/80',
-    headerBorder: 'border-[#fde68a]/80',
-    text: 'text-[#b45309]',
-    rail: 'bg-[#fcd34d]',
-  },
-  loop: {
-    border: 'border-[#ddd6fe]',
-    bg: 'bg-[#f5f3ff]/45',
-    header: 'bg-[#f5f3ff]/85',
-    headerBorder: 'border-[#ddd6fe]/80',
-    text: 'text-[#6d28d9]',
-    rail: 'bg-[#c4b5fd]',
-  },
-  loop_list: {
-    border: 'border-[#bbf7d0]',
-    bg: 'bg-[#f0fdf4]/45',
-    header: 'bg-[#f0fdf4]/85',
-    headerBorder: 'border-[#bbf7d0]/80',
-    text: 'text-[#15803d]',
-    rail: 'bg-[#86efac]',
-  },
-}
+const MAX_HISTORY = 40
 
 export const WorkflowWorkbench: React.FC<Props> = ({
   workflows,
@@ -188,7 +102,9 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null)
   const [wfSearch, setWfSearch] = useState('')
   const [showLeftList, setShowLeftList] = useState(true)
-  const [showInspector, setShowInspector] = useState(true)
+  const [showInspector, setShowInspector] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1280 : true
+  )
   const [showSettings, setShowSettings] = useState(false)
   const [showLiveVars, setShowLiveVars] = useState(false)
   const [varsJsonText, setVarsJsonText] = useState('{}')
@@ -197,19 +113,34 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   const [diagOpen, setDiagOpen] = useState(false)
   const [diagBusy, setDiagBusy] = useState(false)
 
-  // Unified Steps <-> Code single-entity view state (same workflow, two synchronized forms!)
-  const [viewMode, setViewMode] = useState<'steps' | 'code'>('steps')
+  // Unified Steps <-> Split <-> Code single-entity synchronized view state
+  const [viewMode, setViewMode] = useState<EditorViewMode>('steps')
+  const [splitRatio, setSplitRatio] = useState(54) // % width for Steps canvas in Split mode
   const [codeText, setCodeText] = useState('')
   const [codeDirty, setCodeDirty] = useState(false)
   const [codeSyncError, setCodeSyncError] = useState<string | null>(null)
   const [codeSyncing, setCodeSyncing] = useState(false)
+  const [hoveredFlowStepId, setHoveredFlowStepId] = useState<string | null>(null)
+  const [hoveredCodeStepId, setHoveredCodeStepId] = useState<string | null>(null)
+  const [codeFocusTick, setCodeFocusTick] = useState(0)
+  const [flowScrollTick, setFlowScrollTick] = useState(0)
+
   const codeSyncTimerRef = useRef<any>(null)
+  const stepsToCodeTimerRef = useRef<any>(null)
+  const splitContainerRef = useRef<HTMLDivElement | null>(null)
   const draftRef = useRef<Workflow | null>(null)
   draftRef.current = draft
+  const viewModeRef = useRef<EditorViewMode>(viewMode)
+  viewModeRef.current = viewMode
 
-  // Multi-select "Wrap into Loop List" mode for already-recorded flat steps
+  // Undo / Redo stacks for steps editing
+  const [undoStack, setUndoStack] = useState<WorkflowStep[][]>([])
+  const [redoStack, setRedoStack] = useState<WorkflowStep[][]>([])
+
+  // Multi-select batch orchestration mode (pack into loop / IF / toggle / delete)
   const [packMode, setPackMode] = useState(false)
   const [packIds, setPackIds] = useState<string[]>([])
+  const packIdSet = useMemo(() => new Set(packIds), [packIds])
 
   // High-fidelity Recorder state & options
   const [recording, setRecording] = useState(false)
@@ -230,12 +161,11 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     use_relative_coords: false,
     capture_thumbnails: true,
   })
-  const dragIdxRef = useRef<{ idx: number; parentId?: string; branch?: 'children' | 'else_children' } | null>(null)
-  const fileInputRef = useRef<HTMLInputElement | null>(null)
 
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
   const currentWf = workflows.find((w) => w.id === selectedId) || workflows[0] || null
 
-  const renderCodeForSteps = async (steps: WorkflowStep[]) => {
+  const renderCodeForSteps = useCallback(async (steps: WorkflowStep[]) => {
     try {
       setCodeSyncing(true)
       const res = await api.renderCode(steps)
@@ -248,7 +178,18 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     } finally {
       setCodeSyncing(false)
     }
-  }
+  }, [])
+
+  const scheduleCodeRefresh = useCallback(
+    (steps: WorkflowStep[]) => {
+      if (stepsToCodeTimerRef.current) clearTimeout(stepsToCodeTimerRef.current)
+      if (viewModeRef.current !== 'split' && viewModeRef.current !== 'code') return
+      stepsToCodeTimerRef.current = setTimeout(() => {
+        renderCodeForSteps(steps)
+      }, 180)
+    },
+    [renderCodeForSteps]
+  )
 
   // Sync draft when switching workflow (auto-hydrating legacy script-only workflows into unified steps!)
   useEffect(() => {
@@ -262,6 +203,10 @@ export const WorkflowWorkbench: React.FC<Props> = ({
       setSelectedStepId(cloned.steps?.[0]?.id || null)
       setDiag(null)
       setDiagOpen(false)
+      setUndoStack([])
+      setRedoStack([])
+      setPackMode(false)
+      setPackIds([])
 
       if ((!cloned.steps || cloned.steps.length === 0) && cloned.script_code?.trim()) {
         setCodeText(cloned.script_code)
@@ -274,7 +219,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
             }
           })
           .catch(() => {})
-      } else if (viewMode === 'code') {
+      } else if (viewMode === 'code' || viewMode === 'split') {
         renderCodeForSteps(cloned.steps || [])
       } else {
         setCodeText(cloned.script_code || '')
@@ -282,7 +227,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     }
   }, [currentWf?.id, workflows.length])
 
-  // Reload fresh workflow directly from server after recorder finishes (works in BOTH Steps & Code views!)
+  // Reload fresh workflow directly from server after recorder finishes
   useEffect(() => {
     if (recorderTick > 0 && draft?.id) {
       api
@@ -293,7 +238,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
           setCodeDirty(false)
           setCodeSyncError(null)
           if (fresh.steps?.length) setSelectedStepId(fresh.steps[fresh.steps.length - 1].id)
-          if (viewMode === 'code') {
+          if (viewModeRef.current === 'code' || viewModeRef.current === 'split') {
             await renderCodeForSteps(fresh.steps || [])
           } else {
             setCodeText(fresh.script_code || '')
@@ -301,11 +246,12 @@ export const WorkflowWorkbench: React.FC<Props> = ({
         })
         .catch(() => {})
     }
-  }, [recorderTick])
+  }, [recorderTick, renderCodeForSteps])
 
   useEffect(() => {
     return () => {
       if (codeSyncTimerRef.current) clearTimeout(codeSyncTimerRef.current)
+      if (stepsToCodeTimerRef.current) clearTimeout(stepsToCodeTimerRef.current)
     }
   }, [])
 
@@ -338,28 +284,63 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     return () => clearInterval(timer)
   }, [recording, recorderTick])
 
-  // Ctrl+S shortcut
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-        e.preventDefault()
-        if (draft) handleSave()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [draft, dirty, varsJsonText, viewMode, codeText, codeDirty, codeSyncError])
-
-  const patchDraft = (patch: Partial<Workflow>) => {
+  const patchDraft = useCallback((patch: Partial<Workflow>) => {
     setDraft((prev) => (prev ? { ...prev, ...patch } : prev))
     setDirty(true)
-  }
+  }, [])
 
-  /** Synchronize edits in Code view back into `draft.steps` cleanly before view switch / save / run / diagnose. */
+  /** Commit a steps tree mutation with undo history + live code refresh in Split/Code views */
+  const commitSteps = useCallback(
+    (nextSteps: WorkflowStep[], opts?: { pushHistory?: boolean; immediateCode?: boolean }) => {
+      const cur = draftRef.current
+      if (!cur) return
+      if (opts?.pushHistory !== false) {
+        const snapshot = JSON.parse(JSON.stringify(cur.steps)) as WorkflowStep[]
+        setUndoStack((prev) => [...prev.slice(-(MAX_HISTORY - 1)), snapshot])
+        setRedoStack([])
+      }
+      setDraft((prev) => (prev ? { ...prev, steps: nextSteps } : prev))
+      setDirty(true)
+      if (opts?.immediateCode) {
+        if (viewModeRef.current === 'split' || viewModeRef.current === 'code') {
+          renderCodeForSteps(nextSteps)
+        }
+      } else {
+        scheduleCodeRefresh(nextSteps)
+      }
+    },
+    [renderCodeForSteps, scheduleCodeRefresh]
+  )
+
+  const handleUndo = useCallback(() => {
+    const cur = draftRef.current
+    if (!cur || undoStack.length === 0) return
+    const previous = undoStack[undoStack.length - 1]
+    setUndoStack((prev) => prev.slice(0, -1))
+    setRedoStack((prev) => [...prev, JSON.parse(JSON.stringify(cur.steps))])
+    setDraft((prev) => (prev ? { ...prev, steps: previous } : prev))
+    setDirty(true)
+    scheduleCodeRefresh(previous)
+    onNotify('已撤销上一步流程修改', 'info')
+  }, [undoStack, scheduleCodeRefresh, onNotify])
+
+  const handleRedo = useCallback(() => {
+    const cur = draftRef.current
+    if (!cur || redoStack.length === 0) return
+    const restored = redoStack[redoStack.length - 1]
+    setRedoStack((prev) => prev.slice(0, -1))
+    setUndoStack((prev) => [...prev, JSON.parse(JSON.stringify(cur.steps))])
+    setDraft((prev) => (prev ? { ...prev, steps: restored } : prev))
+    setDirty(true)
+    scheduleCodeRefresh(restored)
+    onNotify('已重做流程修改', 'info')
+  }, [redoStack, scheduleCodeRefresh, onNotify])
+
+  /** Synchronize edits in Code/Split view back into `draft.steps` cleanly before view switch / save / run / diagnose. */
   const syncCodeIntoDraft = async (formatCode = false): Promise<Workflow | null> => {
     const cur = draftRef.current
     if (!cur) return null
-    if (viewMode !== 'code') return cur
+    if (viewMode === 'steps') return cur
     if (!codeDirty && !codeSyncError && !formatCode) return cur
     setCodeSyncing(true)
     try {
@@ -387,21 +368,47 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     }
   }
 
-  const handleSwitchView = async (target: 'steps' | 'code') => {
+  const handleSwitchView = async (target: EditorViewMode) => {
     if (!draft || target === viewMode) return
     if (codeSyncTimerRef.current) {
       clearTimeout(codeSyncTimerRef.current)
       codeSyncTimerRef.current = null
     }
-    if (target === 'code') {
+    if (stepsToCodeTimerRef.current) {
+      clearTimeout(stepsToCodeTimerRef.current)
+      stepsToCodeTimerRef.current = null
+    }
+
+    if (viewMode === 'steps') {
+      // Steps → Split or Code: render latest steps to Python
       await renderCodeForSteps(draft.steps)
-      setViewMode('code')
-    } else {
+      if (target === 'split') {
+        setShowInspector(false)
+      }
+      setViewMode(target)
+      if (selectedStepId) {
+        setTimeout(() => setCodeFocusTick((t) => t + 1), 60)
+      }
+    } else if (target === 'steps') {
+      // Split/Code → Steps: sync any pending code changes first
       const synced = await syncCodeIntoDraft(false)
       if (!synced) return
       setViewMode('steps')
       if (!selectedStepId && synced.steps.length) {
         setSelectedStepId(synced.steps[0].id)
+      }
+    } else {
+      // Split <-> Code: sync pending code if needed, keep code buffer hot
+      if (codeDirty) {
+        const synced = await syncCodeIntoDraft(false)
+        if (!synced) return
+      } else if (!codeText.trim() && draft.steps.length) {
+        await renderCodeForSteps(draft.steps)
+      }
+      if (target === 'split') setShowInspector(false)
+      setViewMode(target)
+      if (selectedStepId) {
+        setTimeout(() => setCodeFocusTick((t) => t + 1), 60)
       }
     }
   }
@@ -425,12 +432,42 @@ export const WorkflowWorkbench: React.FC<Props> = ({
           setCodeSyncError(res.error || 'Python 语法错误')
         }
       } catch {
-        // ignore transient errors while editing
+        // ignore transient typing errors
       } finally {
         setCodeSyncing(false)
       }
-    }, 480)
+    }, 450)
   }
+
+  /** Jump straight to a step's exact code block (auto-opens Split view if in Steps-only mode!) */
+  const handleOpenCodeForStep = useCallback(
+    async (stepId: string) => {
+      const cur = draftRef.current
+      if (!cur) return
+      setSelectedStepId(stepId)
+      if (viewModeRef.current === 'steps') {
+        await renderCodeForSteps(cur.steps)
+        setShowInspector(false)
+        setViewMode('split')
+        setTimeout(() => setCodeFocusTick((t) => t + 1), 90)
+      } else {
+        setCodeFocusTick((t) => t + 1)
+      }
+    },
+    [renderCodeForSteps]
+  )
+
+  // Ctrl+S shortcut
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault()
+        if (draft) handleSave()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [draft, dirty, varsJsonText, viewMode, codeText, codeDirty, codeSyncError])
 
   const runDiagnosis = async () => {
     if (!draft) return
@@ -469,7 +506,6 @@ export const WorkflowWorkbench: React.FC<Props> = ({
       } catch {
         onNotify('流程变量 JSON 格式有误，已保留上次有效变量', 'warn')
       }
-      // Keep canonical translated script_code in sync with steps on every save
       let latestCode = codeText
       if (viewMode === 'steps' || !latestCode.trim()) {
         try {
@@ -552,7 +588,9 @@ export const WorkflowWorkbench: React.FC<Props> = ({
       setCodeDirty(false)
       setCodeSyncError(null)
       setSelectedStepId(null)
-      if (viewMode === 'code') {
+      setUndoStack([])
+      setRedoStack([])
+      if (viewMode === 'code' || viewMode === 'split') {
         await renderCodeForSteps([])
       } else {
         setCodeText('')
@@ -623,32 +661,6 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     }
   }
 
-  const insertStepAt = (type: string, index?: number) => {
-    if (!draft) return
-    const ns = createNewStep(type)
-    const arr = [...draft.steps]
-    if (index !== undefined && index >= 0 && index <= arr.length) {
-      arr.splice(index, 0, ns)
-    } else {
-      arr.push(ns)
-    }
-    patchDraft({ steps: arr })
-    setSelectedStepId(ns.id)
-    if (viewMode === 'code') {
-      renderCodeForSteps(arr)
-    } else {
-      setShowInspector(true)
-    }
-  }
-
-  const insertBranchStep = (parentId: string, branch: 'children' | 'else_children', type: string, index?: number) => {
-    if (!draft) return
-    const ns = createNewStep(type)
-    patchDraft({ steps: addChildStepInTree(draft.steps, parentId, branch, ns, index) })
-    setSelectedStepId(ns.id)
-    setShowInspector(true)
-  }
-
   const toggleRecording = async (discard = false) => {
     if (!draft) return
     if (!recording) {
@@ -686,7 +698,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
           if (res.workflow.steps?.length) {
             setSelectedStepId(res.workflow.steps[res.workflow.steps.length - 1].id)
           }
-          if (viewMode === 'code') {
+          if (viewMode === 'code' || viewMode === 'split') {
             await renderCodeForSteps(res.workflow.steps || [])
           } else {
             setCodeText(res.workflow.script_code || '')
@@ -694,8 +706,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
           await onRefresh()
         } else if (res.steps?.length) {
           const nextSteps = [...draft.steps, ...res.steps]
-          patchDraft({ steps: nextSteps })
-          if (viewMode === 'code') await renderCodeForSteps(nextSteps)
+          commitSteps(nextSteps, { immediateCode: true })
         }
         if (res.step_count > 0) {
           onNotify(`录制完成，已自动生成并保存 ${res.step_count} 个步骤`, 'success')
@@ -708,905 +719,194 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     }
   }
 
-  const handlePackSelectedIntoLoop = () => {
+  /** Batch wrap selected root steps into a Loop List / Generic Loop / IF Condition container */
+  const handlePackSelectedIntoContainer = (containerType: 'loop_list' | 'loop' | 'condition_if') => {
     if (!draft || packIds.length === 0) return
     const idSet = new Set(packIds)
     const firstIdx = draft.steps.findIndex((s) => idSet.has(s.id))
     if (firstIdx < 0) return
     const lastIdx = draft.steps.reduce((acc, s, i) => (idSet.has(s.id) ? i : acc), firstIdx)
 
-    // 整段搬迁：首尾之间未勾选的步骤（尤其是智能等待这类间隙）一并进循环体，
-    // 否则循环里会丢掉录制时的等待节奏，操作之间贴太近导致点空。
     const block = draft.steps.slice(firstIdx, lastIdx + 1)
     const before = draft.steps.slice(0, firstIdx)
     const after = draft.steps.slice(lastIdx + 1)
     const carriedWaits = block.filter((s) => s.type === 'wait').length
-
-    const loopStep = createNewStep('loop_list')
     const opCount = block.filter((s) => s.type !== 'wait').length
-    loopStep.name = `遍历列表卡片（含 ${opCount} 个操作${carriedWaits ? ` · ${carriedWaits} 个等待` : ''}）`
-    loopStep.children = block
-    patchDraft({ steps: [...before, loopStep, ...after] })
+
+    const container = createNewStep(containerType)
+    if (containerType === 'loop_list') {
+      container.name = `遍历列表卡片（含 ${opCount} 个操作${carriedWaits ? ` · ${carriedWaits} 个等待` : ''}）`
+    } else if (containerType === 'loop') {
+      container.name = `循环执行（含 ${opCount} 个操作）`
+    } else {
+      container.name = `条件分支（含 ${opCount} 个操作）`
+    }
+    container.children = block
+    commitSteps([...before, container, ...after], { immediateCode: true })
     setPackMode(false)
     setPackIds([])
-    setSelectedStepId(loopStep.id)
+    setSelectedStepId(container.id)
     setShowInspector(true)
-    onNotify(
-      `已将第 ${firstIdx + 1}–${lastIdx + 1} 步打包进「遍历列表卡片」循环（含 ${carriedWaits} 个等待），请在右侧拾取卡片目标`,
-      'success'
-    )
+    onNotify(`已将第 ${firstIdx + 1}–${lastIdx + 1} 步打包进「${container.name}」`, 'success')
   }
 
-  const moveTopLevelStep = (idx: number, dir: -1 | 1) => {
-    if (!draft) return
-    const next = idx + dir
-    if (next < 0 || next >= draft.steps.length) return
-    const arr = [...draft.steps]
-    const [item] = arr.splice(idx, 1)
-    arr.splice(next, 0, item)
-    patchDraft({ steps: arr })
+  const handleBatchToggleEnabled = () => {
+    if (!draft || packIds.length === 0) return
+    const idSet = new Set(packIds)
+    const selectedSteps = draft.steps.filter((s) => idSet.has(s.id))
+    const shouldEnable = selectedSteps.some((s) => !s.enabled)
+    const nextSteps = draft.steps.map((s) => (idSet.has(s.id) ? { ...s, enabled: shouldEnable } : s))
+    commitSteps(nextSteps, { immediateCode: true })
+    onNotify(`已批量${shouldEnable ? '启用' : '禁用'} ${packIds.length} 个步骤`, 'info')
   }
 
-  const reorderTopLevel = (fromIdx: number, toIdx: number) => {
-    if (!draft || fromIdx === toIdx) return
-    const arr = [...draft.steps]
-    const [item] = arr.splice(fromIdx, 1)
-    arr.splice(toIdx, 0, item)
-    patchDraft({ steps: arr })
+  const handleBatchDelete = () => {
+    if (!draft || packIds.length === 0) return
+    const idSet = new Set(packIds)
+    const nextSteps = deleteManyStepsInTree(draft.steps, idSet)
+    commitSteps(nextSteps, { immediateCode: true })
+    if (selectedStepId && idSet.has(selectedStepId)) setSelectedStepId(null)
+    setPackMode(false)
+    setPackIds([])
+    onNotify(`已删除 ${idSet.size} 个选中步骤`, 'info')
   }
 
-  /** 分支内排序：与顶层拖拽保持同一套交互 */
-  const reorderBranch = (parentId: string, branch: 'children' | 'else_children', fromIdx: number, toIdx: number) => {
-    if (!draft || fromIdx === toIdx) return
-    patchDraft({
-      steps: updateStepInTree(draft.steps, parentId, (s) => {
-        const list = [...(s[branch] || [])]
-        const [item] = list.splice(fromIdx, 1)
-        list.splice(toIdx, 0, item)
-        return { ...s, [branch]: list }
-      }),
-    })
+  // Draggable split pane divider handler
+  const startSplitResize = (e: React.MouseEvent) => {
+    e.preventDefault()
+    const container = splitContainerRef.current
+    if (!container) return
+    const rect = container.getBoundingClientRect()
+    const onMove = (ev: MouseEvent) => {
+      const pct = ((ev.clientX - rect.left) / rect.width) * 100
+      setSplitRatio(Math.min(72, Math.max(28, pct)))
+    }
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
+    }
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
   }
+
+  // Unified StepFlowCanvas callbacks
+  const flowCallbacks = useMemo(
+    () => ({
+      onSelectStep: (stepId: string) => {
+        setSelectedStepId(stepId)
+        if (viewModeRef.current === 'steps') {
+          setShowInspector(true)
+        } else {
+          setCodeFocusTick((t) => t + 1)
+        }
+      },
+      onHoverStep: (stepId: string | null) => {
+        if (viewModeRef.current === 'split') {
+          setHoveredFlowStepId(stepId)
+        }
+      },
+      onOpenCodeForStep: handleOpenCodeForStep,
+      onToggleBreakpoint: (stepId: string) => {
+        const cur = draftRef.current
+        if (!cur) return
+        const nextSteps = updateStepInTree(cur.steps, stepId, (s) => ({ ...s, breakpoint: !s.breakpoint }))
+        commitSteps(nextSteps, { immediateCode: true })
+      },
+      onToggleEnabled: (stepId: string) => {
+        const cur = draftRef.current
+        if (!cur) return
+        const nextSteps = updateStepInTree(cur.steps, stepId, (s) => ({ ...s, enabled: !s.enabled }))
+        commitSteps(nextSteps, { immediateCode: true })
+      },
+      onDuplicateStep: (stepId: string) => {
+        const cur = draftRef.current
+        if (!cur) return
+        const res = duplicateStepInTree(cur.steps, stepId)
+        if (!res) return
+        commitSteps(res.steps, { immediateCode: true })
+        setSelectedStepId(res.newId)
+      },
+      onDeleteStep: (stepId: string) => {
+        const cur = draftRef.current
+        if (!cur) return
+        const nextSteps = deleteStepInTree(cur.steps, stepId)
+        commitSteps(nextSteps, { immediateCode: true })
+        setSelectedStepId((prev) => (prev === stepId ? null : prev))
+      },
+      onMoveStep: (stepId: string, dir: -1 | 1) => {
+        const cur = draftRef.current
+        if (!cur) return
+        const nextSteps = moveStepRelative(cur.steps, stepId, dir)
+        commitSteps(nextSteps, { immediateCode: true })
+      },
+      onRenameStep: (stepId: string, newName: string) => {
+        const cur = draftRef.current
+        if (!cur) return
+        const nextSteps = updateStepInTree(cur.steps, stepId, (s) => ({ ...s, name: newName }))
+        commitSteps(nextSteps)
+      },
+      onToggleSmartWait: (stepId: string) => {
+        const cur = draftRef.current
+        if (!cur) return
+        const nextSteps = updateStepInTree(cur.steps, stepId, (s) => {
+          if (s.type !== 'wait') return s
+          const nextSmart = !s.params?.smart_wait
+          const raw = Number(s.params?.ms ?? 1000)
+          return {
+            ...s,
+            params: {
+              ...s.params,
+              smart_wait: nextSmart,
+              ...(nextSmart
+                ? {
+                    min_ms: s.params?.min_ms || 240,
+                    idle_cap_ms: s.params?.idle_cap_ms || 1400,
+                    max_wait_ms: Math.max(raw, Number(s.params?.max_wait_ms || 10000)),
+                  }
+                : {}),
+            },
+          }
+        })
+        commitSteps(nextSteps, { immediateCode: true })
+      },
+      onInsertAt: (parentId: string | null, branch: BranchKey | null, actionType: string, index?: number) => {
+        const cur = draftRef.current
+        if (!cur) return
+        const ns = createNewStep(actionType)
+        const nextSteps = insertStepAtLocation(cur.steps, parentId, branch, ns, index)
+        commitSteps(nextSteps, { immediateCode: true })
+        setSelectedStepId(ns.id)
+        if (viewModeRef.current === 'steps') {
+          setShowInspector(true)
+        } else {
+          setTimeout(() => setCodeFocusTick((t) => t + 1), 220)
+        }
+      },
+      onRunToStep: (stepId: string) => launchRun({ debug_mode: true, pause_on_error: true, stop_after_step_id: stepId }),
+      onRunFromStep: (stepId: string) => launchRun({ debug_mode: true, pause_on_error: true, start_from_step_id: stepId }),
+      onReplayThenRecord: (stepId: string) => launchRun({ stop_after_step_id: stepId, then_record: true }),
+      onTogglePackId: (stepId: string) => {
+        setPackIds((prev) => (prev.includes(stepId) ? prev.filter((x) => x !== stepId) : [...prev, stepId]))
+      },
+      onDropStep: (draggedId: string, targetParentId: string | null, targetBranch: BranchKey | null, targetIndex: number) => {
+        const cur = draftRef.current
+        if (!cur) return
+        const nextSteps = moveStepToLocation(cur.steps, draggedId, targetParentId, targetBranch, targetIndex)
+        if (nextSteps !== cur.steps) {
+          commitSteps(nextSteps, { immediateCode: true })
+        }
+      },
+    }),
+    [commitSteps, handleOpenCodeForStep]
+  )
 
   const selectedStep = draft && selectedStepId ? findStepInTree(draft.steps, selectedStepId) : null
-  const isCurrentWfRunning = activeRun && draft && activeRun.workflow_id === draft.id
-
-  const renderStepSummary = (step: WorkflowStep) => {
-    const p = step.params || {}
-    switch (step.type) {
-      case 'mouse_click':
-        if (p.relative_to_card) {
-          return `卡片内偏移 Δ(${Number(p.card_offset_x || 0) >= 0 ? '+' : ''}${p.card_offset_x || 0}, ${Number(p.card_offset_y || 0) >= 0 ? '+' : ''}${p.card_offset_y || 0}) · 跟随当前卡片`
-        }
-        if (p.tab_name) return `切换页签「${p.tab_name}」`
-        return p.relative_to_window
-          ? `相对「${p.window_title?.slice(0, 14)}」(${p.rel_x}, ${p.rel_y})`
-          : `坐标 (${p.x}, ${p.y}) · ${p.button === 'right' ? '右键' : '左键'}${p.clicks > 1 ? ` ×${p.clicks}` : ''}`
-      case 'text_input':
-        return `${p.click_first ? `定位(${p.x},${p.y}) → ` : ''}${String(p.text || '').slice(0, 38)}`
-      case 'window_activate':
-        return `窗口「${p.title_pattern || p.process_pattern || '未指定'}」`
-      case 'uia_click':
-      case 'uia_set_text':
-      case 'uia_get_text':
-        return `控件 ${p.control_name || p.automation_id || p.control_type || '未配置'}${p.save_to ? ` → {{${p.save_to}}}` : ''}`
-      case 'image_click':
-      case 'image_wait':
-        return `模板 ${p.template || '未选'} · 相似度 ${Math.round((p.confidence || 0.82) * 100)}%`
-      case 'ocr_click':
-        return `点击屏幕文字「${p.query || ''}」`
-      case 'ocr_read':
-        return `${p.region ? `框选区域 (${p.region.width}×${p.region.height})` : p.window_title ? `窗口「${p.window_title}」` : '当前屏幕'} → 存入 {{${p.save_to || 'screen_text'}}}`
-      case 'clipboard_get':
-        return `读取剪贴板 → 存入 {{${p.save_to || 'clip_text'}}}`
-      case 'clipboard_set':
-        return `写入剪贴板「${String(p.text || '').slice(0, 30)}」`
-      case 'web_goto':
-        return p.url || ''
-      case 'web_click':
-      case 'web_input':
-      case 'web_wait':
-      case 'web_extract':
-        return `${p.selector || '未拾取元素'}${step.type === 'web_input' ? ` ← "${String(p.text || '').slice(0, 20)}"` : ''}${step.type === 'web_extract' ? ` → {{${p.save_to || 'web_data'}}}` : ''}`
-      case 'human_approval':
-        return `${p.approval_type === 'text_input' ? '手机回复反写' : p.approval_type === 'click_point' ? '手机点图回传' : '手机确认'} → {{${p.save_to || 'client_feedback'}}}`
-      case 'pool_pop':
-        return `从「${p.pool_name || '未选数据池'}」取一条 → {{${p.save_to || 'pool_item'}}}`
-      case 'pool_push':
-        return `写入「${p.pool_name || '未选数据池'}」← ${String(p.value || '').slice(0, 24)}`
-      case 'hotkey':
-        return String(p.keys || '').toUpperCase()
-      case 'wait':
-        return p.smart_wait
-          ? `智能加速（就绪即走 · 封顶 ${p.idle_cap_ms || 1400}ms / 上限 ${Math.round((p.max_wait_ms || 10000) / 1000)}s）`
-          : `${p.ms || 1000} ms`
-      case 'loop_list': {
-        const sm = p.source_mode || 'web_cards'
-        const targetDesc =
-          sm === 'web_cards'
-            ? `网页卡片 ${p.selector || '待拾取'}`
-            : sm === 'ocr_items'
-            ? `找字「${p.query || '待填'}」`
-            : sm === 'image_items'
-            ? `找图 ${p.template || '待框选'}`
-            : `自适应卡片 Δ(${p.step_x || 0},${p.step_y || 90})`
-        const flags = [
-          p.click_before_children === false ? '卡片内操作' : '点开卡片',
-          p.max_items ? `限${p.max_items}次` : '',
-          p.dedupe !== false ? '防重' : '',
-          p.auto_scroll !== false ? '对齐滚屏' : '',
-        ]
-          .filter(Boolean)
-          .join(' · ')
-        return `${targetDesc}${flags ? ` · ${flags}` : ''} → {{${p.item_var || 'card_text'}}}`
-      }
-      case 'loop': {
-        const lm = p.loop_mode || 'times'
-        const lim = p.max_items ? ` · 限${p.max_items}轮` : ''
-        if (lm === 'data_pool') return `遍历数据池「${p.pool_name || '未选'}」→ {{${p.item_var || 'row'}}}${lim}`
-        if (lm === 'text_lines') {
-          const cnt = String(p.items_text || '')
-            .split('\n')
-            .filter((x) => x.trim()).length
-          return `遍历文本清单 (${cnt} 项) → {{${p.item_var || 'kw'}}}${lim}`
-        }
-        if (lm === 'for_each') return `遍历 {{${p.items || 'items'}}} → {{${p.item_var || 'item'}}}${lim}`
-        if (lm === 'while') return `满足条件循环 (最多 ${p.max_items || p.max_iterations || 50} 轮)`
-        return `重复执行 ${p.times ?? 3} 次`
-      }
-      case 'loop_control':
-        return (p.action || 'continue') === 'break' ? '⏹ 提前跳出当前循环 (break)' : '⏭ 跳过本轮剩余步骤，继续下一项 (continue)'
-      case 'condition_if': {
-        const ct = p.cond_type || 'expr'
-        const neg = p.negate ? '非 ' : ''
-        if (ct === 'var_check') {
-          const opMap: Record<string, string> = {
-            contains: '包含',
-            not_contains: '不包含',
-            contains_any: '包含任一词',
-            not_contains_any: '均不包含',
-            equals: '等于',
-            not_equals: '不等于',
-            not_empty: '非空',
-            is_empty: '为空',
-            gt: '>',
-            gte: '≥',
-            lt: '<',
-            lte: '≤',
-            regex: '匹配正则',
-          }
-          const opTxt = opMap[p.op || 'contains'] || p.op || '包含'
-          const needsTgt = !['not_empty', 'is_empty'].includes(p.op || 'contains')
-          return `${neg}若 {{${p.var_name || 'card_text'}}} ${opTxt}${needsTgt ? `「${p.target || ''}」` : ''}`
-        }
-        if (ct === 'screen_text') {
-          const scope = p.use_current_card_region ? '当前卡片内' : p.region ? '指定区域' : '屏幕'
-          return `${neg}若${scope}${p.match_mode === 'not_exists' ? '未出现' : '出现'}文字「${p.query || ''}」`
-        }
-        if (ct === 'screen_image') {
-          const scope = p.use_current_card_region ? '当前卡片内' : '屏幕'
-          return `${neg}若${scope}${p.match_mode === 'not_exists' ? '未出现' : '出现'}图片「${p.template || ''}」`
-        }
-        if (ct === 'web_element') {
-          return `${neg}若${p.within_current_card ? '卡片内' : ''}网页元素 ${p.selector || ''} (${p.match_mode || 'exists'})`
-        }
-        const expr = String(p.expression || '')
-        const mAny = expr.match(/any\(k\s+in\s+str\(vars\.get\(['"]([^'"]+)['"],\s*''\)\)\s+for\s+k\s+in\s+\[([^\]]*)\]\)/)
-        if (mAny) {
-          const kws = mAny[2].replace(/['"]/g, '')
-          return `若 {{${mAny[1]}}} 包含任一词：[${kws}]`
-        }
-        return `条件：${expr}`
-      }
-      case 'set_var':
-        return `{{${p.key || 'var'}}} = ${String(p.value || '').slice(0, 28)}`
-      case 'python_script':
-        return `${String(p.code || '').split('\n').length} 行 Python 代码`
-      default:
-        return ''
-    }
-  }
-
-  /** Renders text with crisp highlighted {{variable}} pills */
-  const renderHighlightedSummary = (text: string) => {
-    if (!text) return null
-    const parts = text.split(/(\{\{[^}]+\}\})/g)
-    return parts.map((part, i) =>
-      part.startsWith('{{') && part.endsWith('}}') ? (
-        <span
-          key={i}
-          className="inline-flex items-center px-1.5 py-0.5 mx-0.5 rounded-md bg-[#eff6ff] text-[#1d4ed8] font-mono text-[10.5px] font-medium"
-        >
-          {part}
-        </span>
-      ) : (
-        <span key={i}>{part}</span>
-      )
-    )
-  }
-
-  const toggleBreakpoint = (step: WorkflowStep) => {
-    if (!draft) return
-    patchDraft({ steps: updateStepInTree(draft.steps, step.id, (s) => ({ ...s, breakpoint: !s.breakpoint })) })
-  }
-
-  /**
-   * 步骤节点渲染：按「呈现层级」分流 —— 核心操作 / 间隙连接 / 控制容器 / 辅助数据，
-   * 让用户一眼看出哪些是真正执行的动作，哪些只是动作之间的过渡与逻辑骨架。
-   */
-  const renderStepCard = (
-    step: WorkflowStep,
-    idx: number,
-    depth = 0,
-    isLast = false,
-    displayNo?: number,
-    parentCtx?: { parentId: string; branch: 'children' | 'else_children' }
-  ) => {
-    const def = ACTION_MAP[step.type]
-    const vis = getStepVisualMeta(step.type)
-    const Icon = vis.icon
-    const isSelected = selectedStepId === step.id
-    const st = stepStates[step.id]
-    const stName = st?.status
-    const tier = getStepPresentation(step.type)
-    const p = step.params || {}
-
-    const selectStep = (e: React.MouseEvent) => {
-      e.stopPropagation()
-      if (packMode && depth === 0) {
-        setPackIds((prev) => (prev.includes(step.id) ? prev.filter((x) => x !== step.id) : [...prev, step.id]))
-        return
-      }
-      setSelectedStepId(step.id)
-      setShowInspector(true)
-    }
-
-    const stateIcon = (cls: string) =>
-      stName === 'running' ? (
-        <Loader2 className={cn(cls, 'text-[#1a73e8] animate-spin')} />
-      ) : stName === 'ok' ? (
-        <CheckCircle2 className={cn(cls, 'text-[#16a34a]')} />
-      ) : stName === 'error' || stName === 'error_paused' ? (
-        <XCircle className={cn(cls, 'text-[#dc2626]')} />
-      ) : stName === 'waiting_approval' ? (
-        <Smartphone className={cn(cls, 'text-[#9333ea]')} />
-      ) : (
-        <Icon className={cls} />
-      )
-
-    /** 运行态 / 选中态统一皮肤 */
-    const stateSkin = (base: string, idle: string) =>
-      cn(
-        base,
-        stName === 'running'
-          ? 'bg-[#eff6ff]/70 border-[#2563eb]/50 ring-2 ring-[#2563eb]/20 shadow-[0_4px_16px_-4px_rgba(37,99,235,0.2)]'
-          : stName === 'error' || stName === 'error_paused'
-          ? 'bg-[#fef2f2] border-[#f87171]'
-          : stName === 'paused'
-          ? 'bg-[#fffbeb] border-[#fbbf24]'
-          : stName === 'waiting_approval'
-          ? 'bg-[#faf5ff] border-[#c084fc]'
-          : isSelected
-          ? 'border-[#2563eb]/55 ring-2 ring-[#2563eb]/15 shadow-[0_6px_18px_-6px_rgba(37,99,235,0.16)]'
-          : idle,
-        !step.enabled && 'opacity-45'
-      )
-
-    const packCheckbox = packMode && depth === 0 && (
-      <input
-        type="checkbox"
-        checked={packIds.includes(step.id)}
-        onChange={(e) => {
-          e.stopPropagation()
-          setPackIds((prev) => (prev.includes(step.id) ? prev.filter((x) => x !== step.id) : [...prev, step.id]))
-        }}
-        onClick={(e) => e.stopPropagation()}
-        className="w-4 h-4 shrink-0 cursor-pointer accent-[#16a34a]"
-      />
-    )
-
-    /** 分支内子步骤没有独立轨道，断点圆点内联在节点最左 */
-    const inlineBreakpoint = depth > 0 && (
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation()
-              toggleBreakpoint(step)
-            }}
-            className="w-3.5 h-3.5 flex items-center justify-center shrink-0"
-          >
-            <span
-              className={cn(
-                'w-2 h-2 rounded-full transition-all',
-                step.breakpoint ? 'bg-[#dc2626] ring-2 ring-[#fecaca]' : 'bg-[#d4d4d8] ring-2 ring-white group-hover:bg-[#dc2626]/45'
-              )}
-            />
-          </button>
-        </TooltipTrigger>
-        <TooltipContent>{step.breakpoint ? '点击取消断点' : '点击设置断点'}</TooltipContent>
-      </Tooltip>
-    )
-
-    /** Per-Step Quick Debug & Edit Actions (常驻显示，克制灰阶，hover 才点亮) */
-    const hoverActions = (
-      <div className="flex items-center gap-0.5 shrink-0 pl-1 ml-0.5 border-l border-[#f0f0f2]">
-        {depth === 0 && (
-          <>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    launchRun({ debug_mode: true, pause_on_error: true, stop_after_step_id: step.id })
-                  }}
-                  className="p-1.5 rounded-md hover:bg-[#f4f4f5] text-[#71717a] hover:text-[#1a73e8]"
-                >
-                  <StepForward className="w-3.5 h-3.5" />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent>运行到此步停下</TooltipContent>
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    launchRun({ debug_mode: true, pause_on_error: true, start_from_step_id: step.id })
-                  }}
-                  className="p-1.5 rounded-md hover:bg-[#f4f4f5] text-[#71717a] hover:text-[#1a73e8]"
-                >
-                  <FastForward className="w-3.5 h-3.5" />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent>从此步往后运行</TooltipContent>
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    launchRun({ stop_after_step_id: step.id, then_record: true })
-                  }}
-                  className="p-1.5 rounded-md hover:bg-[#fef2f2] text-[#71717a] hover:text-[#dc2626]"
-                >
-                  <CircleDot className="w-3.5 h-3.5" />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent>跑完此步无缝接录</TooltipContent>
-            </Tooltip>
-            <button
-              onClick={(e) => {
-                e.stopPropagation()
-                if (parentCtx) reorderBranch(parentCtx.parentId, parentCtx.branch, idx, idx - 1)
-                else moveTopLevelStep(idx, -1)
-              }}
-              className="p-1.5 rounded-md hover:bg-[#f4f4f5] text-[#71717a] hover:text-[#18181b]"
-              title="上移"
-            >
-              <ArrowUp className="w-3.5 h-3.5" />
-            </button>
-            <button
-              onClick={(e) => {
-                e.stopPropagation()
-                if (parentCtx) reorderBranch(parentCtx.parentId, parentCtx.branch, idx, idx + 1)
-                else moveTopLevelStep(idx, 1)
-              }}
-              className="p-1.5 rounded-md hover:bg-[#f4f4f5] text-[#71717a] hover:text-[#18181b]"
-              title="下移"
-            >
-              <ArrowDown className="w-3.5 h-3.5" />
-            </button>
-          </>
-        )}
-        {depth > 0 && (
-          <>
-            <button
-              onClick={(e) => {
-                e.stopPropagation()
-                if (parentCtx) reorderBranch(parentCtx.parentId, parentCtx.branch, idx, idx - 1)
-              }}
-              className="p-1.5 rounded-md hover:bg-[#f4f4f5] text-[#71717a] hover:text-[#18181b]"
-              title="上移"
-            >
-              <ArrowUp className="w-3.5 h-3.5" />
-            </button>
-            <button
-              onClick={(e) => {
-                e.stopPropagation()
-                if (parentCtx) reorderBranch(parentCtx.parentId, parentCtx.branch, idx, idx + 1)
-              }}
-              className="p-1.5 rounded-md hover:bg-[#f4f4f5] text-[#71717a] hover:text-[#18181b]"
-              title="下移"
-            >
-              <ArrowDown className="w-3.5 h-3.5" />
-            </button>
-          </>
-        )}
-        <button
-          onClick={(e) => {
-            e.stopPropagation()
-            if (!draft) return
-            const cloned: WorkflowStep = JSON.parse(JSON.stringify(step))
-            cloned.id = `step_${Math.random().toString(36).slice(2, 10)}`
-            cloned.name = `${step.name} (副本)`
-            if (parentCtx) {
-              patchDraft({ steps: addChildStepInTree(draft.steps, parentCtx.parentId, parentCtx.branch, cloned, idx + 1) })
-            } else {
-              const arr = [...draft.steps]
-              arr.splice(idx + 1, 0, cloned)
-              patchDraft({ steps: arr })
-            }
-            setSelectedStepId(cloned.id)
-          }}
-          className="p-1.5 rounded-md hover:bg-[#f4f4f5] text-[#71717a] hover:text-[#18181b]"
-          title="复制"
-        >
-          <Copy className="w-3.5 h-3.5" />
-        </button>
-        <button
-          onClick={(e) => {
-            e.stopPropagation()
-            if (!draft) return
-            patchDraft({ steps: updateStepInTree(draft.steps, step.id, (s) => ({ ...s, enabled: !s.enabled })) })
-          }}
-          className={cn('p-1.5 rounded-md hover:bg-[#f4f4f5]', step.enabled ? 'text-[#16a34a]' : 'text-[#a1a1aa]')}
-          title={step.enabled ? '禁用此步' : '启用此步'}
-        >
-          <Power className="w-3.5 h-3.5" />
-        </button>
-        <button
-          onClick={(e) => {
-            e.stopPropagation()
-            if (!draft) return
-            patchDraft({ steps: deleteStepInTree(draft.steps, step.id) })
-            if (selectedStepId === step.id) setSelectedStepId(null)
-          }}
-          className="p-1.5 rounded-md hover:bg-[#fef2f2] text-[#71717a] hover:text-[#dc2626]"
-          title="删除"
-        >
-          <Trash2 className="w-3.5 h-3.5" />
-        </button>
-      </div>
-    )
-
-    // 类型标签：贴在卡片内容右侧，卡片自适应宽度后不再悬在大片空白里
-    const tagBadge = (
-      <Badge variant="outline" className="shrink-0 font-normal text-[10px] px-1.5 py-0 text-[#71717a] border-[#e8e8ec] bg-[#fafafa]">
-        {vis.tagLabel}
-      </Badge>
-    )
-
-    // 耗时：紧跟步骤名，属于左侧信息簇；无数据时整块不渲染，不留空位
-    const timeChip =
-      step.delay_before_ms > 0 || (st?.duration_ms !== undefined && stName === 'ok') ? (
-        <span className="shrink-0 inline-flex items-baseline gap-1.5 font-mono text-[10px] tabular-nums leading-[18px]">
-          {step.delay_before_ms > 0 && <span className="text-[#b45309]">+{step.delay_before_ms}ms</span>}
-          {st?.duration_ms !== undefined && stName === 'ok' && <span className="text-[#16a34a]">{st.duration_ms}ms</span>}
-        </span>
-      ) : null
-
-    // ── 核心操作节点：用户真实执行的鼠键 / 界面动作，视觉权重最高 ──
-    const actionNode = (
-      <div
-        onClick={selectStep}
-        className={stateSkin(
-          'relative flex items-center gap-3 px-3.5 py-2.5 rounded-2xl bg-white border cursor-pointer transition-all duration-150 w-fit max-w-full',
-          'border-[#e4e4e7]/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-[#cbd5e1] hover:shadow-[0_6px_16px_-6px_rgba(15,23,42,0.08)]'
-        )}
-      >
-        {inlineBreakpoint}
-        {packCheckbox}
-
-        {/* 语义图标砖 + 运行状态覆盖 */}
-        <div
-          className={cn(
-            'relative w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.7)]',
-            vis.iconBg,
-            vis.iconColor,
-            vis.accentBorder
-          )}
-        >
-          {stateIcon('w-4 h-4')}
-        </div>
-
-        {/* 点击锚点缩略图 */}
-        {step.thumbnail && (
-          <img
-            src={`/media/thumbnails/${step.thumbnail}`}
-            alt="anchor"
-            className="w-12 h-8 rounded-md object-cover border border-[#e4e4e7] shrink-0"
-          />
-        )}
-
-        {/* 正文：两行固定网格 —— 标题行（名称 + 耗时）/ 参数摘要行 */}
-        <div className="min-w-0 max-w-[380px]">
-          <div className="flex items-baseline gap-1.5 min-w-0">
-            {depth > 0 && (
-              <span className="text-[10.5px] font-mono text-[#a1a1aa] tabular-nums shrink-0 leading-[18px]">
-                {String(displayNo ?? idx + 1).padStart(2, '0')}
-              </span>
-            )}
-            <span className="text-[13px] font-medium leading-[18px] text-[#18181b] truncate">{step.name}</span>
-            {timeChip}
-          </div>
-          <div className="text-[11.5px] leading-[16px] text-[#71717a] truncate">
-            {renderHighlightedSummary(renderStepSummary(step))}
-          </div>
-          {step.comment && <div className="text-[10.5px] leading-[15px] text-[#a1a1aa] truncate">{step.comment}</div>}
-          {st?.error && <div className="text-[10.5px] leading-[15px] font-mono text-[#dc2626] truncate">{st.error}</div>}
-        </div>
-
-        {tagBadge}
-        {hoverActions}
-      </div>
-    )
-
-    // ── 辅助数据节点：变量 / 接口 / 日志等，单行紧凑，权重低于真实操作 ──
-    const auxNode = (
-      <div
-        onClick={selectStep}
-        className={stateSkin(
-          'relative flex items-center gap-2.5 px-3 py-2 rounded-xl border cursor-pointer transition-all duration-150 w-fit max-w-full',
-          'bg-white/60 border-[#e4e4e7]/80 hover:bg-white hover:border-[#cbd5e1]'
-        )}
-      >
-        {inlineBreakpoint}
-        {packCheckbox}
-        <div className={cn('w-7 h-7 rounded-lg border flex items-center justify-center shrink-0', vis.iconBg, vis.iconColor, vis.accentBorder)}>
-          {stateIcon('w-3.5 h-3.5')}
-        </div>
-        {depth > 0 && (
-          <span className="text-[10.5px] font-mono text-[#a1a1aa] tabular-nums shrink-0">
-            {String(displayNo ?? idx + 1).padStart(2, '0')}
-          </span>
-        )}
-        <span className="text-[12.5px] font-medium leading-[18px] text-[#3f3f46] truncate max-w-[180px] shrink-0">{step.name}</span>
-        <span className="text-[11.5px] leading-[16px] text-[#71717a] truncate max-w-[260px] min-w-0">
-          {renderHighlightedSummary(renderStepSummary(step))}
-        </span>
-        {timeChip}
-        {tagBadge}
-        {hoverActions}
-      </div>
-    )
-
-    // ── 间隙连接：只交代「智能上限 + 原录耗时」，其余全部收进悬浮提示 ──
-    const fmtMs = (ms: number) => (ms >= 1000 ? `${+(ms / 1000).toFixed(1)}s` : `${ms}ms`)
-    const idleCap = Number(p.idle_cap_ms ?? 1400)
-    const recorded = Number(p.ms ?? 0)
-    const waitTip = p.smart_wait
-      ? `智能等待：画面就绪立刻继续，最多发呆 ${idleCap}ms；原录停顿 ${recorded}ms，最长等 ${+(Number(p.max_wait_ms ?? 10000) / 1000).toFixed(1)}s`
-      : `固定等待 ${recorded}ms`
-    const connectorNode = (
-      <div className="relative flex items-center justify-start py-1">
-        {/* 虚线沿卡片图标列垂下，从上一张卡片底边接到下一张卡片顶边；胶囊骑在线上 */}
-        <span className="pointer-events-none absolute left-[32px] -top-2.5 -bottom-2.5 border-l border-dashed border-[#d4d4d8]" />
-        <div className="relative inline-flex items-center">
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                onClick={selectStep}
-                className={cn(
-                  'inline-flex items-center gap-1.5 h-6 px-2.5 rounded-full border border-dashed text-[10.5px] leading-none transition-all duration-150',
-                  stName === 'running'
-                    ? 'border-[#2563eb] bg-[#eff6ff] text-[#1d4ed8]'
-                    : stName === 'error' || stName === 'error_paused'
-                    ? 'border-[#f87171] bg-[#fef2f2] text-[#dc2626]'
-                    : isSelected
-                    ? 'border-[#2563eb] bg-[#eff6ff] text-[#1d4ed8] shadow-[0_2px_10px_-3px_rgba(37,99,235,0.3)]'
-                    : 'border-[#e4e4e7] bg-white text-[#71717a] hover:border-[#2563eb]/50 hover:text-[#1d4ed8]',
-                  !step.enabled && 'opacity-45'
-                )}
-              >
-                {stName === 'running' ? (
-                  <Loader2 className="w-3 h-3 animate-spin" />
-                ) : p.smart_wait ? (
-                  <Zap className="w-3 h-3 text-[#d97706]" />
-                ) : (
-                  <Clock className="w-3 h-3 text-[#a1a1aa]" />
-                )}
-                {p.smart_wait && <span className="font-mono tabular-nums text-[#52525b]">≤{fmtMs(idleCap)}</span>}
-                <span className="font-mono tabular-nums text-[#a1a1aa]">
-                  {p.smart_wait ? `原录 ${fmtMs(recorded)}` : fmtMs(recorded)}
-                </span>
-              </button>
-            </TooltipTrigger>
-            <TooltipContent>
-              {step.name} · {waitTip} · 点击编辑
-            </TooltipContent>
-          </Tooltip>
-          {/* 操作按钮绝对定位到胶囊右侧，不参与布局，因此胶囊与虚线永远严格居中 */}
-          <div className="absolute left-full top-1/2 -translate-y-1/2 ml-1 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
-            <button
-              onClick={(e) => {
-                e.stopPropagation()
-                if (!draft) return
-                patchDraft({ steps: updateStepInTree(draft.steps, step.id, (s) => ({ ...s, enabled: !s.enabled })) })
-              }}
-              className={cn('p-1 rounded-md hover:bg-[#f4f4f5]', step.enabled ? 'text-[#16a34a]' : 'text-[#a1a1aa]')}
-              title={step.enabled ? '禁用此步' : '启用此步'}
-            >
-              <Power className="w-3 h-3" />
-            </button>
-            <button
-              onClick={(e) => {
-                e.stopPropagation()
-                if (!draft) return
-                patchDraft({ steps: deleteStepInTree(draft.steps, step.id) })
-                if (selectedStepId === step.id) setSelectedStepId(null)
-              }}
-              className="p-1 rounded-md hover:bg-[#fef2f2] text-[#71717a] hover:text-[#dc2626]"
-              title="删除"
-            >
-              <Trash2 className="w-3 h-3" />
-            </button>
-          </div>
-        </div>
-        {st?.error && (
-          <span className="absolute left-0 top-full mt-0.5 text-[10.5px] font-mono text-[#dc2626] truncate max-w-[260px]">
-            {st.error}
-          </span>
-        )}
-      </div>
-    )
-
-    // ── 控制容器：判断 / 循环渲染为带分支泳道的框架，而不是一张普通卡片 ──
-    const tone = CONTAINER_TONES[step.type] || CONTAINER_TONES.condition_if
-    const laneLabel = (branch: 'children' | 'else_children') => {
-      if (branch === 'else_children') return '否则执行（ELSE）'
-      if (step.type === 'condition_if') return '满足条件执行（THEN）'
-      if (step.type === 'loop_list')
-        return p.click_before_children === false ? '当前卡片内执行步骤（自动相对定位）' : '每张卡片执行步骤（单卡循环体）'
-      if (p.loop_mode === 'data_pool') return '数据池每条执行步骤（外层/嵌套循环体）'
-      return '循环体内步骤（支持嵌套循环与条件）'
-    }
-
-    const renderLane = (branch: 'children' | 'else_children') => {
-      const list = step[branch] || []
-      const isElse = branch === 'else_children'
-      return (
-        <div className="relative pl-3">
-          <span
-            className={cn('pointer-events-none absolute left-0 top-1 bottom-1 w-[2px] rounded-full', isElse ? 'bg-[#fcd34d]' : tone.rail)}
-          />
-          <div className="flex items-center justify-between mb-1.5">
-            <span className={cn('inline-flex items-center gap-1.5 text-[11px] font-medium', isElse ? 'text-[#b45309]' : tone.text)}>
-              {isElse || step.type === 'condition_if' ? <GitBranch className="w-3 h-3" /> : <Repeat className="w-3 h-3" />}
-              {laneLabel(branch)}
-              <span className="font-mono text-[10.5px] opacity-70">({list.length})</span>
-            </span>
-            <ActionPickerPopover
-              title={isElse ? '向 ELSE 分支插入步骤' : step.type === 'condition_if' ? '向 THEN 分支插入步骤' : '向循环体内插入步骤'}
-              onSelect={(t) => insertBranchStep(step.id, branch, t)}
-              align="end"
-              trigger={
-                <button
-                  type="button"
-                  onClick={(e) => e.stopPropagation()}
-                  className={cn(
-                    'inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border text-[11px] font-medium transition',
-                    isElse ? 'border-[#fde68a] text-[#b45309] hover:bg-[#fef3c7]' : cn(tone.border, tone.text, 'hover:bg-white/80')
-                  )}
-                >
-                  <Plus className="w-3 h-3" /> 添加步骤
-                </button>
-              }
-            />
-          </div>
-          {list.length === 0 ? (
-            <div className="py-1.5 text-[11px] text-[#a1a1aa] italic">
-              {isElse ? '暂无子步骤，未命中条件时继续主流程' : '暂无子步骤，点击右上角添加或在录制时切入本分支'}
-            </div>
-          ) : (
-            <div>
-              {(() => {
-                let n = 0
-                return list.map((ch, ci) =>
-                  renderStepCard(
-                    ch,
-                    ci,
-                    depth + 1,
-                    ci === list.length - 1,
-                    getStepPresentation(ch.type) === 'connector' ? undefined : ++n,
-                    { parentId: step.id, branch }
-                  )
-                )
-              })()}
-            </div>
-          )}
-        </div>
-      )
-    }
-
-    const containerNode = (
-      <div
-        className={cn(
-          'rounded-2xl border overflow-hidden transition-all duration-150 w-fit max-w-full',
-          tone.border,
-          tone.bg,
-          stName === 'running' && 'border-[#2563eb]/50 ring-2 ring-[#2563eb]/20',
-          (stName === 'error' || stName === 'error_paused') && 'border-[#f87171]',
-          isSelected && !stName && 'border-[#2563eb]/55 ring-2 ring-[#2563eb]/15',
-          !step.enabled && 'opacity-45'
-        )}
-      >
-        <div
-          onClick={selectStep}
-          className={cn('flex items-center gap-2.5 px-3 py-2.5 border-b cursor-pointer', tone.header, tone.headerBorder)}
-        >
-          {inlineBreakpoint}
-          {packCheckbox}
-          <div className={cn('w-8 h-8 rounded-lg border bg-white flex items-center justify-center shrink-0', vis.iconColor, vis.accentBorder)}>
-            {stateIcon('w-4 h-4')}
-          </div>
-          <div className="flex-1 min-w-0">
-            <div className="flex items-baseline gap-1.5 min-w-0">
-              {depth > 0 && (
-                <span className="text-[10.5px] font-mono text-[#a1a1aa] tabular-nums shrink-0 leading-[18px]">
-                  {String(displayNo ?? idx + 1).padStart(2, '0')}
-                </span>
-              )}
-              <span className="text-[13px] font-semibold leading-[18px] text-[#18181b] truncate">{step.name}</span>
-              {timeChip}
-            </div>
-            <div className="text-[11.5px] leading-[16px] text-[#52525b] truncate">
-              {renderHighlightedSummary(renderStepSummary(step))}
-            </div>
-            {st?.error && <div className="text-[10.5px] leading-[15px] font-mono text-[#dc2626] truncate">{st.error}</div>}
-          </div>
-          {tagBadge}
-          {hoverActions}
-        </div>
-
-        <div className="p-2.5 space-y-2.5">
-          {def?.hasChildren && renderLane('children')}
-          {def?.hasElse && renderLane('else_children')}
-        </div>
-      </div>
-    )
-
-    const body =
-      tier === 'connector' ? connectorNode : tier === 'container' ? containerNode : tier === 'aux' ? auxNode : actionNode
-
-    // 轨道节点标记：行号与断点一律垂直居中于步骤卡片；容器对齐其标题行
-    // gutter 宽度分配：断点槽 14px + 序号 23px = 37px，序号中心正好落在「断点中心 ↔ 卡片左边框」的中点
-    const gutter = depth === 0 && (
-      <div className="relative w-[44px] shrink-0 select-none">
-        {/* 连续时间轴：向上下各溢出 padding 宽度，逐行拼接后是一条不断开的线 */}
-        <span
-          className={cn(
-            'pointer-events-none absolute left-[7px] w-px bg-[#e4e4e7]',
-            idx === 0 ? 'top-0' : '-top-2.5',
-            isLast ? 'bottom-0' : '-bottom-2.5'
-          )}
-        />
-        {tier !== 'connector' && (
-          <div
-            className={cn(
-              'absolute inset-0 flex',
-              tier === 'container' ? 'items-start pt-[11px]' : 'items-center'
-            )}
-          >
-            {/* 断点槽：未激活显示浅灰小圆点，hover 转红，激活为实心红点 */}
-            <div className="w-[14px] shrink-0 flex justify-center" style={{ height: 16 }}>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      toggleBreakpoint(step)
-                    }}
-                    className="group/bp relative z-10 w-4 h-4 flex items-center justify-center"
-                  >
-                    <span
-                      className={cn(
-                        'w-2 h-2 rounded-full transition-all',
-                        step.breakpoint
-                          ? 'bg-[#dc2626] ring-2 ring-[#fecaca]'
-                          : 'bg-[#d4d4d8] ring-2 ring-white group-hover/bp:bg-[#dc2626]/45'
-                      )}
-                    />
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent>{step.breakpoint ? '点击取消断点' : '点击设置断点'}</TooltipContent>
-              </Tooltip>
-            </div>
-            {/* 行号：居中于断点与卡片之间，点击同样切换断点；断点行标红、当前行标蓝 */}
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation()
-                toggleBreakpoint(step)
-              }}
-              className={cn(
-                'w-[23px] text-center font-mono text-[11px] leading-4 tabular-nums transition-colors',
-                step.breakpoint
-                  ? 'text-[#dc2626] font-semibold'
-                  : isSelected
-                  ? 'text-[#2563eb] font-semibold'
-                  : 'text-[#a1a1aa] hover:text-[#71717a]'
-              )}
-            >
-              {String(displayNo ?? idx + 1).padStart(2, '0')}
-            </button>
-          </div>
-        )}
-      </div>
-    )
-
-    return (
-      <div
-        key={step.id}
-        className={cn('group relative flex', tier === 'connector' ? 'py-0' : 'py-2.5')}
-        draggable
-        onDragStart={(e) => {
-          e.stopPropagation()
-          dragIdxRef.current = { idx, parentId: parentCtx?.parentId, branch: parentCtx?.branch }
-        }}
-        onDragOver={(e) => {
-          e.preventDefault()
-          e.stopPropagation()
-        }}
-        onDrop={(e) => {
-          e.stopPropagation()
-          const src = dragIdxRef.current
-          dragIdxRef.current = null
-          if (!src || src.idx === idx) return
-          if (src.parentId === parentCtx?.parentId && src.branch === parentCtx?.branch) {
-            if (parentCtx) reorderBranch(parentCtx.parentId, parentCtx.branch, src.idx, idx)
-            else reorderTopLevel(src.idx, idx)
-          }
-        }}
-      >
-        {gutter}
-        <div className="min-w-0">{body}</div>
-
-        {/*
-          上下边界插入点：hover 本步骤时，上下各浮现一枚加号。
-          垂直方向骑在「本步与相邻步的边界线」上 —— 上一项的下加号与下一项的上加号坐标完全重合；
-          水平方向骑在卡片左边框上 —— 左侧是固定不变的锚点，卡片宽度自适应也不会漂移。
-        */}
-        {tier !== 'connector' && (
-          <>
-            <ActionPickerPopover
-              title={parentCtx ? `在本分支第 ${idx + 1} 步之前插入` : `在第 ${idx + 1} 步之前插入新步骤`}
-              onSelect={(t) => (parentCtx ? insertBranchStep(parentCtx.parentId, parentCtx.branch, t, idx) : insertStepAt(t, idx))}
-              align="start"
-              trigger={
-                <button
-                  type="button"
-                  aria-label="在此步之前插入"
-                  className="absolute -top-2.5 z-20 h-5 w-5 -translate-x-1/2 rounded-full bg-white border border-[#e4e4e7] shadow-[0_1px_3px_rgba(15,23,42,0.08)] text-[#a1a1aa] hover:bg-[#2563eb] hover:border-[#2563eb] hover:text-white hover:shadow-[0_2px_8px_-2px_rgba(37,99,235,0.5)] opacity-0 group-hover:opacity-100 transition-all duration-150 flex items-center justify-center"
-                  style={{ left: depth === 0 ? 44 : 0 }}
-                >
-                  <Plus className="w-3 h-3" />
-                </button>
-              }
-            />
-            <ActionPickerPopover
-              title={parentCtx ? `在本分支第 ${idx + 1} 步之后插入` : `在第 ${idx + 1} 步之后插入新步骤`}
-              onSelect={(t) => (parentCtx ? insertBranchStep(parentCtx.parentId, parentCtx.branch, t, idx + 1) : insertStepAt(t, idx + 1))}
-              align="start"
-              trigger={
-                <button
-                  type="button"
-                  aria-label="在此步之后插入"
-                  className="absolute -bottom-2.5 z-20 h-5 w-5 -translate-x-1/2 rounded-full bg-white border border-[#e4e4e7] shadow-[0_1px_3px_rgba(15,23,42,0.08)] text-[#a1a1aa] hover:bg-[#2563eb] hover:border-[#2563eb] hover:text-white hover:shadow-[0_2px_8px_-2px_rgba(37,99,235,0.5)] opacity-0 group-hover:opacity-100 transition-all duration-150 flex items-center justify-center"
-                  style={{ left: depth === 0 ? 44 : 0 }}
-                >
-                  <Plus className="w-3 h-3" />
-                </button>
-              }
-            />
-          </>
-        )}
-      </div>
-    )
-  }
+  const isCurrentWfRunning = !!(activeRun && draft && activeRun.workflow_id === draft.id)
+  const activeRunningStepId = isCurrentWfRunning ? activeRun?.current_step_id || null : null
 
   const filteredWorkflows = workflows.filter(
     (w) => !wfSearch || w.name.toLowerCase().includes(wfSearch.toLowerCase()) || w.category.toLowerCase().includes(wfSearch.toLowerCase())
@@ -1616,19 +916,85 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   const totalStepCount = draft ? countAllSteps(draft.steps) : 0
   const hasLongWait = draft?.steps.some((s) => s.type === 'wait' && !s.params?.smart_wait && Number(s.params?.ms || 0) >= 800)
 
+  // Shared Diagnostics Bottom Drawer (works identically across Steps, Split, and Code!)
+  const diagnosticsDrawer = diagOpen && diag && (
+    <div className="border-t border-[#e5e7ef] bg-white max-h-48 flex flex-col shrink-0 z-20">
+      <div className="px-4 py-2 border-b border-[#f0f1f4] flex items-center justify-between gap-2 text-xs bg-[#fafbfd]">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="font-semibold text-[#18181b]">运行前静态体检</span>
+          <Badge variant="blue" className="font-mono">
+            {diag.lane_label}
+          </Badge>
+          <span className="font-mono text-[11px] text-[#64748b]">
+            健康分 {diag.score} · {diag.summary.errors} 错 / {diag.summary.warnings} 警
+          </span>
+        </div>
+        <button onClick={() => setDiagOpen(false)} className="p-1 rounded-lg hover:bg-[#f4f5f8] text-[#71717a]">
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
+      <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
+        {diag.issues.length === 0 ? (
+          <div className="py-3 text-center text-xs text-[#16a34a] flex items-center justify-center gap-1.5">
+            <CheckCircle2 className="w-4 h-4" /> 未发现配置或语法问题，可放心运行
+          </div>
+        ) : (
+          diag.issues.map((iss, idx) => (
+            <div
+              key={idx}
+              onClick={() => {
+                if (iss.step_id) {
+                  setSelectedStepId(iss.step_id)
+                  setShowInspector(true)
+                  setFlowScrollTick((t) => t + 1)
+                  setCodeFocusTick((t) => t + 1)
+                }
+              }}
+              className={cn(
+                'px-3 py-2 rounded-xl border text-xs flex items-start gap-2.5 transition',
+                iss.step_id && 'cursor-pointer hover:shadow-xs',
+                iss.severity === 'error'
+                  ? 'bg-[#fef2f2] border-[#fecaca] text-[#991b1b]'
+                  : iss.severity === 'warning'
+                  ? 'bg-[#fffbeb] border-[#fde68a] text-[#92400e]'
+                  : 'bg-[#eff6ff] border-[#bfdbfe] text-[#1e40af]'
+              )}
+            >
+              {iss.severity === 'error' ? (
+                <XCircle className="w-3.5 h-3.5 text-[#dc2626] mt-0.5 shrink-0" />
+              ) : iss.severity === 'warning' ? (
+                <AlertTriangle className="w-3.5 h-3.5 text-[#d97706] mt-0.5 shrink-0" />
+              ) : (
+                <Info className="w-3.5 h-3.5 text-[#2563eb] mt-0.5 shrink-0" />
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="font-medium">
+                  {iss.step_name ? `[${iss.step_name}] ` : ''}
+                  {iss.message}
+                </div>
+                {iss.suggestion && <div className="text-[11px] opacity-80 mt-0.5">{iss.suggestion}</div>}
+              </div>
+              <ChevronRight className="w-3.5 h-3.5 opacity-40 shrink-0 mt-0.5" />
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  )
+
   return (
-    <div className="h-full flex min-h-0 bg-[#f5f6f8]">
-      {/* Column 1: Structured Architectural Workflow List (responsive: hidden below lg unless toggled) */}
+    <div className="h-full flex min-h-0 bg-[#f6f7fa]">
+      {/* Column 1: Structured Architectural Workflow List */}
       {showLeftList && (
-        <aside className="hidden lg:flex w-64 shrink-0 bg-white border-r border-[#e4e4e7] flex-col">
-          <div className="px-4 pt-3.5 pb-3 border-b border-[#f0f1f4] space-y-2.5">
+        <aside className="hidden lg:flex w-60 shrink-0 bg-white border-r border-[#e5e7ef] flex-col">
+          <div className="px-3.5 pt-3.5 pb-3 border-b border-[#f0f1f5] space-y-2.5">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold tracking-wider text-[#71717a]">我的流程 ({workflows.length})</span>
-              <div className="flex items-center gap-1">
+              <span className="text-[11px] font-semibold tracking-wider text-[#64748b]">我的流程 ({workflows.length})</span>
+              <div className="flex items-center gap-0.5">
                 {onOpenBlueprints && (
                   <Tooltip>
                     <TooltipTrigger asChild>
-                      <button onClick={onOpenBlueprints} className="p-1.5 rounded-lg text-[#71717a] hover:bg-[#f4f5f7] hover:text-[#2563eb] transition">
+                      <button onClick={onOpenBlueprints} className="p-1.5 rounded-lg text-[#64748b] hover:bg-[#f4f5f8] hover:text-[#2563eb] transition">
                         <BookOpenCheck className="w-3.5 h-3.5" />
                       </button>
                     </TooltipTrigger>
@@ -1637,7 +1003,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 )}
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <button onClick={() => fileInputRef.current?.click()} className="p-1.5 rounded-lg text-[#71717a] hover:bg-[#f4f5f7] hover:text-[#18181b] transition">
+                    <button onClick={() => fileInputRef.current?.click()} className="p-1.5 rounded-lg text-[#64748b] hover:bg-[#f4f5f8] hover:text-[#18181b] transition">
                       <Upload className="w-3.5 h-3.5" />
                     </button>
                   </TooltipTrigger>
@@ -1647,20 +1013,20 @@ export const WorkflowWorkbench: React.FC<Props> = ({
               <input ref={fileInputRef} type="file" accept=".json" className="hidden" onChange={handleImportJson} />
             </div>
             <div className="relative">
-              <Search className="w-3.5 h-3.5 text-[#a1a1aa] absolute left-3 top-1/2 -translate-y-1/2" />
+              <Search className="w-3.5 h-3.5 text-[#94a3b8] absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
-                className="w-full h-9 pl-9 pr-3 rounded-xl bg-[#f4f5f7] border border-transparent focus:border-[#2563eb]/35 focus:bg-white text-xs text-[#18181b] placeholder:text-[#a1a1aa] focus:outline-none focus:ring-2 focus:ring-[#2563eb]/15 transition"
+                className="w-full h-8 pl-8 pr-2.5 rounded-xl bg-[#f4f5f8] border border-transparent focus:border-[#2563eb]/40 focus:bg-white text-xs text-[#18181b] placeholder:text-[#94a3b8] focus:outline-none focus:ring-2 focus:ring-[#2563eb]/12 transition"
                 placeholder="搜索流程..."
                 value={wfSearch}
                 onChange={(e) => setWfSearch(e.target.value)}
               />
             </div>
-            <Button variant="brand" size="sm" onClick={handleCreateWorkflow} className="w-full">
+            <Button variant="brand" size="sm" onClick={handleCreateWorkflow} className="w-full rounded-xl">
               <Plus className="w-3.5 h-3.5" /> 新建流程
             </Button>
           </div>
 
-          <div className="flex-1 overflow-y-auto px-3 py-2.5 space-y-1">
+          <div className="flex-1 overflow-y-auto px-2.5 py-2 space-y-1">
             {filteredWorkflows.map((w) => {
               const active = draft?.id === w.id
               const sc = countAllSteps(w.steps)
@@ -1669,24 +1035,24 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                   key={w.id}
                   onClick={() => onSelect(w.id)}
                   className={cn(
-                    'group px-3 py-2.5 rounded-xl cursor-pointer transition-all',
+                    'group px-3 py-2 rounded-xl cursor-pointer transition-all',
                     active
-                      ? 'bg-[#eff6ff] text-[#1d4ed8] shadow-[inset_0_0_0_1px_rgba(37,99,235,0.16)]'
-                      : 'bg-transparent hover:bg-[#f4f5f7] text-[#27272a]'
+                      ? 'bg-[#eff6ff] text-[#1d4ed8] shadow-[inset_0_0_0_1px_rgba(37,99,235,0.18)]'
+                      : 'bg-transparent hover:bg-[#f4f5f8] text-[#27272a]'
                   )}
                 >
                   <div className="flex items-center justify-between gap-1.5">
                     <div className="flex items-center gap-2 min-w-0">
-                      <Layers className={cn('w-3.5 h-3.5 shrink-0', active ? 'text-[#1d4ed8]' : 'text-[#71717a]')} />
+                      <Layers className={cn('w-3.5 h-3.5 shrink-0', active ? 'text-[#2563eb]' : 'text-[#94a3b8]')} />
                       <span className="text-[12.5px] font-medium truncate">{w.name}</span>
                     </div>
-                    <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100">
+                    <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
                       <button
                         onClick={(e) => {
                           e.stopPropagation()
                           handleDuplicate(w.id)
                         }}
-                        className="p-1 rounded hover:bg-white text-[#71717a] hover:text-[#18181b]"
+                        className="p-1 rounded hover:bg-white text-[#64748b] hover:text-[#18181b]"
                         title="复制"
                       >
                         <Copy className="w-3 h-3" />
@@ -1696,16 +1062,16 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                           e.stopPropagation()
                           handleDelete(w.id)
                         }}
-                        className="p-1 rounded hover:bg-[#fef2f2] text-[#71717a] hover:text-[#dc2626]"
+                        className="p-1 rounded hover:bg-[#fef2f2] text-[#64748b] hover:text-[#dc2626]"
                         title="删除"
                       >
                         <Trash2 className="w-3 h-3" />
                       </button>
                     </div>
                   </div>
-                  <div className="flex items-center justify-between mt-1 pl-5 text-[11px] text-[#71717a]">
+                  <div className="flex items-center justify-between mt-1 pl-5 text-[10.5px] text-[#94a3b8]">
                     <span className="font-mono tabular-nums">{sc > 0 ? `${sc} 步` : w.script_code?.trim() ? '代码流程' : '0 步'}</span>
-                    {w.hotkey && <span className="font-mono text-[#1d4ed8]">{w.hotkey}</span>}
+                    {w.hotkey && <span className="font-mono text-[#2563eb]">{w.hotkey}</span>}
                   </div>
                 </div>
               )
@@ -1716,8 +1082,8 @@ export const WorkflowWorkbench: React.FC<Props> = ({
 
       {/* Main Editor Workspace */}
       {!draft ? (
-        <div className="flex-1 flex flex-col items-center justify-center text-[#71717a] gap-3 p-6">
-          <Layers className="w-10 h-10 text-[#d4d4d8]" />
+        <div className="flex-1 flex flex-col items-center justify-center text-[#64748b] gap-3 p-6 af-flow-canvas-bg">
+          <Layers className="w-10 h-10 text-[#cbd5e1]" />
           <div className="text-sm font-medium text-[#18181b]">选择一个流程，或立即新建开始录制</div>
           <Button variant="brand" onClick={handleCreateWorkflow}>
             <Plus className="w-4 h-4" /> 新建自动化流程
@@ -1725,9 +1091,9 @@ export const WorkflowWorkbench: React.FC<Props> = ({
         </div>
       ) : (
         <div className="flex-1 flex flex-col min-w-0 min-h-0">
-          {/* Top Unified Header Bar — Architectural Border + Identical Capabilities across Steps & Code */}
-          <div className="px-5 py-2.5 bg-white border-b border-[#e4e4e7] flex items-center justify-between gap-3 flex-wrap">
-            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          {/* Top Unified Header Bar */}
+          <div className="px-4 py-2 bg-white border-b border-[#e5e7ef] flex items-center justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button
@@ -1742,7 +1108,6 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 <TooltipContent>{showLeftList ? '收起流程列表' : '展开流程列表'}</TooltipContent>
               </Tooltip>
 
-              {/* Responsive workflow dropdown on screens < lg (shadcn Select!) */}
               <div className="lg:hidden w-40">
                 <SimpleSelect
                   className="h-8 text-xs font-medium"
@@ -1753,43 +1118,47 @@ export const WorkflowWorkbench: React.FC<Props> = ({
               </div>
 
               <input
-                className="bg-transparent text-[15px] font-semibold text-[#18181b] focus:outline-none focus:bg-[#f4f5f7] rounded-xl px-2.5 py-1.5 min-w-[140px] max-w-xs transition"
+                className="bg-transparent text-[14.5px] font-semibold text-[#18181b] focus:outline-none focus:bg-[#f4f5f8] rounded-xl px-2 py-1 min-w-[120px] max-w-[260px] transition"
                 value={draft.name}
                 onChange={(e) => patchDraft({ name: e.target.value })}
               />
 
-              {/* Single-Entity View Switcher: Steps Flow <-> Live Python Translation */}
+              {/* 3-Mode Synchronized View Switcher: Steps <-> Split Linkage <-> Code */}
               <div
-                className="inline-flex items-center p-0.5 rounded-xl bg-[#f4f5f7] border border-[#e4e4e7]/80 shrink-0"
-                title="步骤流与代码为同一流程的两种实时表达形式，修改自动双向同步"
+                className="inline-flex items-center p-0.5 rounded-xl bg-[#f1f3f7] border border-[#e3e6ee] shrink-0"
+                title="步骤流、分屏联动与 Python 代码实时同体同步"
               >
-                <button
-                  type="button"
-                  onClick={() => handleSwitchView('steps')}
-                  className={cn(
-                    'inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium transition',
-                    viewMode === 'steps' ? 'bg-white text-[#18181b] shadow-sm' : 'text-[#71717a] hover:text-[#18181b]'
-                  )}
-                >
-                  <Layers className="w-3.5 h-3.5" /> 步骤流
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSwitchView('code')}
-                  className={cn(
-                    'inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium transition',
-                    viewMode === 'code' ? 'bg-white text-[#18181b] shadow-sm' : 'text-[#71717a] hover:text-[#18181b]'
-                  )}
-                >
-                  <Code2 className="w-3.5 h-3.5" /> 代码
-                </button>
+                {[
+                  { id: 'steps' as const, label: '步骤流', icon: Layers },
+                  { id: 'split' as const, label: '分屏联动', icon: Columns2 },
+                  { id: 'code' as const, label: '代码', icon: Code2 },
+                ].map((m) => {
+                  const MIcon = m.icon
+                  const active = viewMode === m.id
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => handleSwitchView(m.id)}
+                      className={cn(
+                        'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[9px] text-[11.5px] font-medium transition-all',
+                        active
+                          ? 'bg-white text-[#1d4ed8] shadow-[0_1px_3px_rgba(15,23,42,0.1)]'
+                          : 'text-[#64748b] hover:text-[#18181b]'
+                      )}
+                    >
+                      <MIcon className="w-3.5 h-3.5" />
+                      <span>{m.label}</span>
+                    </button>
+                  )
+                })}
               </div>
 
-              {dirty && <Badge variant="amber">未保存</Badge>}
+              {dirty && <Badge variant="amber" className="whitespace-nowrap shrink-0">未保存</Badge>}
             </div>
 
-            {/* Right Execution & Utility Actions — Identical Full Capabilities in BOTH Steps & Code Views */}
-            <div className="flex items-center gap-2 flex-wrap">
+            {/* Right Execution & Utility Actions */}
+            <div className="flex items-center gap-1.5 flex-wrap">
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button variant="ghost" size="iconSm" onClick={handleExportJson}>
@@ -1811,7 +1180,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 )}
               </Button>
 
-              <Button variant="secondary" size="sm" onClick={handleSave} disabled={saving} className="ml-1">
+              <Button variant="secondary" size="sm" onClick={handleSave} disabled={saving} className="ml-0.5">
                 {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} 保存
               </Button>
               <Button
@@ -1825,24 +1194,22 @@ export const WorkflowWorkbench: React.FC<Props> = ({
               <Button variant="brand" size="sm" onClick={() => launchRun({})}>
                 <Play className="w-3.5 h-3.5 fill-current" /> 运行
               </Button>
-              {viewMode === 'steps' && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button variant="ghost" size="iconSm" onClick={() => setShowInspector((v) => !v)}>
-                      <PanelRight className={cn('w-4 h-4', showInspector && 'text-[#2563eb]')} />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>{showInspector ? '收起右侧属性面板' : '展开右侧属性面板'}</TooltipContent>
-                </Tooltip>
-              )}
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button variant="ghost" size="iconSm" onClick={() => setShowInspector((v) => !v)}>
+                    <PanelRight className={cn('w-4 h-4', showInspector && 'text-[#2563eb]')} />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>{showInspector ? '收起右侧属性面板' : '展开右侧属性面板'}</TooltipContent>
+              </Tooltip>
             </div>
           </div>
 
-          {/* Live Interactive Debugger Control Ribbon (includes Human-Intervention Pause + Takeover Recording!) */}
+          {/* Live Interactive Debugger Control Ribbon */}
           {isCurrentWfRunning && activeRun && (
             <div
               className={cn(
-                'px-5 py-2.5 border-b flex items-center justify-between gap-3 flex-wrap',
+                'px-4 py-2 border-b flex items-center justify-between gap-3 flex-wrap',
                 activeRun.paused_reason === 'error'
                   ? 'bg-[#fef2f2] border-[#fecaca]'
                   : activeRun.paused
@@ -1873,7 +1240,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                     : `正在执行「${activeRun.current_step_name}」`}
                 </span>
               </div>
-              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+              <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
                 {activeRun.paused ? (
                   <>
                     <Button
@@ -1922,14 +1289,14 @@ export const WorkflowWorkbench: React.FC<Props> = ({
           )}
 
           {showLiveVars && isCurrentWfRunning && (
-            <div className="px-4 py-2 bg-white border-b border-[#e4e4e7] max-h-32 overflow-y-auto font-mono text-[11px] text-[#1d4ed8]">
+            <div className="px-4 py-2 bg-white border-b border-[#e5e7ef] max-h-32 overflow-y-auto font-mono text-[11px] text-[#1d4ed8]">
               <pre className="whitespace-pre-wrap break-all">{JSON.stringify(liveVars, null, 2)}</pre>
             </div>
           )}
 
-          {/* Unified Primary Recording & Flow Action Bar — Shared identically by BOTH Steps & Code Views! */}
-          <div className="px-5 py-2.5 bg-[#fafafa] border-b border-[#e4e4e7] space-y-2.5">
-            <div className="flex items-center gap-2.5 flex-wrap">
+          {/* Unified Recording & Flow Action Bar */}
+          <div className="px-4 py-2 bg-[#fafbfd] border-b border-[#e5e7ef] space-y-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <Button
                 variant={recording ? 'record' : 'recordSoft'}
                 size="sm"
@@ -1973,19 +1340,17 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 </Button>
               )}
 
-              {/* On-demand shadcn Action Popover */}
               <ActionPickerPopover
                 title="向流程末尾插入步骤"
-                onSelect={(t) => insertStepAt(t)}
+                onSelect={(t) => flowCallbacks.onInsertAt(null, null, t)}
                 trigger={
                   <Button variant="outline" size="sm">
-                    <Plus className="w-3.5 h-3.5" /> 插入步骤
+                    <Plus className="w-3.5 h-3.5 text-[#2563eb]" /> 插入步骤
                   </Button>
                 }
               />
 
-              {/* One-Click Wrap Recorded Steps into Dynamic Card Loop */}
-              {viewMode === 'steps' && !recording && draft.steps.length > 0 && (
+              {viewMode !== 'code' && !recording && draft.steps.length > 0 && (
                 <Button
                   variant={packMode ? 'tonalBlue' : 'outline'}
                   size="sm"
@@ -1996,17 +1361,16 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                     } else {
                       setPackMode(true)
                       setPackIds([])
-                      onNotify('请勾选要循环执行的单张卡片操作步骤（如：发消息 + 返回列表），再点确认打包', 'info')
+                      onNotify('多选模式已开启：勾选步骤后可打包成循环/条件分支，或批量启停/删除', 'info')
                     }
                   }}
-                  title="把已经录好的平铺步骤一键打包进「遍历列表卡片」循环容器"
+                  title="多选平铺步骤，一键打包进循环/条件容器或批量操作"
                 >
-                  <Repeat className="w-3.5 h-3.5 text-[#15803d]" />
-                  {packMode ? '退出勾选' : '打包进循环'}
+                  <Repeat className="w-3.5 h-3.5 text-[#059669]" />
+                  {packMode ? '退出多选' : '多选编排'}
                 </Button>
               )}
 
-              {/* Smart wait compressor (appears only when helpful) */}
               {hasLongWait && (
                 <Button
                   variant="tonalBlue"
@@ -2029,16 +1393,14 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                         },
                       }
                     })
-                    patchDraft({ steps: nextSteps })
-                    if (viewMode === 'code') renderCodeForSteps(nextSteps)
+                    commitSteps(nextSteps, { immediateCode: true })
                     onNotify('已将长停顿升级为智能加速等待（发呆秒过、慢加载自动等待）', 'success')
                   }}
                 >
-                  <Zap className="w-3.5 h-3.5" /> 智能浓缩停顿
+                  <Zap className="w-3.5 h-3.5 text-[#d97706]" /> 智能浓缩停顿
                 </Button>
               )}
 
-              {/* Clean shadcn Popover for Recorder Options */}
               <Popover>
                 <PopoverTrigger asChild>
                   <Button variant="ghost" size="sm" className="ml-auto">
@@ -2081,29 +1443,73 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 </PopoverContent>
               </Popover>
 
-              <span className="text-[11.5px] font-mono text-[#a1a1aa] tabular-nums hidden sm:inline">
+              <span className="text-[11px] font-mono text-[#94a3b8] tabular-nums hidden sm:inline">
                 共 {totalStepCount} 步
               </span>
             </div>
 
-            {/* Pack-Into-Loop Confirmation Banner */}
-            {packMode && viewMode === 'steps' && (
-              <div className="px-3.5 py-2 rounded-xl bg-[#f0fdf4] border border-[#bbf7d0] flex items-center justify-between gap-2 text-xs flex-wrap">
-                <span className="text-[#166534] font-medium">
-                  已勾选 <strong className="font-mono">{packIds.length}</strong> 个步骤 — 首尾之间未勾选的步骤（含智能等待）也会一并进循环体，保持原有节奏
+            {/* Upgraded Multi-Select Batch Action Banner */}
+            {packMode && viewMode !== 'code' && (
+              <div className="px-3.5 py-2 rounded-xl bg-[#eff6ff] border border-[#bfdbfe] flex items-center justify-between gap-2 text-xs flex-wrap">
+                <span className="text-[#1e3a8a] font-medium">
+                  已选 <strong className="font-mono">{packIds.length}</strong> 步 — 打包容器时会自动携带首尾间的等待节奏
                 </span>
-                <div className="flex items-center gap-2">
-                  <Button variant="outline" size="xs" onClick={() => { setPackMode(false); setPackIds([]) }}>
-                    取消
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    disabled={packIds.length === 0}
+                    onClick={() => handlePackSelectedIntoContainer('loop_list')}
+                  >
+                    <Repeat className="w-3 h-3 text-[#059669]" /> 遍历卡片循环
                   </Button>
-                  <Button variant="brand" size="xs" disabled={packIds.length === 0} onClick={handlePackSelectedIntoLoop}>
-                    <Repeat className="w-3 h-3" /> 打包成遍历卡片循环
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    disabled={packIds.length === 0}
+                    onClick={() => handlePackSelectedIntoContainer('loop')}
+                  >
+                    <Repeat className="w-3 h-3 text-[#6d28d9]" /> 通用循环
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    disabled={packIds.length === 0}
+                    onClick={() => handlePackSelectedIntoContainer('condition_if')}
+                  >
+                    <GitBranch className="w-3 h-3 text-[#d97706]" /> 条件 IF
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    disabled={packIds.length === 0}
+                    onClick={handleBatchToggleEnabled}
+                  >
+                    <Power className="w-3 h-3 text-[#16a34a]" /> 启/禁
+                  </Button>
+                  <Button
+                    variant="destructive"
+                    size="xs"
+                    disabled={packIds.length === 0}
+                    onClick={handleBatchDelete}
+                  >
+                    <Trash2 className="w-3 h-3" /> 删除
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => {
+                      setPackMode(false)
+                      setPackIds([])
+                    }}
+                  >
+                    取消
                   </Button>
                 </div>
               </div>
             )}
 
-            {/* Active Recording Banner (with Live Branch/Loop Scope + Captured Results preview!) */}
+            {/* Active Recording Banner */}
             {recording && (
               <div className="px-3.5 py-2 rounded-xl bg-[#fef2f2] border border-[#fecaca] flex items-center justify-between gap-2 text-xs flex-wrap">
                 <div className="flex items-center gap-2 min-w-0 flex-wrap">
@@ -2129,7 +1535,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                       )}
                     >
                       {recScope.branch === 'loop'
-                        ? '当前：循环列表录制中（正在录单张卡片操作）'
+                        ? '当前：循环列表录制中'
                         : recScope.branch === 'else'
                         ? '当前：正常分支 (ELSE)'
                         : '当前：异常分支 (THEN)'}{' '}
@@ -2152,288 +1558,157 @@ export const WorkflowWorkbench: React.FC<Props> = ({
             )}
           </div>
 
-          {/* Body: Live Code Representation OR Visual Step-Flow Representation of the EXACT SAME workflow! */}
-          {viewMode === 'code' ? (
-            <div className="flex-1 flex flex-col min-h-0">
-              <div className="flex-1 min-h-0">
-                <ScriptModeEditor
-                  code={codeText}
-                  cdpUrl={draft.settings.cdp_url}
-                  stepCount={totalStepCount}
-                  syncError={codeSyncError}
-                  syncing={codeSyncing}
-                  onChange={handleCodeChange}
-                  onSyncNow={() => {
-                    syncCodeIntoDraft(true).then((ok) => {
-                      if (ok) onNotify('代码已同步到步骤流并规范格式化', 'success')
-                    })
-                  }}
-                  onToggleBreakpoint={async (sid) => {
-                    if (!draft) return
-                    const nextSteps = updateStepInTree(draft.steps, sid, (s) => ({ ...s, breakpoint: !s.breakpoint }))
-                    patchDraft({ steps: nextSteps })
-                    setSelectedStepId(sid)
-                    if (!codeDirty) await renderCodeForSteps(nextSteps)
-                  }}
-                  onNotify={onNotify}
-                />
-              </div>
-              {/* Shared Diagnostics Panel also available in Code view */}
-              {diagOpen && diag && (
-                <div className="border-t border-[#e4e4e7] bg-white max-h-48 flex flex-col">
-                  <div className="px-4 py-2 border-b border-[#f0f1f4] flex items-center justify-between gap-2 text-xs bg-[#fafafa]">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="font-semibold text-[#18181b]">运行前静态体检</span>
-                      <Badge variant="blue" className="font-mono">{diag.lane_label}</Badge>
-                      <span className="font-mono text-[11px] text-[#71717a]">
-                        健康分 {diag.score} · {diag.summary.errors} 错 / {diag.summary.warnings} 警
-                      </span>
-                    </div>
-                    <button onClick={() => setDiagOpen(false)} className="p-1 rounded hover:bg-[#f4f4f5] text-[#71717a]">
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                  <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
-                    {diag.issues.length === 0 ? (
-                      <div className="py-3 text-center text-xs text-[#16a34a] flex items-center justify-center gap-1.5">
-                        <CheckCircle2 className="w-4 h-4" /> 未发现配置或语法问题，可放心运行
-                      </div>
-                    ) : (
-                      diag.issues.map((iss, idx) => (
-                        <div
-                          key={idx}
-                          onClick={async () => {
-                            if (iss.step_id) {
-                              await handleSwitchView('steps')
-                              setSelectedStepId(iss.step_id)
-                              setShowInspector(true)
-                            }
-                          }}
-                          className={cn(
-                            'px-3 py-2 rounded-xl border text-xs flex items-start gap-2.5 transition',
-                            iss.step_id && 'cursor-pointer hover:shadow-sm',
-                            iss.severity === 'error'
-                              ? 'bg-[#fef2f2] border-[#fecaca] text-[#991b1b]'
-                              : iss.severity === 'warning'
-                              ? 'bg-[#fffbeb] border-[#fde68a] text-[#92400e]'
-                              : 'bg-[#eff6ff] border-[#bfdbfe] text-[#1e40af]'
-                          )}
-                        >
-                          {iss.severity === 'error' ? (
-                            <XCircle className="w-3.5 h-3.5 text-[#dc2626] mt-0.5 shrink-0" />
-                          ) : iss.severity === 'warning' ? (
-                            <AlertTriangle className="w-3.5 h-3.5 text-[#d97706] mt-0.5 shrink-0" />
-                          ) : (
-                            <Info className="w-3.5 h-3.5 text-[#2563eb] mt-0.5 shrink-0" />
-                          )}
-                          <div className="min-w-0 flex-1">
-                            <div className="font-medium">
-                              {iss.step_name ? `[${iss.step_name}] ` : ''}
-                              {iss.message}
-                            </div>
-                            {iss.suggestion && <div className="text-[11px] opacity-80 mt-0.5">{iss.suggestion}</div>}
-                          </div>
-                          <ChevronRight className="w-3.5 h-3.5 opacity-40 shrink-0 mt-0.5" />
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="flex-1 flex min-h-0 relative">
-              {/* Center Spacious Step-Flow Canvas — Clean Airy Whitespace Inside Structured Frame */}
-              <div className="flex-1 flex flex-col min-w-0 bg-[#f5f6f8]">
-                {/* Centered Spacious Step Timeline */}
-                <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5">
-                  <div className="max-w-[780px] mx-auto">
-                    {draft.steps.length === 0 ? (
-                      <div className="rounded-2xl border border-dashed border-[#d4d4d8] bg-white p-10 text-center space-y-4">
-                        <div className="w-12 h-12 rounded-2xl bg-[#eff6ff] border border-[#bfdbfe] text-[#1a73e8] mx-auto flex items-center justify-center">
-                          <CircleDot className="w-6 h-6" />
-                        </div>
-                        <div className="space-y-1">
-                          <h3 className="text-[15px] font-semibold text-[#18181b]">直接录制你的操作，一步步自动生成流程</h3>
-                          <p className="text-xs text-[#71717a] max-w-md mx-auto leading-relaxed">
-                            点击下方「开始录制」，切到任意网页或软件正常操作；途中可随时点悬浮条「提取结果」把屏幕文字/网页数据存成变量供后续粘贴或判断。
-                          </p>
-                        </div>
-                        <div className="flex items-center justify-center gap-2.5 flex-wrap pt-1">
-                          <Button variant="brand" onClick={() => toggleRecording(false)}>
-                            <CircleDot className="w-4 h-4" /> 开始高保真录制
-                          </Button>
-                          {onOpenBlueprints && (
-                            <Button variant="outline" onClick={onOpenBlueprints}>
-                              <BookOpenCheck className="w-4 h-4 text-[#1a73e8]" /> 导入标准案例
-                            </Button>
-                          )}
-                          <ActionPickerPopover
-                            title="手动添加第一步"
-                            onSelect={(t) => insertStepAt(t)}
-                            trigger={
-                              <Button variant="ghost">
-                                <Plus className="w-4 h-4" /> 手动添加步骤
-                              </Button>
-                            }
-                          />
-                        </div>
-                      </div>
-                    ) : (
-                      <div>
-                        {/* 图例：一眼看懂四种节点的语义权重 */}
-                        <div className="flex items-center gap-4 px-1 pb-2.5 text-[11px] text-[#a1a1aa] select-none">
-                          <span className="inline-flex items-center gap-1.5">
-                            <span className="w-4 h-2.5 rounded-md bg-white border border-[#e4e4e7]" /> 你的操作
-                          </span>
-                          <span className="inline-flex items-center gap-1.5">
-                            <span className="w-4 h-2 rounded-full border border-dashed border-[#d4d4d8]" /> 等待间隙
-                          </span>
-                          <span className="inline-flex items-center gap-1.5">
-                            <span className="w-4 h-2.5 rounded-md bg-[#fffbeb] border border-[#fde68a]" /> 判断 / 循环
-                          </span>
-                          <span className="inline-flex items-center gap-1.5">
-                            <span className="w-4 h-2.5 rounded-md bg-[#f4f4f5] border border-[#e4e4e7]" /> 数据与辅助
-                          </span>
-                          <span className="ml-auto inline-flex items-center gap-1.5">
-                            <span className="w-2 h-2 rounded-full bg-[#dc2626]" /> 点左侧行号设断点
-                          </span>
-                        </div>
-                        {(() => {
-                          let n = 0
-                          return draft.steps.map((s, i) =>
-                            renderStepCard(
-                              s,
-                              i,
-                              0,
-                              i === draft.steps.length - 1,
-                              getStepPresentation(s.type) === 'connector' ? undefined : ++n
-                            )
-                          )
-                        })()}
-
-                        {/* Clean end-of-flow add trigger */}
-                        <div className="pt-2 flex justify-center">
-                          <ActionPickerPopover
-                            title="在流程末尾追加步骤"
-                            onSelect={(t) => insertStepAt(t)}
-                            align="center"
-                            trigger={
-                              <button
-                                type="button"
-                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-dashed border-[#d4d4d8] hover:border-[#1a73e8] bg-white hover:bg-[#eff6ff]/40 text-xs font-medium text-[#71717a] hover:text-[#1a73e8] transition"
-                              >
-                                <Plus className="w-3.5 h-3.5" /> 追加新步骤
-                              </button>
-                            }
-                          />
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Collapsible Pre-Flight Problems Panel */}
-                {diagOpen && diag && (
-                  <div className="border-t border-[#e4e4e7] bg-white max-h-52 flex flex-col">
-                    <div className="px-4 py-2 border-b border-[#f4f4f5] flex items-center justify-between gap-2 text-xs bg-[#fafafa]">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="font-semibold text-[#18181b]">运行前静态体检</span>
-                        <Badge variant="blue" className="font-mono">
-                          {diag.lane_label}
-                        </Badge>
-                        <span className="font-mono text-[11px] text-[#71717a]">
-                          健康分 {diag.score} · {diag.summary.errors} 错 / {diag.summary.warnings} 警
-                        </span>
-                      </div>
-                      <button onClick={() => setDiagOpen(false)} className="p-1 rounded hover:bg-[#f4f4f5] text-[#71717a]">
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                    <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
-                      {diag.issues.length === 0 ? (
-                        <div className="py-4 text-center text-xs text-[#16a34a] flex items-center justify-center gap-1.5">
-                          <CheckCircle2 className="w-4 h-4" /> 未发现配置或语法问题，可放心运行
-                        </div>
-                      ) : (
-                        diag.issues.map((iss, idx) => (
-                          <div
-                            key={idx}
-                            onClick={() => {
-                              if (iss.step_id) {
-                                setSelectedStepId(iss.step_id)
-                                setShowInspector(true)
-                              }
-                            }}
-                            className={cn(
-                              'px-3 py-2 rounded-xl border text-xs flex items-start gap-2.5 transition',
-                              iss.step_id && 'cursor-pointer hover:shadow-sm',
-                              iss.severity === 'error'
-                                ? 'bg-[#fef2f2] border-[#fecaca] text-[#991b1b]'
-                                : iss.severity === 'warning'
-                                ? 'bg-[#fffbeb] border-[#fde68a] text-[#92400e]'
-                                : 'bg-[#eff6ff] border-[#bfdbfe] text-[#1e40af]'
-                            )}
-                          >
-                            {iss.severity === 'error' ? (
-                              <XCircle className="w-3.5 h-3.5 text-[#dc2626] mt-0.5 shrink-0" />
-                            ) : iss.severity === 'warning' ? (
-                              <AlertTriangle className="w-3.5 h-3.5 text-[#d97706] mt-0.5 shrink-0" />
-                            ) : (
-                              <Info className="w-3.5 h-3.5 text-[#2563eb] mt-0.5 shrink-0" />
-                            )}
-                            <div className="min-w-0 flex-1">
-                              <div className="font-medium">
-                                {iss.step_name ? `[${iss.step_name}] ` : ''}
-                                {iss.message}
-                              </div>
-                              {iss.suggestion && <div className="text-[11px] opacity-80 mt-0.5">{iss.suggestion}</div>}
-                            </div>
-                            <ChevronRight className="w-3.5 h-3.5 opacity-40 shrink-0 mt-0.5" />
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Right Step Inspector — Responsive (docked on xl:, crisp slide-over sheet below xl) */}
-              {showInspector && (
-                <>
+          {/* Main Workspace Area: Steps Flow / Resizable Split Linkage / Code Editor + Inspector */}
+          <div className="flex-1 flex min-h-0 relative">
+            <div ref={splitContainerRef} className="flex-1 flex flex-col min-w-0 min-h-0">
+              <div className="flex-1 flex min-w-0 min-h-0">
+                {/* Step Flow Canvas (visible in 'steps' and 'split') */}
+                {(viewMode === 'steps' || viewMode === 'split') && (
                   <div
-                    className="xl:hidden fixed inset-0 z-30 bg-black/20 backdrop-blur-[1px]"
-                    onClick={() => setShowInspector(false)}
-                  />
-                  <div className="fixed xl:static right-0 top-14 bottom-7 xl:top-auto xl:bottom-auto z-40 xl:z-auto w-[372px] max-w-[92vw] shrink-0 border-l border-[#e4e4e7] bg-white shadow-xl xl:shadow-none flex flex-col">
-                    <StepInspector
-                      step={selectedStep}
-                      stepState={selectedStep ? stepStates[selectedStep.id] : undefined}
+                    className="flex flex-col min-w-0 min-h-0"
+                    style={viewMode === 'split' ? { width: `${splitRatio}%` } : { flex: 1 }}
+                  >
+                    <StepFlowCanvas
                       workflow={draft}
                       allWorkflows={workflows}
-                      onClose={() => setShowInspector(false)}
-                      onChange={(updated) => patchDraft({ steps: updateStepInTree(draft.steps, updated.id, () => updated) })}
-                      onRunFromHere={(sid) => launchRun({ debug_mode: true, pause_on_error: true, start_from_step_id: sid })}
-                      onRunToHere={(sid) => launchRun({ debug_mode: true, pause_on_error: true, stop_after_step_id: sid })}
-                      onReplayThenRecordAfter={(sid) => launchRun({ stop_after_step_id: sid, then_record: true })}
-                      onInsertBefore={(sid, stepType, customParams) => {
-                        const ns = createNewStep(stepType)
-                        if (customParams) ns.params = { ...ns.params, ...customParams }
-                        const idx = draft.steps.findIndex((s) => s.id === sid)
-                        const next = [...draft.steps]
-                        if (idx >= 0) next.splice(idx, 0, ns)
-                        else next.push(ns)
-                        patchDraft({ steps: next })
-                        setSelectedStepId(ns.id)
-                        onNotify(`已在当前步骤前插入「${ns.name}」`, 'success')
+                      selectedStepId={selectedStepId}
+                      hoveredCodeStepId={viewMode === 'split' ? hoveredCodeStepId : null}
+                      activeRunningStepId={activeRunningStepId}
+                      scrollToStepTick={flowScrollTick}
+                      stepStates={stepStates}
+                      diagnostics={diag?.issues || []}
+                      packMode={packMode}
+                      packIds={packIdSet}
+                      canUndo={undoStack.length > 0}
+                      canRedo={redoStack.length > 0}
+                      isSplitView={viewMode === 'split'}
+                      onUndo={handleUndo}
+                      onRedo={handleRedo}
+                      onStartRecording={() => toggleRecording(false)}
+                      onOpenBlueprints={onOpenBlueprints}
+                      onSwitchToCode={() => handleSwitchView('code')}
+                      callbacks={flowCallbacks}
+                    />
+                  </div>
+                )}
+
+                {/* Draggable Resizer Handle in Split View */}
+                {viewMode === 'split' && (
+                  <div
+                    onMouseDown={startSplitResize}
+                    title="左右拖拽调整步骤流与代码面板宽度"
+                    className="group/resizer relative w-1.5 shrink-0 cursor-col-resize bg-[#e5e7ef] hover:bg-[#3b82f6]/40 transition-colors flex items-center justify-center z-10"
+                  >
+                    <span className="w-[3px] h-9 rounded-full bg-[#cbd5e1] group-hover/resizer:bg-[#2563eb] transition-colors" />
+                  </div>
+                )}
+
+                {/* Live Python Code Editor (visible in 'split' and 'code') */}
+                {(viewMode === 'split' || viewMode === 'code') && (
+                  <div className="flex-1 min-w-0 min-h-0 flex flex-col">
+                    <ScriptModeEditor
+                      code={codeText}
+                      cdpUrl={draft.settings.cdp_url}
+                      steps={draft.steps}
+                      stepCount={totalStepCount}
+                      selectedStepId={selectedStepId}
+                      hoveredStepId={viewMode === 'split' ? hoveredFlowStepId : null}
+                      activeRunningStepId={activeRunningStepId}
+                      stepStates={stepStates}
+                      focusStepTick={codeFocusTick}
+                      compactToolbar={viewMode === 'split'}
+                      syncError={codeSyncError}
+                      syncing={codeSyncing}
+                      onChange={handleCodeChange}
+                      onSyncNow={() => {
+                        syncCodeIntoDraft(true).then((ok) => {
+                          if (ok) onNotify('代码已同步到步骤流并规范格式化', 'success')
+                        })
+                      }}
+                      onToggleBreakpoint={async (sid) => {
+                        const cur = draftRef.current
+                        if (!cur) return
+                        const nextSteps = updateStepInTree(cur.steps, sid, (s) => ({ ...s, breakpoint: !s.breakpoint }))
+                        commitSteps(nextSteps, { immediateCode: !codeDirty })
+                        setSelectedStepId(sid)
+                      }}
+                      onCursorStepChange={(sid) => {
+                        if (!sid) return
+                        setSelectedStepId(sid)
+                        if (viewModeRef.current === 'split') {
+                          setFlowScrollTick((t) => t + 1)
+                        }
+                      }}
+                      onHoverStepChange={(sid) => {
+                        if (viewModeRef.current === 'split') {
+                          setHoveredCodeStepId(sid)
+                        }
+                      }}
+                      onInspectStep={(sid) => {
+                        setSelectedStepId(sid)
+                        setShowInspector(true)
                       }}
                       onNotify={onNotify}
                     />
                   </div>
-                </>
-              )}
+                )}
+              </div>
+
+              {diagnosticsDrawer}
             </div>
-          )}
+
+            {/* Right Step Inspector — Docked in Steps mode on xl+, clean slide-over drawer in Split/Code or narrow screens */}
+            {showInspector && (
+              <>
+                <div
+                  className={cn(
+                    'fixed inset-0 z-30 bg-slate-900/15 backdrop-blur-[1px]',
+                    viewMode === 'steps' && 'xl:hidden'
+                  )}
+                  onClick={() => setShowInspector(false)}
+                />
+                <div
+                  className={cn(
+                    'fixed right-0 top-14 bottom-0 z-40 w-[378px] max-w-[92vw] shrink-0 border-l border-[#e5e7ef] bg-white shadow-2xl flex flex-col',
+                    viewMode === 'steps' && 'xl:static xl:top-auto xl:bottom-auto xl:z-auto xl:shadow-none'
+                  )}
+                >
+                  <StepInspector
+                    step={selectedStep}
+                    stepState={selectedStep ? stepStates[selectedStep.id] : undefined}
+                    workflow={draft}
+                    allWorkflows={workflows}
+                    onClose={() => setShowInspector(false)}
+                    onSelectStep={(sid) => {
+                      setSelectedStepId(sid)
+                      setFlowScrollTick((t) => t + 1)
+                      setCodeFocusTick((t) => t + 1)
+                    }}
+                    onOpenCode={handleOpenCodeForStep}
+                    onChange={(updated) => {
+                      const nextSteps = updateStepInTree(draft.steps, updated.id, () => updated)
+                      commitSteps(nextSteps, { pushHistory: false })
+                    }}
+                    onRunFromHere={(sid) => launchRun({ debug_mode: true, pause_on_error: true, start_from_step_id: sid })}
+                    onRunToHere={(sid) => launchRun({ debug_mode: true, pause_on_error: true, stop_after_step_id: sid })}
+                    onReplayThenRecordAfter={(sid) => launchRun({ stop_after_step_id: sid, then_record: true })}
+                    onInsertBefore={(sid, stepType, customParams) => {
+                      const ns = createNewStep(stepType)
+                      if (customParams) ns.params = { ...ns.params, ...customParams }
+                      const idx = draft.steps.findIndex((s) => s.id === sid)
+                      const next = [...draft.steps]
+                      if (idx >= 0) next.splice(idx, 0, ns)
+                      else next.push(ns)
+                      commitSteps(next, { immediateCode: true })
+                      setSelectedStepId(ns.id)
+                      onNotify(`已在当前步骤前插入「${ns.name}」`, 'success')
+                    }}
+                    onNotify={onNotify}
+                  />
+                </div>
+              </>
+            )}
+          </div>
         </div>
       )}
 
@@ -2444,9 +1719,9 @@ export const WorkflowWorkbench: React.FC<Props> = ({
           onClick={() => setShowSettings(false)}
         >
           <div className="af-modal w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden" onClick={(e) => e.stopPropagation()}>
-            <div className="px-5 py-3.5 border-b border-[#f4f4f5] flex items-center justify-between">
+            <div className="px-5 py-3.5 border-b border-[#f0f1f5] flex items-center justify-between">
               <h3 className="text-[15px] font-semibold text-[#18181b]">流程运行参数与触发配置</h3>
-              <button onClick={() => setShowSettings(false)} className="p-1.5 rounded-lg hover:bg-[#f4f4f5] text-[#71717a]">
+              <button onClick={() => setShowSettings(false)} className="p-1.5 rounded-lg hover:bg-[#f4f5f8] text-[#71717a]">
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -2628,7 +1903,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 </div>
               </div>
             </div>
-            <div className="px-5 py-3 border-t border-[#f4f4f5] flex justify-end gap-2 bg-[#fafafa]">
+            <div className="px-5 py-3 border-t border-[#f0f1f5] flex justify-end gap-2 bg-[#fafbfd]">
               <Button variant="outline" size="sm" onClick={() => setShowSettings(false)}>
                 关闭
               </Button>
