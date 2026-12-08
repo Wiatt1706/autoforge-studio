@@ -195,7 +195,9 @@ def diagnose_workflow(wf: Workflow | WorkflowCreate, workflow_id: str = "") -> d
                 elif t == "loop_list":
                     sm = str(p.get("source_mode") or "web_cards")
                     if sm == "web_cards" and not str(p.get("selector") or "").strip():
-                        add("error", "EMPTY_LIST_SELECTOR", "遍历网页卡片未设置同类元素选择器", "点击右侧「两点拾取同类卡片」自动生成", s.id, s.name)
+                        add("error", "EMPTY_LIST_SELECTOR", "遍历网页卡片未设置同类元素选择器", "点击右侧「点2张自动识别」或切换为「桌面控件列表 / 找字 / 找图」模式", s.id, s.name)
+                    elif sm == "uia_items" and not str(p.get("window_title") or "").strip():
+                        add("info", "UNBOUND_UIA_WINDOW", "桌面控件列表未指定固定窗口，将自动继承前序激活窗口", "建议在右侧选择目标桌面应用窗口以确保更稳定", s.id, s.name)
                     elif sm == "ocr_items" and not str(p.get("query") or "").strip():
                         add("error", "EMPTY_LIST_OCR", "屏幕找字遍历未填写卡片入口文字", "填写卡片按钮文字（如「立即沟通」）", s.id, s.name)
                     elif sm == "image_items":
@@ -214,6 +216,34 @@ def diagnose_workflow(wf: Workflow | WorkflowCreate, workflow_id: str = "") -> d
                         add("error", "SELF_RECURSION", "子流程不能直接调用自身（会导致无限递归）", "请选择其他流程", s.id, s.name)
                     elif sub_id not in wf_ids:
                         add("error", "MISSING_SUB_WF", f"目标子流程不存在 ({sub_id})", "该子流程可能已被删除，请重新选择", s.id, s.name)
+                    elif workflow_id:
+                        # Detect indirect circular workflow references (A -> B -> A)
+                        visited_wfs: set[str] = {workflow_id}
+                        stack_check = [sub_id]
+                        has_cycle = False
+                        while stack_check:
+                            cur_wid = stack_check.pop()
+                            if cur_wid == workflow_id:
+                                has_cycle = True
+                                break
+                            if cur_wid in visited_wfs:
+                                continue
+                            visited_wfs.add(cur_wid)
+                            sub_obj = db.get_workflow(cur_wid)
+                            if sub_obj:
+                                def _collect_calls(st_list: list[WorkflowStep]) -> None:
+                                    for st_item in st_list:
+                                        if st_item.type == "call_workflow" and st_item.enabled:
+                                            cid = str((st_item.params or {}).get("workflow_id") or "").strip()
+                                            if cid:
+                                                stack_check.append(cid)
+                                        if st_item.children:
+                                            _collect_calls(st_item.children)
+                                        if st_item.else_children:
+                                            _collect_calls(st_item.else_children)
+                                _collect_calls(sub_obj.steps or [])
+                        if has_cycle:
+                            add("error", "CYCLE_SUB_WF", "检测到间接循环调用子流程（A → B → A），运行时会中止", "请移除子流程中回到当前流程的引用", s.id, s.name)
                 elif t in ("ai_ask", "ai_vision"):
                     is_local = "127.0.0.1" in (cfg.ai_base_url or "") or "localhost" in (cfg.ai_base_url or "")
                     if not (cfg.ai_api_key or "").strip() and not is_local:

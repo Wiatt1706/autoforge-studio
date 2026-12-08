@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
+  ArrowLeft,
+  Blocks,
   BookOpenCheck,
   Bug,
   Check,
@@ -47,6 +49,7 @@ import { ActionPickerPopover } from './ActionPickerPopover'
 import { StepFlowCanvas } from './StepFlowCanvas'
 import {
   countAllSteps,
+  countWorkflowReferences,
   deleteManyStepsInTree,
   deleteStepInTree,
   duplicateStepInTree,
@@ -101,6 +104,9 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   const [saving, setSaving] = useState(false)
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null)
   const [wfSearch, setWfSearch] = useState('')
+  const [wfFilter, setWfFilter] = useState<'all' | 'main' | 'component'>('all')
+  /** Breadcrumb stack when drilling into a sub-workflow component via "进入编辑" */
+  const [parentNavStack, setParentNavStack] = useState<Array<{ id: string; name: string }>>([])
   const [showLeftList, setShowLeftList] = useState(true)
   const [showInspector, setShowInspector] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1280 : true
@@ -570,12 +576,16 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     }
   }
 
-  const handleCreateWorkflow = async () => {
+  const handleCreateWorkflow = async (asComponent = false): Promise<Workflow | null> => {
     try {
+      const compCount = workflows.filter((w) => w.category === '组件流程').length
       const created = await api.createWorkflow({
-        name: `新建流程 ${workflows.length + 1}`,
-        description: '支持可视化步骤流与 Python 代码双向同体编排',
-        category: '自定义',
+        name: asComponent ? `组件 ${compCount + 1}` : `新建流程 ${workflows.length + 1}`,
+        description: asComponent
+          ? '可复用积木组件流程，可在任意主流程中通过「调用子流程」嵌套组合'
+          : '支持可视化步骤流与 Python 代码双向同体编排',
+        category: asComponent ? '组件流程' : '自定义',
+        tags: asComponent ? ['组件'] : [],
         mode: 'steps',
         steps: [],
         script_code: '',
@@ -595,9 +605,97 @@ export const WorkflowWorkbench: React.FC<Props> = ({
       } else {
         setCodeText('')
       }
-      onNotify(`已创建「${created.name}」`, 'success')
+      onNotify(`已创建${asComponent ? '组件流程' : ''}「${created.name}」`, 'success')
+      return created
     } catch (e: any) {
       onNotify(e.message, 'error')
+      return null
+    }
+  }
+
+  /** Drill down into a referenced sub-workflow component (auto-saves pending changes if dirty) */
+  const handleOpenSubWorkflow = useCallback(
+    async (subWorkflowId: string) => {
+      const cur = draftRef.current
+      if (!subWorkflowId || (cur && subWorkflowId === cur.id)) return
+      if (cur && (dirty || codeDirty)) {
+        const saved = await handleSave()
+        if (!saved) return
+      }
+      if (cur) {
+        setParentNavStack((prev) => [...prev.filter((p) => p.id !== cur.id), { id: cur.id, name: cur.name }])
+      }
+      onSelect(subWorkflowId)
+    },
+    [dirty, codeDirty, onSelect]
+  )
+
+  /** Create a fresh component sub-workflow and bind it directly to a `call_workflow` step */
+  const handleCreateAndBindComponent = useCallback(
+    async (stepId: string, suggestedName?: string) => {
+      const cur = draftRef.current
+      if (!cur) return
+      try {
+        const compCount = workflows.filter((w) => w.category === '组件流程').length
+        const created = await api.createWorkflow({
+          name: suggestedName?.trim() || `组件 ${compCount + 1}`,
+          description: `从「${cur.name}」创建的可复用子流程组件`,
+          category: '组件流程',
+          tags: ['组件'],
+          mode: 'steps',
+          steps: [],
+          script_code: '',
+        })
+        await onRefresh()
+        const nextSteps = updateStepInTree(cur.steps, stepId, (s) => ({
+          ...s,
+          name: `调用组件：${created.name}`,
+          params: { ...s.params, workflow_id: created.id },
+        }))
+        commitSteps(nextSteps, { immediateCode: true })
+        onNotify(`已新建组件「${created.name}」并绑定到当前步骤，点击「进入」即可编排其内部步骤`, 'success')
+      } catch (e: any) {
+        onNotify(`创建组件失败: ${e.message}`, 'error')
+      }
+    },
+    [workflows, onRefresh, commitSteps, onNotify]
+  )
+
+  /** Extract selected steps in Multi-Select mode into a reusable Component Sub-Workflow! */
+  const handleExtractSelectedAsComponent = async () => {
+    if (!draft || packIds.length === 0) return
+    const idSet = new Set(packIds)
+    const firstIdx = draft.steps.findIndex((s) => idSet.has(s.id))
+    if (firstIdx < 0) return
+    const lastIdx = draft.steps.reduce((acc, s, i) => (idSet.has(s.id) ? i : acc), firstIdx)
+    const block = draft.steps.slice(firstIdx, lastIdx + 1)
+    const before = draft.steps.slice(0, firstIdx)
+    const after = draft.steps.slice(lastIdx + 1)
+
+    const compCount = workflows.filter((w) => w.category === '组件流程').length
+    const defaultName = `组件 ${compCount + 1} · ${block.find((s) => s.type !== 'wait')?.name.slice(0, 12) || '子流程'}`
+    try {
+      const created = await api.createWorkflow({
+        name: defaultName,
+        description: `从「${draft.name}」抽离的可复用组件（含 ${countAllSteps(block)} 步）`,
+        category: '组件流程',
+        tags: ['组件'],
+        mode: 'steps',
+        steps: block,
+        script_code: '',
+        settings: draft.settings,
+      })
+      const callStep = createNewStep('call_workflow')
+      callStep.name = `调用组件：${created.name}`
+      callStep.params = { workflow_id: created.id, variables: '{}' }
+      commitSteps([...before, callStep, ...after], { immediateCode: true })
+      await onRefresh()
+      setPackMode(false)
+      setPackIds([])
+      setSelectedStepId(callStep.id)
+      onNotify(`已将 ${block.length} 个步骤抽离为可复用组件「${created.name}」并原地替换`, 'success')
+    } catch (e: any) {
+      onNotify(`抽离组件失败: ${e.message}`, 'error')
     }
   }
 
@@ -810,6 +908,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
         }
       },
       onOpenCodeForStep: handleOpenCodeForStep,
+      onOpenSubWorkflow: handleOpenSubWorkflow,
       onToggleBreakpoint: (stepId: string) => {
         const cur = draftRef.current
         if (!cur) return
@@ -901,16 +1000,20 @@ export const WorkflowWorkbench: React.FC<Props> = ({
         }
       },
     }),
-    [commitSteps, handleOpenCodeForStep]
+    [commitSteps, handleOpenCodeForStep, handleOpenSubWorkflow]
   )
 
   const selectedStep = draft && selectedStepId ? findStepInTree(draft.steps, selectedStepId) : null
   const isCurrentWfRunning = !!(activeRun && draft && activeRun.workflow_id === draft.id)
   const activeRunningStepId = isCurrentWfRunning ? activeRun?.current_step_id || null : null
+  const wfRefCounts = useMemo(() => countWorkflowReferences(workflows), [workflows])
 
-  const filteredWorkflows = workflows.filter(
-    (w) => !wfSearch || w.name.toLowerCase().includes(wfSearch.toLowerCase()) || w.category.toLowerCase().includes(wfSearch.toLowerCase())
-  )
+  const filteredWorkflows = workflows.filter((w) => {
+    const isComp = w.category === '组件流程' || (w.tags || []).includes('组件') || (wfRefCounts[w.id] || 0) > 0
+    if (wfFilter === 'component' && !isComp) return false
+    if (wfFilter === 'main' && w.category === '组件流程') return false
+    return !wfSearch || w.name.toLowerCase().includes(wfSearch.toLowerCase()) || w.category.toLowerCase().includes(wfSearch.toLowerCase())
+  })
 
   const webhookUrl = draft ? `${window.location.origin}/api/webhooks/${draft.id}?token=${draft.webhook_token}` : ''
   const totalStepCount = draft ? countAllSteps(draft.steps) : 0
@@ -1021,19 +1124,48 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 onChange={(e) => setWfSearch(e.target.value)}
               />
             </div>
-            <Button variant="brand" size="sm" onClick={handleCreateWorkflow} className="w-full rounded-xl">
-              <Plus className="w-3.5 h-3.5" /> 新建流程
-            </Button>
+            <div className="grid grid-cols-2 gap-1.5">
+              <Button variant="brand" size="sm" onClick={() => handleCreateWorkflow(false)} className="rounded-xl px-2">
+                <Plus className="w-3.5 h-3.5" /> 新建流程
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => handleCreateWorkflow(true)} className="rounded-xl px-2 text-[#4338ca] border-[#c7d2fe] hover:bg-[#eef2ff]" title="创建可复用的积木组件流程，供其他流程嵌套调用">
+                <Blocks className="w-3.5 h-3.5" /> 新建组件
+              </Button>
+            </div>
+            <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-[#f4f5f8] text-[10.5px]">
+              {[
+                { id: 'all' as const, label: '全部' },
+                { id: 'main' as const, label: '主流程' },
+                { id: 'component' as const, label: '组件' },
+              ].map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setWfFilter(t.id)}
+                  className={cn(
+                    'py-1 rounded-md font-medium transition',
+                    wfFilter === t.id ? 'bg-white text-[#18181b] shadow-2xs' : 'text-[#64748b] hover:text-[#18181b]'
+                  )}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="flex-1 overflow-y-auto px-2.5 py-2 space-y-1">
             {filteredWorkflows.map((w) => {
               const active = draft?.id === w.id
               const sc = countAllSteps(w.steps)
+              const isComp = w.category === '组件流程' || (w.tags || []).includes('组件')
+              const refCnt = wfRefCounts[w.id] || 0
               return (
                 <div
                   key={w.id}
-                  onClick={() => onSelect(w.id)}
+                  onClick={() => {
+                    setParentNavStack([])
+                    onSelect(w.id)
+                  }}
                   className={cn(
                     'group px-3 py-2 rounded-xl cursor-pointer transition-all',
                     active
@@ -1043,7 +1175,11 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 >
                   <div className="flex items-center justify-between gap-1.5">
                     <div className="flex items-center gap-2 min-w-0">
-                      <Layers className={cn('w-3.5 h-3.5 shrink-0', active ? 'text-[#2563eb]' : 'text-[#94a3b8]')} />
+                      {isComp ? (
+                        <Blocks className={cn('w-3.5 h-3.5 shrink-0', active ? 'text-[#4338ca]' : 'text-[#6366f1]')} />
+                      ) : (
+                        <Layers className={cn('w-3.5 h-3.5 shrink-0', active ? 'text-[#2563eb]' : 'text-[#94a3b8]')} />
+                      )}
                       <span className="text-[12.5px] font-medium truncate">{w.name}</span>
                     </div>
                     <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
@@ -1069,9 +1205,19 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                       </button>
                     </div>
                   </div>
-                  <div className="flex items-center justify-between mt-1 pl-5 text-[10.5px] text-[#94a3b8]">
+                  <div className="flex items-center justify-between mt-1 pl-5 text-[10.5px] text-[#94a3b8] gap-1">
                     <span className="font-mono tabular-nums">{sc > 0 ? `${sc} 步` : w.script_code?.trim() ? '代码流程' : '0 步'}</span>
-                    {w.hotkey && <span className="font-mono text-[#2563eb]">{w.hotkey}</span>}
+                    <div className="flex items-center gap-1">
+                      {refCnt > 0 && (
+                        <span className="px-1.5 py-0 rounded bg-[#eef2ff] text-[#4338ca] font-mono text-[9.5px]" title={`被 ${refCnt} 个步骤嵌套引用`}>
+                          引用×{refCnt}
+                        </span>
+                      )}
+                      {isComp && refCnt === 0 && (
+                        <span className="px-1 py-0 rounded bg-[#f4f5f8] text-[#6366f1] text-[9.5px]">组件</span>
+                      )}
+                      {w.hotkey && <span className="font-mono text-[#2563eb]">{w.hotkey}</span>}
+                    </div>
                   </div>
                 </div>
               )
@@ -1085,7 +1231,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
         <div className="flex-1 flex flex-col items-center justify-center text-[#64748b] gap-3 p-6 af-flow-canvas-bg">
           <Layers className="w-10 h-10 text-[#cbd5e1]" />
           <div className="text-sm font-medium text-[#18181b]">选择一个流程，或立即新建开始录制</div>
-          <Button variant="brand" onClick={handleCreateWorkflow}>
+          <Button variant="brand" onClick={() => handleCreateWorkflow(false)}>
             <Plus className="w-4 h-4" /> 新建自动化流程
           </Button>
         </div>
@@ -1116,6 +1262,26 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                   options={workflows.map((w) => ({ value: w.id, label: w.name }))}
                 />
               </div>
+
+              {parentNavStack.length > 0 && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (dirty || codeDirty) {
+                      const saved = await handleSave()
+                      if (!saved) return
+                    }
+                    const prev = parentNavStack[parentNavStack.length - 1]
+                    setParentNavStack((s) => s.slice(0, -1))
+                    onSelect(prev.id)
+                  }}
+                  className="inline-flex items-center gap-1 h-7 px-2 rounded-lg bg-[#eef2ff] hover:bg-[#e0e7ff] border border-[#c7d2fe] text-[11px] font-medium text-[#4338ca] shrink-0 transition"
+                  title={`返回上级流程「${parentNavStack[parentNavStack.length - 1].name}」`}
+                >
+                  <ArrowLeft className="w-3 h-3" />
+                  <span className="max-w-[110px] truncate">{parentNavStack[parentNavStack.length - 1].name}</span>
+                </button>
+              )}
 
               <input
                 className="bg-transparent text-[14.5px] font-semibold text-[#18181b] focus:outline-none focus:bg-[#f4f5f8] rounded-xl px-2 py-1 min-w-[120px] max-w-[260px] transition"
@@ -1459,6 +1625,15 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                     variant="outline"
                     size="xs"
                     disabled={packIds.length === 0}
+                    onClick={handleExtractSelectedAsComponent}
+                    title="将选中的连续步骤抽离成一个独立可复用组件流程，并在此处替换为「调用子流程」"
+                  >
+                    <Blocks className="w-3 h-3 text-[#4338ca]" /> 抽离为组件
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    disabled={packIds.length === 0}
                     onClick={() => handlePackSelectedIntoContainer('loop_list')}
                   >
                     <Repeat className="w-3 h-3 text-[#059669]" /> 遍历卡片循环
@@ -1685,6 +1860,8 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                       setCodeFocusTick((t) => t + 1)
                     }}
                     onOpenCode={handleOpenCodeForStep}
+                    onOpenSubWorkflow={handleOpenSubWorkflow}
+                    onCreateSubWorkflow={handleCreateAndBindComponent}
                     onChange={(updated) => {
                       const nextSteps = updateStepInTree(draft.steps, updated.id, () => updated)
                       commitSteps(nextSteps, { pushHistory: false })

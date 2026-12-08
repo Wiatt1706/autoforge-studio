@@ -289,11 +289,24 @@ export const api = {
     }),
 
   // Native Tools, Recorder, Floating Toolbox & Mobile Info
-  pickPoint: () => req<PickPointResult>('/api/tools/pick-point', { method: 'POST' }),
-  cropRegion: (save_as_template = true, name = '') =>
+  pickPoint: (opts?: { window_title?: string; hwnd?: number; process_pattern?: string; auto_hide_studio?: boolean }) =>
+    req<PickPointResult>('/api/tools/pick-point', {
+      method: 'POST',
+      body: JSON.stringify(opts || {}),
+    }),
+  pickDesktopControl: (opts?: { window_title?: string; hwnd?: number; process_pattern?: string; auto_hide_studio?: boolean }) =>
+    req<PickPointResult>('/api/tools/pick-control', {
+      method: 'POST',
+      body: JSON.stringify(opts || {}),
+    }),
+  cropRegion: (
+    save_as_template = true,
+    name = '',
+    opts?: { window_title?: string; hwnd?: number; auto_hide_studio?: boolean }
+  ) =>
     req<any>('/api/tools/crop-region', {
       method: 'POST',
-      body: JSON.stringify({ save_as_template, name }),
+      body: JSON.stringify({ save_as_template, name, ...(opts || {}) }),
     }),
   recorderStatus: () => req<any>('/api/tools/recorder/status'),
   recorderStart: (opts: RecorderStartOptions = {}) =>

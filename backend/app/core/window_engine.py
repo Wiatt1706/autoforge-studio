@@ -700,3 +700,150 @@ class UIAEngine:
             except Exception:
                 pass
             return str(ctrl.Name or "")
+
+    def snapshot_visible_controls(
+        self,
+        hwnd: int,
+        max_depth: int = 6,
+        max_nodes: int = 380,
+    ) -> list[dict[str, Any]]:
+        """
+        Capture a flat list of visible UIA control bounding boxes inside `hwnd`
+        for zero-lag live hover highlighting in the desktop control picker overlay.
+        """
+        import uiautomation as auto
+
+        controls: list[dict[str, Any]] = []
+        win_rect = _get_window_rect(int(hwnd))
+        wl, wt, wr, wb = win_rect["left"], win_rect["top"], win_rect["right"], win_rect["bottom"]
+
+        with auto.UIAutomationInitializerInThread():
+            root = auto.ControlFromHandle(int(hwnd))
+            if not root:
+                return []
+            queue: list[tuple[Any, int]] = [(root, 0)]
+            visited = 0
+            while queue and visited < max_nodes:
+                curr, depth = queue.pop(0)
+                visited += 1
+                try:
+                    rect = curr.BoundingRectangle
+                    if rect:
+                        l, t, r, b = int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
+                        w, h = r - l, b - t
+                        if w >= 6 and h >= 6 and r > wl and l < wr and b > wt and t < wb:
+                            controls.append(
+                                {
+                                    "name": curr.Name or "",
+                                    "control_type": curr.ControlTypeName or "",
+                                    "automation_id": curr.AutomationId or "",
+                                    "class_name": curr.ClassName or "",
+                                    "rect": {"left": l, "top": t, "right": r, "bottom": b, "width": w, "height": h},
+                                    "area": w * h,
+                                    "depth": depth,
+                                }
+                            )
+                except Exception:
+                    pass
+                if depth < max_depth:
+                    try:
+                        for ch in curr.GetChildren():
+                            queue.append((ch, depth + 1))
+                    except Exception:
+                        pass
+        return controls
+
+    def find_list_items(
+        self,
+        window_title: str = "",
+        process_name: str = "",
+        control_type: str = "ListItemControl",
+        control_name: str = "",
+        region: Optional[dict[str, int]] = None,
+        max_nodes: int = 900,
+    ) -> list[dict[str, Any]]:
+        """
+        Discover visible desktop list/card items inside a Windows application via UIA.
+        Works natively on WeChat, DingTalk, ERP clients, Explorer, Qt/WPF/Electron desktop apps.
+        """
+        import uiautomation as auto
+
+        win = find_window(title_pattern=window_title, process_pattern=process_name) if (window_title or process_name) else None
+        if (window_title or process_name) and not win:
+            return []
+
+        want_types = [t.strip().lower() for t in (control_type or "ListItemControl,DataItemControl,TreeItemControl").split(",") if t.strip()]
+        bounds = region if (region and region.get("width", 0) > 0 and region.get("height", 0) > 0) else (win["rect"] if win else None)
+
+        def _extract_item_text(node: Any) -> str:
+            parts: list[str] = []
+            nm = (getattr(node, "Name", "") or "").strip()
+            if nm:
+                parts.append(nm)
+            try:
+                for ch in node.GetChildren()[:12]:
+                    cn = (getattr(ch, "Name", "") or "").strip()
+                    if cn and cn not in parts:
+                        parts.append(cn)
+                    if len(parts) >= 5:
+                        break
+            except Exception:
+                pass
+            return " · ".join(parts)[:180]
+
+        found: list[dict[str, Any]] = []
+        with auto.UIAutomationInitializerInThread():
+            root = auto.ControlFromHandle(win["hwnd"]) if win else auto.GetRootControl()
+            if not root:
+                return []
+            queue: list[tuple[Any, int]] = [(root, 0)]
+            visited = 0
+            while queue and visited < max_nodes:
+                curr, depth = queue.pop(0)
+                visited += 1
+                is_match = False
+                if depth > 0:
+                    ct = (curr.ControlTypeName or "").lower()
+                    if any(wt in ct for wt in want_types):
+                        nm = curr.Name or ""
+                        if not control_name or _safe_pattern_match(control_name, nm):
+                            try:
+                                rect = curr.BoundingRectangle
+                                if rect:
+                                    l, t, r, b = int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
+                                    w, h = r - l, b - t
+                                    if w >= 24 and h >= 14:
+                                        cx, cy = l + w // 2, t + h // 2
+                                        in_bounds = True
+                                        if bounds:
+                                            bl, bt = int(bounds["left"]), int(bounds["top"])
+                                            br, bb = bl + int(bounds["width"]), bt + int(bounds["height"])
+                                            in_bounds = (bl <= cx <= br) and (bt <= cy <= bb)
+                                        if in_bounds:
+                                            txt = _extract_item_text(curr)
+                                            fp = re.sub(r"\s+", " ", txt).strip().lower()[:90] or f"uia_{curr.AutomationId or ''}_{w}x{h}_{cy // 12}"
+                                            found.append(
+                                                {
+                                                    "cx": cx,
+                                                    "cy": cy,
+                                                    "rect": {"left": l, "top": t, "right": r, "bottom": b, "width": w, "height": h},
+                                                    "text": txt,
+                                                    "name": nm,
+                                                    "control_type": curr.ControlTypeName or "",
+                                                    "automation_id": curr.AutomationId or "",
+                                                    "fingerprint": fp,
+                                                }
+                                            )
+                                            is_match = True
+                            except Exception:
+                                pass
+                if not is_match and depth < 8:
+                    try:
+                        for ch in curr.GetChildren():
+                            queue.append((ch, depth + 1))
+                    except Exception:
+                        pass
+
+        # Sort naturally top-to-bottom, left-to-right
+        found.sort(key=lambda it: (it["rect"]["top"] // 12, it["rect"]["left"]))
+        return found

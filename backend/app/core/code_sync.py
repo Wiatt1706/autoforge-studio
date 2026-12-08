@@ -465,6 +465,13 @@ def steps_to_python(steps: list[WorkflowStep], indent: int = 0) -> str:
                 kw_parts.append(f"selector={p.get('selector', '')!r}")
                 if p.get("return_mode") and p.get("return_mode") != "none":
                     kw_parts.append(f"return_mode={p.get('return_mode')!r}")
+            elif sm == "uia_items":
+                if p.get("window_title"):
+                    kw_parts.append(f"window_title={p.get('window_title', '')!r}")
+                if p.get("uia_control_type"):
+                    kw_parts.append(f"uia_control_type={p.get('uia_control_type', '')!r}")
+                if p.get("uia_control_name"):
+                    kw_parts.append(f"uia_control_name={p.get('uia_control_name', '')!r}")
             elif sm == "ocr_items":
                 kw_parts.append(f"query={p.get('query', '')!r}")
                 if p.get("exact"):
@@ -478,6 +485,10 @@ def steps_to_python(steps: list[WorkflowStep], indent: int = 0) -> str:
                 kw_parts.append(f"step_x={int(p.get('step_x', 0))}")
                 kw_parts.append(f"step_y={int(p.get('step_y', 90))}")
                 kw_parts.append(f"count={int(p.get('count', 6))}")
+            if sm != "uia_items" and p.get("window_title"):
+                kw_parts.append(f"window_title={p.get('window_title', '')!r}")
+            if p.get("region"):
+                kw_parts.append(f"region={p.get('region')!r}")
             if p.get("click_before_children") is False:
                 kw_parts.append("click_before_children=False")
             kw_parts.append(f"dedupe={bool(p.get('dedupe', True))}")
@@ -1367,6 +1378,8 @@ def _parse_block(
                     dname = (
                         f"遍历网页卡片 ({str(ll_params.get('selector', ''))[:16]})"
                         if sm == "web_cards"
+                        else f"遍历桌面控件列表 ({str(ll_params.get('window_title', '') or '当前窗口')[:14]})"
+                        if sm == "uia_items"
                         else f"遍历找字卡片「{str(ll_params.get('query', ''))[:12]}」"
                         if sm == "ocr_items"
                         else f"遍历找图卡片「{str(ll_params.get('template', ''))[:12]}」"

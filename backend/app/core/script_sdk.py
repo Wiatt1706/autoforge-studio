@@ -269,6 +269,9 @@ class ExecutionContext:
         call_workflow_fn: Optional[Callable[[str, dict[str, Any]], dict[str, Any]]] = None,
         workflow_id: str = "",
         workflow_name: str = "",
+        card_stack: Optional[list[dict[str, Any]]] = None,
+        last_window_title: str = "",
+        call_stack: Optional[list[str]] = None,
     ) -> None:
         self.run_id = run_id
         self.vars = variables
@@ -276,7 +279,9 @@ class ExecutionContext:
         self.env = dict(os.environ)
 
         self._input_engine = input_engine
-        self._card_stack: list[dict[str, Any]] = []
+        self._card_stack: list[dict[str, Any]] = card_stack if card_stack is not None else []
+        self._last_window_title: str = last_window_title
+        self._call_stack: list[str] = list(call_stack) if call_stack is not None else ([workflow_id] if workflow_id else [])
         self.mouse = _MouseFacade(input_engine, ctx_ref=self)
         self.keyboard = _KeyboardFacade(input_engine)
         self.input = _InputFacade(input_engine)

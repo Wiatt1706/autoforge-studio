@@ -422,6 +422,9 @@ export const ACTION_DEFS: ActionDef[] = [
       scroll_delta_y: 650,
       scroll_wait_ms: 900,
       max_items: 30,
+      initial_wait_sec: 3.5,
+      uia_control_type: 'ListItemControl,DataItemControl,TreeItemControl',
+      uia_control_name: '',
       on_item_error: 'continue_item',
       return_mode: 'none',
     },
@@ -463,11 +466,10 @@ export const ACTION_DEFS: ActionDef[] = [
   },
   {
     type: 'call_workflow',
-    label: '调用子流程',
+    label: '调用子流程（组件积木）',
     category: 'control',
-    desc: '像函数一样复用其他已编排好的数字员工技能流程',
+    desc: '嵌套复用任意小组件流程，像搭积木一样组合复杂自动化（支持传参与变量回传）',
     defaultParams: { workflow_id: '', variables: '{}' },
-    advanced: true,
   },
   {
     type: 'log_message',

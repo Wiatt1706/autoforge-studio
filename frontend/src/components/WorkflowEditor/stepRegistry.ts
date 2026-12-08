@@ -14,9 +14,13 @@ export type StepAccentFamily =
 
 export interface StepAccentTheme {
   family: StepAccentFamily
-  /** Thin left semantic stripe on action/aux cards */
+  /** Thin left semantic stripe on cards */
   stripe: string
-  /** Icon container styling */
+  /** Hex color for Git-graph SVG rails & node dots */
+  railHex: string
+  /** Subtle desaturated rail hex for pass-through tracks */
+  railSoftHex: string
+  /** Icon container styling (restrained flat tint) */
   iconBg: string
   iconBorder: string
   iconText: string
@@ -24,7 +28,7 @@ export interface StepAccentTheme {
   tagBg: string
   tagText: string
   tagBorder: string
-  /** Container framing tokens */
+  /** Container header tint tokens (clean minimal) */
   containerBorder: string
   containerBg: string
   containerHeaderBg: string
@@ -36,137 +40,155 @@ export const ACCENT_THEMES: Record<StepAccentFamily, StepAccentTheme> = {
   blue: {
     family: 'blue',
     stripe: 'bg-[#2563eb]',
-    iconBg: 'bg-gradient-to-b from-[#eff6ff] to-[#dbeafe]/80',
-    iconBorder: 'border-[#bfdbfe]',
+    railHex: '#3b82f6',
+    railSoftHex: '#bfdbfe',
+    iconBg: 'bg-[#eff6ff]',
+    iconBorder: 'border-[#dbeafe]',
     iconText: 'text-[#1d4ed8]',
-    tagBg: 'bg-[#eff6ff]',
+    tagBg: 'bg-[#f4f8ff]',
     tagText: 'text-[#1d4ed8]',
     tagBorder: 'border-[#dbeafe]',
-    containerBorder: 'border-[#bfdbfe]',
-    containerBg: 'bg-[#f8fbff]',
-    containerHeaderBg: 'bg-gradient-to-r from-[#eff6ff] via-[#f5f9ff] to-white',
-    containerRail: 'bg-[#60a5fa]',
+    containerBorder: 'border-[#cbd5e1]',
+    containerBg: 'bg-white',
+    containerHeaderBg: 'bg-white',
+    containerRail: 'bg-[#3b82f6]',
     containerTitle: 'text-[#1d4ed8]',
   },
   indigo: {
     family: 'indigo',
     stripe: 'bg-[#4f46e5]',
-    iconBg: 'bg-gradient-to-b from-[#eef2ff] to-[#e0e7ff]/80',
-    iconBorder: 'border-[#c7d2fe]',
+    railHex: '#6366f1',
+    railSoftHex: '#c7d2fe',
+    iconBg: 'bg-[#eef2ff]',
+    iconBorder: 'border-[#e0e7ff]',
     iconText: 'text-[#4338ca]',
-    tagBg: 'bg-[#eef2ff]',
+    tagBg: 'bg-[#f5f7ff]',
     tagText: 'text-[#4338ca]',
     tagBorder: 'border-[#e0e7ff]',
     containerBorder: 'border-[#c7d2fe]',
-    containerBg: 'bg-[#f8f9ff]',
-    containerHeaderBg: 'bg-gradient-to-r from-[#eef2ff] via-[#f5f6ff] to-white',
-    containerRail: 'bg-[#818cf8]',
+    containerBg: 'bg-white',
+    containerHeaderBg: 'bg-white',
+    containerRail: 'bg-[#6366f1]',
     containerTitle: 'text-[#4338ca]',
   },
   cyan: {
     family: 'cyan',
     stripe: 'bg-[#0891b2]',
-    iconBg: 'bg-gradient-to-b from-[#ecfeff] to-[#cffafe]/75',
-    iconBorder: 'border-[#a5f3fc]',
+    railHex: '#06b6d4',
+    railSoftHex: '#a5f3fc',
+    iconBg: 'bg-[#ecfeff]',
+    iconBorder: 'border-[#cffafe]',
     iconText: 'text-[#0e7490]',
-    tagBg: 'bg-[#ecfeff]',
+    tagBg: 'bg-[#f2fdff]',
     tagText: 'text-[#0e7490]',
     tagBorder: 'border-[#cffafe]',
     containerBorder: 'border-[#a5f3fc]',
-    containerBg: 'bg-[#f6feff]',
-    containerHeaderBg: 'bg-gradient-to-r from-[#ecfeff] via-[#f3feff] to-white',
-    containerRail: 'bg-[#22d3ee]',
+    containerBg: 'bg-white',
+    containerHeaderBg: 'bg-white',
+    containerRail: 'bg-[#06b6d4]',
     containerTitle: 'text-[#0e7490]',
   },
   amber: {
     family: 'amber',
     stripe: 'bg-[#d97706]',
-    iconBg: 'bg-gradient-to-b from-[#fffbeb] to-[#fef3c7]/80',
-    iconBorder: 'border-[#fde68a]',
+    railHex: '#f59e0b',
+    railSoftHex: '#fde68a',
+    iconBg: 'bg-[#fffbeb]',
+    iconBorder: 'border-[#fef3c7]',
     iconText: 'text-[#b45309]',
-    tagBg: 'bg-[#fffbeb]',
+    tagBg: 'bg-[#fffdf4]',
     tagText: 'text-[#b45309]',
-    tagBorder: 'border-[#fef3c7]',
-    containerBorder: 'border-[#fcd34d]/85',
-    containerBg: 'bg-[#fffdf5]',
-    containerHeaderBg: 'bg-gradient-to-r from-[#fffbeb] via-[#fef9e7] to-white',
+    tagBorder: 'border-[#fde68a]',
+    containerBorder: 'border-[#fcd34d]',
+    containerBg: 'bg-white',
+    containerHeaderBg: 'bg-white',
     containerRail: 'bg-[#f59e0b]',
     containerTitle: 'text-[#b45309]',
   },
   emerald: {
     family: 'emerald',
     stripe: 'bg-[#059669]',
-    iconBg: 'bg-gradient-to-b from-[#ecfdf5] to-[#d1fae5]/80',
-    iconBorder: 'border-[#a7f3d0]',
+    railHex: '#10b981',
+    railSoftHex: '#a7f3d0',
+    iconBg: 'bg-[#ecfdf5]',
+    iconBorder: 'border-[#d1fae5]',
     iconText: 'text-[#047857]',
-    tagBg: 'bg-[#ecfdf5]',
+    tagBg: 'bg-[#f2fdf8]',
     tagText: 'text-[#047857]',
     tagBorder: 'border-[#d1fae5]',
-    containerBorder: 'border-[#86efac]/90',
-    containerBg: 'bg-[#f7fef9]',
-    containerHeaderBg: 'bg-gradient-to-r from-[#ecfdf5] via-[#f2fdf7] to-white',
+    containerBorder: 'border-[#a7f3d0]',
+    containerBg: 'bg-white',
+    containerHeaderBg: 'bg-white',
     containerRail: 'bg-[#10b981]',
     containerTitle: 'text-[#047857]',
   },
   violet: {
     family: 'violet',
     stripe: 'bg-[#7c3aed]',
-    iconBg: 'bg-gradient-to-b from-[#f5f3ff] to-[#ede9fe]/80',
-    iconBorder: 'border-[#ddd6fe]',
+    railHex: '#8b5cf6',
+    railSoftHex: '#ddd6fe',
+    iconBg: 'bg-[#f5f3ff]',
+    iconBorder: 'border-[#ede9fe]',
     iconText: 'text-[#6d28d9]',
-    tagBg: 'bg-[#f5f3ff]',
+    tagBg: 'bg-[#faf8ff]',
     tagText: 'text-[#6d28d9]',
     tagBorder: 'border-[#ede9fe]',
-    containerBorder: 'border-[#c4b5fd]/90',
-    containerBg: 'bg-[#faf8ff]',
-    containerHeaderBg: 'bg-gradient-to-r from-[#f5f3ff] via-[#f9f7ff] to-white',
+    containerBorder: 'border-[#ddd6fe]',
+    containerBg: 'bg-white',
+    containerHeaderBg: 'bg-white',
     containerRail: 'bg-[#8b5cf6]',
     containerTitle: 'text-[#6d28d9]',
   },
   fuchsia: {
     family: 'fuchsia',
     stripe: 'bg-[#c026d3]',
-    iconBg: 'bg-gradient-to-b from-[#fdf4ff] to-[#fae8ff]/80',
-    iconBorder: 'border-[#f5d0fe]',
+    railHex: '#d946ef',
+    railSoftHex: '#f5d0fe',
+    iconBg: 'bg-[#fdf4ff]',
+    iconBorder: 'border-[#fae8ff]',
     iconText: 'text-[#a21caf]',
-    tagBg: 'bg-[#fdf4ff]',
+    tagBg: 'bg-[#fef7ff]',
     tagText: 'text-[#a21caf]',
     tagBorder: 'border-[#fae8ff]',
     containerBorder: 'border-[#f0abfc]',
-    containerBg: 'bg-[#fefaff]',
-    containerHeaderBg: 'bg-gradient-to-r from-[#fdf4ff] via-[#fef7ff] to-white',
+    containerBg: 'bg-white',
+    containerHeaderBg: 'bg-white',
     containerRail: 'bg-[#d946ef]',
     containerTitle: 'text-[#a21caf]',
   },
   rose: {
     family: 'rose',
     stripe: 'bg-[#e11d48]',
-    iconBg: 'bg-gradient-to-b from-[#fff1f2] to-[#ffe4e6]/80',
-    iconBorder: 'border-[#fecdd3]',
+    railHex: '#f43f5e',
+    railSoftHex: '#fecdd3',
+    iconBg: 'bg-[#fff1f2]',
+    iconBorder: 'border-[#ffe4e6]',
     iconText: 'text-[#be123c]',
-    tagBg: 'bg-[#fff1f2]',
+    tagBg: 'bg-[#fff6f7]',
     tagText: 'text-[#be123c]',
     tagBorder: 'border-[#ffe4e6]',
     containerBorder: 'border-[#fda4af]',
-    containerBg: 'bg-[#fff9fa]',
-    containerHeaderBg: 'bg-gradient-to-r from-[#fff1f2] via-[#fff6f7] to-white',
+    containerBg: 'bg-white',
+    containerHeaderBg: 'bg-white',
     containerRail: 'bg-[#f43f5e]',
     containerTitle: 'text-[#be123c]',
   },
   slate: {
     family: 'slate',
-    stripe: 'bg-[#71717a]',
-    iconBg: 'bg-gradient-to-b from-[#fafafa] to-[#f4f4f5]',
-    iconBorder: 'border-[#e4e4e7]',
-    iconText: 'text-[#3f3f46]',
-    tagBg: 'bg-[#f4f4f5]',
+    stripe: 'bg-[#64748b]',
+    railHex: '#94a3b8',
+    railSoftHex: '#e2e8f0',
+    iconBg: 'bg-[#f4f5f7]',
+    iconBorder: 'border-[#e6e8ee]',
+    iconText: 'text-[#475569]',
+    tagBg: 'bg-[#f8f9fb]',
     tagText: 'text-[#52525b]',
-    tagBorder: 'border-[#e4e4e7]',
+    tagBorder: 'border-[#e6e8ee]',
     containerBorder: 'border-[#d4d4d8]',
-    containerBg: 'bg-[#fafafa]',
-    containerHeaderBg: 'bg-gradient-to-r from-[#f4f4f5] to-white',
-    containerRail: 'bg-[#a1a1aa]',
-    containerTitle: 'text-[#3f3f46]',
+    containerBg: 'bg-white',
+    containerHeaderBg: 'bg-white',
+    containerRail: 'bg-[#94a3b8]',
+    containerTitle: 'text-[#475569]',
   },
 }
 
@@ -682,6 +704,8 @@ export function buildStepVisualSummary(
       const sm = p.source_mode || 'web_cards'
       if (sm === 'web_cards') {
         chips.push({ kind: 'selector', prefix: '网页卡片', label: p.selector || '待拾取' })
+      } else if (sm === 'uia_items') {
+        chips.push({ kind: 'target', prefix: '桌面列表', label: p.window_title || '继承前序窗口' })
       } else if (sm === 'ocr_items') {
         chips.push({ kind: 'text', prefix: 'OCR卡片', value: p.query || '待填文字' })
       } else if (sm === 'image_items') {
@@ -689,6 +713,9 @@ export function buildStepVisualSummary(
         chips.push({ kind: 'flag', label: `找图 ${p.template || '待框选'}`, tone: 'amber' })
       } else {
         chips.push({ kind: 'coord', label: `网格 Δ(${p.step_x || 0}, ${p.step_y || 90})` })
+      }
+      if (sm !== 'web_cards' && sm !== 'uia_items' && p.window_title) {
+        chips.push({ kind: 'flag', label: String(p.window_title).slice(0, 14) })
       }
       chips.push({ kind: 'flag', label: p.click_before_children === false ? '卡内操作' : '点开卡片', tone: 'emerald' })
       if (p.max_items) chips.push({ kind: 'flag', label: `限${p.max_items}张` })
@@ -751,8 +778,27 @@ export function buildStepVisualSummary(
     }
 
     case 'call_workflow': {
-      const wfName = allWorkflows?.find((w) => w.id === p.workflow_id)?.name || p.workflow_id || '未选择子流程'
-      chips.push({ kind: 'target', prefix: '子流程', label: wfName })
+      const targetWf = allWorkflows?.find((w) => w.id === p.workflow_id)
+      const wfName = targetWf?.name || p.workflow_id || '未选择子流程'
+      chips.push({ kind: 'target', prefix: '组件', label: wfName })
+      if (targetWf) {
+        const subLen = (targetWf.steps || []).length
+        chips.push({ kind: 'flag', label: `${subLen} 步`, tone: 'blue' })
+      }
+      let varsObj: Record<string, any> = {}
+      if (typeof p.variables === 'string' && p.variables.trim()) {
+        try {
+          varsObj = JSON.parse(p.variables)
+        } catch {
+          varsObj = {}
+        }
+      } else if (p.variables && typeof p.variables === 'object') {
+        varsObj = p.variables
+      }
+      const entries = Object.entries(varsObj).slice(0, 2)
+      for (const [k, v] of entries) {
+        chips.push({ kind: 'selector', label: `${k}=${String(v).slice(0, 16)}` })
+      }
       plainText = `调用子流程 ${wfName}`
       break
     }

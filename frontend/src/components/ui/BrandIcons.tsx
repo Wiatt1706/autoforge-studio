@@ -25,6 +25,7 @@ import {
   Layers,
   Move,
   ArrowDownUp,
+  Blocks,
 } from 'lucide-react'
 
 /** Minimalist sculpted Prism-A geometric brand mark for AutoForge Studio */
@@ -158,6 +159,8 @@ export function getStepVisualMeta(type: string): StepVisualMeta {
       return { icon: Sparkles, iconBg: 'bg-[#f5f3ff]', iconColor: 'text-[#6d28d9]', accentBorder: 'border-[#ddd6fe]', tagLabel: 'AI' }
     case 'http_request':
       return { icon: Send, iconBg: 'bg-[#f0fdf4]', iconColor: 'text-[#15803d]', accentBorder: 'border-[#bbf7d0]', tagLabel: '接口' }
+    case 'call_workflow':
+      return { icon: Blocks, iconBg: 'bg-[#eef2ff]', iconColor: 'text-[#4338ca]', accentBorder: 'border-[#c7d2fe]', tagLabel: '子流程' }
     case 'log_message':
       return { icon: FileText, iconBg: 'bg-[#fafafa]', iconColor: 'text-[#52525b]', accentBorder: 'border-[#e4e4e7]', tagLabel: '日志' }
     default:

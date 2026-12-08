@@ -1,5 +1,6 @@
-import type { WorkflowStep } from '../../types'
-import { getStepPresentation } from '../../constants/actions'
+import type { Workflow, WorkflowStep } from '../../types'
+import { ACTION_MAP, getStepPresentation } from '../../constants/actions'
+import { getStepAccent } from './stepRegistry'
 
 export type BranchKey = 'children' | 'else_children'
 
@@ -475,4 +476,457 @@ export function findStepAtCodeLine(ranges: Map<string, CodeStepRange>, lineNumbe
     }
   }
   return best
+}
+
+// =========================================================================
+// Flat Git-Branch Graph Model (Zero Nested Card Width Shrinkage!)
+// =========================================================================
+
+export const MAX_RAIL_TRACK = 4
+
+export interface ActiveRail {
+  track: number
+  color: string
+  dashed?: boolean
+}
+
+export type FlowRow =
+  | {
+      kind: 'step'
+      key: string
+      step: WorkflowStep
+      index: number
+      siblingCount: number
+      depth: number
+      track: number
+      parentId: string | null
+      branch: BranchKey | null
+      hierarchicalNo?: string
+      railColor: string
+      activeRails: ActiveRail[]
+      hasChildrenOpen: boolean
+      isReadOnlySubWf?: boolean
+      subWorkflowId?: string
+      subWorkflowName?: string
+      isDashed?: boolean
+    }
+  | {
+      kind: 'branch_header'
+      key: string
+      parentStep: WorkflowStep
+      branch: BranchKey
+      label: string
+      count: number
+      depth: number
+      fromTrack: number
+      toTrack: number
+      railColor: string
+      activeRails: ActiveRail[]
+      isDashed?: boolean
+      subWorkflowId?: string
+      subWorkflowName?: string
+    }
+  | {
+      kind: 'branch_empty'
+      key: string
+      parentStep: WorkflowStep
+      branch: BranchKey
+      label: string
+      depth: number
+      track: number
+      railColor: string
+      activeRails: ActiveRail[]
+      isDashed?: boolean
+    }
+  | {
+      kind: 'branch_footer'
+      key: string
+      parentStep: WorkflowStep
+      branch: BranchKey
+      isLoop: boolean
+      loopHint?: string
+      showAddElse?: boolean
+      depth: number
+      fromTrack: number
+      toTrack: number
+      railColor: string
+      activeRails: ActiveRail[]
+      isDashed?: boolean
+      subWorkflowId?: string
+      subWorkflowName?: string
+    }
+
+export interface FoldedChildSummary {
+  total: number
+  thenCount: number
+  elseCount: number
+  nestedContainers: number
+  dotColors: string[]
+}
+
+export function collectFoldedSummary(step: WorkflowStep): FoldedChildSummary {
+  const thenList = step.children || []
+  const elseList = step.else_children || []
+  const thenCount = countAllSteps(thenList)
+  const elseCount = countAllSteps(elseList)
+  let nestedContainers = 0
+  const dotColors: string[] = []
+
+  const walk = (list: WorkflowStep[]) => {
+    for (const s of list) {
+      const tier = getStepPresentation(s.type)
+      if (tier === 'container') nestedContainers += 1
+      if (tier !== 'connector' && dotColors.length < 6) {
+        dotColors.push(getStepAccent(s.type).railHex)
+      }
+      if (s.children?.length) walk(s.children)
+      if (s.else_children?.length) walk(s.else_children)
+    }
+  }
+  walk(thenList)
+  walk(elseList)
+
+  return {
+    total: thenCount + elseCount,
+    thenCount,
+    elseCount,
+    nestedContainers,
+    dotColors,
+  }
+}
+
+export function countWorkflowReferences(workflows: Workflow[]): Record<string, number> {
+  const counts: Record<string, number> = {}
+  const walk = (steps: WorkflowStep[]) => {
+    for (const s of steps) {
+      if (s.type === 'call_workflow' && s.params?.workflow_id) {
+        const wid = String(s.params.workflow_id)
+        counts[wid] = (counts[wid] || 0) + 1
+      }
+      if (s.children?.length) walk(s.children)
+      if (s.else_children?.length) walk(s.else_children)
+    }
+  }
+  for (const wf of workflows) {
+    walk(wf.steps || [])
+  }
+  return counts
+}
+
+export interface BuildFlowRowsOptions {
+  steps: WorkflowStep[]
+  collapsedIds: Set<string>
+  expandedSubWfStepIds: Set<string>
+  allWorkflows: Workflow[]
+  currentWorkflowId: string
+  dragging: boolean
+}
+
+export function buildFlattenedFlowRows({
+  steps,
+  collapsedIds,
+  expandedSubWfStepIds,
+  allWorkflows,
+  currentWorkflowId,
+  dragging,
+}: BuildFlowRowsOptions): { rows: FlowRow[]; maxTrack: number } {
+  const rows: FlowRow[] = []
+  let maxTrack = 0
+  const wfById = new Map(allWorkflows.map((w) => [w.id, w]))
+
+  const trackForDepth = (d: number) => Math.min(d, MAX_RAIL_TRACK)
+
+  const walkList = (
+    list: WorkflowStep[],
+    depth: number,
+    parentId: string | null,
+    branch: BranchKey | null,
+    prefixNo: string,
+    railColor: string,
+    activeRails: ActiveRail[],
+    readOnlyCtx?: { subWorkflowId: string; subWorkflowName: string; visitedWfIds: Set<string> }
+  ) => {
+    const ownTrack = trackForDepth(depth)
+    if (ownTrack > maxTrack) maxTrack = ownTrack
+    let seq = 0
+
+    for (let i = 0; i < list.length; i++) {
+      const step = list[i]
+      const tier = getStepPresentation(step.type)
+      const isConnector = tier === 'connector'
+      if (!isConnector) seq += 1
+      const stepNo = isConnector
+        ? undefined
+        : prefixNo
+        ? `${prefixNo}.${seq}`
+        : String(seq).padStart(2, '0')
+
+      const def = ACTION_MAP[step.type]
+      const isContainer = tier === 'container'
+      const isCollapsed = collapsedIds.has(step.id)
+
+      // Check inline sub-workflow peek expansion
+      const targetSubWfId = step.type === 'call_workflow' ? String(step.params?.workflow_id || '') : ''
+      const targetSubWf = targetSubWfId ? wfById.get(targetSubWfId) : undefined
+      const isSubWfExpanded =
+        step.type === 'call_workflow' &&
+        !readOnlyCtx &&
+        !!targetSubWf &&
+        targetSubWf.id !== currentWorkflowId &&
+        expandedSubWfStepIds.has(step.id)
+
+      const hasChildrenOpen = (isContainer && !isCollapsed) || isSubWfExpanded
+
+      rows.push({
+        kind: 'step',
+        key: readOnlyCtx ? `ro:${readOnlyCtx.subWorkflowId}:${step.id}:${i}` : step.id,
+        step,
+        index: i,
+        siblingCount: list.length,
+        depth,
+        track: ownTrack,
+        parentId,
+        branch,
+        hierarchicalNo: stepNo,
+        railColor,
+        activeRails: [...activeRails],
+        hasChildrenOpen,
+        isReadOnlySubWf: !!readOnlyCtx,
+        subWorkflowId: readOnlyCtx?.subWorkflowId,
+        subWorkflowName: readOnlyCtx?.subWorkflowName,
+        isDashed: !!readOnlyCtx,
+      })
+
+      // Unfurl container branches along crisp Git side-tracks
+      if (isContainer && !isCollapsed && def?.hasChildren) {
+        const childTrack = trackForDepth(depth + 1)
+        if (childTrack > maxTrack) maxTrack = childTrack
+
+        const isIf = step.type === 'condition_if'
+        const primaryColor = isIf ? '#10b981' : step.type === 'loop_list' ? '#10b981' : '#8b5cf6'
+        const primaryLabel = isIf
+          ? '满足条件 (THEN)'
+          : step.type === 'loop_list'
+          ? step.params?.click_before_children === false
+            ? '卡内相对操作'
+            : '每张卡片执行体'
+          : step.params?.loop_mode === 'data_pool'
+          ? '数据池每条执行'
+          : '循环体'
+
+        const thenSteps = step.children || []
+        const elseSteps = step.else_children || []
+        const shouldRenderElse = !!def.hasElse && (elseSteps.length > 0 || (dragging && !readOnlyCtx))
+
+        // Branch 1: THEN or Loop Body
+        const railsWithPrimary: ActiveRail[] = [
+          ...activeRails.filter((r) => r.track !== childTrack),
+          { track: childTrack, color: primaryColor, dashed: !!readOnlyCtx },
+        ]
+
+        rows.push({
+          kind: 'branch_header',
+          key: `${step.id}:hdr:children:${readOnlyCtx?.subWorkflowId || ''}`,
+          parentStep: step,
+          branch: 'children',
+          label: primaryLabel,
+          count: thenSteps.length,
+          depth: depth + 1,
+          fromTrack: ownTrack,
+          toTrack: childTrack,
+          railColor: primaryColor,
+          activeRails: [...activeRails],
+          isDashed: !!readOnlyCtx,
+        })
+
+        if (thenSteps.length === 0) {
+          rows.push({
+            kind: 'branch_empty',
+            key: `${step.id}:empty:children:${readOnlyCtx?.subWorkflowId || ''}`,
+            parentStep: step,
+            branch: 'children',
+            label: isIf ? '暂无满足分支步骤 · 拖拽步骤到此处或点击添加' : '暂无循环体步骤 · 拖拽步骤到此处或点击添加',
+            depth: depth + 1,
+            track: childTrack,
+            railColor: primaryColor,
+            activeRails: railsWithPrimary,
+            isDashed: !!readOnlyCtx,
+          })
+        } else {
+          walkList(
+            thenSteps,
+            depth + 1,
+            step.id,
+            'children',
+            stepNo || String(i + 1),
+            primaryColor,
+            railsWithPrimary,
+            readOnlyCtx
+          )
+        }
+
+        rows.push({
+          kind: 'branch_footer',
+          key: `${step.id}:ftr:children:${readOnlyCtx?.subWorkflowId || ''}`,
+          parentStep: step,
+          branch: 'children',
+          isLoop: !isIf,
+          loopHint: !isIf
+            ? step.type === 'loop_list'
+              ? '完成本卡后返回继续下一张'
+              : '完成本轮后返回进入下一轮'
+            : undefined,
+          showAddElse: !!def.hasElse && !shouldRenderElse && !readOnlyCtx,
+          depth: depth + 1,
+          fromTrack: childTrack,
+          toTrack: ownTrack,
+          railColor: primaryColor,
+          activeRails: [...activeRails],
+          isDashed: !!readOnlyCtx,
+        })
+
+        // Branch 2: ELSE (rendered cleanly when populated or dragging!)
+        if (shouldRenderElse) {
+          const elseColor = '#f59e0b'
+          const railsWithElse: ActiveRail[] = [
+            ...activeRails.filter((r) => r.track !== childTrack),
+            { track: childTrack, color: elseColor, dashed: !!readOnlyCtx },
+          ]
+
+          rows.push({
+            kind: 'branch_header',
+            key: `${step.id}:hdr:else:${readOnlyCtx?.subWorkflowId || ''}`,
+            parentStep: step,
+            branch: 'else_children',
+            label: '否则执行 (ELSE)',
+            count: elseSteps.length,
+            depth: depth + 1,
+            fromTrack: ownTrack,
+            toTrack: childTrack,
+            railColor: elseColor,
+            activeRails: [...activeRails],
+            isDashed: !!readOnlyCtx,
+          })
+
+          if (elseSteps.length === 0) {
+            rows.push({
+              kind: 'branch_empty',
+              key: `${step.id}:empty:else:${readOnlyCtx?.subWorkflowId || ''}`,
+              parentStep: step,
+              branch: 'else_children',
+              label: '拖拽步骤放入 ELSE 分支',
+              depth: depth + 1,
+              track: childTrack,
+              railColor: elseColor,
+              activeRails: railsWithElse,
+              isDashed: !!readOnlyCtx,
+            })
+          } else {
+            walkList(
+              elseSteps,
+              depth + 1,
+              step.id,
+              'else_children',
+              `${stepNo || String(i + 1)}E`,
+              elseColor,
+              railsWithElse,
+              readOnlyCtx
+            )
+          }
+
+          rows.push({
+            kind: 'branch_footer',
+            key: `${step.id}:ftr:else:${readOnlyCtx?.subWorkflowId || ''}`,
+            parentStep: step,
+            branch: 'else_children',
+            isLoop: false,
+            depth: depth + 1,
+            fromTrack: childTrack,
+            toTrack: ownTrack,
+            railColor: elseColor,
+            activeRails: [...activeRails],
+            isDashed: !!readOnlyCtx,
+          })
+        }
+      }
+
+      // Unfurl inline Sub-Workflow Peek along a crisp dashed indigo Git branch!
+      if (isSubWfExpanded && targetSubWf) {
+        const subTrack = trackForDepth(depth + 1)
+        if (subTrack > maxTrack) maxTrack = subTrack
+        const subColor = '#6366f1'
+        const railsWithSub: ActiveRail[] = [
+          ...activeRails.filter((r) => r.track !== subTrack),
+          { track: subTrack, color: subColor, dashed: true },
+        ]
+        const subSteps = targetSubWf.steps || []
+
+        rows.push({
+          kind: 'branch_header',
+          key: `${step.id}:subwf:hdr`,
+          parentStep: step,
+          branch: 'children',
+          label: `组件预览 · ${targetSubWf.name}`,
+          count: countAllSteps(subSteps),
+          depth: depth + 1,
+          fromTrack: ownTrack,
+          toTrack: subTrack,
+          railColor: subColor,
+          activeRails: [...activeRails],
+          isDashed: true,
+          subWorkflowId: targetSubWf.id,
+          subWorkflowName: targetSubWf.name,
+        })
+
+        if (subSteps.length === 0) {
+          rows.push({
+            kind: 'branch_empty',
+            key: `${step.id}:subwf:empty`,
+            parentStep: step,
+            branch: 'children',
+            label: '该子流程暂无步骤，点击上方「进入编辑」开始编排',
+            depth: depth + 1,
+            track: subTrack,
+            railColor: subColor,
+            activeRails: railsWithSub,
+            isDashed: true,
+          })
+        } else {
+          walkList(
+            subSteps,
+            depth + 1,
+            null,
+            null,
+            '',
+            subColor,
+            railsWithSub,
+            {
+              subWorkflowId: targetSubWf.id,
+              subWorkflowName: targetSubWf.name,
+              visitedWfIds: new Set([currentWorkflowId, targetSubWf.id]),
+            }
+          )
+        }
+
+        rows.push({
+          kind: 'branch_footer',
+          key: `${step.id}:subwf:ftr`,
+          parentStep: step,
+          branch: 'children',
+          isLoop: false,
+          depth: depth + 1,
+          fromTrack: subTrack,
+          toTrack: ownTrack,
+          railColor: subColor,
+          activeRails: [...activeRails],
+          isDashed: true,
+          subWorkflowId: targetSubWf.id,
+          subWorkflowName: targetSubWf.name,
+        })
+      }
+    }
+  }
+
+  walkList(steps, 0, null, null, '', '#cbd5e1', [{ track: 0, color: '#cbd5e1' }])
+  return { rows, maxTrack }
 }

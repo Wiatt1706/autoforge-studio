@@ -52,7 +52,72 @@ def _overlay_cwd() -> Optional[str]:
     return None if IS_FROZEN else str(BACKEND_DIR)
 
 
-def run_pick_point_subprocess(timeout: int = 120) -> dict[str, Any]:
+def _prepare_window_for_pick(
+    window_title: str = "",
+    hwnd: int = 0,
+    process_pattern: str = "",
+    auto_hide_studio: bool = True,
+) -> tuple[list[int], int, str]:
+    """
+    Smoothly minimize AutoForge Studio and pop the target desktop window to foreground
+    so picking desktop controls / points / regions works effortlessly from inside the editor panel.
+    Returns `(minimized_studio_hwnds, resolved_target_hwnd, resolved_target_title)`.
+    """
+    from app.core.window_engine import activate_window, minimize_studio_windows
+
+    minimized_studio: list[int] = []
+    if auto_hide_studio:
+        try:
+            minimized_studio = minimize_studio_windows()
+            if minimized_studio:
+                time.sleep(0.18)
+        except Exception:
+            minimized_studio = []
+
+    resolved_hwnd = 0
+    resolved_title = (window_title or "").strip()
+    if hwnd or resolved_title or (process_pattern or "").strip():
+        try:
+            win = activate_window(
+                title_pattern=resolved_title,
+                process_pattern=(process_pattern or "").strip(),
+                hwnd=int(hwnd) if hwnd else None,
+                timeout_sec=3.0,
+            )
+            if win:
+                resolved_hwnd = int(win.get("hwnd") or 0)
+                resolved_title = str(win.get("title") or resolved_title)
+                time.sleep(0.22)
+        except Exception:
+            pass
+
+    return minimized_studio, resolved_hwnd, resolved_title
+
+
+def _restore_after_pick(minimized_studio: list[int]) -> None:
+    if not minimized_studio:
+        return
+    try:
+        from app.core.window_engine import restore_studio_windows
+        time.sleep(0.06)
+        restore_studio_windows(minimized_studio)
+    except Exception:
+        pass
+
+
+def run_pick_point_subprocess(
+    timeout: int = 120,
+    window_title: str = "",
+    hwnd: int = 0,
+    process_pattern: str = "",
+    auto_hide_studio: bool = True,
+) -> dict[str, Any]:
+    minimized_studio, _target_hwnd, _target_title = _prepare_window_for_pick(
+        window_title=window_title,
+        hwnd=hwnd,
+        process_pattern=process_pattern,
+        auto_hide_studio=auto_hide_studio,
+    )
     cmd = _overlay_cmd("pick_point")
     proc = subprocess.Popen(cmd, cwd=_overlay_cwd(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", creationflags=_NO_WIN)
     register_overlay_pid(proc.pid)
@@ -60,6 +125,7 @@ def run_pick_point_subprocess(timeout: int = 120) -> dict[str, Any]:
         stdout, stderr = proc.communicate(timeout=timeout)
     finally:
         unregister_overlay_pid(proc.pid)
+        _restore_after_pick(minimized_studio)
     if proc.returncode != 0:
         raise RuntimeError(f"屏幕取点器启动失败: {(stderr or '').strip()}")
     lines = [ln for ln in (stdout or "").splitlines() if ln.strip()]
@@ -68,7 +134,51 @@ def run_pick_point_subprocess(timeout: int = 120) -> dict[str, Any]:
     return json.loads(lines[-1])
 
 
-def run_crop_region_subprocess(save_name: str = "", timeout: int = 120) -> dict[str, Any]:
+def run_pick_control_subprocess(
+    window_title: str = "",
+    hwnd: int = 0,
+    process_pattern: str = "",
+    timeout: int = 120,
+    auto_hide_studio: bool = True,
+) -> dict[str, Any]:
+    """
+    Pop up the target desktop window and launch an interactive UIA Control Highlighter overlay
+    (just like browser DevTools element picker): hovering highlights desktop buttons/inputs/lists in real time!
+    """
+    minimized_studio, target_hwnd, target_title = _prepare_window_for_pick(
+        window_title=window_title,
+        hwnd=hwnd,
+        process_pattern=process_pattern,
+        auto_hide_studio=auto_hide_studio,
+    )
+    cmd = _overlay_cmd("pick_control", str(target_hwnd), target_title)
+    proc = subprocess.Popen(cmd, cwd=_overlay_cwd(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", creationflags=_NO_WIN)
+    register_overlay_pid(proc.pid)
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    finally:
+        unregister_overlay_pid(proc.pid)
+        _restore_after_pick(minimized_studio)
+    if proc.returncode != 0:
+        raise RuntimeError(f"桌面控件拾取器启动失败: {(stderr or '').strip()}")
+    lines = [ln for ln in (stdout or "").splitlines() if ln.strip()]
+    if not lines:
+        return {"cancelled": True}
+    return json.loads(lines[-1])
+
+
+def run_crop_region_subprocess(
+    save_name: str = "",
+    timeout: int = 120,
+    window_title: str = "",
+    hwnd: int = 0,
+    auto_hide_studio: bool = True,
+) -> dict[str, Any]:
+    minimized_studio, _target_hwnd, _target_title = _prepare_window_for_pick(
+        window_title=window_title,
+        hwnd=hwnd,
+        auto_hide_studio=auto_hide_studio,
+    )
     cmd = _overlay_cmd("crop_region", *([save_name] if save_name else []))
     proc = subprocess.Popen(cmd, cwd=_overlay_cwd(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", creationflags=_NO_WIN)
     register_overlay_pid(proc.pid)
@@ -76,6 +186,7 @@ def run_crop_region_subprocess(save_name: str = "", timeout: int = 120) -> dict[
         stdout, stderr = proc.communicate(timeout=timeout)
     finally:
         unregister_overlay_pid(proc.pid)
+        _restore_after_pick(minimized_studio)
     if proc.returncode != 0:
         raise RuntimeError(f"区域框选器启动失败: {(stderr or '').strip()}")
     lines = [ln for ln in (stdout or "").splitlines() if ln.strip()]
@@ -378,6 +489,195 @@ def _main_pick_point() -> None:
         "y": abs_y,
         "rgb": state["rgb"],
         "hex": state["hex"],
+        "window": win,
+        "rel_x": rel_x,
+        "rel_y": rel_y,
+        "uia": uia_info,
+    }
+    print(json.dumps(out, ensure_ascii=False))
+
+
+def _main_pick_control(target_hwnd_str: str = "0", target_title: str = "") -> None:
+    """
+    DevTools-style Interactive Desktop UIA Control Picker:
+    Pre-snapshots the popped target window's UIA control rectangles for 60fps zero-lag hover boxes,
+    shows live control type / name / AutomationId tag, and captures exact UIA metadata on left click.
+    """
+    ensure_dpi_aware()
+    import tkinter as tk
+    from PIL import ImageTk
+    from app.core.window_engine import get_window_at_point, UIAEngine, user32
+
+    try:
+        target_hwnd = int(target_hwnd_str or 0)
+    except Exception:
+        target_hwnd = 0
+
+    if not target_hwnd:
+        try:
+            target_hwnd = int(user32.GetForegroundWindow() or 0)
+        except Exception:
+            target_hwnd = 0
+
+    controls_cache: list[dict[str, Any]] = []
+    if target_hwnd:
+        try:
+            controls_cache = UIAEngine().snapshot_visible_controls(target_hwnd, max_depth=6, max_nodes=420)
+        except Exception:
+            controls_cache = []
+
+    time.sleep(0.04)
+    img, vx, vy, vw, vh = _capture_virtual_pil()
+
+    root = tk.Tk()
+    root.overrideredirect(True)
+    root.attributes("-topmost", True)
+    root.geometry(f"{vw}x{vh}+{vx}+{vy}")
+    root.configure(cursor="crosshair", bg="black")
+
+    tk_img = ImageTk.PhotoImage(img)
+    canvas = tk.Canvas(root, width=vw, height=vh, highlightthickness=0, bd=0)
+    canvas.pack(fill="both", expand=True)
+    canvas.create_image(0, 0, anchor="nw", image=tk_img)
+
+    # Top sleek floating banner
+    short_title = (target_title or "当前桌面窗口")[:28]
+    banner_w = 640
+    bx = (vw - banner_w) // 2
+    canvas.create_rectangle(bx, 14, bx + banner_w, 50, fill="#0f172a", outline="#2563eb", width=1.5)
+    canvas.create_text(
+        bx + banner_w // 2,
+        32,
+        text=f"AutoForge 桌面控件拾取 · 「{short_title}」  |  悬浮高亮控件 · 左键选取 · 右键/ESC 取消",
+        fill="#e2e8f0",
+        font=("Microsoft YaHei UI", 10, "bold"),
+    )
+
+    # Dynamic UIA hover highlight box + label
+    hl_box = canvas.create_rectangle(-100, -100, -100, -100, outline="#2563eb", width=2, fill="")
+    hl_inner = canvas.create_rectangle(-100, -100, -100, -100, outline="#60a5fa", width=1, dash=(4, 3), fill="")
+    tag_bg = canvas.create_rectangle(-300, -300, -200, -280, fill="#0f172a", outline="#3b82f6", width=1)
+    tag_text = canvas.create_text(-300, -300, anchor="nw", fill="#f8fafc", font=("Microsoft YaHei UI", 9, "bold"), text="")
+
+    state: dict[str, Any] = {"cancelled": True, "hovered": None}
+
+    def _hit_control(abs_x: int, abs_y: int) -> Optional[dict[str, Any]]:
+        best: Optional[dict[str, Any]] = None
+        for c in controls_cache:
+            r = c["rect"]
+            if r["left"] <= abs_x <= r["right"] and r["top"] <= abs_y <= r["bottom"]:
+                if best is None or c["area"] < best["area"] or (c["area"] == best["area"] and c["depth"] > best["depth"]):
+                    best = c
+        return best
+
+    def on_move(event):
+        cx, cy = int(event.x), int(event.y)
+        abs_x, abs_y = vx + cx, vy + cy
+        hit = _hit_control(abs_x, abs_y)
+        state["hovered"] = hit
+        if hit:
+            r = hit["rect"]
+            x1, y1, x2, y2 = r["left"] - vx, r["top"] - vy, r["right"] - vx, r["bottom"] - vy
+            canvas.coords(hl_box, x1, y1, x2, y2)
+            canvas.coords(hl_inner, x1 + 2, y1 + 2, max(x1 + 3, x2 - 2), max(y1 + 3, y2 - 2))
+            ct = hit.get("control_type") or "Control"
+            nm = (hit.get("name") or "").strip()[:28]
+            aid = (hit.get("automation_id") or "").strip()[:22]
+            lbl = f"{ct}"
+            if nm:
+                lbl += f" · 「{nm}」"
+            if aid:
+                lbl += f"  #{aid}"
+            lbl += f"  ({r['width']}×{r['height']})"
+            tx = max(8, min(vw - 380, x1))
+            ty = y1 - 28 if y1 >= 80 else min(vh - 34, y2 + 6)
+            canvas.itemconfig(tag_text, text=lbl)
+            canvas.coords(tag_text, tx + 8, ty + 4)
+            bbox = canvas.bbox(tag_text)
+            if bbox:
+                canvas.coords(tag_bg, bbox[0] - 8, bbox[1] - 4, bbox[2] + 8, bbox[3] + 4)
+        else:
+            canvas.coords(hl_box, -100, -100, -100, -100)
+            canvas.coords(hl_inner, -100, -100, -100, -100)
+            lbl = f"坐标 ({abs_x}, {abs_y}) · 点击即可识别此位置桌面控件"
+            tx = max(8, min(vw - 290, cx + 16))
+            ty = max(60, min(vh - 34, cy + 16))
+            canvas.itemconfig(tag_text, text=lbl)
+            canvas.coords(tag_text, tx + 8, ty + 4)
+            bbox = canvas.bbox(tag_text)
+            if bbox:
+                canvas.coords(tag_bg, bbox[0] - 8, bbox[1] - 4, bbox[2] + 8, bbox[3] + 4)
+
+    def on_click(event):
+        abs_x, abs_y = vx + int(event.x), vy + int(event.y)
+        state.update({"cancelled": False, "x": abs_x, "y": abs_y})
+        root.quit()
+
+    def on_cancel(_event=None):
+        state["cancelled"] = True
+        root.quit()
+
+    canvas.bind("<Motion>", on_move)
+    canvas.bind("<Button-1>", on_click)
+    canvas.bind("<Button-3>", on_cancel)
+    root.bind_all("<Escape>", on_cancel)
+    try:
+        import ctypes as _ct
+        root.update_idletasks()
+        hwnd_tk = _ct.windll.user32.GetParent(root.winfo_id()) or root.winfo_id()
+        _ct.windll.user32.SetForegroundWindow(hwnd_tk)
+    except Exception:
+        pass
+    try:
+        root.grab_set()
+    except Exception:
+        pass
+    root.focus_force()
+
+    def _poll_esc():
+        try:
+            import ctypes as _ct
+            if _ct.windll.user32.GetAsyncKeyState(0x1B) & 0x8000:
+                on_cancel()
+                return
+        except Exception:
+            pass
+        root.after(35, _poll_esc)
+
+    root.after(60, _poll_esc)
+    root.mainloop()
+    root.destroy()
+
+    if state.get("cancelled"):
+        print(json.dumps({"cancelled": True}, ensure_ascii=False))
+        return
+
+    time.sleep(0.08)
+    abs_x, abs_y = state["x"], state["y"]
+    win = get_window_at_point(abs_x, abs_y)
+    rel_x, rel_y = 0, 0
+    if win:
+        rel_x = abs_x - win["rect"]["left"]
+        rel_y = abs_y - win["rect"]["top"]
+
+    uia_info: dict[str, Any] = {}
+    try:
+        uia_info = UIAEngine().control_from_point(abs_x, abs_y)
+    except Exception:
+        uia_info = {}
+
+    hovered = state.get("hovered") or {}
+    if hovered:
+        for k in ("name", "control_type", "automation_id", "class_name", "rect"):
+            if not uia_info.get(k) and hovered.get(k):
+                uia_info[k] = hovered[k]
+    if target_title and not uia_info.get("window_title"):
+        uia_info["window_title"] = (win.get("title") if win else "") or target_title
+
+    out = {
+        "cancelled": False,
+        "x": abs_x,
+        "y": abs_y,
         "window": win,
         "rel_x": rel_x,
         "rel_y": rel_y,
@@ -1918,6 +2218,8 @@ def run_overlay_cli(argv: list[str]) -> None:
     mode = argv[0] if len(argv) > 0 else "pick_point"
     if mode == "pick_point":
         _main_pick_point()
+    elif mode == "pick_control":
+        _main_pick_control(argv[1] if len(argv) > 1 else "0", argv[2] if len(argv) > 2 else "")
     elif mode == "crop_region":
         _main_crop_region(argv[1] if len(argv) > 1 else "")
     elif mode == "hud":

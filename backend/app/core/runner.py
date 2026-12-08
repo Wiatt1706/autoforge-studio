@@ -939,24 +939,100 @@ class WorkflowRunner:
         )
         ai = AIBridge()
 
-        def call_sub_workflow(sub_id: str, sub_vars: dict[str, Any]) -> dict[str, Any]:
-            sub_wf = db.get_workflow(sub_id)
-            if not sub_wf:
-                raise RuntimeError(f"找不到子流程: {sub_id}")
-            emit_log(f"调用子流程「{sub_wf.name}」")
-            merged_sub = {**variables, **sub_wf.variables, **sub_vars}
-            sub_ctx = ExecutionContext(
-                run_id, merged_sub, secrets_map, inp, vis, uia, web, ai,
-                lambda m, lvl="info": emit_log(m, lvl), handle.check_stop, call_sub_workflow,
-                workflow_id=sub_wf.id, workflow_name=sub_wf.name,
-            )
-            sub_steps = self._resolve_unified_steps(sub_wf)
-            if sub_steps:
-                self._run_steps_list(sub_steps, sub_ctx, sub_wf.settings, handle, emit_log, workflow_id=sub_wf.id)
-            elif (sub_wf.script_code or "").strip():
-                self._exec_python_code(sub_wf.script_code, sub_ctx)
-            return merged_sub
+        MAX_SUB_WORKFLOW_DEPTH = 12
 
+        def _make_sub_caller(parent_ctx_holder: list[ExecutionContext], base_depth: int) -> Callable[[str, dict[str, Any]], dict[str, Any]]:
+            def call_sub_workflow(sub_id: str, sub_vars: dict[str, Any]) -> dict[str, Any]:
+                parent_ctx = parent_ctx_holder[0]
+                sub_wf = db.get_workflow(sub_id)
+                if not sub_wf:
+                    raise ValueError(f"找不到子流程: {sub_id}")
+
+                cur_stack = list(getattr(parent_ctx, "_call_stack", []) or [])
+                if sub_wf.id in cur_stack:
+                    chain_names = []
+                    for wid in cur_stack + [sub_wf.id]:
+                        w_obj = db.get_workflow(wid)
+                        chain_names.append(w_obj.name if w_obj else wid)
+                    raise ValueError(f"检测到子流程循环调用：{' → '.join(chain_names)}")
+                if len(cur_stack) >= MAX_SUB_WORKFLOW_DEPTH:
+                    raise ValueError(f"子流程嵌套深度超过上限 ({MAX_SUB_WORKFLOW_DEPTH} 层)，已中止防死循环")
+
+                emit_log(f"↳ 进入子流程「{sub_wf.name}」")
+                # Snapshot outer loop counters so an inner loop inside the sub-workflow never clobbers outer counters!
+                has_outer_loop_idx = "loop_index" in parent_ctx.vars
+                outer_loop_idx = parent_ctx.vars.get("loop_index")
+                has_outer_card_idx = "card_index" in parent_ctx.vars
+                outer_card_idx = parent_ctx.vars.get("card_index")
+
+                # Render passed sub_vars templates against live parent_ctx.vars
+                rendered_sub_vars = render_template(sub_vars or {}, parent_ctx.vars, secrets_map)
+                if not isinstance(rendered_sub_vars, dict):
+                    rendered_sub_vars = {}
+                # Priority: sub-workflow defaults < live parent vars < explicit passed sub_vars
+                merged_sub = {**(sub_wf.variables or {}), **parent_ctx.vars, **rendered_sub_vars}
+
+                child_holder: list[ExecutionContext] = []
+                child_depth = base_depth + 1
+                sub_ctx = ExecutionContext(
+                    run_id,
+                    merged_sub,
+                    secrets_map,
+                    inp,
+                    vis,
+                    uia,
+                    web,
+                    ai,
+                    lambda m, lvl="info": emit_log(m, lvl),
+                    handle.check_stop,
+                    _make_sub_caller(child_holder, child_depth),
+                    workflow_id=sub_wf.id,
+                    workflow_name=sub_wf.name,
+                    card_stack=parent_ctx._card_stack,
+                    last_window_title=getattr(parent_ctx, "_last_window_title", ""),
+                    call_stack=cur_stack + [sub_wf.id],
+                )
+                child_holder.append(sub_ctx)
+
+                sub_steps = self._resolve_unified_steps(sub_wf)
+                try:
+                    if sub_steps:
+                        self._run_steps_list(
+                            sub_steps,
+                            sub_ctx,
+                            sub_wf.settings,
+                            handle,
+                            emit_log,
+                            depth=child_depth,
+                            workflow_id=sub_wf.id,
+                        )
+                    elif (sub_wf.script_code or "").strip():
+                        self._exec_python_code(sub_wf.script_code, sub_ctx)
+                except SkipRemainingError as sub_skip:
+                    # Isolate skip_remaining to the sub-workflow itself so enclosing loops continue cleanly!
+                    emit_log(f"↳ 子流程「{sub_wf.name}」提前结束剩余步骤: {sub_skip}", "info")
+                finally:
+                    # Propagate produced variables & last active window back to parent context
+                    parent_ctx._last_window_title = getattr(sub_ctx, "_last_window_title", "") or getattr(parent_ctx, "_last_window_title", "")
+                    for k, v in sub_ctx.vars.items():
+                        if k in ("loop_index", "card_index"):
+                            continue
+                        parent_ctx.vars[k] = v
+                    if has_outer_loop_idx:
+                        parent_ctx.vars["loop_index"] = outer_loop_idx
+                    else:
+                        parent_ctx.vars.pop("loop_index", None)
+                    if has_outer_card_idx:
+                        parent_ctx.vars["card_index"] = outer_card_idx
+                    else:
+                        parent_ctx.vars.pop("card_index", None)
+
+                emit_log(f"↵ 完成子流程「{sub_wf.name}」", "success")
+                return dict(sub_ctx.vars)
+
+            return call_sub_workflow
+
+        root_ctx_holder: list[ExecutionContext] = []
         ctx = ExecutionContext(
             run_id,
             variables,
@@ -968,10 +1044,12 @@ class WorkflowRunner:
             ai,
             lambda m, lvl="info": emit_log(m, lvl),
             handle.check_stop,
-            call_sub_workflow,
+            _make_sub_caller(root_ctx_holder, 0),
             workflow_id=workflow.id,
             workflow_name=workflow.name,
+            call_stack=[workflow.id],
         )
+        root_ctx_holder.append(ctx)
 
         status = "completed"
         err_msg: Optional[str] = None
@@ -1544,7 +1622,7 @@ class WorkflowRunner:
             move_rect = None
             if p.get("resize_w") and p.get("resize_h"):
                 move_rect = (int(p.get("move_x", 0)), int(p.get("move_y", 0)), int(p["resize_w"]), int(p["resize_h"]))
-            return activate_window(
+            win_res = activate_window(
                 title_pattern=str(p.get("title_pattern", "")),
                 process_pattern=str(p.get("process_pattern", "")),
                 timeout_sec=float(p.get("timeout_sec", 5.0)),
@@ -1552,18 +1630,27 @@ class WorkflowRunner:
                 move_rect=move_rect,
                 allow_studio_host=bool(p.get("allow_studio_host", False)),
             )
+            if win_res and win_res.get("title"):
+                ctx._last_window_title = str(p.get("title_pattern") or win_res["title"])
+            return win_res
 
         if t == "window_wait":
-            return wait_window(
+            win_res = wait_window(
                 title_pattern=str(p.get("title_pattern", "")),
                 process_pattern=str(p.get("process_pattern", "")),
                 state=str(p.get("state", "appear")),
                 timeout_sec=float(p.get("timeout_sec", 15.0)),
             )
+            if win_res and win_res.get("title"):
+                ctx._last_window_title = str(p.get("title_pattern") or win_res["title"])
+            return win_res
 
         if t == "uia_click":
+            wt = str(p.get("window_title", "")) or getattr(ctx, "_last_window_title", "")
+            if wt:
+                ctx._last_window_title = wt
             return ctx.uia.click_control(
-                window_title=str(p.get("window_title", "")),
+                window_title=wt,
                 process_name=str(p.get("process_name", "")),
                 control_name=str(p.get("control_name", "")),
                 automation_id=str(p.get("automation_id", "")),
@@ -1578,10 +1665,13 @@ class WorkflowRunner:
             )
 
         if t == "uia_set_text":
+            wt = str(p.get("window_title", "")) or getattr(ctx, "_last_window_title", "")
+            if wt:
+                ctx._last_window_title = wt
             final_text = _coerce_input_text(raw_params.get("text"), p.get("text", ""), log_fn, step.id, step.name)
             return ctx.uia.set_text(
                 text=final_text,
-                window_title=str(p.get("window_title", "")),
+                window_title=wt,
                 process_name=str(p.get("process_name", "")),
                 control_name=str(p.get("control_name", "")),
                 automation_id=str(p.get("automation_id", "")),
@@ -1597,10 +1687,13 @@ class WorkflowRunner:
 
         if t == "uia_get_text":
             from app.core.vision_engine import clean_extracted_text
+            wt = str(p.get("window_title", "")) or getattr(ctx, "_last_window_title", "")
+            if wt:
+                ctx._last_window_title = wt
             val = ""
             try:
                 val = ctx.uia.get_text(
-                    window_title=str(p.get("window_title", "")),
+                    window_title=wt,
                     process_name=str(p.get("process_name", "")),
                     control_name=str(p.get("control_name", "")),
                     automation_id=str(p.get("automation_id", "")),
@@ -2130,7 +2223,8 @@ class WorkflowRunner:
                 return "continue"
             except _LoopBreakSignal:
                 return "break"
-            except (StopRequestedError, SkipRemainingError, TakeoverRecordError):
+            except (StopRequestedError, SkipRemainingError, TakeoverRecordError, ValueError):
+                # Never silently swallow configuration errors (ValueError) like missing selector/sub-workflow!
                 raise
             except Exception as item_err:
                 if on_item_error == "continue_item":
@@ -2264,18 +2358,49 @@ class WorkflowRunner:
         on_item_error = str(p.get("on_item_error") or "continue_item").strip()
         return_mode = str(p.get("return_mode") or "none").strip()
         region = p.get("region") if isinstance(p.get("region"), dict) else None
-        window_title = str(p.get("window_title") or "")
+        raw_window_title = str(p.get("window_title") or "").strip()
+        effective_window_title = raw_window_title or (
+            getattr(ctx, "_last_window_title", "") if source_mode != "web_cards" else ""
+        )
+        initial_wait_sec = max(0.0, min(30.0, float(p.get("initial_wait_sec", 3.5) if p.get("initial_wait_sec") not in (None, "") else 3.5)))
 
         seen_fps: set[str] = set()
         processed = 0
         skipped_dupes = 0
         failed_items = 0
         empty_scrolls = 0
+        active_win_rect: Optional[dict[str, int]] = None
 
         has_prev_loop_idx = "loop_index" in ctx.vars
         prev_loop_idx = ctx.vars.get("loop_index")
         has_prev_card_idx = "card_index" in ctx.vars
         prev_card_idx = ctx.vars.get("card_index")
+
+        def _ensure_target_window(quiet: bool = True) -> Optional[dict[str, int]]:
+            """Bring target desktop window to foreground and refresh its live bounds before scanning/scrolling."""
+            nonlocal active_win_rect
+            if not effective_window_title:
+                return None
+            try:
+                w = activate_window(title_pattern=effective_window_title, timeout_sec=3.0)
+                if w and w.get("rect") and w["rect"].get("width", 0) > 20:
+                    active_win_rect = w["rect"]
+                    ctx._last_window_title = effective_window_title
+                    return active_win_rect
+            except Exception as we:
+                if not quiet:
+                    log_fn(f"⚠ 未能置顶目标窗口「{effective_window_title}」：{we}", "warn", step.id, step.name)
+            return active_win_rect
+
+        def _effective_bounds() -> Optional[dict[str, int]]:
+            if region and region.get("width", 0) > 0 and region.get("height", 0) > 0:
+                return region
+            if active_win_rect and active_win_rect.get("width", 0) > 0 and active_win_rect.get("height", 0) > 0:
+                return active_win_rect
+            return None
+
+        if effective_window_title and source_mode != "web_cards":
+            _ensure_target_window(quiet=False)
 
         def _restore_outer_indices() -> None:
             if has_prev_loop_idx:
@@ -2329,15 +2454,16 @@ class WorkflowRunner:
             preventing accidental :hover popups/tooltips/menus from obscuring cards or corrupting fingerprints.
             """
             try:
-                if region and region.get("width", 0) > 0 and region.get("height", 0) > 0:
-                    rl, rt = int(region["left"]), int(region["top"])
-                    rw, rh = int(region["width"]), int(region["height"])
+                bounds = _effective_bounds()
+                if bounds:
+                    rl, rt = int(bounds["left"]), int(bounds["top"])
+                    rw, rh = int(bounds["width"]), int(bounds["height"])
                     if rl >= 24:
                         px, py = max(8, rl - 16), max(40, min(sh_all - 40, rt + 16))
                     elif rl + rw <= sw_all - 24:
                         px, py = min(sw_all - 8, rl + rw + 16), max(40, min(sh_all - 40, rt + 16))
                     else:
-                        px, py = 10, max(40, min(sh_all - 40, rt + rh // 2))
+                        px, py = max(8, rl + 10), max(40, min(sh_all - 40, rt + rh // 2))
                 else:
                     # Safe neutral left margin (never (0,0) hot corner, never over center cards)
                     px, py = 10, max(90, min(sh_all - 90, sh_all // 2))
@@ -2350,17 +2476,19 @@ class WorkflowRunner:
         def _is_in_safe_viewport(cx: int, cy: int) -> bool:
             """Skip cards clipped within 22px of the bottom/top edge so scroll brings them cleanly into view first."""
             edge_pad = 22
-            if region and region.get("width", 0) > 0 and region.get("height", 0) > 0:
-                rt = int(region["top"])
-                rb = rt + int(region["height"])
+            bounds = _effective_bounds()
+            if bounds:
+                rt = int(bounds["top"])
+                rb = rt + int(bounds["height"])
                 return (rt + 8) <= cy <= (rb - edge_pad)
             return 28 <= cy <= (sh_all - 48)
 
         def _scroll_gutter(fallback_xy: Optional[tuple[int, int]] = None) -> tuple[Optional[int], Optional[int]]:
-            """Prefer right-side safe gutter inside the list region so scrolling itself doesn't hover card centers."""
-            if region and region.get("width", 0) > 0 and region.get("height", 0) > 0:
-                gx = int(region["left"]) + max(16, int(region["width"]) - 22)
-                gy = int(region["top"]) + int(region["height"]) // 2
+            """Prefer right-side safe gutter inside the list/window region so scrolling doesn't hover card centers."""
+            bounds = _effective_bounds()
+            if bounds:
+                gx = int(bounds["left"]) + max(16, int(bounds["width"]) - 24)
+                gy = int(bounds["top"]) + int(bounds["height"]) // 2
                 return gx, gy
             if fallback_xy:
                 return fallback_xy
@@ -2371,12 +2499,16 @@ class WorkflowRunner:
         def _smart_scroll_and_align(fallback_xy: Optional[tuple[int, int]] = None) -> bool:
             """
             Closed-loop overlap-safe scroll:
-            1. Captures before-scroll thumbnail.
-            2. Scrolls with gentle overlap-safe clicks (never skips cards!), then immediately parks mouse safely.
-            3. Waits until scrolling animation settles (2 steady frames), and verifies pixels actually moved.
+            1. Ensures target desktop window is focused (if configured).
+            2. Captures before-scroll thumbnail.
+            3. Scrolls with gentle overlap-safe clicks (never skips cards!), then immediately parks mouse safely.
+            4. Waits until scrolling animation settles (2 steady frames), and verifies pixels actually moved.
             Returns True if the list visually moved, False if we reached the true bottom!
             """
-            before = _VE.capture_region_thumb(region=region, window_title=window_title)
+            if effective_window_title:
+                _ensure_target_window(quiet=True)
+            scan_reg = region or None
+            before = _VE.capture_region_thumb(region=scan_reg, window_title=effective_window_title)
             # Gentle overlap-safe clicks: default -4 instead of huge jumps so ~35% overlap prevents skipped cards
             gentle_clicks = scroll_clicks if p.get("scroll_clicks") not in (None, "") else -4
             sx, sy = _scroll_gutter(fallback_xy)
@@ -2389,12 +2521,12 @@ class WorkflowRunner:
                     return 1.0
                 # Poll frame settle (smooth scroll / lazy-load) up to scroll_wait_ms
                 deadline = time.time() + max(0.35, scroll_wait_ms / 1000.0)
-                prev_f = _VE.capture_region_thumb(region=region, window_title=window_title)
+                prev_f = _VE.capture_region_thumb(region=scan_reg, window_title=effective_window_title)
                 while time.time() < deadline:
                     if handle:
                         handle.check_stop()
                     ctx.sleep(0.16)
-                    cur_f = _VE.capture_region_thumb(region=region, window_title=window_title)
+                    cur_f = _VE.capture_region_thumb(region=scan_reg, window_title=effective_window_title)
                     if _VE.thumb_diff_ratio(prev_f, cur_f) < 0.005:
                         prev_f = cur_f
                         break
@@ -2428,6 +2560,17 @@ class WorkflowRunner:
                 # Park virtual pointer at neutral (2, 2) so CSS :hover popups don't block cards
                 ctx.web.park_mouse_neutral()
                 items = ctx.web.query_list_items(selector)
+                # Smart initial readiness wait: in nested loops (e.g. outer loop just searched a new keyword),
+                # wait patiently for cards to finish rendering instead of exiting with 0 items!
+                if not items and processed == 0 and initial_wait_sec > 0:
+                    wait_deadline = time.time() + initial_wait_sec
+                    while not items and time.time() < wait_deadline:
+                        if handle:
+                            handle.check_stop()
+                        ctx.sleep(0.35)
+                        items = ctx.web.query_list_items(selector)
+                    if not items:
+                        log_fn(f"等待 {initial_wait_sec:.1f}s 后仍未检测到网页卡片 ({selector})，本轮子循环结束", "warn", step.id, step.name)
                 target: Optional[dict[str, Any]] = None
                 if dedupe:
                     for it in items:
@@ -2509,7 +2652,7 @@ class WorkflowRunner:
                     if return_mode in ("close_new_tab", "browser_back"):
                         ctx.web.return_to_list_page(list_page, return_mode=return_mode)
                         ctx.sleep(0.35)
-                except (StopRequestedError, SkipRemainingError, TakeoverRecordError):
+                except (StopRequestedError, SkipRemainingError, TakeoverRecordError, ValueError):
                     raise
                 except Exception as item_err:
                     if on_item_error == "continue_item":
@@ -2537,6 +2680,134 @@ class WorkflowRunner:
             )
             return {"processed": processed, "skipped_duplicates": skipped_dupes, "failed_items": failed_items, "source_mode": source_mode}
 
+        # ---- Mode 1.5: Native Windows UIA Desktop List/Card Items (`uia_items`) ----
+        if source_mode == "uia_items":
+            uia_ctrl_type = str(p.get("uia_control_type") or "ListItemControl,DataItemControl,TreeItemControl").strip()
+            uia_ctrl_name = str(p.get("uia_control_name") or "").strip()
+            ox = int(p.get("offset_x", 0) or 0)
+            oy = int(p.get("offset_y", 0) or 0)
+            last_hit_xy: Optional[tuple[int, int]] = None
+            page_cursor = 0
+
+            while processed < cap:
+                if handle:
+                    handle.check_stop()
+                if effective_window_title:
+                    _ensure_target_window(quiet=True)
+                _park_mouse_safe(settle_sec=0.1)
+
+                uia_hits = ctx.uia.find_list_items(
+                    window_title=effective_window_title,
+                    control_type=uia_ctrl_type,
+                    control_name=uia_ctrl_name,
+                    region=region,
+                )
+                if not uia_hits and processed == 0 and initial_wait_sec > 0:
+                    wait_deadline = time.time() + initial_wait_sec
+                    while not uia_hits and time.time() < wait_deadline:
+                        if handle:
+                            handle.check_stop()
+                        ctx.sleep(0.35)
+                        uia_hits = ctx.uia.find_list_items(
+                            window_title=effective_window_title,
+                            control_type=uia_ctrl_type,
+                            control_name=uia_ctrl_name,
+                            region=region,
+                        )
+                    if not uia_hits:
+                        log_fn(f"等待 {initial_wait_sec:.1f}s 后未在窗口「{effective_window_title or '当前桌面'}」发现 UIA 列表项，结束本轮遍历", "warn", step.id, step.name)
+
+                picked_uia: Optional[dict[str, Any]] = None
+                clipped_remaining = False
+                if dedupe:
+                    for h in uia_hits:
+                        if not _is_in_safe_viewport(int(h["cx"]), int(h["cy"])):
+                            clipped_remaining = True
+                            continue
+                        if _VE.is_fingerprint_seen(h["fingerprint"], seen_fps):
+                            skipped_dupes += 1
+                            continue
+                        picked_uia = h
+                        break
+                else:
+                    safe_hits = [h for h in uia_hits if _is_in_safe_viewport(int(h["cx"]), int(h["cy"]))]
+                    if page_cursor < len(safe_hits):
+                        picked_uia = safe_hits[page_cursor]
+                        page_cursor += 1
+                    elif len(safe_hits) < len(uia_hits):
+                        clipped_remaining = True
+
+                if picked_uia is None:
+                    if auto_scroll and empty_scrolls < 2 and (processed > 0 or uia_hits):
+                        empty_scrolls += 1
+                        page_cursor = 0
+                        hint = "底部有半截控件项，微调滚屏对齐..." if clipped_remaining else f"当前屏桌面列表项已处理完，对齐滚屏加载更多（第 {empty_scrolls}/2 次）..."
+                        log_fn(hint, "info", step.id, step.name)
+                        moved = _smart_scroll_and_align(last_hit_xy)
+                        if not moved:
+                            log_fn("已检测到窗口列表触底（画面无位移），自动结束循环", "info", step.id, step.name)
+                            break
+                        continue
+                    break
+
+                empty_scrolls = 0
+                seen_fps.add(picked_uia["fingerprint"])
+                last_hit_xy = (int(picked_uia["cx"]), int(picked_uia["cy"]))
+                ctx.vars["loop_index"] = processed
+                ctx.vars["card_index"] = processed + 1
+                ctx.vars[item_var] = picked_uia.get("text") or picked_uia.get("name") or ""
+                log_fn(
+                    f"▶ 开始处理第 {processed + 1} 项桌面列表控件：{str(ctx.vars[item_var])[:32]}",
+                    "info",
+                    step.id,
+                    step.name,
+                )
+                _push_card_ctx(
+                    {
+                        "x": int(picked_uia["cx"]),
+                        "y": int(picked_uia["cy"]),
+                        "region": picked_uia["rect"],
+                        "text": str(ctx.vars[item_var]),
+                    }
+                )
+                break_requested = False
+                try:
+                    if click_before:
+                        ctx._input_engine.click(int(picked_uia["cx"]) + ox, int(picked_uia["cy"]) + oy)
+                        if after_click_wait_ms > 0:
+                            ctx.sleep(after_click_wait_ms / 1000.0)
+                    if step.children:
+                        self._run_steps_list(step.children, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
+                    processed += 1
+                except _LoopContinueSignal:
+                    processed += 1
+                except _LoopBreakSignal:
+                    processed += 1
+                    break_requested = True
+                except (StopRequestedError, SkipRemainingError, TakeoverRecordError, ValueError):
+                    raise
+                except Exception as item_err:
+                    if on_item_error == "continue_item":
+                        failed_items += 1
+                        log_fn(f"⚠ 第 {processed + 1} 项桌面控件执行失败，已跳过继续下一项：{item_err}", "warn", step.id, step.name)
+                    else:
+                        raise
+                finally:
+                    _pop_card_ctx()
+                if break_requested:
+                    break
+
+            _restore_outer_indices()
+            log_fn(
+                f"✓ 桌面控件列表循环完成：共处理 {processed} 项"
+                + (f"，跳过重复 {skipped_dupes} 次" if skipped_dupes else "")
+                + (f"，异常跳过 {failed_items} 项" if failed_items else ""),
+                "success",
+                step.id,
+                step.name,
+            )
+            return {"processed": processed, "skipped_duplicates": skipped_dupes, "failed_items": failed_items, "source_mode": source_mode}
+
         # ---- Mode 2 & 3: Zero-CDP Screen Multi-Target OCR / OpenCV Image List ----
         if source_mode in ("ocr_items", "image_items"):
             query = str(p.get("query") or "").strip()
@@ -2552,17 +2823,36 @@ class WorkflowRunner:
             last_hit_xy: Optional[tuple[int, int]] = None
             page_cursor = 0
 
+            def _scan_visual_hits() -> list[dict[str, Any]]:
+                if source_mode == "ocr_items":
+                    return ctx.vision.find_all_texts(query=query, region=region, window_title=effective_window_title, exact=exact)
+                return ctx.vision.find_image(template=template, confidence=confidence, region=region, window_title=effective_window_title, find_all=True) or []
+
             while processed < cap:
                 if handle:
                     handle.check_stop()
+                if effective_window_title:
+                    _ensure_target_window(quiet=True)
 
                 # Park cursor cleanly out of hover range before scanning the list!
                 _park_mouse_safe(settle_sec=0.12)
 
-                if source_mode == "ocr_items":
-                    hits = ctx.vision.find_all_texts(query=query, region=region, window_title=window_title, exact=exact)
-                else:
-                    hits = ctx.vision.find_image(template=template, confidence=confidence, region=region, window_title=window_title, find_all=True) or []
+                hits = _scan_visual_hits()
+                # Smart initial list readiness polling: wait cleanly if outer loop just navigated/searched!
+                if not hits and processed == 0 and initial_wait_sec > 0:
+                    wait_deadline = time.time() + initial_wait_sec
+                    while not hits and time.time() < wait_deadline:
+                        if handle:
+                            handle.check_stop()
+                        ctx.sleep(0.35)
+                        hits = _scan_visual_hits()
+                    if not hits:
+                        log_fn(
+                            f"等待 {initial_wait_sec:.1f}s 后仍未扫描到匹配项（{query or template}），本轮子循环结束",
+                            "warn",
+                            step.id,
+                            step.name,
+                        )
 
                 picked: Optional[tuple[dict[str, Any], str, str]] = None
                 clipped_remaining = False
@@ -2624,7 +2914,7 @@ class WorkflowRunner:
                 except _LoopBreakSignal:
                     processed += 1
                     break_requested = True
-                except (StopRequestedError, SkipRemainingError, TakeoverRecordError):
+                except (StopRequestedError, SkipRemainingError, TakeoverRecordError, ValueError):
                     raise
                 except Exception as item_err:
                     if on_item_error == "continue_item":
@@ -2661,6 +2951,8 @@ class WorkflowRunner:
         while processed < cap:
             if handle:
                 handle.check_stop()
+            if effective_window_title:
+                _ensure_target_window(quiet=True)
 
             # Park mouse safely before scanning so hover tooltips/menus never interfere!
             _park_mouse_safe(settle_sec=0.12)
@@ -2674,7 +2966,7 @@ class WorkflowRunner:
                         start_y=start_y,
                         approx_step_y=abs(step_y),
                         region=region,
-                        window_title=window_title,
+                        window_title=effective_window_title,
                     )
                     if len(detected) >= 2:
                         candidate_slots = detected
@@ -2751,7 +3043,7 @@ class WorkflowRunner:
             except _LoopBreakSignal:
                 processed += 1
                 break_requested = True
-            except (StopRequestedError, SkipRemainingError, TakeoverRecordError):
+            except (StopRequestedError, SkipRemainingError, TakeoverRecordError, ValueError):
                 raise
             except Exception as item_err:
                 if on_item_error == "continue_item":

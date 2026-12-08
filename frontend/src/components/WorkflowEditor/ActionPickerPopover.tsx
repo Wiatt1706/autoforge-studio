@@ -27,12 +27,12 @@ const SHORT_CAT_LABELS: Record<ActionCategoryId, string> = {
 const POPULAR_TYPES = [
   'mouse_click',
   'text_input',
+  'uia_click',
   'web_click',
-  'ocr_click',
   'condition_if',
   'loop_list',
+  'call_workflow',
   'wait',
-  'human_approval',
 ]
 
 export const ActionPickerPopover: React.FC<Props> = ({

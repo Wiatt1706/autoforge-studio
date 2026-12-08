@@ -5,7 +5,12 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from app.config import SERVER_PORT, get_lan_ips
-from app.core.overlay_tools import run_crop_region_subprocess, run_pick_point_subprocess, toolbox_manager
+from app.core.overlay_tools import (
+    run_crop_region_subprocess,
+    run_pick_control_subprocess,
+    run_pick_point_subprocess,
+    toolbox_manager,
+)
 from app.core.relay_client import relay_client
 from app.core.recorder import recorder
 from app.core.runner import runner
@@ -26,6 +31,16 @@ router = APIRouter(prefix="/api/tools", tags=["tools"])
 class CropRequest(BaseModel):
     save_as_template: bool = True
     name: str = ""
+    window_title: str = ""
+    hwnd: int = 0
+    auto_hide_studio: bool = True
+
+
+class PickTargetReq(BaseModel):
+    window_title: str = ""
+    hwnd: int = 0
+    process_pattern: str = ""
+    auto_hide_studio: bool = True
 
 
 class RecorderStartReq(BaseModel):
@@ -72,9 +87,30 @@ class WebPickReq(BaseModel):
 
 
 @router.post("/pick-point")
-def pick_screen_point():
+def pick_screen_point(req: Optional[PickTargetReq] = None):
     try:
-        return run_pick_point_subprocess()
+        r = req or PickTargetReq()
+        return run_pick_point_subprocess(
+            window_title=r.window_title,
+            hwnd=r.hwnd,
+            process_pattern=r.process_pattern,
+            auto_hide_studio=r.auto_hide_studio,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/pick-control")
+def pick_desktop_control(req: Optional[PickTargetReq] = None):
+    """Auto-hide Studio, pop up the target desktop window, and highlight UIA controls live for 1-click selection."""
+    try:
+        r = req or PickTargetReq()
+        return run_pick_control_subprocess(
+            window_title=r.window_title,
+            hwnd=r.hwnd,
+            process_pattern=r.process_pattern,
+            auto_hide_studio=r.auto_hide_studio,
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -86,7 +122,12 @@ def crop_screen_region(req: CropRequest = CropRequest()):
         if req.save_as_template and save_name == "template":
             import time
             save_name = f"tpl_{int(time.time())}"
-        res = run_crop_region_subprocess(save_name=save_name)
+        res = run_crop_region_subprocess(
+            save_name=save_name,
+            window_title=req.window_title,
+            hwnd=req.hwnd,
+            auto_hide_studio=req.auto_hide_studio,
+        )
         if not res.get("cancelled") and req.save_as_template and res.get("filename"):
             tpl = db.create_template(
                 name=req.name.strip() or res["filename"].replace(".png", ""),
@@ -930,7 +971,7 @@ def browser_pick_similar(req: WebPickReq = WebPickReq()):
 
 
 class ListPreviewReq(BaseModel):
-    source_mode: str = "ocr_items"  # web_cards | ocr_items | image_items | grid_step
+    source_mode: str = "ocr_items"  # web_cards | uia_items | ocr_items | image_items | grid_step
     selector: str = ""
     cdp_url: str = "http://127.0.0.1:9222"
     query: str = ""
@@ -939,6 +980,8 @@ class ListPreviewReq(BaseModel):
     confidence: float = 0.82
     region: Optional[dict[str, int]] = None
     window_title: str = ""
+    uia_control_type: str = "ListItemControl,DataItemControl,TreeItemControl"
+    uia_control_name: str = ""
     start_x: int = 0
     start_y: int = 0
     step_x: int = 0
@@ -951,6 +994,20 @@ def preview_list_items(req: ListPreviewReq):
     """Preview matched list/card items live during recording or editing."""
     mode = (req.source_mode or "ocr_items").strip()
     try:
+        if mode == "uia_items":
+            hits = UIAEngine().find_list_items(
+                window_title=req.window_title,
+                control_type=req.uia_control_type,
+                control_name=req.uia_control_name,
+                region=req.region,
+            )
+            return {
+                "ok": True,
+                "count": len(hits),
+                "samples": [f"{(h['text'] or h['control_type'])[:36]} ({h['cx']},{h['cy']})" for h in hits[:6]],
+                "first_xy": [hits[0]["cx"], hits[0]["cy"]] if hits else None,
+            }
+
         if mode == "web_cards":
             if not req.selector.strip():
                 return {"ok": False, "count": 0, "items": [], "detail": "请先拾取或填写选择器"}
