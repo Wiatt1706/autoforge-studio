@@ -120,6 +120,23 @@
   @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-[13px] font-medium bg-[#fef2f2] hover:bg-[#fee2e2] text-[#dc2626] transition duration-150 active:scale-[0.98] disabled:opacity-45;
 }
 
+/* Monaco 代码视图：步骤断点圆点（与步骤流 gutter 断点同源同步，点击即切换） */
+.af-code-bp {
+  background: #dc2626;
+  border-radius: 9999px;
+  width: 10px !important;
+  height: 10px !important;
+  margin-left: 5px;
+  margin-top: 6px;
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.18);
+  cursor: pointer;
+}
+
+/* Monaco 代码视图：步骤头部注释行（# [序号] 名称 @af:step_id）淡底标记 */
+.af-code-step-header {
+  background: rgba(37, 99, 235, 0.05);
+}
+
 /* Google Material 3 Segmented Pill Bar */
 .af-segmented {
   @apply inline-flex items-center gap-1 p-1 rounded-full bg-[#f1f3f4] border border-slate-200/80;

@@ -40,9 +40,10 @@ import {
   GitBranch,
   Repeat,
   ChevronRight,
+  Clock,
 } from 'lucide-react'
 import { api } from '../../api/client'
-import { ACTION_MAP, createNewStep } from '../../constants/actions'
+import { ACTION_MAP, createNewStep, getStepPresentation } from '../../constants/actions'
 import type { ActiveRunInfo, StepExecState, Workflow, WorkflowDiagnosis, WorkflowStep } from '../../types'
 import { StepInspector } from './StepInspector'
 import { ScriptModeEditor } from './ScriptModeEditor'
@@ -106,16 +107,23 @@ function addChildStepInTree(
   steps: WorkflowStep[],
   parentId: string,
   branch: 'children' | 'else_children',
-  newStep: WorkflowStep
+  newStep: WorkflowStep,
+  index?: number
 ): WorkflowStep[] {
   return steps.map((s) => {
     if (s.id === parentId) {
-      return { ...s, [branch]: [...(s[branch] || []), newStep] }
+      const list = [...(s[branch] || [])]
+      if (index !== undefined && index >= 0 && index <= list.length) {
+        list.splice(index, 0, newStep)
+      } else {
+        list.push(newStep)
+      }
+      return { ...s, [branch]: list }
     }
     return {
       ...s,
-      children: s.children?.length ? addChildStepInTree(s.children, parentId, branch, newStep) : [],
-      else_children: s.else_children?.length ? addChildStepInTree(s.else_children, parentId, branch, newStep) : [],
+      children: s.children?.length ? addChildStepInTree(s.children, parentId, branch, newStep, index) : [],
+      else_children: s.else_children?.length ? addChildStepInTree(s.else_children, parentId, branch, newStep, index) : [],
     }
   })
 }
@@ -128,6 +136,37 @@ function countAllSteps(steps: WorkflowStep[]): number {
     if (s.else_children?.length) total += countAllSteps(s.else_children)
   }
   return total
+}
+
+/** 控制容器（判断/循环）的框架色调：一眼区分逻辑结构与普通操作 */
+const CONTAINER_TONES: Record<
+  string,
+  { border: string; bg: string; header: string; headerBorder: string; text: string; rail: string }
+> = {
+  condition_if: {
+    border: 'border-[#fde68a]',
+    bg: 'bg-[#fffbeb]/40',
+    header: 'bg-[#fffbeb]/80',
+    headerBorder: 'border-[#fde68a]/80',
+    text: 'text-[#b45309]',
+    rail: 'bg-[#fcd34d]',
+  },
+  loop: {
+    border: 'border-[#ddd6fe]',
+    bg: 'bg-[#f5f3ff]/45',
+    header: 'bg-[#f5f3ff]/85',
+    headerBorder: 'border-[#ddd6fe]/80',
+    text: 'text-[#6d28d9]',
+    rail: 'bg-[#c4b5fd]',
+  },
+  loop_list: {
+    border: 'border-[#bbf7d0]',
+    bg: 'bg-[#f0fdf4]/45',
+    header: 'bg-[#f0fdf4]/85',
+    headerBorder: 'border-[#bbf7d0]/80',
+    text: 'text-[#15803d]',
+    rail: 'bg-[#86efac]',
+  },
 }
 
 export const WorkflowWorkbench: React.FC<Props> = ({
@@ -191,7 +230,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     use_relative_coords: false,
     capture_thumbnails: true,
   })
-  const dragIdxRef = useRef<number | null>(null)
+  const dragIdxRef = useRef<{ idx: number; parentId?: string; branch?: 'children' | 'else_children' } | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   const currentWf = workflows.find((w) => w.id === selectedId) || workflows[0] || null
@@ -602,10 +641,10 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     }
   }
 
-  const insertBranchStep = (parentId: string, branch: 'children' | 'else_children', type: string) => {
+  const insertBranchStep = (parentId: string, branch: 'children' | 'else_children', type: string, index?: number) => {
     if (!draft) return
     const ns = createNewStep(type)
-    patchDraft({ steps: addChildStepInTree(draft.steps, parentId, branch, ns) })
+    patchDraft({ steps: addChildStepInTree(draft.steps, parentId, branch, ns, index) })
     setSelectedStepId(ns.id)
     setShowInspector(true)
   }
@@ -674,18 +713,28 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     const idSet = new Set(packIds)
     const firstIdx = draft.steps.findIndex((s) => idSet.has(s.id))
     if (firstIdx < 0) return
-    const selectedChildren = draft.steps.filter((s) => idSet.has(s.id))
-    const remaining = draft.steps.filter((s) => !idSet.has(s.id))
+    const lastIdx = draft.steps.reduce((acc, s, i) => (idSet.has(s.id) ? i : acc), firstIdx)
+
+    // 整段搬迁：首尾之间未勾选的步骤（尤其是智能等待这类间隙）一并进循环体，
+    // 否则循环里会丢掉录制时的等待节奏，操作之间贴太近导致点空。
+    const block = draft.steps.slice(firstIdx, lastIdx + 1)
+    const before = draft.steps.slice(0, firstIdx)
+    const after = draft.steps.slice(lastIdx + 1)
+    const carriedWaits = block.filter((s) => s.type === 'wait').length
+
     const loopStep = createNewStep('loop_list')
-    loopStep.name = `遍历列表卡片（含 ${selectedChildren.length} 个操作）`
-    loopStep.children = selectedChildren
-    remaining.splice(firstIdx, 0, loopStep)
-    patchDraft({ steps: remaining })
+    const opCount = block.filter((s) => s.type !== 'wait').length
+    loopStep.name = `遍历列表卡片（含 ${opCount} 个操作${carriedWaits ? ` · ${carriedWaits} 个等待` : ''}）`
+    loopStep.children = block
+    patchDraft({ steps: [...before, loopStep, ...after] })
     setPackMode(false)
     setPackIds([])
     setSelectedStepId(loopStep.id)
     setShowInspector(true)
-    onNotify(`已将选中的 ${selectedChildren.length} 个步骤打包进「遍历列表卡片」循环，请在右侧拾取卡片目标`, 'success')
+    onNotify(
+      `已将第 ${firstIdx + 1}–${lastIdx + 1} 步打包进「遍历列表卡片」循环（含 ${carriedWaits} 个等待），请在右侧拾取卡片目标`,
+      'success'
+    )
   }
 
   const moveTopLevelStep = (idx: number, dir: -1 | 1) => {
@@ -704,6 +753,19 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     const [item] = arr.splice(fromIdx, 1)
     arr.splice(toIdx, 0, item)
     patchDraft({ steps: arr })
+  }
+
+  /** 分支内排序：与顶层拖拽保持同一套交互 */
+  const reorderBranch = (parentId: string, branch: 'children' | 'else_children', fromIdx: number, toIdx: number) => {
+    if (!draft || fromIdx === toIdx) return
+    patchDraft({
+      steps: updateStepInTree(draft.steps, parentId, (s) => {
+        const list = [...(s[branch] || [])]
+        const [item] = list.splice(fromIdx, 1)
+        list.splice(toIdx, 0, item)
+        return { ...s, [branch]: list }
+      }),
+    })
   }
 
   const selectedStep = draft && selectedStepId ? findStepInTree(draft.steps, selectedStepId) : null
@@ -863,252 +925,411 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     )
   }
 
-  const renderStepCard = (step: WorkflowStep, idx: number, depth = 0, isLast = false) => {
+  const toggleBreakpoint = (step: WorkflowStep) => {
+    if (!draft) return
+    patchDraft({ steps: updateStepInTree(draft.steps, step.id, (s) => ({ ...s, breakpoint: !s.breakpoint })) })
+  }
+
+  /**
+   * 步骤节点渲染：按「呈现层级」分流 —— 核心操作 / 间隙连接 / 控制容器 / 辅助数据，
+   * 让用户一眼看出哪些是真正执行的动作，哪些只是动作之间的过渡与逻辑骨架。
+   */
+  const renderStepCard = (
+    step: WorkflowStep,
+    idx: number,
+    depth = 0,
+    isLast = false,
+    displayNo?: number,
+    parentCtx?: { parentId: string; branch: 'children' | 'else_children' }
+  ) => {
     const def = ACTION_MAP[step.type]
     const vis = getStepVisualMeta(step.type)
     const Icon = vis.icon
     const isSelected = selectedStepId === step.id
     const st = stepStates[step.id]
     const stName = st?.status
+    const tier = getStepPresentation(step.type)
+    const p = step.params || {}
 
-    return (
-      <div key={step.id} className="relative">
-        {/* Subtle vertical timeline connector */}
-        {depth === 0 && !isLast && (
-          <div className="pointer-events-none absolute left-[23px] top-[44px] bottom-[-14px] w-px bg-[#e4e4e7]" />
+    const selectStep = (e: React.MouseEvent) => {
+      e.stopPropagation()
+      if (packMode && depth === 0) {
+        setPackIds((prev) => (prev.includes(step.id) ? prev.filter((x) => x !== step.id) : [...prev, step.id]))
+        return
+      }
+      setSelectedStepId(step.id)
+      setShowInspector(true)
+    }
+
+    const stateIcon = (cls: string) =>
+      stName === 'running' ? (
+        <Loader2 className={cn(cls, 'text-[#1a73e8] animate-spin')} />
+      ) : stName === 'ok' ? (
+        <CheckCircle2 className={cn(cls, 'text-[#16a34a]')} />
+      ) : stName === 'error' || stName === 'error_paused' ? (
+        <XCircle className={cn(cls, 'text-[#dc2626]')} />
+      ) : stName === 'waiting_approval' ? (
+        <Smartphone className={cn(cls, 'text-[#9333ea]')} />
+      ) : (
+        <Icon className={cls} />
+      )
+
+    /** 运行态 / 选中态统一皮肤 */
+    const stateSkin = (base: string, idle: string) =>
+      cn(
+        base,
+        stName === 'running'
+          ? 'bg-[#eff6ff]/70 border-[#2563eb]/50 ring-2 ring-[#2563eb]/20 shadow-[0_4px_16px_-4px_rgba(37,99,235,0.2)]'
+          : stName === 'error' || stName === 'error_paused'
+          ? 'bg-[#fef2f2] border-[#f87171]'
+          : stName === 'paused'
+          ? 'bg-[#fffbeb] border-[#fbbf24]'
+          : stName === 'waiting_approval'
+          ? 'bg-[#faf5ff] border-[#c084fc]'
+          : isSelected
+          ? 'border-[#2563eb]/55 ring-2 ring-[#2563eb]/15 shadow-[0_6px_18px_-6px_rgba(37,99,235,0.16)]'
+          : idle,
+        !step.enabled && 'opacity-45'
+      )
+
+    const packCheckbox = packMode && depth === 0 && (
+      <input
+        type="checkbox"
+        checked={packIds.includes(step.id)}
+        onChange={(e) => {
+          e.stopPropagation()
+          setPackIds((prev) => (prev.includes(step.id) ? prev.filter((x) => x !== step.id) : [...prev, step.id]))
+        }}
+        onClick={(e) => e.stopPropagation()}
+        className="w-4 h-4 shrink-0 cursor-pointer accent-[#16a34a]"
+      />
+    )
+
+    /** 分支内子步骤没有独立轨道，断点圆点内联在节点最左 */
+    const inlineBreakpoint = depth > 0 && (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              toggleBreakpoint(step)
+            }}
+            className="w-3.5 h-3.5 flex items-center justify-center shrink-0"
+          >
+            <span
+              className={cn(
+                'w-2 h-2 rounded-full transition-all',
+                step.breakpoint ? 'bg-[#dc2626] ring-2 ring-[#fecaca]' : 'bg-[#d4d4d8] ring-2 ring-white group-hover:bg-[#dc2626]/45'
+              )}
+            />
+          </button>
+        </TooltipTrigger>
+        <TooltipContent>{step.breakpoint ? '点击取消断点' : '点击设置断点'}</TooltipContent>
+      </Tooltip>
+    )
+
+    /** Per-Step Quick Debug & Edit Actions (常驻显示，克制灰阶，hover 才点亮) */
+    const hoverActions = (
+      <div className="flex items-center gap-0.5 shrink-0 pl-1 ml-0.5 border-l border-[#f0f0f2]">
+        {depth === 0 && (
+          <>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    launchRun({ debug_mode: true, pause_on_error: true, stop_after_step_id: step.id })
+                  }}
+                  className="p-1.5 rounded-md hover:bg-[#f4f4f5] text-[#71717a] hover:text-[#1a73e8]"
+                >
+                  <StepForward className="w-3.5 h-3.5" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>运行到此步停下</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    launchRun({ debug_mode: true, pause_on_error: true, start_from_step_id: step.id })
+                  }}
+                  className="p-1.5 rounded-md hover:bg-[#f4f4f5] text-[#71717a] hover:text-[#1a73e8]"
+                >
+                  <FastForward className="w-3.5 h-3.5" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>从此步往后运行</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    launchRun({ stop_after_step_id: step.id, then_record: true })
+                  }}
+                  className="p-1.5 rounded-md hover:bg-[#fef2f2] text-[#71717a] hover:text-[#dc2626]"
+                >
+                  <CircleDot className="w-3.5 h-3.5" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>跑完此步无缝接录</TooltipContent>
+            </Tooltip>
+            <button
+              onClick={(e) => {
+                e.stopPropagation()
+                if (parentCtx) reorderBranch(parentCtx.parentId, parentCtx.branch, idx, idx - 1)
+                else moveTopLevelStep(idx, -1)
+              }}
+              className="p-1.5 rounded-md hover:bg-[#f4f4f5] text-[#71717a] hover:text-[#18181b]"
+              title="上移"
+            >
+              <ArrowUp className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={(e) => {
+                e.stopPropagation()
+                if (parentCtx) reorderBranch(parentCtx.parentId, parentCtx.branch, idx, idx + 1)
+                else moveTopLevelStep(idx, 1)
+              }}
+              className="p-1.5 rounded-md hover:bg-[#f4f4f5] text-[#71717a] hover:text-[#18181b]"
+              title="下移"
+            >
+              <ArrowDown className="w-3.5 h-3.5" />
+            </button>
+          </>
         )}
-
-        <div
-          draggable={depth === 0}
-          onDragStart={() => (dragIdxRef.current = idx)}
-          onDragOver={(e) => depth === 0 && e.preventDefault()}
-          onDrop={() => {
-            if (depth === 0 && dragIdxRef.current !== null) {
-              reorderTopLevel(dragIdxRef.current, idx)
-              dragIdxRef.current = null
-            }
-          }}
+        {depth > 0 && (
+          <>
+            <button
+              onClick={(e) => {
+                e.stopPropagation()
+                if (parentCtx) reorderBranch(parentCtx.parentId, parentCtx.branch, idx, idx - 1)
+              }}
+              className="p-1.5 rounded-md hover:bg-[#f4f4f5] text-[#71717a] hover:text-[#18181b]"
+              title="上移"
+            >
+              <ArrowUp className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={(e) => {
+                e.stopPropagation()
+                if (parentCtx) reorderBranch(parentCtx.parentId, parentCtx.branch, idx, idx + 1)
+              }}
+              className="p-1.5 rounded-md hover:bg-[#f4f4f5] text-[#71717a] hover:text-[#18181b]"
+              title="下移"
+            >
+              <ArrowDown className="w-3.5 h-3.5" />
+            </button>
+          </>
+        )}
+        <button
           onClick={(e) => {
             e.stopPropagation()
-            if (packMode && depth === 0) {
-              setPackIds((prev) => (prev.includes(step.id) ? prev.filter((x) => x !== step.id) : [...prev, step.id]))
-              return
+            if (!draft) return
+            const cloned: WorkflowStep = JSON.parse(JSON.stringify(step))
+            cloned.id = `step_${Math.random().toString(36).slice(2, 10)}`
+            cloned.name = `${step.name} (副本)`
+            if (parentCtx) {
+              patchDraft({ steps: addChildStepInTree(draft.steps, parentCtx.parentId, parentCtx.branch, cloned, idx + 1) })
+            } else {
+              const arr = [...draft.steps]
+              arr.splice(idx + 1, 0, cloned)
+              patchDraft({ steps: arr })
             }
-            setSelectedStepId(step.id)
-            setShowInspector(true)
+            setSelectedStepId(cloned.id)
           }}
+          className="p-1.5 rounded-md hover:bg-[#f4f4f5] text-[#71717a] hover:text-[#18181b]"
+          title="复制"
+        >
+          <Copy className="w-3.5 h-3.5" />
+        </button>
+        <button
+          onClick={(e) => {
+            e.stopPropagation()
+            if (!draft) return
+            patchDraft({ steps: updateStepInTree(draft.steps, step.id, (s) => ({ ...s, enabled: !s.enabled })) })
+          }}
+          className={cn('p-1.5 rounded-md hover:bg-[#f4f4f5]', step.enabled ? 'text-[#16a34a]' : 'text-[#a1a1aa]')}
+          title={step.enabled ? '禁用此步' : '启用此步'}
+        >
+          <Power className="w-3.5 h-3.5" />
+        </button>
+        <button
+          onClick={(e) => {
+            e.stopPropagation()
+            if (!draft) return
+            patchDraft({ steps: deleteStepInTree(draft.steps, step.id) })
+            if (selectedStepId === step.id) setSelectedStepId(null)
+          }}
+          className="p-1.5 rounded-md hover:bg-[#fef2f2] text-[#71717a] hover:text-[#dc2626]"
+          title="删除"
+        >
+          <Trash2 className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    )
+
+    // 类型标签：贴在卡片内容右侧，卡片自适应宽度后不再悬在大片空白里
+    const tagBadge = (
+      <Badge variant="outline" className="shrink-0 font-normal text-[10px] px-1.5 py-0 text-[#71717a] border-[#e8e8ec] bg-[#fafafa]">
+        {vis.tagLabel}
+      </Badge>
+    )
+
+    // 耗时：紧跟步骤名，属于左侧信息簇；无数据时整块不渲染，不留空位
+    const timeChip =
+      step.delay_before_ms > 0 || (st?.duration_ms !== undefined && stName === 'ok') ? (
+        <span className="shrink-0 inline-flex items-baseline gap-1.5 font-mono text-[10px] tabular-nums leading-[18px]">
+          {step.delay_before_ms > 0 && <span className="text-[#b45309]">+{step.delay_before_ms}ms</span>}
+          {st?.duration_ms !== undefined && stName === 'ok' && <span className="text-[#16a34a]">{st.duration_ms}ms</span>}
+        </span>
+      ) : null
+
+    // ── 核心操作节点：用户真实执行的鼠键 / 界面动作，视觉权重最高 ──
+    const actionNode = (
+      <div
+        onClick={selectStep}
+        className={stateSkin(
+          'relative flex items-center gap-3 px-3.5 py-2.5 rounded-2xl bg-white border cursor-pointer transition-all duration-150 w-fit max-w-full',
+          'border-[#e4e4e7]/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-[#cbd5e1] hover:shadow-[0_6px_16px_-6px_rgba(15,23,42,0.08)]'
+        )}
+      >
+        {inlineBreakpoint}
+        {packCheckbox}
+
+        {/* 语义图标砖 + 运行状态覆盖 */}
+        <div
           className={cn(
-            'group relative flex items-center gap-3.5 px-4 py-3 rounded-2xl bg-white border cursor-pointer transition-all duration-150',
-            stName === 'running'
-              ? 'bg-[#eff6ff]/70 border-[#2563eb]/50 ring-2 ring-[#2563eb]/20 shadow-[0_4px_16px_-4px_rgba(37,99,235,0.2)]'
-              : stName === 'error' || stName === 'error_paused'
-              ? 'bg-[#fef2f2] border-[#f87171]'
-              : stName === 'paused'
-              ? 'bg-[#fffbeb] border-[#fbbf24]'
-              : stName === 'waiting_approval'
-              ? 'bg-[#faf5ff] border-[#c084fc]'
-              : isSelected
-              ? 'border-[#2563eb]/55 ring-2 ring-[#2563eb]/15 shadow-[0_6px_18px_-6px_rgba(37,99,235,0.16)]'
-              : 'border-[#e4e4e7]/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-[#cbd5e1] hover:shadow-[0_6px_16px_-6px_rgba(15,23,42,0.08)]',
-            !step.enabled && 'opacity-45'
+            'relative w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.7)]',
+            vis.iconBg,
+            vis.iconColor,
+            vis.accentBorder
           )}
         >
-          {/* Pack-Into-Loop Selection Checkbox (only shown in pack mode for top-level steps) */}
-          {packMode && depth === 0 && (
-            <input
-              type="checkbox"
-              checked={packIds.includes(step.id)}
-              onChange={(e) => {
-                e.stopPropagation()
-                setPackIds((prev) => (prev.includes(step.id) ? prev.filter((x) => x !== step.id) : [...prev, step.id]))
-              }}
-              onClick={(e) => e.stopPropagation()}
-              className="w-4 h-4 shrink-0 cursor-pointer accent-[#16a34a]"
-            />
-          )}
+          {stateIcon('w-4 h-4')}
+        </div>
 
-          {/* Breakpoint Gutter Dot */}
+        {/* 点击锚点缩略图 */}
+        {step.thumbnail && (
+          <img
+            src={`/media/thumbnails/${step.thumbnail}`}
+            alt="anchor"
+            className="w-12 h-8 rounded-md object-cover border border-[#e4e4e7] shrink-0"
+          />
+        )}
+
+        {/* 正文：两行固定网格 —— 标题行（名称 + 耗时）/ 参数摘要行 */}
+        <div className="min-w-0 max-w-[380px]">
+          <div className="flex items-baseline gap-1.5 min-w-0">
+            {depth > 0 && (
+              <span className="text-[10.5px] font-mono text-[#a1a1aa] tabular-nums shrink-0 leading-[18px]">
+                {String(displayNo ?? idx + 1).padStart(2, '0')}
+              </span>
+            )}
+            <span className="text-[13px] font-medium leading-[18px] text-[#18181b] truncate">{step.name}</span>
+            {timeChip}
+          </div>
+          <div className="text-[11.5px] leading-[16px] text-[#71717a] truncate">
+            {renderHighlightedSummary(renderStepSummary(step))}
+          </div>
+          {step.comment && <div className="text-[10.5px] leading-[15px] text-[#a1a1aa] truncate">{step.comment}</div>}
+          {st?.error && <div className="text-[10.5px] leading-[15px] font-mono text-[#dc2626] truncate">{st.error}</div>}
+        </div>
+
+        {tagBadge}
+        {hoverActions}
+      </div>
+    )
+
+    // ── 辅助数据节点：变量 / 接口 / 日志等，单行紧凑，权重低于真实操作 ──
+    const auxNode = (
+      <div
+        onClick={selectStep}
+        className={stateSkin(
+          'relative flex items-center gap-2.5 px-3 py-2 rounded-xl border cursor-pointer transition-all duration-150 w-fit max-w-full',
+          'bg-white/60 border-[#e4e4e7]/80 hover:bg-white hover:border-[#cbd5e1]'
+        )}
+      >
+        {inlineBreakpoint}
+        {packCheckbox}
+        <div className={cn('w-7 h-7 rounded-lg border flex items-center justify-center shrink-0', vis.iconBg, vis.iconColor, vis.accentBorder)}>
+          {stateIcon('w-3.5 h-3.5')}
+        </div>
+        {depth > 0 && (
+          <span className="text-[10.5px] font-mono text-[#a1a1aa] tabular-nums shrink-0">
+            {String(displayNo ?? idx + 1).padStart(2, '0')}
+          </span>
+        )}
+        <span className="text-[12.5px] font-medium leading-[18px] text-[#3f3f46] truncate max-w-[180px] shrink-0">{step.name}</span>
+        <span className="text-[11.5px] leading-[16px] text-[#71717a] truncate max-w-[260px] min-w-0">
+          {renderHighlightedSummary(renderStepSummary(step))}
+        </span>
+        {timeChip}
+        {tagBadge}
+        {hoverActions}
+      </div>
+    )
+
+    // ── 间隙连接：只交代「智能上限 + 原录耗时」，其余全部收进悬浮提示 ──
+    const fmtMs = (ms: number) => (ms >= 1000 ? `${+(ms / 1000).toFixed(1)}s` : `${ms}ms`)
+    const idleCap = Number(p.idle_cap_ms ?? 1400)
+    const recorded = Number(p.ms ?? 0)
+    const waitTip = p.smart_wait
+      ? `智能等待：画面就绪立刻继续，最多发呆 ${idleCap}ms；原录停顿 ${recorded}ms，最长等 ${+(Number(p.max_wait_ms ?? 10000) / 1000).toFixed(1)}s`
+      : `固定等待 ${recorded}ms`
+    const connectorNode = (
+      <div className="relative flex items-center justify-start py-1">
+        {/* 虚线沿卡片图标列垂下，从上一张卡片底边接到下一张卡片顶边；胶囊骑在线上 */}
+        <span className="pointer-events-none absolute left-[32px] -top-2.5 -bottom-2.5 border-l border-dashed border-[#d4d4d8]" />
+        <div className="relative inline-flex items-center">
           <Tooltip>
             <TooltipTrigger asChild>
               <button
                 type="button"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  if (!draft) return
-                  patchDraft({
-                    steps: updateStepInTree(draft.steps, step.id, (s) => ({ ...s, breakpoint: !s.breakpoint })),
-                  })
-                }}
-                className="w-3.5 h-3.5 flex items-center justify-center shrink-0"
+                onClick={selectStep}
+                className={cn(
+                  'inline-flex items-center gap-1.5 h-6 px-2.5 rounded-full border border-dashed text-[10.5px] leading-none transition-all duration-150',
+                  stName === 'running'
+                    ? 'border-[#2563eb] bg-[#eff6ff] text-[#1d4ed8]'
+                    : stName === 'error' || stName === 'error_paused'
+                    ? 'border-[#f87171] bg-[#fef2f2] text-[#dc2626]'
+                    : isSelected
+                    ? 'border-[#2563eb] bg-[#eff6ff] text-[#1d4ed8] shadow-[0_2px_10px_-3px_rgba(37,99,235,0.3)]'
+                    : 'border-[#e4e4e7] bg-white text-[#71717a] hover:border-[#2563eb]/50 hover:text-[#1d4ed8]',
+                  !step.enabled && 'opacity-45'
+                )}
               >
-                <span
-                  className={cn(
-                    'w-2 h-2 rounded-full transition',
-                    step.breakpoint
-                      ? 'bg-[#dc2626] ring-2 ring-[#fecaca]'
-                      : 'bg-transparent group-hover:bg-[#d4d4d8]'
-                  )}
-                />
+                {stName === 'running' ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : p.smart_wait ? (
+                  <Zap className="w-3 h-3 text-[#d97706]" />
+                ) : (
+                  <Clock className="w-3 h-3 text-[#a1a1aa]" />
+                )}
+                {p.smart_wait && <span className="font-mono tabular-nums text-[#52525b]">≤{fmtMs(idleCap)}</span>}
+                <span className="font-mono tabular-nums text-[#a1a1aa]">
+                  {p.smart_wait ? `原录 ${fmtMs(recorded)}` : fmtMs(recorded)}
+                </span>
               </button>
             </TooltipTrigger>
-            <TooltipContent>{step.breakpoint ? '点击取消断点' : '点击设置断点'}</TooltipContent>
+            <TooltipContent>
+              {step.name} · {waitTip} · 点击编辑
+            </TooltipContent>
           </Tooltip>
-
-          {/* Semantic Vector Icon Tile with live status overlay */}
-          <div
-            className={cn(
-              'relative w-8 h-8 rounded-lg border flex items-center justify-center shrink-0',
-              vis.iconBg,
-              vis.iconColor,
-              vis.accentBorder
-            )}
-          >
-            {stName === 'running' ? (
-              <Loader2 className="w-4 h-4 text-[#1a73e8] animate-spin" />
-            ) : stName === 'ok' ? (
-              <CheckCircle2 className="w-4 h-4 text-[#16a34a]" />
-            ) : stName === 'error' || stName === 'error_paused' ? (
-              <XCircle className="w-4 h-4 text-[#dc2626]" />
-            ) : stName === 'waiting_approval' ? (
-              <Smartphone className="w-4 h-4 text-[#9333ea]" />
-            ) : (
-              <Icon className="w-4 h-4" />
-            )}
-          </div>
-
-          {/* Click Visual Thumbnail Preview */}
-          {step.thumbnail && (
-            <img
-              src={`/media/thumbnails/${step.thumbnail}`}
-              alt="anchor"
-              className="w-12 h-8 rounded-md object-cover border border-[#e4e4e7] shrink-0"
-            />
-          )}
-
-          {/* Title & Parameter Preview */}
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] font-mono text-[#a1a1aa] tabular-nums shrink-0">
-                {String(idx + 1).padStart(2, '0')}
-              </span>
-              <span className="text-[13px] font-medium text-[#18181b] truncate">{step.name}</span>
-              <Badge variant="outline" className="shrink-0 font-normal text-[10.5px] text-[#71717a] border-[#e4e4e7]">
-                {vis.tagLabel}
-              </Badge>
-              {step.delay_before_ms > 0 && (
-                <span className="text-[10.5px] font-mono text-[#b45309] shrink-0">+{step.delay_before_ms}ms</span>
-              )}
-              {st?.duration_ms !== undefined && stName === 'ok' && (
-                <span className="text-[10.5px] font-mono text-[#16a34a] shrink-0">{st.duration_ms}ms</span>
-              )}
-            </div>
-            <div className="text-[12px] text-[#71717a] truncate mt-0.5 leading-relaxed">
-              {renderHighlightedSummary(renderStepSummary(step))}
-            </div>
-            {step.comment && <div className="text-[11px] text-[#a1a1aa] truncate mt-0.5">{step.comment}</div>}
-            {st?.error && <div className="text-[11px] font-mono text-[#dc2626] truncate mt-0.5">{st.error}</div>}
-          </div>
-
-          {/* Per-Step Quick Debug & Edit Actions (hover reveal — clean & restrained) */}
-          <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0 bg-white/90 pl-1 rounded-lg">
-            {depth === 0 && (
-              <>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        launchRun({ debug_mode: true, pause_on_error: true, stop_after_step_id: step.id })
-                      }}
-                      className="p-1.5 rounded-md hover:bg-[#f4f4f5] text-[#71717a] hover:text-[#1a73e8]"
-                    >
-                      <StepForward className="w-3.5 h-3.5" />
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent>运行到此步停下</TooltipContent>
-                </Tooltip>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        launchRun({ debug_mode: true, pause_on_error: true, start_from_step_id: step.id })
-                      }}
-                      className="p-1.5 rounded-md hover:bg-[#f4f4f5] text-[#71717a] hover:text-[#1a73e8]"
-                    >
-                      <FastForward className="w-3.5 h-3.5" />
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent>从此步往后运行</TooltipContent>
-                </Tooltip>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        launchRun({ stop_after_step_id: step.id, then_record: true })
-                      }}
-                      className="p-1.5 rounded-md hover:bg-[#fef2f2] text-[#71717a] hover:text-[#dc2626]"
-                    >
-                      <CircleDot className="w-3.5 h-3.5" />
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent>跑完此步无缝接录</TooltipContent>
-                </Tooltip>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    moveTopLevelStep(idx, -1)
-                  }}
-                  className="p-1.5 rounded-md hover:bg-[#f4f4f5] text-[#71717a] hover:text-[#18181b]"
-                  title="上移"
-                >
-                  <ArrowUp className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    moveTopLevelStep(idx, 1)
-                  }}
-                  className="p-1.5 rounded-md hover:bg-[#f4f4f5] text-[#71717a] hover:text-[#18181b]"
-                  title="下移"
-                >
-                  <ArrowDown className="w-3.5 h-3.5" />
-                </button>
-              </>
-            )}
-            <button
-              onClick={(e) => {
-                e.stopPropagation()
-                if (!draft) return
-                const cloned: WorkflowStep = JSON.parse(JSON.stringify(step))
-                cloned.id = `step_${Math.random().toString(36).slice(2, 10)}`
-                cloned.name = `${step.name} (副本)`
-                if (depth === 0) {
-                  const arr = [...draft.steps]
-                  arr.splice(idx + 1, 0, cloned)
-                  patchDraft({ steps: arr })
-                  setSelectedStepId(cloned.id)
-                }
-              }}
-              className="p-1.5 rounded-md hover:bg-[#f4f4f5] text-[#71717a] hover:text-[#18181b]"
-              title="复制"
-            >
-              <Copy className="w-3.5 h-3.5" />
-            </button>
+          {/* 操作按钮绝对定位到胶囊右侧，不参与布局，因此胶囊与虚线永远严格居中 */}
+          <div className="absolute left-full top-1/2 -translate-y-1/2 ml-1 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
             <button
               onClick={(e) => {
                 e.stopPropagation()
                 if (!draft) return
                 patchDraft({ steps: updateStepInTree(draft.steps, step.id, (s) => ({ ...s, enabled: !s.enabled })) })
               }}
-              className={cn(
-                'p-1.5 rounded-md hover:bg-[#f4f4f5]',
-                step.enabled ? 'text-[#16a34a]' : 'text-[#a1a1aa]'
-              )}
+              className={cn('p-1 rounded-md hover:bg-[#f4f4f5]', step.enabled ? 'text-[#16a34a]' : 'text-[#a1a1aa]')}
               title={step.enabled ? '禁用此步' : '启用此步'}
             >
-              <Power className="w-3.5 h-3.5" />
+              <Power className="w-3 h-3" />
             </button>
             <button
               onClick={(e) => {
@@ -1117,119 +1338,271 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 patchDraft({ steps: deleteStepInTree(draft.steps, step.id) })
                 if (selectedStepId === step.id) setSelectedStepId(null)
               }}
-              className="p-1.5 rounded-md hover:bg-[#fef2f2] text-[#71717a] hover:text-[#dc2626]"
+              className="p-1 rounded-md hover:bg-[#fef2f2] text-[#71717a] hover:text-[#dc2626]"
               title="删除"
             >
-              <Trash2 className="w-3.5 h-3.5" />
+              <Trash2 className="w-3 h-3" />
             </button>
           </div>
         </div>
-
-        {/* Nested Branch Containers (THEN / ELSE / LOOP) with direct Popover insertion */}
-        {(def?.hasChildren || def?.hasElse) && (
-          <div className="mt-2 ml-6 space-y-2">
-            {def?.hasChildren && (
-              <div className="rounded-xl border border-[#bfdbfe]/80 bg-[#eff6ff]/35 p-2.5 space-y-1.5">
-                <div className="flex items-center justify-between px-1">
-                  <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[#1d4ed8]">
-                    {step.type === 'condition_if' ? (
-                      <>
-                        <GitBranch className="w-3.5 h-3.5" /> 满足条件执行（THEN）
-                      </>
-                    ) : step.type === 'loop_list' ? (
-                      <>
-                        <Repeat className="w-3.5 h-3.5" />{' '}
-                        {step.params?.click_before_children === false
-                          ? '当前卡片内执行步骤（自动相对定位）'
-                          : '每张卡片执行步骤（单卡循环体）'}
-                      </>
-                    ) : step.params?.loop_mode === 'data_pool' ? (
-                      <>
-                        <Repeat className="w-3.5 h-3.5" /> 数据池每条执行步骤（外层/嵌套循环体）
-                      </>
-                    ) : (
-                      <>
-                        <Repeat className="w-3.5 h-3.5" /> 循环体内步骤（支持嵌套循环与条件）
-                      </>
-                    )}
-                    <span className="text-[10.5px] font-mono text-[#60a5fa]">({(step.children || []).length})</span>
-                  </span>
-                  <ActionPickerPopover
-                    title={step.type === 'condition_if' ? '向 THEN 分支插入步骤' : '向循环体内插入步骤'}
-                    onSelect={(t) => insertBranchStep(step.id, 'children', t)}
-                    align="end"
-                    trigger={
-                      <button
-                        type="button"
-                        onClick={(e) => e.stopPropagation()}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-[#bfdbfe] text-[11px] font-medium text-[#1d4ed8] hover:bg-[#dbeafe] transition"
-                      >
-                        <Plus className="w-3 h-3" /> 添加步骤
-                      </button>
-                    }
-                  />
-                </div>
-                {(step.children || []).length === 0 ? (
-                  <div className="px-2 py-2 text-[11.5px] text-[#71717a] italic">暂无子步骤，点击右上角添加或在录制时切入本分支</div>
-                ) : (
-                  (step.children || []).map((ch, ci) =>
-                    renderStepCard(ch, ci, depth + 1, ci === (step.children || []).length - 1)
-                  )
-                )}
-              </div>
-            )}
-
-            {def?.hasElse && (
-              <div className="rounded-xl border border-[#fde68a] bg-[#fffbeb]/45 p-2.5 space-y-1.5">
-                <div className="flex items-center justify-between px-1">
-                  <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[#b45309]">
-                    <GitBranch className="w-3.5 h-3.5" /> 否则执行（ELSE）
-                    <span className="text-[10.5px] font-mono text-[#d97706]">({(step.else_children || []).length})</span>
-                  </span>
-                  <ActionPickerPopover
-                    title="向 ELSE 分支插入步骤"
-                    onSelect={(t) => insertBranchStep(step.id, 'else_children', t)}
-                    align="end"
-                    trigger={
-                      <button
-                        type="button"
-                        onClick={(e) => e.stopPropagation()}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-[#fde68a] text-[11px] font-medium text-[#b45309] hover:bg-[#fef3c7] transition"
-                      >
-                        <Plus className="w-3 h-3" /> 添加步骤
-                      </button>
-                    }
-                  />
-                </div>
-                {(step.else_children || []).length === 0 ? (
-                  <div className="px-2 py-2 text-[11.5px] text-[#71717a] italic">暂无子步骤，未命中条件时继续主流程</div>
-                ) : (
-                  (step.else_children || []).map((ch, ci) =>
-                    renderStepCard(ch, ci, depth + 1, ci === (step.else_children || []).length - 1)
-                  )
-                )}
-              </div>
-            )}
-          </div>
+        {st?.error && (
+          <span className="absolute left-0 top-full mt-0.5 text-[10.5px] font-mono text-[#dc2626] truncate max-w-[260px]">
+            {st.error}
+          </span>
         )}
+      </div>
+    )
 
-        {/* Subtle hover-between-steps insert handle (top-level only) */}
-        {depth === 0 && (
-          <div className="h-3.5 flex items-center justify-center group/ins relative">
+    // ── 控制容器：判断 / 循环渲染为带分支泳道的框架，而不是一张普通卡片 ──
+    const tone = CONTAINER_TONES[step.type] || CONTAINER_TONES.condition_if
+    const laneLabel = (branch: 'children' | 'else_children') => {
+      if (branch === 'else_children') return '否则执行（ELSE）'
+      if (step.type === 'condition_if') return '满足条件执行（THEN）'
+      if (step.type === 'loop_list')
+        return p.click_before_children === false ? '当前卡片内执行步骤（自动相对定位）' : '每张卡片执行步骤（单卡循环体）'
+      if (p.loop_mode === 'data_pool') return '数据池每条执行步骤（外层/嵌套循环体）'
+      return '循环体内步骤（支持嵌套循环与条件）'
+    }
+
+    const renderLane = (branch: 'children' | 'else_children') => {
+      const list = step[branch] || []
+      const isElse = branch === 'else_children'
+      return (
+        <div className="relative pl-3">
+          <span
+            className={cn('pointer-events-none absolute left-0 top-1 bottom-1 w-[2px] rounded-full', isElse ? 'bg-[#fcd34d]' : tone.rail)}
+          />
+          <div className="flex items-center justify-between mb-1.5">
+            <span className={cn('inline-flex items-center gap-1.5 text-[11px] font-medium', isElse ? 'text-[#b45309]' : tone.text)}>
+              {isElse || step.type === 'condition_if' ? <GitBranch className="w-3 h-3" /> : <Repeat className="w-3 h-3" />}
+              {laneLabel(branch)}
+              <span className="font-mono text-[10.5px] opacity-70">({list.length})</span>
+            </span>
             <ActionPickerPopover
-              title={`在第 ${idx + 1} 步后插入新步骤`}
-              onSelect={(t) => insertStepAt(t, idx + 1)}
-              align="center"
+              title={isElse ? '向 ELSE 分支插入步骤' : step.type === 'condition_if' ? '向 THEN 分支插入步骤' : '向循环体内插入步骤'}
+              onSelect={(t) => insertBranchStep(step.id, branch, t)}
+              align="end"
               trigger={
                 <button
                   type="button"
-                  className="opacity-0 group-hover/ins:opacity-100 focus:opacity-100 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white text-[10.5px] text-[#71717a] hover:text-[#2563eb] shadow-sm ring-1 ring-slate-200/80 hover:ring-[#2563eb]/40 transition"
+                  onClick={(e) => e.stopPropagation()}
+                  className={cn(
+                    'inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border text-[11px] font-medium transition',
+                    isElse ? 'border-[#fde68a] text-[#b45309] hover:bg-[#fef3c7]' : cn(tone.border, tone.text, 'hover:bg-white/80')
+                  )}
                 >
-                  <Plus className="w-2.5 h-2.5" /> 在此处插入
+                  <Plus className="w-3 h-3" /> 添加步骤
                 </button>
               }
             />
           </div>
+          {list.length === 0 ? (
+            <div className="py-1.5 text-[11px] text-[#a1a1aa] italic">
+              {isElse ? '暂无子步骤，未命中条件时继续主流程' : '暂无子步骤，点击右上角添加或在录制时切入本分支'}
+            </div>
+          ) : (
+            <div>
+              {(() => {
+                let n = 0
+                return list.map((ch, ci) =>
+                  renderStepCard(
+                    ch,
+                    ci,
+                    depth + 1,
+                    ci === list.length - 1,
+                    getStepPresentation(ch.type) === 'connector' ? undefined : ++n,
+                    { parentId: step.id, branch }
+                  )
+                )
+              })()}
+            </div>
+          )}
+        </div>
+      )
+    }
+
+    const containerNode = (
+      <div
+        className={cn(
+          'rounded-2xl border overflow-hidden transition-all duration-150 w-fit max-w-full',
+          tone.border,
+          tone.bg,
+          stName === 'running' && 'border-[#2563eb]/50 ring-2 ring-[#2563eb]/20',
+          (stName === 'error' || stName === 'error_paused') && 'border-[#f87171]',
+          isSelected && !stName && 'border-[#2563eb]/55 ring-2 ring-[#2563eb]/15',
+          !step.enabled && 'opacity-45'
+        )}
+      >
+        <div
+          onClick={selectStep}
+          className={cn('flex items-center gap-2.5 px-3 py-2.5 border-b cursor-pointer', tone.header, tone.headerBorder)}
+        >
+          {inlineBreakpoint}
+          {packCheckbox}
+          <div className={cn('w-8 h-8 rounded-lg border bg-white flex items-center justify-center shrink-0', vis.iconColor, vis.accentBorder)}>
+            {stateIcon('w-4 h-4')}
+          </div>
+          <div className="flex-1 min-w-0">
+            <div className="flex items-baseline gap-1.5 min-w-0">
+              {depth > 0 && (
+                <span className="text-[10.5px] font-mono text-[#a1a1aa] tabular-nums shrink-0 leading-[18px]">
+                  {String(displayNo ?? idx + 1).padStart(2, '0')}
+                </span>
+              )}
+              <span className="text-[13px] font-semibold leading-[18px] text-[#18181b] truncate">{step.name}</span>
+              {timeChip}
+            </div>
+            <div className="text-[11.5px] leading-[16px] text-[#52525b] truncate">
+              {renderHighlightedSummary(renderStepSummary(step))}
+            </div>
+            {st?.error && <div className="text-[10.5px] leading-[15px] font-mono text-[#dc2626] truncate">{st.error}</div>}
+          </div>
+          {tagBadge}
+          {hoverActions}
+        </div>
+
+        <div className="p-2.5 space-y-2.5">
+          {def?.hasChildren && renderLane('children')}
+          {def?.hasElse && renderLane('else_children')}
+        </div>
+      </div>
+    )
+
+    const body =
+      tier === 'connector' ? connectorNode : tier === 'container' ? containerNode : tier === 'aux' ? auxNode : actionNode
+
+    // 轨道节点标记：行号与断点一律垂直居中于步骤卡片；容器对齐其标题行
+    // gutter 宽度分配：断点槽 14px + 序号 23px = 37px，序号中心正好落在「断点中心 ↔ 卡片左边框」的中点
+    const gutter = depth === 0 && (
+      <div className="relative w-[44px] shrink-0 select-none">
+        {/* 连续时间轴：向上下各溢出 padding 宽度，逐行拼接后是一条不断开的线 */}
+        <span
+          className={cn(
+            'pointer-events-none absolute left-[7px] w-px bg-[#e4e4e7]',
+            idx === 0 ? 'top-0' : '-top-2.5',
+            isLast ? 'bottom-0' : '-bottom-2.5'
+          )}
+        />
+        {tier !== 'connector' && (
+          <div
+            className={cn(
+              'absolute inset-0 flex',
+              tier === 'container' ? 'items-start pt-[11px]' : 'items-center'
+            )}
+          >
+            {/* 断点槽：未激活显示浅灰小圆点，hover 转红，激活为实心红点 */}
+            <div className="w-[14px] shrink-0 flex justify-center" style={{ height: 16 }}>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      toggleBreakpoint(step)
+                    }}
+                    className="group/bp relative z-10 w-4 h-4 flex items-center justify-center"
+                  >
+                    <span
+                      className={cn(
+                        'w-2 h-2 rounded-full transition-all',
+                        step.breakpoint
+                          ? 'bg-[#dc2626] ring-2 ring-[#fecaca]'
+                          : 'bg-[#d4d4d8] ring-2 ring-white group-hover/bp:bg-[#dc2626]/45'
+                      )}
+                    />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent>{step.breakpoint ? '点击取消断点' : '点击设置断点'}</TooltipContent>
+              </Tooltip>
+            </div>
+            {/* 行号：居中于断点与卡片之间，点击同样切换断点；断点行标红、当前行标蓝 */}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                toggleBreakpoint(step)
+              }}
+              className={cn(
+                'w-[23px] text-center font-mono text-[11px] leading-4 tabular-nums transition-colors',
+                step.breakpoint
+                  ? 'text-[#dc2626] font-semibold'
+                  : isSelected
+                  ? 'text-[#2563eb] font-semibold'
+                  : 'text-[#a1a1aa] hover:text-[#71717a]'
+              )}
+            >
+              {String(displayNo ?? idx + 1).padStart(2, '0')}
+            </button>
+          </div>
+        )}
+      </div>
+    )
+
+    return (
+      <div
+        key={step.id}
+        className={cn('group relative flex', tier === 'connector' ? 'py-0' : 'py-2.5')}
+        draggable
+        onDragStart={(e) => {
+          e.stopPropagation()
+          dragIdxRef.current = { idx, parentId: parentCtx?.parentId, branch: parentCtx?.branch }
+        }}
+        onDragOver={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+        }}
+        onDrop={(e) => {
+          e.stopPropagation()
+          const src = dragIdxRef.current
+          dragIdxRef.current = null
+          if (!src || src.idx === idx) return
+          if (src.parentId === parentCtx?.parentId && src.branch === parentCtx?.branch) {
+            if (parentCtx) reorderBranch(parentCtx.parentId, parentCtx.branch, src.idx, idx)
+            else reorderTopLevel(src.idx, idx)
+          }
+        }}
+      >
+        {gutter}
+        <div className="min-w-0">{body}</div>
+
+        {/*
+          上下边界插入点：hover 本步骤时，上下各浮现一枚加号。
+          垂直方向骑在「本步与相邻步的边界线」上 —— 上一项的下加号与下一项的上加号坐标完全重合；
+          水平方向骑在卡片左边框上 —— 左侧是固定不变的锚点，卡片宽度自适应也不会漂移。
+        */}
+        {tier !== 'connector' && (
+          <>
+            <ActionPickerPopover
+              title={parentCtx ? `在本分支第 ${idx + 1} 步之前插入` : `在第 ${idx + 1} 步之前插入新步骤`}
+              onSelect={(t) => (parentCtx ? insertBranchStep(parentCtx.parentId, parentCtx.branch, t, idx) : insertStepAt(t, idx))}
+              align="start"
+              trigger={
+                <button
+                  type="button"
+                  aria-label="在此步之前插入"
+                  className="absolute -top-2.5 z-20 h-5 w-5 -translate-x-1/2 rounded-full bg-white border border-[#e4e4e7] shadow-[0_1px_3px_rgba(15,23,42,0.08)] text-[#a1a1aa] hover:bg-[#2563eb] hover:border-[#2563eb] hover:text-white hover:shadow-[0_2px_8px_-2px_rgba(37,99,235,0.5)] opacity-0 group-hover:opacity-100 transition-all duration-150 flex items-center justify-center"
+                  style={{ left: depth === 0 ? 44 : 0 }}
+                >
+                  <Plus className="w-3 h-3" />
+                </button>
+              }
+            />
+            <ActionPickerPopover
+              title={parentCtx ? `在本分支第 ${idx + 1} 步之后插入` : `在第 ${idx + 1} 步之后插入新步骤`}
+              onSelect={(t) => (parentCtx ? insertBranchStep(parentCtx.parentId, parentCtx.branch, t, idx + 1) : insertStepAt(t, idx + 1))}
+              align="start"
+              trigger={
+                <button
+                  type="button"
+                  aria-label="在此步之后插入"
+                  className="absolute -bottom-2.5 z-20 h-5 w-5 -translate-x-1/2 rounded-full bg-white border border-[#e4e4e7] shadow-[0_1px_3px_rgba(15,23,42,0.08)] text-[#a1a1aa] hover:bg-[#2563eb] hover:border-[#2563eb] hover:text-white hover:shadow-[0_2px_8px_-2px_rgba(37,99,235,0.5)] opacity-0 group-hover:opacity-100 transition-all duration-150 flex items-center justify-center"
+                  style={{ left: depth === 0 ? 44 : 0 }}
+                >
+                  <Plus className="w-3 h-3" />
+                </button>
+              }
+            />
+          </>
         )}
       </div>
     )
@@ -1717,7 +2090,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
             {packMode && viewMode === 'steps' && (
               <div className="px-3.5 py-2 rounded-xl bg-[#f0fdf4] border border-[#bbf7d0] flex items-center justify-between gap-2 text-xs flex-wrap">
                 <span className="text-[#166534] font-medium">
-                  已勾选 <strong className="font-mono">{packIds.length}</strong> 个步骤 — 勾选「进入卡片后的聊天与返回步骤」即可打包成动态卡片循环
+                  已勾选 <strong className="font-mono">{packIds.length}</strong> 个步骤 — 首尾之间未勾选的步骤（含智能等待）也会一并进循环体，保持原有节奏
                 </span>
                 <div className="flex items-center gap-2">
                   <Button variant="outline" size="xs" onClick={() => { setPackMode(false); setPackIds([]) }}>
@@ -1794,6 +2167,13 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                     syncCodeIntoDraft(true).then((ok) => {
                       if (ok) onNotify('代码已同步到步骤流并规范格式化', 'success')
                     })
+                  }}
+                  onToggleBreakpoint={async (sid) => {
+                    if (!draft) return
+                    const nextSteps = updateStepInTree(draft.steps, sid, (s) => ({ ...s, breakpoint: !s.breakpoint }))
+                    patchDraft({ steps: nextSteps })
+                    setSelectedStepId(sid)
+                    if (!codeDirty) await renderCodeForSteps(nextSteps)
                   }}
                   onNotify={onNotify}
                 />
@@ -1901,7 +2281,36 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                       </div>
                     ) : (
                       <div>
-                        {draft.steps.map((s, i) => renderStepCard(s, i, 0, i === draft.steps.length - 1))}
+                        {/* 图例：一眼看懂四种节点的语义权重 */}
+                        <div className="flex items-center gap-4 px-1 pb-2.5 text-[11px] text-[#a1a1aa] select-none">
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-4 h-2.5 rounded-md bg-white border border-[#e4e4e7]" /> 你的操作
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-4 h-2 rounded-full border border-dashed border-[#d4d4d8]" /> 等待间隙
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-4 h-2.5 rounded-md bg-[#fffbeb] border border-[#fde68a]" /> 判断 / 循环
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-4 h-2.5 rounded-md bg-[#f4f4f5] border border-[#e4e4e7]" /> 数据与辅助
+                          </span>
+                          <span className="ml-auto inline-flex items-center gap-1.5">
+                            <span className="w-2 h-2 rounded-full bg-[#dc2626]" /> 点左侧行号设断点
+                          </span>
+                        </div>
+                        {(() => {
+                          let n = 0
+                          return draft.steps.map((s, i) =>
+                            renderStepCard(
+                              s,
+                              i,
+                              0,
+                              i === draft.steps.length - 1,
+                              getStepPresentation(s.type) === 'connector' ? undefined : ++n
+                            )
+                          )
+                        })()}
 
                         {/* Clean end-of-flow add trigger */}
                         <div className="pt-2 flex justify-center">

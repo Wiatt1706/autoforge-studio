@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import Editor, { Monaco } from '@monaco-editor/react'
 import { Crosshair, Crop, Globe, Sparkles, BookOpen, Loader2, Smartphone, Database, RefreshCw, AlertTriangle, CheckCircle2 } from 'lucide-react'
 import { api } from '../../api/client'
@@ -11,8 +11,13 @@ interface Props {
   syncing?: boolean
   onChange: (code: string) => void
   onSyncNow?: () => void
+  /** 点击代码行号旁的断点槽 → 与步骤流同一份断点数据双向同步 */
+  onToggleBreakpoint?: (stepId: string) => void
   onNotify: (msg: string, level?: 'info' | 'success' | 'warn' | 'error') => void
 }
+
+/** 步骤头部注释：`# [序号] [断点] [已禁用] 名称  @af:step_xxx` —— 与后端 code_sync 保持一致 */
+const STEP_HEADER_RE = /^\s*#\s*\[(\d+)\]\s*((?:\[(?:断点|已禁用)\]\s*)*).*?@af:([A-Za-z0-9_-]+)\s*$/
 
 const CTX_COMPLETIONS = [
   { label: 'ctx.mouse.click', insertText: 'ctx.mouse.click(${1:x}, ${2:y}, button="left", clicks=1)', detail: '拟真贝塞尔移动并点击坐标' },
@@ -56,11 +61,40 @@ export const ScriptModeEditor: React.FC<Props> = ({
   syncing,
   onChange,
   onSyncNow,
+  onToggleBreakpoint,
   onNotify,
 }) => {
   const editorRef = useRef<any>(null)
+  const decoRef = useRef<string[]>([])
+  const [editorReady, setEditorReady] = useState(false)
   const [busy, setBusy] = useState('')
   const [showDocs, setShowDocs] = useState(false)
+
+  /** 把步骤头部注释里的断点标记渲染成行号旁的红点，与步骤流 gutter 断点一一对应 */
+  useEffect(() => {
+    const ed = editorRef.current
+    if (!ed || !editorReady) return
+    const decos: any[] = []
+    code.split('\n').forEach((ln, i) => {
+      const m = ln.match(STEP_HEADER_RE)
+      if (!m) return
+      const line = i + 1
+      decos.push({
+        range: { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 1 },
+        options: { className: 'af-code-step-header', isWholeLine: true },
+      })
+      if ((m[2] || '').includes('断点')) {
+        decos.push({
+          range: { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 1 },
+          options: {
+            glyphMarginClassName: 'af-code-bp',
+            glyphMarginHoverMessage: { value: '断点：运行到该步骤前暂停（点击取消）' },
+          },
+        })
+      }
+    })
+    decoRef.current = ed.deltaDecorations(decoRef.current, decos)
+  }, [code, editorReady])
 
   const handleBeforeMount = (monaco: Monaco) => {
     if (!completionRegistered) {
@@ -249,11 +283,23 @@ export const ScriptModeEditor: React.FC<Props> = ({
             value={code}
             onChange={(v) => onChange(v || '')}
             beforeMount={handleBeforeMount}
-            onMount={(ed) => (editorRef.current = ed)}
+            onMount={(ed, monaco) => {
+              editorRef.current = ed
+              setEditorReady(true)
+              ed.onMouseDown((e: any) => {
+                if (e.target?.type !== monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN) return
+                const line = e.target.position?.lineNumber
+                if (!line) return
+                const text = ed.getModel()?.getLineContent(line) || ''
+                const m = text.match(STEP_HEADER_RE)
+                if (m?.[3]) onToggleBreakpoint?.(m[3])
+              })
+            }}
             options={{
               fontSize: 13.5,
               fontFamily: '"JetBrains Mono", "Cascadia Code", Consolas, monospace',
               minimap: { enabled: true },
+              glyphMargin: true,
               smoothScrolling: true,
               cursorBlinking: 'smooth',
               tabSize: 4,

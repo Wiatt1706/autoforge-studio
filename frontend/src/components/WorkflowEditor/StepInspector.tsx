@@ -16,6 +16,8 @@ import {
   Smartphone,
   Database,
   X,
+  Zap,
+  Clock,
 } from 'lucide-react'
 import { ACTION_MAP } from '../../constants/actions'
 import { api } from '../../api/client'
@@ -61,6 +63,7 @@ export const StepInspector: React.FC<Props> = ({
   const [testResult, setTestResult] = useState<{ ok: boolean; duration_ms: number; result?: any; error?: string } | null>(null)
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [showComment, setShowComment] = useState(false)
+  const [showWaitTune, setShowWaitTune] = useState(false)
 
   useEffect(() => {
     setTestResult(null)
@@ -1231,47 +1234,68 @@ export const StepInspector: React.FC<Props> = ({
 
         {step.type === 'wait' && (
           <div className="space-y-3">
-            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#e8f0fe] border border-[#c2e7ff] text-xs text-[#174ea6] cursor-pointer">
-              <input
-                type="checkbox"
-                className="mt-0.5 accent-[#1a73e8]"
-                checked={!!p.smart_wait}
-                onChange={(e) => updateParam('smart_wait', e.target.checked)}
-              />
-              <div>
-                <div className="font-semibold">⚡ 智能加速等待（自动去掉发呆时间，加载慢则耐心等）</div>
-                <div className="text-[11px] text-[#3c4043] mt-0.5">
-                  检测到下一步按钮/画面就绪立刻继续；网络慢或卡顿时最长等到上限，不误操作。
-                </div>
-              </div>
-            </label>
+            {/* 方式二选一：一眼选定，不需要读说明 */}
+            <div className="grid grid-cols-2 gap-2">
+              {[
+                { smart: true, icon: <Zap className="w-3.5 h-3.5" />, title: '智能等待', sub: '画面就绪就走，不空等' },
+                { smart: false, icon: <Clock className="w-3.5 h-3.5" />, title: '固定等待', sub: '老老实实等够时长' },
+              ].map((m) => {
+                const active = !!p.smart_wait === m.smart
+                return (
+                  <button
+                    key={String(m.smart)}
+                    type="button"
+                    onClick={() => updateParam('smart_wait', m.smart)}
+                    className={cn(
+                      'flex items-start gap-2 p-2.5 rounded-xl border text-left transition',
+                      active
+                        ? 'border-[#2563eb] bg-[#eff6ff]/60 text-[#1d4ed8]'
+                        : 'border-[#e4e4e7] bg-white text-[#52525b] hover:border-[#cbd5e1]'
+                    )}
+                  >
+                    <span className="mt-0.5 shrink-0">{m.icon}</span>
+                    <span className="min-w-0">
+                      <span className="block text-xs font-semibold">{m.title}</span>
+                      <span className="block text-[11px] opacity-75">{m.sub}</span>
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+
             {p.smart_wait ? (
               <div className="space-y-2.5">
                 <div className="flex flex-wrap gap-1.5">
                   {[
-                    { label: '⚡ 极速 (0.8s封顶)', min_ms: 180, idle_cap_ms: 800, max_wait_ms: 8000 },
-                    { label: '✨ 推荐 (1.4s封顶)', min_ms: 240, idle_cap_ms: 1400, max_wait_ms: 10000 },
-                    { label: '🛡 防卡顿 (2.5s封顶)', min_ms: 350, idle_cap_ms: 2500, max_wait_ms: 15000 },
+                    { label: '极速', cap: '0.8s', min_ms: 180, idle_cap_ms: 800, max_wait_ms: 8000 },
+                    { label: '推荐', cap: '1.4s', min_ms: 240, idle_cap_ms: 1400, max_wait_ms: 10000 },
+                    { label: '防卡顿', cap: '2.5s', min_ms: 350, idle_cap_ms: 2500, max_wait_ms: 15000 },
                   ].map((preset) => (
                     <button
                       key={preset.label}
                       type="button"
                       onClick={() => updateParams({ min_ms: preset.min_ms, idle_cap_ms: preset.idle_cap_ms, max_wait_ms: preset.max_wait_ms })}
-                      className={`px-2.5 py-1 rounded-full text-[11px] border transition ${
+                      className={cn(
+                        'px-2.5 py-1 rounded-full text-[11px] border transition',
                         (p.idle_cap_ms ?? 1400) === preset.idle_cap_ms
-                          ? 'bg-[#e8f0fe] border-[#1a73e8] text-[#1967d2] font-medium'
-                          : 'bg-[#f8fafd] border-slate-200 text-[#5f6368] hover:bg-[#f1f3f4]'
-                      }`}
+                          ? 'bg-[#eff6ff] border-[#2563eb] text-[#1d4ed8] font-medium'
+                          : 'bg-white border-[#e4e4e7] text-[#52525b] hover:bg-[#f4f4f5]'
+                      )}
                     >
-                      {preset.label}
+                      {preset.label} · {preset.cap}
                     </button>
                   ))}
                 </div>
-                <div className="grid grid-cols-3 gap-2">
-                  <div><label className="af-label">最短缓冲(ms)</label><input type="number" className="af-input font-mono text-xs" value={p.min_ms || 240} onChange={(e) => updateParam('min_ms', Number(e.target.value))} /></div>
-                  <div><label className="af-label">发呆封顶(ms)</label><input type="number" className="af-input font-mono text-xs" value={p.idle_cap_ms ?? 1400} onChange={(e) => updateParam('idle_cap_ms', Number(e.target.value))} /></div>
-                  <div><label className="af-label">加载上限(ms)</label><input type="number" className="af-input font-mono text-xs" value={p.max_wait_ms ?? 10000} onChange={(e) => updateParam('max_wait_ms', Number(e.target.value))} /></div>
-                </div>
+                <button type="button" onClick={() => setShowWaitTune((v) => !v)} className="text-[11px] text-[#2563eb] hover:underline">
+                  {showWaitTune ? '收起微调' : '微调三个时间参数'}
+                </button>
+                {showWaitTune && (
+                  <div className="grid grid-cols-3 gap-2">
+                    <div><label className="af-label">最短缓冲(ms)</label><input type="number" className="af-input font-mono text-xs" value={p.min_ms || 240} onChange={(e) => updateParam('min_ms', Number(e.target.value))} /></div>
+                    <div><label className="af-label">发呆封顶(ms)</label><input type="number" className="af-input font-mono text-xs" value={p.idle_cap_ms ?? 1400} onChange={(e) => updateParam('idle_cap_ms', Number(e.target.value))} /></div>
+                    <div><label className="af-label">最长上限(ms)</label><input type="number" className="af-input font-mono text-xs" value={p.max_wait_ms ?? 10000} onChange={(e) => updateParam('max_wait_ms', Number(e.target.value))} /></div>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="space-y-2.5">
@@ -1286,11 +1310,12 @@ export const StepInspector: React.FC<Props> = ({
                       key={chip.ms}
                       type="button"
                       onClick={() => updateParam('ms', chip.ms)}
-                      className={`px-3 py-1 rounded-full text-xs border transition ${
+                      className={cn(
+                        'px-3 py-1 rounded-full text-xs border transition',
                         Number(p.ms ?? 1000) === chip.ms
-                          ? 'bg-[#e8f0fe] border-[#1a73e8] text-[#1967d2] font-medium'
-                          : 'bg-[#f8fafd] border-slate-200 text-[#5f6368] hover:bg-[#f1f3f4]'
-                      }`}
+                          ? 'bg-[#eff6ff] border-[#2563eb] text-[#1d4ed8] font-medium'
+                          : 'bg-white border-[#e4e4e7] text-[#52525b] hover:bg-[#f4f4f5]'
+                      )}
                     >
                       {chip.label}
                     </button>
@@ -1299,6 +1324,13 @@ export const StepInspector: React.FC<Props> = ({
                 <div><label className="af-label">自定义时长（毫秒）</label><input type="number" className="af-input font-mono" value={p.ms ?? 1000} onChange={(e) => updateParam('ms', Number(e.target.value))} /></div>
               </div>
             )}
+
+            {/* 一句话讲清这一步实际会发生什么 */}
+            <div className="px-3 py-2 rounded-xl bg-[#f8fafd] border border-[#e4e4e7] text-[11.5px] text-[#52525b] leading-relaxed">
+              {p.smart_wait
+                ? `下一步画面一就绪就继续；发呆超过 ${p.idle_cap_ms ?? 1400}ms 不再空等，最长等 ${((p.max_wait_ms ?? 10000) / 1000).toFixed(1)}s。`
+                : `固定停 ${p.ms ?? 1000}ms 后执行下一步。`}
+            </div>
           </div>
         )}
 

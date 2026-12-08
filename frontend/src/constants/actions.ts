@@ -21,6 +21,50 @@ export interface ActionDef {
   advanced?: boolean
 }
 
+/**
+ * 步骤在列表中的呈现层级 —— 决定一个步骤"长什么样"，而不是"是什么"。
+ * - action    核心操作节点：用户真实执行的鼠键/界面动作，卡片级视觉权重
+ * - connector 间隙连接：操作与操作之间的中间产物（等待），退化为轨道上的小胶囊
+ * - container 控制容器：判断/循环，渲染为带分支泳道的框架
+ * - aux       辅助数据节点：变量、接口、日志等，单行紧凑行
+ */
+export type StepPresentation = 'action' | 'connector' | 'container' | 'aux'
+
+const PRESENTATION_BY_TYPE: Record<string, StepPresentation> = {
+  // —— 核心操作：用户真正做了什么 ——
+  mouse_click: 'action',
+  mouse_move: 'action',
+  mouse_drag: 'action',
+  mouse_scroll: 'action',
+  key_press: 'action',
+  hotkey: 'action',
+  text_input: 'action',
+  uia_click: 'action',
+  uia_set_text: 'action',
+  image_click: 'action',
+  ocr_click: 'action',
+  web_click: 'action',
+  web_input: 'action',
+  web_select: 'action',
+  web_scroll: 'action',
+  app_launch: 'action',
+  window_activate: 'action',
+  human_approval: 'action',
+  ai_vision: 'action',
+
+  // —— 间隙连接：操作与操作之间的等待 ——
+  wait: 'connector',
+
+  // —— 控制容器：判断与循环 ——
+  condition_if: 'container',
+  loop: 'container',
+  loop_list: 'container',
+}
+
+export function getStepPresentation(type: string): StepPresentation {
+  return PRESENTATION_BY_TYPE[type] || 'aux'
+}
+
 export const ACTION_CATEGORIES: {
   id: ActionCategoryId
   label: string
