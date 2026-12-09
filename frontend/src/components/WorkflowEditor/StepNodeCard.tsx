@@ -32,7 +32,7 @@ import { getStepVisualMeta } from '../ui/BrandIcons'
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
 import { ActionPickerPopover } from './ActionPickerPopover'
-import { StepRailCell } from './GitRailColumn'
+import { FLOW_GUTTER_W, StepRailCell, getRailIndent } from './GitRailColumn'
 import {
   buildStepVisualSummary,
   formatDurationCompact,
@@ -82,7 +82,6 @@ interface FlatStepRowProps {
   siblingCount: number
   depth: number
   track: number
-  railWidth: number
   railColor: string
   activeRails: ActiveRail[]
   hierarchicalNo?: string
@@ -344,7 +343,6 @@ export const StepNodeCard: React.FC<FlatStepRowProps> = ({
   siblingCount,
   depth,
   track,
-  railWidth,
   railColor,
   activeRails,
   hierarchicalNo,
@@ -400,6 +398,7 @@ export const StepNodeCard: React.FC<FlatStepRowProps> = ({
   const warnIssue = issues.find((i) => i.severity === 'warning')
   const isSearchMatch = searchQuery.trim().length > 0 && stepMatchesQuery(step, searchQuery)
   const isLast = index === siblingCount - 1
+  const railIndent = getRailIndent(depth)
   const isContainer = tier === 'container'
   const isCallWorkflow = step.type === 'call_workflow' && !isReadOnlySubWf
   const targetSubWf = isCallWorkflow && p.workflow_id ? allWorkflows.find((w) => w.id === p.workflow_id) : undefined
@@ -494,64 +493,46 @@ export const StepNodeCard: React.FC<FlatStepRowProps> = ({
     callbacks.onDropStep(srcId, target.parentId, target.branch, target.index)
   }
 
-  // ---- Left Unified Gutter (Consistent Breakpoint + Number across ALL nesting depths!) ----
+  // ---- Left Gutter: a clean, code-editor style line number (breakpoints live on the rail node) ----
+  // Hierarchical numbers can grow long in deep nesting; keep the tail so it never clips.
+  const displayNo = hierarchicalNo
+    ? hierarchicalNo.length <= 7
+      ? hierarchicalNo
+      : `…${hierarchicalNo.slice(-6)}`
+    : ''
+
   const unifiedGutter = (
-    <div className="w-[54px] shrink-0 flex items-center gap-1 select-none pr-1">
+    <div
+      className="shrink-0 flex items-center justify-end select-none pr-1.5"
+      style={{ width: FLOW_GUTTER_W }}
+    >
       {isReadOnlySubWf ? (
-        <span className="w-full text-right pr-1 font-mono text-[10px] text-[#818cf8] tabular-nums">
-          {hierarchicalNo ? `↳${hierarchicalNo}` : '·'}
+        <span className="font-mono text-[10px] leading-none text-[#818cf8] tabular-nums whitespace-nowrap">
+          {displayNo ? `↳${displayNo}` : '·'}
         </span>
       ) : tier === 'connector' ? (
         <span className="w-full" />
       ) : (
-        <>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  callbacks.onToggleBreakpoint(step.id)
-                }}
-                className="group/bp w-5 h-5 flex items-center justify-center shrink-0"
-              >
-                <span
-                  className={cn(
-                    'rounded-full transition-all duration-150',
-                    step.breakpoint
-                      ? 'w-2.5 h-2.5 bg-[#dc2626] ring-[3px] ring-[#fecaca]'
-                      : isActiveStep
-                      ? 'w-2.5 h-2.5 bg-[#2563eb] ring-[3px] ring-[#bfdbfe]'
-                      : stName === 'ok'
-                      ? 'w-2 h-2 bg-[#16a34a]'
-                      : 'w-[7px] h-[7px] bg-[#d4d8e2] group-hover/bp:w-2.5 group-hover/bp:h-2.5 group-hover/bp:bg-[#ef4444]/65'
-                  )}
-                />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent>{step.breakpoint ? '点击取消断点 (F9)' : '点击设置断点 (F9)'}</TooltipContent>
-          </Tooltip>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation()
-              callbacks.onToggleBreakpoint(step.id)
-            }}
-            className={cn(
-              'flex-1 text-left font-mono text-[10.5px] leading-none tabular-nums truncate transition-colors',
-              step.breakpoint
-                ? 'text-[#dc2626] font-bold'
-                : isSelected
-                ? 'text-[#2563eb] font-semibold'
-                : isCodeHovered
-                ? 'text-[#4f46e5] font-medium'
-                : 'text-[#94a3b8] hover:text-[#475569]'
-            )}
-            title={`步骤 ${hierarchicalNo || ''}（点击切换断点）`}
-          >
-            {hierarchicalNo}
-          </button>
-        </>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation()
+            callbacks.onToggleBreakpoint(step.id)
+          }}
+          className={cn(
+            'font-mono text-[10px] leading-none tabular-nums whitespace-nowrap transition-colors',
+            step.breakpoint
+              ? 'text-[#dc2626] font-semibold'
+              : isSelected
+              ? 'text-[#2563eb] font-semibold'
+              : isCodeHovered
+              ? 'text-[#4f46e5] font-medium'
+              : 'text-[#b6bdc9] hover:text-[#475569]'
+          )}
+          title={`步骤 ${hierarchicalNo || ''}（点击切换断点 F9）`}
+        >
+          {displayNo}
+        </button>
       )}
     </div>
   )
@@ -563,6 +544,8 @@ export const StepNodeCard: React.FC<FlatStepRowProps> = ({
     return (
       <div
         data-step-id={isReadOnlySubWf ? undefined : step.id}
+        data-flow-key={rowKey}
+        data-row-kind="step"
         className="relative flex items-stretch h-4"
         onMouseOver={(e) => {
           e.stopPropagation()
@@ -574,7 +557,7 @@ export const StepNodeCard: React.FC<FlatStepRowProps> = ({
       >
         {unifiedGutter}
         <StepRailCell
-          railWidth={railWidth}
+          railWidth={railIndent}
           track={track}
           railColor={railColor}
           activeRails={activeRails}
@@ -583,6 +566,7 @@ export const StepNodeCard: React.FC<FlatStepRowProps> = ({
           isConnector
           isFirstRoot={isFirstRoot}
           isLastRoot={isLastRoot}
+          breakpoint={step.breakpoint}
         />
         <div className="flex items-center pl-1">
           <Tooltip>
@@ -882,6 +866,8 @@ export const StepNodeCard: React.FC<FlatStepRowProps> = ({
     return (
       <div
         data-step-id={isReadOnlySubWf ? undefined : step.id}
+        data-flow-key={rowKey}
+        data-row-kind="step"
         className="relative flex items-stretch"
         draggable={!isReadOnlySubWf}
         onDragStart={(e) => {
@@ -909,7 +895,7 @@ export const StepNodeCard: React.FC<FlatStepRowProps> = ({
       >
         {unifiedGutter}
         <StepRailCell
-          railWidth={railWidth}
+          railWidth={railIndent}
           track={track}
           railColor={railColor}
           activeRails={activeRails}
@@ -918,6 +904,9 @@ export const StepNodeCard: React.FC<FlatStepRowProps> = ({
           isConnector
           isFirstRoot={isFirstRoot}
           isLastRoot={isLastRoot}
+          breakpoint={step.breakpoint}
+          isActive={isActiveStep}
+          onToggleBreakpoint={isReadOnlySubWf ? undefined : () => callbacks.onToggleBreakpoint(step.id)}
         />
         <div className="flex-1 min-w-0 py-1 flex items-center gap-1.5">
           <div
@@ -1025,6 +1014,8 @@ export const StepNodeCard: React.FC<FlatStepRowProps> = ({
   return (
     <div
       data-step-id={isReadOnlySubWf ? undefined : step.id}
+      data-flow-key={rowKey}
+      data-row-kind="step"
       className={cn('relative flex items-stretch', isFoldedContainer && 'pb-2')}
       draggable={!editingName && !isReadOnlySubWf}
       onDragStart={(e) => {
@@ -1057,7 +1048,7 @@ export const StepNodeCard: React.FC<FlatStepRowProps> = ({
       {isDropBefore && (
         <div
           className="pointer-events-none absolute -top-[1.5px] right-0 z-30 flex items-center"
-          style={{ left: 54 + railWidth }}
+          style={{ left: FLOW_GUTTER_W + railIndent }}
         >
           <span className="w-2 h-2 rounded-full bg-[#2563eb] -ml-1" />
           <span className="flex-1 h-[2px] rounded-full bg-[#2563eb]" />
@@ -1066,7 +1057,7 @@ export const StepNodeCard: React.FC<FlatStepRowProps> = ({
 
       {unifiedGutter}
       <StepRailCell
-        railWidth={railWidth}
+        railWidth={railIndent}
         track={track}
         railColor={railColor}
         activeRails={activeRails}
@@ -1075,6 +1066,9 @@ export const StepNodeCard: React.FC<FlatStepRowProps> = ({
         isFirstRoot={isFirstRoot}
         isLastRoot={isLastRoot}
         hasChildrenOpen={hasChildrenOpen}
+        breakpoint={step.breakpoint}
+        isActive={isActiveStep}
+        onToggleBreakpoint={isReadOnlySubWf ? undefined : () => callbacks.onToggleBreakpoint(step.id)}
       />
 
       <div className={cn('flex-1 min-w-0 relative', compact ? 'py-[3px]' : 'py-[5px]')}>
@@ -1333,7 +1327,7 @@ export const StepNodeCard: React.FC<FlatStepRowProps> = ({
       {isDropAfter && (
         <div
           className="pointer-events-none absolute -bottom-[1.5px] right-0 z-30 flex items-center"
-          style={{ left: 54 + railWidth }}
+          style={{ left: FLOW_GUTTER_W + railIndent }}
         >
           <span className="w-2 h-2 rounded-full bg-[#2563eb] -ml-1" />
           <span className="flex-1 h-[2px] rounded-full bg-[#2563eb]" />

@@ -482,12 +482,19 @@ export function findStepAtCodeLine(ranges: Map<string, CodeStepRange>, lineNumbe
 // Flat Git-Branch Graph Model (Zero Nested Card Width Shrinkage!)
 // =========================================================================
 
-export const MAX_RAIL_TRACK = 4
-
 export interface ActiveRail {
   track: number
   color: string
   dashed?: boolean
+}
+
+/** Simplified ancestor descriptor used by the sticky parent-chain header */
+export interface FlowAncestor {
+  id: string
+  name: string
+  type: string
+  track: number
+  color: string
 }
 
 export type FlowRow =
@@ -505,6 +512,7 @@ export type FlowRow =
       railColor: string
       activeRails: ActiveRail[]
       hasChildrenOpen: boolean
+      ancestors: FlowAncestor[]
       isReadOnlySubWf?: boolean
       subWorkflowId?: string
       subWorkflowName?: string
@@ -629,12 +637,12 @@ export function buildFlattenedFlowRows({
   allWorkflows,
   currentWorkflowId,
   dragging,
-}: BuildFlowRowsOptions): { rows: FlowRow[]; maxTrack: number } {
+}: BuildFlowRowsOptions): { rows: FlowRow[] } {
   const rows: FlowRow[] = []
-  let maxTrack = 0
   const wfById = new Map(allWorkflows.map((w) => [w.id, w]))
 
-  const trackForDepth = (d: number) => Math.min(d, MAX_RAIL_TRACK)
+  // One track per nesting level — no clamping, so every ancestor keeps its own rail.
+  const trackForDepth = (d: number) => d
 
   const walkList = (
     list: WorkflowStep[],
@@ -644,10 +652,10 @@ export function buildFlattenedFlowRows({
     prefixNo: string,
     railColor: string,
     activeRails: ActiveRail[],
+    ancestors: FlowAncestor[],
     readOnlyCtx?: { subWorkflowId: string; subWorkflowName: string; visitedWfIds: Set<string> }
   ) => {
     const ownTrack = trackForDepth(depth)
-    if (ownTrack > maxTrack) maxTrack = ownTrack
     let seq = 0
 
     for (let i = 0; i < list.length; i++) {
@@ -659,7 +667,7 @@ export function buildFlattenedFlowRows({
         ? undefined
         : prefixNo
         ? `${prefixNo}.${seq}`
-        : String(seq).padStart(2, '0')
+        : String(seq)
 
       const def = ACTION_MAP[step.type]
       const isContainer = tier === 'container'
@@ -691,6 +699,7 @@ export function buildFlattenedFlowRows({
         railColor,
         activeRails: [...activeRails],
         hasChildrenOpen,
+        ancestors,
         isReadOnlySubWf: !!readOnlyCtx,
         subWorkflowId: readOnlyCtx?.subWorkflowId,
         subWorkflowName: readOnlyCtx?.subWorkflowName,
@@ -700,10 +709,11 @@ export function buildFlattenedFlowRows({
       // Unfurl container branches along crisp Git side-tracks
       if (isContainer && !isCollapsed && def?.hasChildren) {
         const childTrack = trackForDepth(depth + 1)
-        if (childTrack > maxTrack) maxTrack = childTrack
 
         const isIf = step.type === 'condition_if'
-        const primaryColor = isIf ? '#10b981' : step.type === 'loop_list' ? '#10b981' : '#8b5cf6'
+        // Rail colors identify the level/type, so both condition branches share one hue (amber);
+        // THEN vs ELSE is told apart by the header label and track position, not by color.
+        const primaryColor = isIf ? '#f59e0b' : step.type === 'loop_list' ? '#10b981' : '#8b5cf6'
         const primaryLabel = isIf
           ? '满足条件 (THEN)'
           : step.type === 'loop_list'
@@ -761,6 +771,7 @@ export function buildFlattenedFlowRows({
             stepNo || String(i + 1),
             primaryColor,
             railsWithPrimary,
+            [...ancestors, { id: step.id, name: step.name, type: step.type, track: ownTrack, color: primaryColor }],
             readOnlyCtx
           )
         }
@@ -830,6 +841,7 @@ export function buildFlattenedFlowRows({
               `${stepNo || String(i + 1)}E`,
               elseColor,
               railsWithElse,
+              [...ancestors, { id: step.id, name: step.name, type: step.type, track: ownTrack, color: elseColor }],
               readOnlyCtx
             )
           }
@@ -853,7 +865,6 @@ export function buildFlattenedFlowRows({
       // Unfurl inline Sub-Workflow Peek along a crisp dashed indigo Git branch!
       if (isSubWfExpanded && targetSubWf) {
         const subTrack = trackForDepth(depth + 1)
-        if (subTrack > maxTrack) maxTrack = subTrack
         const subColor = '#6366f1'
         const railsWithSub: ActiveRail[] = [
           ...activeRails.filter((r) => r.track !== subTrack),
@@ -900,6 +911,7 @@ export function buildFlattenedFlowRows({
             '',
             subColor,
             railsWithSub,
+            [...ancestors, { id: step.id, name: step.name, type: step.type, track: ownTrack, color: subColor }],
             {
               subWorkflowId: targetSubWf.id,
               subWorkflowName: targetSubWf.name,
@@ -927,6 +939,6 @@ export function buildFlattenedFlowRows({
     }
   }
 
-  walkList(steps, 0, null, null, '', '#cbd5e1', [{ track: 0, color: '#cbd5e1' }])
-  return { rows, maxTrack }
+  walkList(steps, 0, null, null, '', '#cbd5e1', [{ track: 0, color: '#cbd5e1' }], [])
+  return { rows }
 }

@@ -27,7 +27,7 @@ import type { DiagnosticIssue, StepExecState, Workflow, WorkflowStep } from '../
 import { Button } from '../ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip'
 import { ActionPickerPopover } from './ActionPickerPopover'
-import { BranchCurveRail, getRailColumnWidth, getRailX } from './GitRailColumn'
+import { BranchCurveRail, FLOW_GUTTER_W, getRailIndent, getRailX } from './GitRailColumn'
 import { StepNodeCard, type DropTargetState, type StepFlowCallbacks } from './StepNodeCard'
 import {
   buildFlattenedFlowRows,
@@ -148,7 +148,7 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
   }, [workflow.steps, searchQuery])
 
   // Compile flat Git-branch flow graph rows (ZERO width shrinkage across arbitrary depth!)
-  const { rows: flowRows, maxTrack } = useMemo(
+  const { rows: flowRows } = useMemo(
     () =>
       buildFlattenedFlowRows({
         steps: workflow.steps,
@@ -161,7 +161,8 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
     [workflow.steps, effectiveCollapsedIds, expandedSubWfStepIds, allWorkflows, workflow.id, draggedStepId]
   )
 
-  const railWidth = getRailColumnWidth(maxTrack)
+  // Top-level rows keep a fixed left edge; nested rows indent by depth
+  const rootRailIndent = getRailIndent(0)
 
   // Scroll selected step into view smoothly when triggered from Code mode or diagnostics
   useEffect(() => {
@@ -453,14 +454,15 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
       )}
 
       {/* Main Scrollable Flat Git-Branch Flow Canvas */}
-      <div
-        ref={scrollContainerRef}
-        className="flex-1 overflow-y-auto px-4 sm:px-6 py-5"
-        onDragOver={(e) => {
-          if (draggedStepId) e.preventDefault()
-        }}
-      >
-        <div className={cn('mx-auto transition-all', isSplitView ? 'max-w-full' : 'max-w-[840px]')}>
+      <div className="relative flex-1 min-h-0 flex">
+        <div
+          ref={scrollContainerRef}
+          className="flex-1 overflow-y-auto px-4 sm:px-6 py-5"
+          onDragOver={(e) => {
+            if (draggedStepId) e.preventDefault()
+          }}
+        >
+          <div className={cn('mx-auto transition-all', isSplitView ? 'max-w-full' : 'max-w-[980px]')}>
           {workflow.steps.length === 0 ? (
             <div className="mt-4 rounded-2xl border border-[#e4e6ed] bg-white p-10 text-center shadow-[0_6px_24px_-12px_rgba(15,23,42,0.06)] space-y-5">
               <div className="w-12 h-12 rounded-xl bg-[#eff6ff] border border-[#dbeafe] text-[#2563eb] mx-auto flex items-center justify-center">
@@ -501,8 +503,8 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
             <div>
               {/* Start Cap anchored cleanly on Track 0 */}
               <div className="flex items-center h-7 select-none">
-                <div className="w-[54px] shrink-0" />
-                <div className="relative shrink-0 h-full" style={{ width: railWidth }}>
+                <div className="shrink-0" style={{ width: FLOW_GUTTER_W }} />
+                <div className="relative shrink-0 h-full" style={{ width: rootRailIndent }}>
                   <svg className="w-full h-full overflow-visible" aria-hidden="true">
                     <line x1={getRailX(0)} y1="50%" x2={getRailX(0)} y2="100%" stroke="#cbd5e1" strokeWidth={1.75} />
                     <circle cx={getRailX(0)} cy={14} r={5.5} fill="#2563eb" />
@@ -512,7 +514,7 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
                 <div className="flex items-center gap-2 text-[11px] text-[#64748b] min-w-0">
                   <span className="font-semibold text-[#18181b] shrink-0">流程起点</span>
                   <span className="text-[10.5px] text-[#94a3b8] truncate">
-                    {isSplitView ? '点左侧圆点设断点 · 拖拽可跨分支' : '左侧统一断点轨道 · 双击改名 · 拖拽可跨分支排序'}
+                    {isSplitView ? '点左侧节点设断点 · 拖拽可跨分支' : '点击轨道节点设断点 · 双击改名 · 拖拽可跨分支排序'}
                   </span>
                 </div>
               </div>
@@ -529,7 +531,6 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
                       siblingCount={row.siblingCount}
                       depth={row.depth}
                       track={row.track}
-                      railWidth={railWidth}
                       railColor={row.railColor}
                       activeRails={row.activeRails}
                       hierarchicalNo={row.hierarchicalNo}
@@ -589,9 +590,9 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
                         callbacks.onDropStep(srcId, row.parentStep.id, row.branch, 0)
                       }}
                     >
-                      <div className="w-[54px] shrink-0" />
+                      <div className="shrink-0" style={{ width: FLOW_GUTTER_W }} />
                       <BranchCurveRail
-                        railWidth={railWidth}
+                        railWidth={getRailIndent(row.depth)}
                         fromTrack={row.fromTrack}
                         toTrack={row.toTrack}
                         railColor={row.railColor}
@@ -666,8 +667,8 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
                         callbacks.onDropStep(srcId, row.parentStep.id, row.branch, 0)
                       }}
                     >
-                      <div className="w-[54px] shrink-0" />
-                      <div className="relative shrink-0" style={{ width: railWidth }}>
+                      <div className="shrink-0" style={{ width: FLOW_GUTTER_W }} />
+                      <div className="relative shrink-0" style={{ width: getRailIndent(row.depth) }}>
                         <svg className="absolute inset-0 w-full h-full overflow-visible" aria-hidden="true">
                           {row.activeRails.map((r) => (
                             <line
@@ -703,9 +704,9 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
                 // row.kind === 'branch_footer' (Git merge curve back into parent trunk)
                 return (
                   <div key={row.key} className="flex items-center h-7 select-none">
-                    <div className="w-[54px] shrink-0" />
+                    <div className="shrink-0" style={{ width: FLOW_GUTTER_W }} />
                     <BranchCurveRail
-                      railWidth={railWidth}
+                      railWidth={getRailIndent(row.depth)}
                       fromTrack={row.fromTrack}
                       toTrack={row.toTrack}
                       railColor={row.railColor}
@@ -748,8 +749,8 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
 
               {/* End Cap + Quick Append Strip anchored cleanly on Track 0 */}
               <div className="flex items-center pt-2 pb-10">
-                <div className="w-[54px] shrink-0" />
-                <div className="relative shrink-0 h-9" style={{ width: railWidth }}>
+                <div className="shrink-0" style={{ width: FLOW_GUTTER_W }} />
+                <div className="relative shrink-0 h-9" style={{ width: rootRailIndent }}>
                   <svg className="w-full h-full overflow-visible" aria-hidden="true">
                     <line x1={getRailX(0)} y1="-8" x2={getRailX(0)} y2="50%" stroke="#cbd5e1" strokeWidth={1.75} />
                     <circle cx={getRailX(0)} cy={18} r={4} fill="#ffffff" stroke="#cbd5e1" strokeWidth={2} />
@@ -791,6 +792,7 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
               </div>
             </div>
           )}
+          </div>
         </div>
       </div>
     </div>

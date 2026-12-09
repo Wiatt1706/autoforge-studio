@@ -2,14 +2,22 @@ import React from 'react'
 import type { ActiveRail } from './stepTree'
 
 export const RAIL_BASE_X = 9
-export const RAIL_PITCH = 14
+export const RAIL_PITCH = 16
+export const RAIL_ARM = 10
+/** Width of the left line-number gutter (kept tight so deep numbers still fit) */
+export const FLOW_GUTTER_W = 46
 
 export function getRailX(track: number): number {
   return RAIL_BASE_X + track * RAIL_PITCH
 }
 
-export function getRailColumnWidth(maxTrack: number): number {
-  return Math.max(24, RAIL_BASE_X + maxTrack * RAIL_PITCH + 14)
+/**
+ * Width of the rail column for a row at `depth`.
+ * Cards are indented by depth so nesting is readable, while depth-0 rows keep a fixed
+ * left edge that never moves when deeper branches are expanded or collapsed.
+ */
+export function getRailIndent(depth: number): number {
+  return getRailX(depth) + RAIL_ARM
 }
 
 interface StepRailProps {
@@ -23,6 +31,9 @@ interface StepRailProps {
   isFirstRoot?: boolean
   isLastRoot?: boolean
   hasChildrenOpen?: boolean
+  breakpoint?: boolean
+  isActive?: boolean
+  onToggleBreakpoint?: () => void
 }
 
 /**
@@ -40,6 +51,9 @@ export const StepRailCell: React.FC<StepRailProps> = ({
   isConnector = false,
   isFirstRoot = false,
   isLastRoot = false,
+  breakpoint = false,
+  isActive = false,
+  onToggleBreakpoint,
 }) => {
   const ownX = getRailX(track)
   const resolvedDot = dotColor || (track === 0 ? '#94a3b8' : railColor)
@@ -96,14 +110,45 @@ export const StepRailCell: React.FC<StepRailProps> = ({
             <line
               x1={ownX + 3.5}
               y1={10}
-              x2={railWidth - 1}
+              x2={railWidth}
               y2={10}
               stroke={track === 0 ? '#cbd5e1' : railColor}
               strokeWidth={1.5}
               strokeDasharray={isDashed ? '3 2.5' : undefined}
               strokeOpacity={0.85}
             />
-            <circle cx={ownX} cy={10} r={3.5} fill="#ffffff" stroke={resolvedDot} strokeWidth={1.85} />
+
+            {/* Rail node doubles as the breakpoint / execution state handle */}
+            <g
+              className={onToggleBreakpoint ? 'pointer-events-auto cursor-pointer' : undefined}
+              onClick={
+                onToggleBreakpoint
+                  ? (e) => {
+                      e.stopPropagation()
+                      onToggleBreakpoint()
+                    }
+                  : undefined
+              }
+              role={onToggleBreakpoint ? 'button' : undefined}
+            >
+              {onToggleBreakpoint && (
+                <circle cx={ownX} cy={10} r={7.5} className="fill-[#dbeafe] opacity-0 hover:opacity-100 transition-opacity" />
+              )}
+              {isActive && !breakpoint && (
+                <circle cx={ownX} cy={10} r={6.5} fill="#2563eb" fillOpacity={0.12} stroke="#93c5fd" strokeWidth={1} />
+              )}
+              {breakpoint && (
+                <circle cx={ownX} cy={10} r={5.8} fill="none" stroke="#fca5a5" strokeWidth={1.25} />
+              )}
+              <circle
+                cx={ownX}
+                cy={10}
+                r={3.5}
+                fill={breakpoint ? '#dc2626' : '#ffffff'}
+                stroke={breakpoint ? '#fecaca' : resolvedDot}
+                strokeWidth={breakpoint ? 2 : 1.85}
+              />
+            </g>
           </>
         )}
       </svg>
@@ -122,7 +167,7 @@ interface BranchCurveProps {
 }
 
 /**
- * Smooth fixed-height (28px) Git-branch fork (`╭`) or merge (`╰`) bezier curve.
+ * Fixed-height (28px) straight elbow connector for branch fork (`╭`) / merge (`╰`).
  */
 export const BranchCurveRail: React.FC<BranchCurveProps> = ({
   railWidth,
@@ -158,15 +203,16 @@ export const BranchCurveRail: React.FC<BranchCurveProps> = ({
           )
         })}
 
-        {/* Smooth Git Fork or Merge Bezier */}
+        {/* Plain diagonal: one straight segment from the parent track to the branch track */}
         {xFrom !== xTo ? (
-          <path
-            d={`M ${xFrom} 0 C ${xFrom} ${h * 0.52}, ${xTo} ${h * 0.48}, ${xTo} ${h}`}
-            fill="none"
+          <line
+            x1={xFrom}
+            y1={0}
+            x2={xTo}
+            y2={h}
             stroke={railColor}
             strokeWidth={1.75}
             strokeDasharray={isDashed ? '3 3' : undefined}
-            strokeLinecap="round"
           />
         ) : (
           <line
@@ -177,32 +223,6 @@ export const BranchCurveRail: React.FC<BranchCurveProps> = ({
             stroke={railColor}
             strokeWidth={1.75}
             strokeDasharray={isDashed ? '3 3' : undefined}
-          />
-        )}
-
-        {/* Small horizontal tick linking curve midpoint to branch header/footer strip */}
-        {kind === 'fork' && (
-          <line
-            x1={xTo}
-            y1={h * 0.65}
-            x2={railWidth - 2}
-            y2={h * 0.65}
-            stroke={railColor}
-            strokeWidth={1.25}
-            strokeOpacity={0.45}
-            strokeDasharray={isDashed ? '2.5 2.5' : undefined}
-          />
-        )}
-        {kind === 'merge' && (
-          <line
-            x1={xFrom}
-            y1={h * 0.35}
-            x2={railWidth - 2}
-            y2={h * 0.35}
-            stroke={railColor}
-            strokeWidth={1.25}
-            strokeOpacity={0.4}
-            strokeDasharray={isDashed ? '2.5 2.5' : undefined}
           />
         )}
       </svg>

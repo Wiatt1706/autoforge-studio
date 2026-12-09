@@ -8,16 +8,22 @@ import {
   Check,
   CheckCircle2,
   ChevronRight,
+  ChevronDown,
   CircleDot,
   Code2,
   Columns2,
   Copy,
   Download,
+  Folder,
+  FolderOpen,
+  FolderPlus,
   GitBranch,
   Info,
   Layers,
   Loader2,
   PanelLeft,
+  PanelLeftClose,
+  PanelLeftOpen,
   PanelRight,
   Pause,
   Play,
@@ -86,6 +92,35 @@ type EditorViewMode = 'steps' | 'split' | 'code'
 
 const MAX_HISTORY = 40
 
+const FOLDERS_KEY = 'af.workflow.folders'
+const FOLDER_MAP_KEY = 'af.workflow.folderMap'
+
+function FolderChip({ label, active, onClick }: { label: string; active?: boolean; onClick: () => void }) {
+  return (
+    <button
+      onClick={onClick}
+      title={label}
+      className={cn(
+        'px-2 h-[22px] max-w-[116px] truncate rounded-md border text-[10.5px] transition',
+        active
+          ? 'bg-[#eff6ff] border-[#bfdbfe] text-[#1d4ed8] font-medium'
+          : 'bg-white border-[#e5e7ef] text-[#475569] hover:border-[#cbd5e1] hover:bg-[#f8fafc]'
+      )}
+    >
+      {label}
+    </button>
+  )
+}
+
+function readLocal<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key)
+    return raw ? (JSON.parse(raw) as T) : fallback
+  } catch {
+    return fallback
+  }
+}
+
 export const WorkflowWorkbench: React.FC<Props> = ({
   workflows,
   selectedId,
@@ -102,12 +137,27 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   const [draft, setDraft] = useState<Workflow | null>(null)
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
+  // Auto-save: an edit tick restarts the debounce for every change (steps, params, code)
+  const [editTick, setEditTick] = useState(0)
+  const [autoSavedAt, setAutoSavedAt] = useState<string>('')
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null)
   const [wfSearch, setWfSearch] = useState('')
-  const [wfFilter, setWfFilter] = useState<'all' | 'main' | 'component'>('all')
   /** Breadcrumb stack when drilling into a sub-workflow component via "进入编辑" */
   const [parentNavStack, setParentNavStack] = useState<Array<{ id: string; name: string }>>([])
   const [showLeftList, setShowLeftList] = useState(true)
+  const [leftCollapsed, setLeftCollapsed] = useState(false)
+  const [leftWidth, setLeftWidth] = useState(240)
+  const [inspectorWidth, setInspectorWidth] = useState(378)
+  // Workflow folders are a pure client-side organisation layer (no backend change needed)
+  const [folders, setFolders] = useState<string[]>(() => readLocal< string[] >(FOLDERS_KEY, []))
+  const [wfFolderMap, setWfFolderMap] = useState<Record<string, string>>(() =>
+    readLocal<Record<string, string>>(FOLDER_MAP_KEY, {})
+  )
+  const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => new Set())
+  const [folderPickerWfId, setFolderPickerWfId] = useState<string | null>(null)
+  const [renamingFolder, setRenamingFolder] = useState<string | null>(null)
+  const [dragOverFolder, setDragOverFolder] = useState<string | null>(null)
+  const [createMenuOpen, setCreateMenuOpen] = useState(false)
   const [showInspector, setShowInspector] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1280 : true
   )
@@ -293,6 +343,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   const patchDraft = useCallback((patch: Partial<Workflow>) => {
     setDraft((prev) => (prev ? { ...prev, ...patch } : prev))
     setDirty(true)
+    setEditTick((t) => t + 1)
   }, [])
 
   /** Commit a steps tree mutation with undo history + live code refresh in Split/Code views */
@@ -307,6 +358,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
       }
       setDraft((prev) => (prev ? { ...prev, steps: nextSteps } : prev))
       setDirty(true)
+      setEditTick((t) => t + 1)
       if (opts?.immediateCode) {
         if (viewModeRef.current === 'split' || viewModeRef.current === 'code') {
           renderCodeForSteps(nextSteps)
@@ -423,6 +475,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     setCodeText(nextCode)
     setCodeDirty(true)
     setDirty(true)
+    setEditTick((t) => t + 1)
     if (codeSyncTimerRef.current) clearTimeout(codeSyncTimerRef.current)
     codeSyncTimerRef.current = setTimeout(async () => {
       const cur = draftRef.current
@@ -499,7 +552,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     }
   }
 
-  const handleSave = async (): Promise<Workflow | null> => {
+  const handleSave = async (opts?: { silent?: boolean }): Promise<Workflow | null> => {
     if (!draft) return null
     setSaving(true)
     try {
@@ -537,8 +590,11 @@ export const WorkflowWorkbench: React.FC<Props> = ({
       setDirty(false)
       setCodeDirty(false)
       setCodeSyncError(null)
+      setAutoSavedAt(
+        new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+      )
       await onRefresh()
-      onNotify(`已保存「${saved.name}」`, 'success')
+      if (!opts?.silent) onNotify(`已保存「${saved.name}」`, 'success')
       return saved
     } catch (e: any) {
       onNotify(`保存失败: ${e.message}`, 'error')
@@ -547,6 +603,23 @@ export const WorkflowWorkbench: React.FC<Props> = ({
       setSaving(false)
     }
   }
+
+  // Latest save fn for the debounced auto-save (avoids re-arming on every render)
+  const handleSaveRef = useRef(handleSave)
+  useEffect(() => {
+    handleSaveRef.current = handleSave
+  })
+
+  // Auto-save: debounce ~1.2s after the last edit, skip while saving/recording or on code syntax errors
+  useEffect(() => {
+    if (!draft || saving || recording) return
+    if (!dirty && !codeDirty) return
+    if (codeSyncError) return
+    const timer = window.setTimeout(() => {
+      void handleSaveRef.current({ silent: true })
+    }, 1200)
+    return () => window.clearTimeout(timer)
+  }, [editTick, dirty, codeDirty, codeSyncError, draft?.id, saving, recording])
 
   const launchRun = async (opts: {
     debug_mode?: boolean
@@ -702,6 +775,9 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   const handleDuplicate = async (id: string) => {
     try {
       const dup = await api.duplicateWorkflow(id)
+      // Keep the copy in the same folder as the source
+      const folder = wfFolderMap[id]
+      if (folder) setWfFolderMap((prev) => ({ ...prev, [dup.id]: folder }))
       await onRefresh()
       onSelect(dup.id)
       onNotify(`已复制为「${dup.name}」`, 'success')
@@ -714,6 +790,13 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     if (!confirm('确定要永久删除此工作流及其关联的定时计划吗？')) return
     try {
       await api.deleteWorkflow(id)
+      // Drop any stale grouping entry for the deleted workflow
+      setWfFolderMap((prev) => {
+        if (!(id in prev)) return prev
+        const next = { ...prev }
+        delete next[id]
+        return next
+      })
       await onRefresh()
       setDraft(null)
       onNotify('工作流已删除', 'info')
@@ -1009,11 +1092,157 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   const wfRefCounts = useMemo(() => countWorkflowReferences(workflows), [workflows])
 
   const filteredWorkflows = workflows.filter((w) => {
-    const isComp = w.category === '组件流程' || (w.tags || []).includes('组件') || (wfRefCounts[w.id] || 0) > 0
-    if (wfFilter === 'component' && !isComp) return false
-    if (wfFilter === 'main' && w.category === '组件流程') return false
-    return !wfSearch || w.name.toLowerCase().includes(wfSearch.toLowerCase()) || w.category.toLowerCase().includes(wfSearch.toLowerCase())
+    if (!wfSearch) return true
+    const q = wfSearch.toLowerCase()
+    return w.name.toLowerCase().includes(q) || w.category.toLowerCase().includes(q)
   })
+
+  // ---- Folder grouping (client-side only, persisted to localStorage) ----
+  useEffect(() => {
+    try {
+      localStorage.setItem(FOLDERS_KEY, JSON.stringify(folders))
+    } catch {
+      /* ignore quota errors */
+    }
+  }, [folders])
+  useEffect(() => {
+    try {
+      localStorage.setItem(FOLDER_MAP_KEY, JSON.stringify(wfFolderMap))
+    } catch {
+      /* ignore quota errors */
+    }
+  }, [wfFolderMap])
+
+  useEffect(() => {
+    if (!folderPickerWfId && !createMenuOpen) return
+    const close = () => {
+      setFolderPickerWfId(null)
+      setCreateMenuOpen(false)
+    }
+    window.addEventListener('click', close)
+    return () => window.removeEventListener('click', close)
+  }, [folderPickerWfId, createMenuOpen])
+
+  const UNGROUPED = '__ungrouped__'
+  const groupedWorkflows = useMemo(() => {
+    const groups = new Map<string, Workflow[]>()
+    folders.forEach((f) => groups.set(f, []))
+    filteredWorkflows.forEach((w) => {
+      const f = wfFolderMap[w.id]
+      const key = f && folders.includes(f) ? f : UNGROUPED
+      const arr = groups.get(key)
+      if (arr) arr.push(w)
+      else groups.set(key, [w])
+    })
+    return Array.from(groups.entries())
+  }, [filteredWorkflows, folders, wfFolderMap])
+
+  const assignWorkflowToFolder = (wfId: string, folder: string) => {
+    setWfFolderMap((prev) => {
+      const next = { ...prev }
+      if (!folder) delete next[wfId]
+      else next[wfId] = folder
+      return next
+    })
+    // Expand the target group so the moved workflow stays visible
+    if (folder) {
+      setCollapsedFolders((prev) => {
+        if (!prev.has(folder)) return prev
+        const next = new Set(prev)
+        next.delete(folder)
+        return next
+      })
+    }
+    setFolderPickerWfId(null)
+  }
+
+  /** Create a new workflow and place it directly into the chosen folder */
+  const createInFolder = async (folder: string) => {
+    setCreateMenuOpen(false)
+    const created = await handleCreateWorkflow(false)
+    if (created && folder) assignWorkflowToFolder(created.id, folder)
+  }
+
+  const nextFolderName = () => {
+    let i = folders.length + 1
+    while (folders.includes(`分组 ${i}`)) i += 1
+    return `分组 ${i}`
+  }
+
+  const createFolder = (opts?: { name?: string; silent?: boolean }) => {
+    const name = opts?.name?.trim() || nextFolderName()
+    if (folders.includes(name)) return name
+    setFolders((prev) => [...prev, name])
+    if (!opts?.silent) setRenamingFolder(name)
+    return name
+  }
+
+  /** Drop a workflow row onto a group header */
+  const handleDropOnFolder = (e: React.DragEvent, folder: string) => {
+    e.preventDefault()
+    setDragOverFolder(null)
+    const wfId = e.dataTransfer.getData('text/plain')
+    if (wfId) assignWorkflowToFolder(wfId, folder === UNGROUPED ? '' : folder)
+  }
+
+  const renameFolder = (from: string, to: string) => {
+    const name = to.trim()
+    setRenamingFolder(null)
+    if (!name || name === from || folders.includes(name)) return
+    setFolders((prev) => prev.map((f) => (f === from ? name : f)))
+    setWfFolderMap((prev) => {
+      const next: Record<string, string> = {}
+      Object.entries(prev).forEach(([id, f]) => {
+        next[id] = f === from ? name : f
+      })
+      return next
+    })
+    setCollapsedFolders((prev) => {
+      if (!prev.has(from)) return prev
+      const next = new Set(prev)
+      next.delete(from)
+      next.add(name)
+      return next
+    })
+  }
+
+  const deleteFolder = (name: string) => {
+    setFolders((prev) => prev.filter((f) => f !== name))
+    setWfFolderMap((prev) => {
+      const next: Record<string, string> = {}
+      Object.entries(prev).forEach(([id, f]) => {
+        if (f !== name) next[id] = f
+      })
+      return next
+    })
+    setCollapsedFolders((prev) => {
+      if (!prev.has(name)) return prev
+      const next = new Set(prev)
+      next.delete(name)
+      return next
+    })
+    if (renamingFolder === name) setRenamingFolder(null)
+  }
+
+  /** Drag the left sidebar or the right inspector edge to resize */
+  const startPanelResize = (side: 'left' | 'right') => (e: React.MouseEvent) => {
+    e.preventDefault()
+    const startX = e.clientX
+    const startW = side === 'left' ? leftWidth : inspectorWidth
+    const [min, max] = side === 'left' ? [180, 420] : [300, 640]
+    const onMove = (ev: MouseEvent) => {
+      const delta = side === 'left' ? ev.clientX - startX : startX - ev.clientX
+      const next = Math.min(max, Math.max(min, startW + delta))
+      if (side === 'left') setLeftWidth(next)
+      else setInspectorWidth(next)
+    }
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }
 
   const webhookUrl = draft ? `${window.location.origin}/api/webhooks/${draft.id}?token=${draft.webhook_token}` : ''
   const totalStepCount = draft ? countAllSteps(draft.steps) : 0
@@ -1085,144 +1314,416 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     </div>
   )
 
+  const renderWorkflowRow = (w: Workflow) => {
+    const active = draft?.id === w.id
+    const sc = countAllSteps(w.steps)
+    const isComp = w.category === '组件流程' || (w.tags || []).includes('组件')
+    const refCnt = wfRefCounts[w.id] || 0
+    const currentFolder = wfFolderMap[w.id] || ''
+    return (
+      <div
+        key={w.id}
+        draggable
+        onDragStart={(e) => {
+          e.dataTransfer.setData('text/plain', w.id)
+          e.dataTransfer.effectAllowed = 'move'
+        }}
+        onDragEnd={() => setDragOverFolder(null)}
+        onClick={() => {
+          setParentNavStack([])
+          onSelect(w.id)
+        }}
+        className={cn(
+          'group relative px-3 py-2 rounded-xl cursor-pointer transition-all',
+          active
+            ? 'bg-[#eff6ff] text-[#1d4ed8] shadow-[inset_0_0_0_1px_rgba(37,99,235,0.18)]'
+            : 'bg-transparent hover:bg-[#f4f5f8] text-[#27272a]'
+        )}
+      >
+        <div className="flex items-center justify-between gap-1.5">
+          <div className="flex items-center gap-2 min-w-0">
+            {isComp ? (
+              <Blocks className={cn('w-3.5 h-3.5 shrink-0', active ? 'text-[#4338ca]' : 'text-[#6366f1]')} />
+            ) : (
+              <Layers className={cn('w-3.5 h-3.5 shrink-0', active ? 'text-[#2563eb]' : 'text-[#94a3b8]')} />
+            )}
+            <span className="text-[12.5px] font-medium truncate">{w.name}</span>
+          </div>
+          <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+            <button
+              onClick={(e) => {
+                e.stopPropagation()
+                setFolderPickerWfId((v) => (v === w.id ? null : w.id))
+              }}
+              className={cn(
+                'p-1 rounded hover:bg-white',
+                folderPickerWfId === w.id ? 'text-[#2563eb] bg-white' : 'text-[#64748b] hover:text-[#2563eb]'
+              )}
+              title="移动到分组"
+            >
+              <Folder className="w-3 h-3" />
+            </button>
+            <button
+              onClick={(e) => {
+                e.stopPropagation()
+                handleDuplicate(w.id)
+              }}
+              className="p-1 rounded hover:bg-white text-[#64748b] hover:text-[#18181b]"
+              title="复制"
+            >
+              <Copy className="w-3 h-3" />
+            </button>
+            <button
+              onClick={(e) => {
+                e.stopPropagation()
+                handleDelete(w.id)
+              }}
+              className="p-1 rounded hover:bg-[#fef2f2] text-[#64748b] hover:text-[#dc2626]"
+              title="删除"
+            >
+              <Trash2 className="w-3 h-3" />
+            </button>
+          </div>
+        </div>
+        <div className="flex items-center justify-between mt-1 pl-5 text-[10.5px] text-[#94a3b8] gap-1">
+          <span className="font-mono tabular-nums">{sc > 0 ? `${sc} 步` : w.script_code?.trim() ? '代码流程' : '0 步'}</span>
+          <div className="flex items-center gap-1">
+            {refCnt > 0 && (
+              <span className="px-1.5 py-0 rounded bg-[#eef2ff] text-[#4338ca] font-mono text-[9.5px]" title={`被 ${refCnt} 个步骤嵌套引用`}>
+                引用×{refCnt}
+              </span>
+            )}
+            {w.hotkey && <span className="font-mono text-[#2563eb]">{w.hotkey}</span>}
+          </div>
+        </div>
+
+        {/* Inline folder picker — expands inside the row so it can never be clipped by the scroll area */}
+        {folderPickerWfId === w.id && (
+          <div className="mt-2 ml-5 flex flex-wrap items-center gap-1" onClick={(e) => e.stopPropagation()}>
+            <FolderChip active={!currentFolder} onClick={() => assignWorkflowToFolder(w.id, '')} label="未分组" />
+            {folders.map((f) => (
+              <FolderChip
+                key={f}
+                active={currentFolder === f}
+                onClick={() => assignWorkflowToFolder(w.id, f)}
+                label={f}
+              />
+            ))}
+            <button
+              onClick={() => {
+                const name = createFolder({ silent: true })
+                assignWorkflowToFolder(w.id, name)
+              }}
+              className="px-1.5 h-[22px] rounded-md border border-dashed border-[#cbd5e1] text-[10.5px] text-[#64748b] hover:border-[#2563eb] hover:text-[#2563eb] transition"
+            >
+              ＋ 新分组
+            </button>
+          </div>
+        )}
+      </div>
+    )
+  }
+
   return (
     <div className="h-full flex min-h-0 bg-[#f6f7fa]">
       {/* Column 1: Structured Architectural Workflow List */}
       {showLeftList && (
-        <aside className="hidden lg:flex w-60 shrink-0 bg-white border-r border-[#e5e7ef] flex-col">
-          <div className="px-3.5 pt-3.5 pb-3 border-b border-[#f0f1f5] space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold tracking-wider text-[#64748b]">我的流程 ({workflows.length})</span>
-              <div className="flex items-center gap-0.5">
-                {onOpenBlueprints && (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <button onClick={onOpenBlueprints} className="p-1.5 rounded-lg text-[#64748b] hover:bg-[#f4f5f8] hover:text-[#2563eb] transition">
-                        <BookOpenCheck className="w-3.5 h-3.5" />
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent>从标准案例导入</TooltipContent>
-                  </Tooltip>
-                )}
+        <aside
+          className="hidden lg:flex relative shrink-0 bg-white border-r border-[#e5e7ef] flex-col"
+          style={{ width: leftCollapsed ? 52 : leftWidth }}
+        >
+          {leftCollapsed ? (
+            /* Icon rail */
+            <div className="flex-1 flex flex-col items-center gap-1 py-2.5 min-h-0">
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    onClick={() => setLeftCollapsed(false)}
+                    className="p-1.5 rounded-lg text-[#64748b] hover:bg-[#f4f5f8] hover:text-[#18181b] transition"
+                  >
+                    <PanelLeftOpen className="w-4 h-4" />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="right">展开流程列表</TooltipContent>
+              </Tooltip>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    onClick={() => handleCreateWorkflow(false)}
+                    className="p-1.5 rounded-lg text-[#2563eb] hover:bg-[#eff6ff] transition"
+                  >
+                    <Plus className="w-4 h-4" />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="right">新建流程</TooltipContent>
+              </Tooltip>
+              {onOpenBlueprints && (
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <button onClick={() => fileInputRef.current?.click()} className="p-1.5 rounded-lg text-[#64748b] hover:bg-[#f4f5f8] hover:text-[#18181b] transition">
-                      <Upload className="w-3.5 h-3.5" />
+                    <button
+                      onClick={onOpenBlueprints}
+                      className="p-1.5 rounded-lg text-[#64748b] hover:bg-[#f4f5f8] hover:text-[#2563eb] transition"
+                    >
+                      <BookOpenCheck className="w-4 h-4" />
                     </button>
                   </TooltipTrigger>
-                  <TooltipContent>导入 JSON 流程</TooltipContent>
+                  <TooltipContent side="right">从标准案例导入</TooltipContent>
                 </Tooltip>
+              )}
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    onClick={() => fileInputRef.current?.click()}
+                    className="p-1.5 rounded-lg text-[#64748b] hover:bg-[#f4f5f8] hover:text-[#18181b] transition"
+                  >
+                    <Upload className="w-4 h-4" />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="right">导入 JSON 流程</TooltipContent>
+              </Tooltip>
+
+              <div className="w-6 h-px bg-[#eef0f5] my-1" />
+
+              <div className="flex-1 overflow-y-auto w-full px-1.5 space-y-1">
+                {filteredWorkflows.map((w) => {
+                  const active = draft?.id === w.id
+                  const isComp = w.category === '组件流程' || (w.tags || []).includes('组件')
+                  return (
+                    <Tooltip key={w.id}>
+                      <TooltipTrigger asChild>
+                        <button
+                          onClick={() => {
+                            setParentNavStack([])
+                            onSelect(w.id)
+                          }}
+                          className={cn(
+                            'w-full h-8 rounded-lg flex items-center justify-center transition',
+                            active ? 'bg-[#eff6ff] text-[#1d4ed8]' : 'text-[#94a3b8] hover:bg-[#f4f5f8] hover:text-[#18181b]'
+                          )}
+                        >
+                          {isComp ? <Blocks className="w-4 h-4" /> : <Layers className="w-4 h-4" />}
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent side="right">{w.name}</TooltipContent>
+                    </Tooltip>
+                  )
+                })}
               </div>
               <input ref={fileInputRef} type="file" accept=".json" className="hidden" onChange={handleImportJson} />
             </div>
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-[#94a3b8] absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <input
-                className="w-full h-8 pl-8 pr-2.5 rounded-xl bg-[#f4f5f8] border border-transparent focus:border-[#2563eb]/40 focus:bg-white text-xs text-[#18181b] placeholder:text-[#94a3b8] focus:outline-none focus:ring-2 focus:ring-[#2563eb]/12 transition"
-                placeholder="搜索流程..."
-                value={wfSearch}
-                onChange={(e) => setWfSearch(e.target.value)}
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-1.5">
-              <Button variant="brand" size="sm" onClick={() => handleCreateWorkflow(false)} className="rounded-xl px-2">
-                <Plus className="w-3.5 h-3.5" /> 新建流程
-              </Button>
-              <Button variant="outline" size="sm" onClick={() => handleCreateWorkflow(true)} className="rounded-xl px-2 text-[#4338ca] border-[#c7d2fe] hover:bg-[#eef2ff]" title="创建可复用的积木组件流程，供其他流程嵌套调用">
-                <Blocks className="w-3.5 h-3.5" /> 新建组件
-              </Button>
-            </div>
-            <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-[#f4f5f8] text-[10.5px]">
-              {[
-                { id: 'all' as const, label: '全部' },
-                { id: 'main' as const, label: '主流程' },
-                { id: 'component' as const, label: '组件' },
-              ].map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setWfFilter(t.id)}
-                  className={cn(
-                    'py-1 rounded-md font-medium transition',
-                    wfFilter === t.id ? 'bg-white text-[#18181b] shadow-2xs' : 'text-[#64748b] hover:text-[#18181b]'
-                  )}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="flex-1 overflow-y-auto px-2.5 py-2 space-y-1">
-            {filteredWorkflows.map((w) => {
-              const active = draft?.id === w.id
-              const sc = countAllSteps(w.steps)
-              const isComp = w.category === '组件流程' || (w.tags || []).includes('组件')
-              const refCnt = wfRefCounts[w.id] || 0
-              return (
-                <div
-                  key={w.id}
-                  onClick={() => {
-                    setParentNavStack([])
-                    onSelect(w.id)
-                  }}
-                  className={cn(
-                    'group px-3 py-2 rounded-xl cursor-pointer transition-all',
-                    active
-                      ? 'bg-[#eff6ff] text-[#1d4ed8] shadow-[inset_0_0_0_1px_rgba(37,99,235,0.18)]'
-                      : 'bg-transparent hover:bg-[#f4f5f8] text-[#27272a]'
-                  )}
-                >
-                  <div className="flex items-center justify-between gap-1.5">
-                    <div className="flex items-center gap-2 min-w-0">
-                      {isComp ? (
-                        <Blocks className={cn('w-3.5 h-3.5 shrink-0', active ? 'text-[#4338ca]' : 'text-[#6366f1]')} />
-                      ) : (
-                        <Layers className={cn('w-3.5 h-3.5 shrink-0', active ? 'text-[#2563eb]' : 'text-[#94a3b8]')} />
-                      )}
-                      <span className="text-[12.5px] font-medium truncate">{w.name}</span>
-                    </div>
-                    <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          handleDuplicate(w.id)
-                        }}
-                        className="p-1 rounded hover:bg-white text-[#64748b] hover:text-[#18181b]"
-                        title="复制"
-                      >
-                        <Copy className="w-3 h-3" />
-                      </button>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          handleDelete(w.id)
-                        }}
-                        className="p-1 rounded hover:bg-[#fef2f2] text-[#64748b] hover:text-[#dc2626]"
-                        title="删除"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
-                    </div>
+          ) : (
+            <>
+              <div className="px-3.5 pt-3.5 pb-3 border-b border-[#f0f1f5] space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold tracking-wider text-[#64748b]">我的流程 ({workflows.length})</span>
+                  <div className="flex items-center gap-0.5">
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <button
+                          onClick={() => createFolder()}
+                          className="p-1.5 rounded-lg text-[#64748b] hover:bg-[#f4f5f8] hover:text-[#2563eb] transition"
+                        >
+                          <FolderPlus className="w-3.5 h-3.5" />
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent>新建分组</TooltipContent>
+                    </Tooltip>
+                    {onOpenBlueprints && (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <button onClick={onOpenBlueprints} className="p-1.5 rounded-lg text-[#64748b] hover:bg-[#f4f5f8] hover:text-[#2563eb] transition">
+                            <BookOpenCheck className="w-3.5 h-3.5" />
+                          </button>
+                        </TooltipTrigger>
+                        <TooltipContent>从标准案例导入</TooltipContent>
+                      </Tooltip>
+                    )}
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <button onClick={() => fileInputRef.current?.click()} className="p-1.5 rounded-lg text-[#64748b] hover:bg-[#f4f5f8] hover:text-[#18181b] transition">
+                          <Upload className="w-3.5 h-3.5" />
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent>导入 JSON 流程</TooltipContent>
+                    </Tooltip>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <button onClick={() => setLeftCollapsed(true)} className="p-1.5 rounded-lg text-[#64748b] hover:bg-[#f4f5f8] hover:text-[#18181b] transition">
+                          <PanelLeftClose className="w-3.5 h-3.5" />
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent>收缩为图标</TooltipContent>
+                    </Tooltip>
                   </div>
-                  <div className="flex items-center justify-between mt-1 pl-5 text-[10.5px] text-[#94a3b8] gap-1">
-                    <span className="font-mono tabular-nums">{sc > 0 ? `${sc} 步` : w.script_code?.trim() ? '代码流程' : '0 步'}</span>
-                    <div className="flex items-center gap-1">
-                      {refCnt > 0 && (
-                        <span className="px-1.5 py-0 rounded bg-[#eef2ff] text-[#4338ca] font-mono text-[9.5px]" title={`被 ${refCnt} 个步骤嵌套引用`}>
-                          引用×{refCnt}
-                        </span>
-                      )}
-                      {isComp && refCnt === 0 && (
-                        <span className="px-1 py-0 rounded bg-[#f4f5f8] text-[#6366f1] text-[9.5px]">组件</span>
-                      )}
-                      {w.hotkey && <span className="font-mono text-[#2563eb]">{w.hotkey}</span>}
-                    </div>
-                  </div>
+                  <input ref={fileInputRef} type="file" accept=".json" className="hidden" onChange={handleImportJson} />
                 </div>
-              )
-            })}
-          </div>
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-[#94a3b8] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    className="w-full h-8 pl-8 pr-2.5 rounded-xl bg-[#f4f5f8] border border-transparent focus:border-[#2563eb]/40 focus:bg-white text-xs text-[#18181b] placeholder:text-[#94a3b8] focus:outline-none focus:ring-2 focus:ring-[#2563eb]/12 transition"
+                    placeholder="搜索流程..."
+                    value={wfSearch}
+                    onChange={(e) => setWfSearch(e.target.value)}
+                  />
+                </div>
+                <div className="relative">
+                  <Button
+                    variant="brand"
+                    size="sm"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      setCreateMenuOpen((v) => !v)
+                    }}
+                    className="w-full rounded-xl"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> 新建流程
+                  </Button>
+                  {createMenuOpen && (
+                    <div
+                      className="absolute left-0 right-0 z-20 mt-1 rounded-lg border border-[#e5e7ef] bg-white py-1 shadow-lg"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="px-2.5 py-1 text-[10px] text-[#94a3b8]">保存到分组</div>
+                      <button
+                        onClick={() => createInFolder('')}
+                        className="w-full px-2.5 py-1 text-left text-[11.5px] text-[#475569] hover:bg-[#f4f5f8]"
+                      >
+                        未分组
+                      </button>
+                      {folders.map((f) => (
+                        <button
+                          key={f}
+                          onClick={() => createInFolder(f)}
+                          className="w-full px-2.5 py-1 text-left text-[11.5px] text-[#475569] hover:bg-[#f4f5f8] truncate"
+                        >
+                          {f}
+                        </button>
+                      ))}
+                      <div className="my-1 h-px bg-[#eef0f5]" />
+                      <button
+                        onClick={() => {
+                          setCreateMenuOpen(false)
+                          createFolder()
+                        }}
+                        className="w-full px-2.5 py-1 text-left text-[11.5px] text-[#2563eb] hover:bg-[#f4f5f8]"
+                      >
+                        + 新建分组…
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto px-2.5 py-2 space-y-1.5">
+                {groupedWorkflows.map(([folder, items]) => {
+                  const isUngrouped = folder === UNGROUPED
+                  if (isUngrouped && items.length === 0) return null
+                  const collapsed = collapsedFolders.has(folder)
+                  const isDropTarget = dragOverFolder === folder
+                  return (
+                    <div key={folder} className="space-y-1">
+                      {(folders.length > 0 || !isUngrouped) && (
+                        <div
+                          onDragOver={(e) => {
+                            e.preventDefault()
+                            e.dataTransfer.dropEffect = 'move'
+                            if (dragOverFolder !== folder) setDragOverFolder(folder)
+                          }}
+                          onDragLeave={(e) => {
+                            if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                              setDragOverFolder((v) => (v === folder ? null : v))
+                            }
+                          }}
+                          onDrop={(e) => handleDropOnFolder(e, folder)}
+                          className={cn(
+                            'group/folder flex items-center gap-1 px-1.5 py-1 rounded-lg transition-colors',
+                            isDropTarget
+                              ? 'bg-[#eff6ff] ring-1 ring-inset ring-[#bfdbfe]'
+                              : 'hover:bg-[#f4f5f8]'
+                          )}
+                        >
+                          <button
+                            onClick={() =>
+                              setCollapsedFolders((prev) => {
+                                const next = new Set(prev)
+                                if (next.has(folder)) next.delete(folder)
+                                else next.add(folder)
+                                return next
+                              })
+                            }
+                            className="flex items-center gap-1 min-w-0 flex-1 text-left"
+                          >
+                            <ChevronDown
+                              className={cn('w-3 h-3 text-[#94a3b8] shrink-0 transition-transform', collapsed && '-rotate-90')}
+                            />
+                            {collapsed ? (
+                              <Folder className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" />
+                            ) : (
+                              <FolderOpen className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" />
+                            )}
+                            {renamingFolder === folder ? (
+                              <input
+                                autoFocus
+                                defaultValue={folder}
+                                onClick={(e) => e.stopPropagation()}
+                                onBlur={(e) => renameFolder(folder, e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') renameFolder(folder, (e.target as HTMLInputElement).value)
+                                  if (e.key === 'Escape') setRenamingFolder(null)
+                                }}
+                                className="min-w-0 flex-1 h-5 px-1 rounded bg-white border border-[#2563eb]/40 text-[11.5px] text-[#18181b] focus:outline-none"
+                              />
+                            ) : (
+                              <span
+                                onDoubleClick={(e) => {
+                                  e.stopPropagation()
+                                  if (!isUngrouped) setRenamingFolder(folder)
+                                }}
+                                className="text-[11.5px] font-medium text-[#475569] truncate"
+                                title={isUngrouped ? undefined : '双击重命名'}
+                              >
+                                {isUngrouped ? '未分组' : folder}
+                              </span>
+                            )}
+                            <span className="text-[10px] text-[#94a3b8] font-mono tabular-nums shrink-0">{items.length}</span>
+                          </button>
+                          {!isUngrouped && (
+                            <button
+                              onClick={() => deleteFolder(folder)}
+                              className="p-1 rounded opacity-0 group-hover/folder:opacity-100 hover:bg-[#fef2f2] text-[#94a3b8] hover:text-[#dc2626] transition"
+                              title="删除分组（流程回到未分组）"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      )}
+                      {!collapsed && items.length === 0 && (
+                        <div className="ml-2 mr-1 px-2 py-1.5 rounded-lg border border-dashed border-[#e5e7ef] text-[10.5px] text-[#a1a1aa]">
+                          拖拽流程到这里
+                        </div>
+                      )}
+                      {!collapsed && items.map(renderWorkflowRow)}
+                    </div>
+                  )
+                })}
+                {groupedWorkflows.length === 0 && (
+                  <div className="px-2 py-6 text-center text-[11px] text-[#94a3b8]">没有匹配的流程</div>
+                )}
+              </div>
+            </>
+          )}
+
+          {/* Width drag handle, same look as the split resizer */}
+          {!leftCollapsed && (
+            <div
+              onMouseDown={startPanelResize('left')}
+              title="左右拖拽调整列表宽度"
+              className="group/resizer absolute top-0 right-0 bottom-0 w-1.5 cursor-col-resize hover:bg-[#3b82f6]/40 transition-colors flex items-center justify-center z-10"
+            >
+              <span className="w-[3px] h-9 rounded-full bg-transparent group-hover/resizer:bg-[#2563eb] transition-colors" />
+            </div>
+          )}
         </aside>
       )}
 
@@ -1320,7 +1821,17 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 })}
               </div>
 
-              {dirty && <Badge variant="amber" className="whitespace-nowrap shrink-0">未保存</Badge>}
+              {saving ? (
+                <Badge variant="blue" className="whitespace-nowrap shrink-0 gap-1">
+                  <Loader2 className="w-2.5 h-2.5 animate-spin" /> 保存中
+                </Badge>
+              ) : dirty ? (
+                <Badge variant="amber" className="whitespace-nowrap shrink-0">自动保存中…</Badge>
+              ) : autoSavedAt ? (
+                <span className="text-[10px] text-[#94a3b8] font-mono tabular-nums whitespace-nowrap shrink-0">
+                  已保存 {autoSavedAt}
+                </span>
+              ) : null}
             </div>
 
             {/* Right Execution & Utility Actions */}
@@ -1346,7 +1857,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 )}
               </Button>
 
-              <Button variant="secondary" size="sm" onClick={handleSave} disabled={saving} className="ml-0.5">
+              <Button variant="secondary" size="sm" onClick={() => handleSave()} disabled={saving} className="ml-0.5">
                 {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} 保存
               </Button>
               <Button
@@ -1844,10 +2355,20 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 />
                 <div
                   className={cn(
-                    'fixed right-0 top-14 bottom-0 z-40 w-[378px] max-w-[92vw] shrink-0 border-l border-[#e5e7ef] bg-white shadow-2xl flex flex-col',
-                    viewMode === 'steps' && 'xl:static xl:top-auto xl:bottom-auto xl:z-auto xl:shadow-none'
+                    'fixed right-0 top-14 bottom-0 z-40 max-w-[92vw] shrink-0 border-l border-[#e5e7ef] bg-white shadow-2xl flex flex-col',
+                    // `relative` (not `static`) so the drag handle anchors to the panel itself
+                    viewMode === 'steps' && 'xl:relative xl:top-0 xl:right-auto xl:bottom-auto xl:z-auto xl:shadow-none'
                   )}
+                  style={{ width: inspectorWidth }}
                 >
+                  {/* Width drag handle, same look as the other resizers */}
+                  <div
+                    onMouseDown={startPanelResize('right')}
+                    title="左右拖拽调整检查器宽度"
+                    className="group/resizer absolute top-0 left-0 bottom-0 w-1.5 cursor-col-resize hover:bg-[#3b82f6]/40 transition-colors flex items-center justify-center z-10"
+                  >
+                    <span className="w-[3px] h-9 rounded-full bg-transparent group-hover/resizer:bg-[#2563eb] transition-colors" />
+                  </div>
                   <StepInspector
                     step={selectedStep}
                     stepState={selectedStep ? stepStates[selectedStep.id] : undefined}

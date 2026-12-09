@@ -26,11 +26,14 @@ import {
   ArrowRight,
   Command,
   Download,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react'
 import { api, createEventSocket } from './api/client'
 import { AutoForgeAppIcon } from './components/ui/BrandIcons'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './components/ui/tooltip'
 import { Button } from './components/ui/button'
+import { cn } from './lib/utils'
 import type {
   ApprovalItem,
   BlueprintCase,
@@ -90,6 +93,7 @@ const TAB_TITLES: Record<StudioTab, { title: string; desc: string }> = {
 
 function DesktopStudioApp() {
   const [activeTab, setActiveTab] = useState<StudioTab>('dashboard')
+  const [navCollapsed, setNavCollapsed] = useState(false)
   const [workflows, setWorkflows] = useState<Workflow[]>([])
   const [blueprints, setBlueprints] = useState<BlueprintCase[]>([])
   const [schedules, setSchedules] = useState<Schedule[]>([])
@@ -111,6 +115,7 @@ function DesktopStudioApp() {
   const [recorderTick, setRecorderTick] = useState(0)
   const [liveLogs, setLiveLogs] = useState<RunLogEntry[]>([])
   const [consoleOpen, setConsoleOpen] = useState(false)
+  const [consoleHeight, setConsoleHeight] = useState(176)
   const [toasts, setToasts] = useState<ToastItem[]>([])
 
   // Mobile QR Pairing Modal
@@ -526,54 +531,114 @@ function DesktopStudioApp() {
     item.action()
   }
 
+  const startConsoleResize = (e: React.MouseEvent) => {
+    e.preventDefault()
+    const startY = e.clientY
+    const startH = consoleHeight
+    const maxH = typeof window !== 'undefined' ? Math.round(window.innerHeight * 0.7) : 600
+    const onMove = (ev: MouseEvent) => {
+      setConsoleHeight(Math.min(maxH, Math.max(100, startH - (ev.clientY - startY))))
+    }
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }
+
   return (
     <TooltipProvider delayDuration={250}>
     <div className="h-screen w-screen flex bg-[#f5f6f8] text-[#18181b] overflow-hidden select-none">
       {/* Left Navigation Sidebar — Crisp Architectural Shell with Airy Inner Navigation */}
-      <aside className="w-[220px] shrink-0 bg-white border-r border-[#e4e4e7] flex flex-col">
-        <div className="h-14 px-4 border-b border-[#f0f1f4] flex items-center gap-3">
-          <AutoForgeAppIcon className="w-8 h-8 shrink-0 drop-shadow-sm" />
-          <div className="min-w-0">
-            <div className="text-[14.5px] font-semibold tracking-tight text-[#18181b] leading-none">AutoForge</div>
-            <div className="text-[10px] font-mono text-[#a1a1aa] mt-1 tracking-wider">STUDIO · v{APP_VERSION}</div>
+      <aside
+        className="relative shrink-0 bg-white border-r border-[#e4e4e7] flex flex-col"
+        style={{ width: navCollapsed ? 56 : 220 }}
+      >
+        {navCollapsed ? (
+          /* Collapsed rail: logo only — click the logo to expand, nothing overlaps it */
+          <div className="h-14 shrink-0 border-b border-[#f0f1f4] flex items-center justify-center">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  onClick={() => setNavCollapsed(false)}
+                  className="group relative w-9 h-9 rounded-xl flex items-center justify-center hover:bg-[#f4f5f7] transition"
+                >
+                  <AutoForgeAppIcon className="w-7 h-7 shrink-0 drop-shadow-sm transition-opacity group-hover:opacity-0" />
+                  <PanelLeftOpen className="absolute w-4 h-4 text-[#2563eb] opacity-0 group-hover:opacity-100 transition-opacity" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="right">展开导航</TooltipContent>
+            </Tooltip>
           </div>
-        </div>
+        ) : (
+          <div className="h-14 shrink-0 px-4 border-b border-[#f0f1f4] flex items-center gap-3">
+            <AutoForgeAppIcon className="w-8 h-8 shrink-0 drop-shadow-sm" />
+            <div className="min-w-0 flex-1">
+              <div className="text-[14.5px] font-semibold tracking-tight text-[#18181b] leading-none">AutoForge</div>
+              <div className="text-[10px] font-mono text-[#a1a1aa] mt-1 tracking-wider">STUDIO · v{APP_VERSION}</div>
+            </div>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  onClick={() => setNavCollapsed(true)}
+                  className="p-1.5 rounded-lg text-[#71717a] hover:bg-[#f4f5f7] hover:text-[#18181b] transition"
+                >
+                  <PanelLeftClose className="w-4 h-4" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="right">收缩为图标</TooltipContent>
+            </Tooltip>
+          </div>
+        )}
 
-        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-6">
+        <nav className={cn('flex-1 overflow-y-auto py-4 space-y-6', navCollapsed ? 'px-1.5 space-y-4' : 'px-3')}>
           {navGroups.map((group) => (
             <div key={group.label} className="space-y-1">
-              <div className="px-3 pb-1 text-[10.5px] font-medium tracking-wider text-[#a1a1aa]">
-                {group.label}
-              </div>
+              {!navCollapsed && (
+                <div className="px-3 pb-1 text-[10.5px] font-medium tracking-wider text-[#a1a1aa]">
+                  {group.label}
+                </div>
+              )}
               {group.items.map((item) => {
                 const Icon = item.icon
                 const active = activeTab === item.id
-                return (
-                  <button
-                    key={item.id}
-                    onClick={() => setActiveTab(item.id)}
-                    className={`group relative w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-medium transition duration-150 ${
-                      active
-                        ? 'bg-[#eff6ff] text-[#1d4ed8]'
-                        : 'text-[#52525b] hover:bg-[#f4f5f7] hover:text-[#18181b]'
-                    }`}
-                  >
-                    <Icon className={`w-4 h-4 shrink-0 transition ${active ? 'text-[#2563eb]' : 'text-[#71717a] group-hover:text-[#18181b]'}`} />
-                    <span className="truncate">{item.label}</span>
-                    {item.badge && item.badge > 0 ? (
-                      <span
-                        className={`ml-auto px-2 py-0.5 text-[10px] font-mono rounded-full font-semibold tabular-nums ${
-                          item.id === 'approvals' ? 'bg-[#dc2626] text-white af-on-color' : 'bg-[#dbeafe] text-[#1d4ed8]'
-                        }`}
-                      >
-                        {item.badge}
-                      </span>
-                    ) : item.subtleTag ? (
-                      <span className="ml-auto text-[10.5px] font-mono text-[#a1a1aa] tabular-nums">
-                        {item.subtleTag}
-                      </span>
-                    ) : null}
+                const baseCls = cn(
+                  'group relative flex items-center rounded-xl text-[13px] font-medium transition duration-150',
+                  active
+                    ? 'bg-[#eff6ff] text-[#1d4ed8]'
+                    : 'text-[#52525b] hover:bg-[#f4f5f7] hover:text-[#18181b]',
+                  navCollapsed ? 'w-full justify-center px-0 py-2' : 'w-full gap-2.5 px-3 py-2'
+                )
+                const button = (
+                  <button key={item.id} onClick={() => setActiveTab(item.id)} className={baseCls}>
+                    <Icon className={cn('w-4 h-4 shrink-0 transition', active ? 'text-[#2563eb]' : 'text-[#71717a] group-hover:text-[#18181b]')} />
+                    {!navCollapsed && <span className="truncate">{item.label}</span>}
+                    {!navCollapsed &&
+                      (item.badge && item.badge > 0 ? (
+                        <span
+                          className={cn(
+                            'ml-auto px-2 py-0.5 text-[10px] font-mono rounded-full font-semibold tabular-nums',
+                            item.id === 'approvals' ? 'bg-[#dc2626] text-white af-on-color' : 'bg-[#dbeafe] text-[#1d4ed8]'
+                          )}
+                        >
+                          {item.badge}
+                        </span>
+                      ) : item.subtleTag ? (
+                        <span className="ml-auto text-[10.5px] font-mono text-[#a1a1aa] tabular-nums">{item.subtleTag}</span>
+                      ) : null)}
+                    {navCollapsed && item.badge && item.badge > 0 && (
+                      <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-[#dc2626]" />
+                    )}
                   </button>
+                )
+                return navCollapsed ? (
+                  <Tooltip key={item.id}>
+                    <TooltipTrigger asChild>{button}</TooltipTrigger>
+                    <TooltipContent side="right">{item.label}</TooltipContent>
+                  </Tooltip>
+                ) : (
+                  button
                 )
               })}
             </div>
@@ -581,51 +646,72 @@ function DesktopStudioApp() {
         </nav>
 
         {/* Bottom IDEA-style Preferences Trigger + Quiet Status Cluster */}
-        <div className="px-3 pb-2 pt-2.5 border-t border-[#f0f1f4]">
-          <button
-            onClick={() => openSettings('general')}
-            className="group w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-medium text-[#52525b] hover:bg-[#f4f5f7] hover:text-[#18181b] transition"
-            title="打开系统设置弹窗 (Ctrl+,)"
-          >
-            <Settings className="w-4 h-4 shrink-0 text-[#71717a] group-hover:text-[#18181b] transition" />
-            <span className="truncate">系统设置</span>
-            {updateInfo?.has_update ? (
-              <span className="ml-auto flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#eff6ff] text-[10px] font-medium text-[#1d4ed8]">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#2563eb] animate-pulse" />
-                新版
-              </span>
-            ) : (
-              <kbd className="af-kbd ml-auto text-[9.5px]">Ctrl+,</kbd>
-            )}
-          </button>
+        <div className={cn('pb-2 pt-2.5 border-t border-[#f0f1f4]', navCollapsed ? 'px-1.5' : 'px-3')}>
+          {navCollapsed ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  onClick={() => openSettings('general')}
+                  className="group relative w-full flex items-center justify-center py-2 rounded-xl text-[#52525b] hover:bg-[#f4f5f7] hover:text-[#18181b] transition"
+                  title="打开系统设置弹窗 (Ctrl+,)"
+                >
+                  <Settings className="w-4 h-4 shrink-0 text-[#71717a] group-hover:text-[#18181b] transition" />
+                  {updateInfo?.has_update && (
+                    <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-[#2563eb] animate-pulse" />
+                  )}
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="right">系统设置 (Ctrl+,)</TooltipContent>
+            </Tooltip>
+          ) : (
+            <button
+              onClick={() => openSettings('general')}
+              className="group w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-medium text-[#52525b] hover:bg-[#f4f5f7] hover:text-[#18181b] transition"
+              title="打开系统设置弹窗 (Ctrl+,)"
+            >
+              <Settings className="w-4 h-4 shrink-0 text-[#71717a] group-hover:text-[#18181b] transition" />
+              <span className="truncate">系统设置</span>
+              {updateInfo?.has_update ? (
+                <span className="ml-auto flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#eff6ff] text-[10px] font-medium text-[#1d4ed8]">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#2563eb] animate-pulse" />
+                  新版
+                </span>
+              ) : (
+                <kbd className="af-kbd ml-auto text-[9.5px]">Ctrl+,</kbd>
+              )}
+            </button>
+          )}
         </div>
 
-        <div className="mx-3 mb-3 px-3.5 py-2.5 rounded-xl bg-[#fafafa] border border-[#eceef2] text-[11px] space-y-1.5">
-          <div className="flex items-center justify-between text-[#71717a]">
-            <span className="flex items-center gap-1.5">
-              <span>引擎状态</span>
-              {envInfo?.mode === 'dev' && (
-                <span
-                  className="px-1.5 py-0.5 rounded bg-[#fffbeb] text-[#b45309] border border-[#fde68a] font-mono text-[9.5px] font-semibold"
-                  title="开发调试环境，与已安装正式版 .exe (:18765) 端口与数据完全隔离"
-                >
-                  DEV{envInfo.port ? ` :${envInfo.port}` : ''}
-                </span>
-              )}
-            </span>
-            <span className={`flex items-center gap-1.5 font-mono text-[10.5px] font-medium ${wsConnected ? 'text-[#15803d]' : 'text-[#dc2626]'}`}>
-              <span className={`w-1.5 h-1.5 rounded-full ${wsConnected ? 'bg-[#16a34a]' : 'bg-[#dc2626]'}`} />
-              {wsConnected ? '就绪' : '离线'}
-            </span>
-          </div>
-          <div className="flex items-center justify-between text-[#71717a]">
-            <span>搜索 / 急停</span>
-            <div className="flex items-center gap-1">
-              <kbd className="af-kbd">Ctrl+K</kbd>
-              <kbd className="af-kbd text-[#dc2626]">F12</kbd>
+        {!navCollapsed && (
+          <div className="mx-3 mb-3 px-3.5 py-2.5 rounded-xl bg-[#fafafa] border border-[#eceef2] text-[11px] space-y-1.5">
+            <div className="flex items-center justify-between text-[#71717a]">
+              <span className="flex items-center gap-1.5">
+                <span>引擎状态</span>
+                {envInfo?.mode === 'dev' && (
+                  <span
+                    className="px-1.5 py-0.5 rounded bg-[#fffbeb] text-[#b45309] border border-[#fde68a] font-mono text-[9.5px] font-semibold"
+                    title="开发调试环境，与已安装正式版 .exe (:18765) 端口与数据完全隔离"
+                  >
+                    DEV{envInfo.port ? ` :${envInfo.port}` : ''}
+                  </span>
+                )}
+              </span>
+              <span className={`flex items-center gap-1.5 font-mono text-[10.5px] font-medium ${wsConnected ? 'text-[#15803d]' : 'text-[#dc2626]'}`}>
+                <span className={`w-1.5 h-1.5 rounded-full ${wsConnected ? 'bg-[#16a34a]' : 'bg-[#dc2626]'}`} />
+                {wsConnected ? '就绪' : '离线'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-[#71717a]">
+              <span>搜索 / 急停</span>
+              <div className="flex items-center gap-1">
+                <kbd className="af-kbd">Ctrl+K</kbd>
+                <kbd className="af-kbd text-[#dc2626]">F12</kbd>
+              </div>
             </div>
           </div>
-        </div>
+        )}
+
       </aside>
 
       {/* Main Content Area */}
@@ -851,7 +937,18 @@ function DesktopStudioApp() {
 
         {/* Collapsible Live Log Terminal Drawer — Clean Google Console Drawer */}
         {consoleOpen && (
-          <div className="h-44 shrink-0 border-t border-slate-200 bg-white flex flex-col select-text">
+          <div
+            className="relative shrink-0 border-t border-slate-200 bg-white flex flex-col select-text"
+            style={{ height: consoleHeight }}
+          >
+            {/* Height drag handle — consistent look with the column resizers */}
+            <div
+              onMouseDown={startConsoleResize}
+              title="上下拖拽调整日志高度"
+              className="group/resizer absolute top-0 inset-x-0 h-1.5 cursor-row-resize hover:bg-[#3b82f6]/40 transition-colors flex items-center justify-center z-10"
+            >
+              <span className="w-9 h-[3px] rounded-full bg-transparent group-hover/resizer:bg-[#2563eb] transition-colors" />
+            </div>
             <div className="px-4 py-1.5 border-b border-slate-100 bg-[#f8fafd] flex items-center justify-between text-xs">
               <span className="font-medium text-[#202124] flex items-center gap-1.5">
                 <Terminal className="w-3.5 h-3.5 text-[#1a73e8]" /> 实时运行日志
