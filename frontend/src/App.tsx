@@ -334,7 +334,18 @@ function DesktopStudioApp() {
         } else if (evt.type === 'run_log') {
           setLiveLogs((prev) => [...prev.slice(-300), evt.data])
         } else if (evt.type === 'run_finished') {
-          if (evt.data.step_states) setStepStates(evt.data.step_states)
+          if (evt.data.step_states) {
+            if (evt.data.status === 'stopped') {
+              // 手动停止：清掉耗时/进度，恢复画布原样；仅保留异常步骤标记，便于定位
+              setStepStates((prev) =>
+                Object.fromEntries(
+                  Object.entries(prev).filter(([, v]) => v.status === 'error' || v.status === 'error_paused')
+                )
+              )
+            } else {
+              setStepStates(evt.data.step_states)
+            }
+          }
           refreshAll()
           const st = evt.data.status
           notify(
@@ -872,6 +883,7 @@ function DesktopStudioApp() {
               selectedId={selectedWorkflowId}
               activeRun={activeRuns[0] || null}
               stepStates={stepStates}
+              onClearRunStates={() => setStepStates({})}
               liveVars={liveVars}
               recorderTick={recorderTick}
               onSelect={setSelectedWorkflowId}

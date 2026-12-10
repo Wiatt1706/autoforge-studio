@@ -48,20 +48,25 @@ import {
 } from 'lucide-react'
 import { api } from '../../api/client'
 import { createNewStep } from '../../constants/actions'
-import type { ActiveRunInfo, StepExecState, Workflow, WorkflowDiagnosis, WorkflowStep } from '../../types'
+import type { ActiveRunInfo, StepExecState, Workflow, WorkflowDiagnosis, WorkflowInput, WorkflowOutput, WorkflowStep } from '../../types'
 import { StepInspector } from './StepInspector'
 import { ScriptModeEditor } from './ScriptModeEditor'
 import { ActionPickerPopover } from './ActionPickerPopover'
 import { StepFlowCanvas } from './StepFlowCanvas'
 import {
+  collectAllStepIds,
   countAllSteps,
   countWorkflowReferences,
   deleteManyStepsInTree,
   deleteStepInTree,
   duplicateStepInTree,
   findStepInTree,
+  findStepLocation,
+  findCommonSelectionList,
   insertStepAtLocation,
+  mapStepsInTree,
   moveStepRelative,
+  moveStepsToLocation,
   moveStepToLocation,
   updateStepInTree,
   type BranchKey,
@@ -79,6 +84,7 @@ interface Props {
   selectedId: string | null
   activeRun: ActiveRunInfo | null
   stepStates: Record<string, StepExecState>
+  onClearRunStates?: () => void
   liveVars: Record<string, any>
   recorderTick: number
   onSelect: (id: string) => void
@@ -127,6 +133,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   activeRun,
   stepStates,
   liveVars,
+  onClearRunStates,
   recorderTick,
   onSelect,
   onRefresh,
@@ -197,6 +204,47 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   const [packMode, setPackMode] = useState(false)
   const [packIds, setPackIds] = useState<string[]>([])
   const packIdSet = useMemo(() => new Set(packIds), [packIds])
+
+  // 快捷键：Ctrl/⌘+A 全选 · Delete/Backspace 删除选中 · Esc 逐级退出（清选择 → 退多选 → 取消步骤激活）
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const el = document.activeElement as HTMLElement | null
+      const typing = !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)
+      if (typing) return
+      // 弹层/对话框打开时交给它们自己处理 Esc
+      const layerOpen = !!document.querySelector('[data-radix-popper-content-wrapper], [role="dialog"]')
+      if (e.key === 'Escape' && !layerOpen) {
+        if (packIds.length > 0) {
+          e.preventDefault()
+          setPackIds([])
+          return
+        }
+        if (packMode) {
+          e.preventDefault()
+          setPackMode(false)
+          setPackIds([])
+          return
+        }
+        if (selectedStepId) {
+          e.preventDefault()
+          setSelectedStepId(null)
+          setShowInspector(false)
+        }
+        return
+      }
+      if (packMode && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+        e.preventDefault()
+        setPackIds(collectAllStepIds(draftRef.current?.steps || []))
+        return
+      }
+      if (packIds.length > 0 && (e.key === 'Delete' || e.key === 'Backspace')) {
+        e.preventDefault()
+        handleBatchDelete()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [packMode, packIds, selectedStepId])
 
   // High-fidelity Recorder state & options
   const [recording, setRecording] = useState(false)
@@ -583,6 +631,8 @@ export const WorkflowWorkbench: React.FC<Props> = ({
         steps: synced.steps,
         script_code: latestCode,
         variables: parsedVars,
+        inputs: synced.inputs || [],
+        outputs: synced.outputs || [],
         settings: synced.settings,
         hotkey: synced.hotkey || null,
       })
@@ -737,13 +787,16 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   /** Extract selected steps in Multi-Select mode into a reusable Component Sub-Workflow! */
   const handleExtractSelectedAsComponent = async () => {
     if (!draft || packIds.length === 0) return
-    const idSet = new Set(packIds)
-    const firstIdx = draft.steps.findIndex((s) => idSet.has(s.id))
-    if (firstIdx < 0) return
-    const lastIdx = draft.steps.reduce((acc, s, i) => (idSet.has(s.id) ? i : acc), firstIdx)
-    const block = draft.steps.slice(firstIdx, lastIdx + 1)
-    const before = draft.steps.slice(0, firstIdx)
-    const after = draft.steps.slice(lastIdx + 1)
+    const common = findCommonSelectionList(draft.steps, new Set(packIds))
+    if (!common) {
+      onNotify('所选步骤跨层级，无法抽离为组件；请只选择同一层级的步骤', 'warn')
+      return
+    }
+    const firstIdx = common.indices[0]
+    const lastIdx = common.indices[common.indices.length - 1]
+    const block = common.list.slice(firstIdx, lastIdx + 1)
+    const before = common.list.slice(0, firstIdx)
+    const after = common.list.slice(lastIdx + 1)
 
     const compCount = workflows.filter((w) => w.category === '组件流程').length
     const defaultName = `组件 ${compCount + 1} · ${block.find((s) => s.type !== 'wait')?.name.slice(0, 12) || '子流程'}`
@@ -761,7 +814,14 @@ export const WorkflowWorkbench: React.FC<Props> = ({
       const callStep = createNewStep('call_workflow')
       callStep.name = `调用组件：${created.name}`
       callStep.params = { workflow_id: created.id, variables: '{}' }
-      commitSteps([...before, callStep, ...after], { immediateCode: true })
+      const nextList = [...before, callStep, ...after]
+      const nextSteps = common.parentId
+        ? updateStepInTree(draft.steps, common.parentId, (s) => ({
+            ...s,
+            [common.branch as BranchKey]: nextList,
+          }))
+        : nextList
+      commitSteps(nextSteps, { immediateCode: true })
       await onRefresh()
       setPackMode(false)
       setPackIds([])
@@ -900,17 +960,18 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     }
   }
 
-  /** Batch wrap selected root steps into a Loop List / Generic Loop / IF Condition container */
+  /** Batch wrap selected steps into a Loop List / Generic Loop / IF Condition container (works inside any nesting level) */
   const handlePackSelectedIntoContainer = (containerType: 'loop_list' | 'loop' | 'condition_if') => {
     if (!draft || packIds.length === 0) return
-    const idSet = new Set(packIds)
-    const firstIdx = draft.steps.findIndex((s) => idSet.has(s.id))
-    if (firstIdx < 0) return
-    const lastIdx = draft.steps.reduce((acc, s, i) => (idSet.has(s.id) ? i : acc), firstIdx)
-
-    const block = draft.steps.slice(firstIdx, lastIdx + 1)
-    const before = draft.steps.slice(0, firstIdx)
-    const after = draft.steps.slice(lastIdx + 1)
+    // 支持嵌套层级：只要所选步骤同属一个父级/分支即可在原地打包
+    const common = findCommonSelectionList(draft.steps, new Set(packIds))
+    if (!common) {
+      onNotify('所选步骤跨层级，无法打包；请只选择同一层级的步骤', 'warn')
+      return
+    }
+    const firstIdx = common.indices[0]
+    const lastIdx = common.indices[common.indices.length - 1]
+    const block = common.list.slice(firstIdx, lastIdx + 1)
     const carriedWaits = block.filter((s) => s.type === 'wait').length
     const opCount = block.filter((s) => s.type !== 'wait').length
 
@@ -923,20 +984,32 @@ export const WorkflowWorkbench: React.FC<Props> = ({
       container.name = `条件分支（含 ${opCount} 个操作）`
     }
     container.children = block
-    commitSteps([...before, container, ...after], { immediateCode: true })
+    const nextList = [...common.list.slice(0, firstIdx), container, ...common.list.slice(lastIdx + 1)]
+    const nextSteps = common.parentId
+      ? updateStepInTree(draft.steps, common.parentId, (s) => ({
+          ...s,
+          [common.branch as BranchKey]: nextList,
+        }))
+      : nextList
+    commitSteps(nextSteps, { immediateCode: true })
     setPackMode(false)
     setPackIds([])
     setSelectedStepId(container.id)
     setShowInspector(true)
-    onNotify(`已将第 ${firstIdx + 1}–${lastIdx + 1} 步打包进「${container.name}」`, 'success')
+    onNotify(`已打包 ${block.length} 个步骤进「${container.name}」`, 'success')
   }
 
   const handleBatchToggleEnabled = () => {
     if (!draft || packIds.length === 0) return
     const idSet = new Set(packIds)
-    const selectedSteps = draft.steps.filter((s) => idSet.has(s.id))
-    const shouldEnable = selectedSteps.some((s) => !s.enabled)
-    const nextSteps = draft.steps.map((s) => (idSet.has(s.id) ? { ...s, enabled: shouldEnable } : s))
+    let shouldEnable = false
+    mapStepsInTree(draft.steps, (s) => {
+      if (idSet.has(s.id) && !s.enabled) shouldEnable = true
+      return s
+    })
+    const nextSteps = mapStepsInTree(draft.steps, (s) =>
+      idSet.has(s.id) ? { ...s, enabled: shouldEnable } : s
+    )
     commitSteps(nextSteps, { immediateCode: true })
     onNotify(`已批量${shouldEnable ? '启用' : '禁用'} ${packIds.length} 个步骤`, 'info')
   }
@@ -1074,6 +1147,10 @@ export const WorkflowWorkbench: React.FC<Props> = ({
       onTogglePackId: (stepId: string) => {
         setPackIds((prev) => (prev.includes(stepId) ? prev.filter((x) => x !== stepId) : [...prev, stepId]))
       },
+      onAddPackId: (stepId: string) => {
+        setPackIds((prev) => (prev.includes(stepId) ? prev : [...prev, stepId]))
+      },
+      onSetPackIds: (ids: string[]) => setPackIds(ids),
       onDropStep: (draggedId: string, targetParentId: string | null, targetBranch: BranchKey | null, targetIndex: number) => {
         const cur = draftRef.current
         if (!cur) return
@@ -1081,6 +1158,17 @@ export const WorkflowWorkbench: React.FC<Props> = ({
         if (nextSteps !== cur.steps) {
           commitSteps(nextSteps, { immediateCode: true })
         }
+      },
+      onDropSteps: (draggedIds: string[], targetParentId: string | null, targetBranch: BranchKey | null, targetIndex: number) => {
+        const cur = draftRef.current
+        if (!cur || draggedIds.length === 0) return
+        if (draggedIds.length === 1) {
+          const nextSteps = moveStepToLocation(cur.steps, draggedIds[0], targetParentId, targetBranch, targetIndex)
+          if (nextSteps !== cur.steps) commitSteps(nextSteps, { immediateCode: true })
+          return
+        }
+        const nextSteps = moveStepsToLocation(cur.steps, draggedIds, targetParentId, targetBranch, targetIndex)
+        if (nextSteps !== cur.steps) commitSteps(nextSteps, { immediateCode: true })
       },
     }),
     [commitSteps, handleOpenCodeForStep, handleOpenSubWorkflow]
@@ -1971,6 +2059,16 @@ export const WorkflowWorkbench: React.FC<Props> = ({
             </div>
           )}
 
+          {/* 运行结束后残留状态的手动复位入口（异常/完成想回到干净画布时使用） */}
+          {!isCurrentWfRunning && Object.keys(stepStates).length > 0 && (
+            <div className="px-4 py-1.5 bg-[#f8fafc] border-b border-[#e5e7ef] flex items-center justify-between gap-2">
+              <span className="text-[11px] text-[#64748b] truncate">已保留上次运行的耗时与状态标记</span>
+              <Button variant="ghost" size="xs" onClick={onClearRunStates}>
+                <RotateCcw className="w-3 h-3" /> 清除运行状态
+              </Button>
+            </div>
+          )}
+
           {/* Unified Recording & Flow Action Bar */}
           <div className="px-4 py-2 bg-[#fafbfd] border-b border-[#e5e7ef] space-y-2">
             <div className="flex items-center gap-2 flex-wrap">
@@ -2129,9 +2227,26 @@ export const WorkflowWorkbench: React.FC<Props> = ({
             {packMode && viewMode !== 'code' && (
               <div className="px-3.5 py-2 rounded-xl bg-[#eff6ff] border border-[#bfdbfe] flex items-center justify-between gap-2 text-xs flex-wrap">
                 <span className="text-[#1e3a8a] font-medium">
-                  已选 <strong className="font-mono">{packIds.length}</strong> 步 — 打包容器时会自动携带首尾间的等待节奏
+                  已选 <strong className="font-mono">{packIds.length}</strong> 步 — 空白处拖拽框选 · Shift 点击加选 · Ctrl/⌘+A 全选 · 拖动任意选中项整体移动 · Esc 逐级退出
                 </span>
                 <div className="flex items-center gap-1.5 flex-wrap">
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() => setPackIds(collectAllStepIds(draft.steps))}
+                    title="全选所有层级步骤 (Ctrl/⌘+A)"
+                  >
+                    <Check className="w-3 h-3 text-[#2563eb]" /> 全选
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    disabled={packIds.length === 0}
+                    onClick={() => setPackIds([])}
+                    title="清空选择 (Esc)"
+                  >
+                    清空
+                  </Button>
                   <Button
                     variant="outline"
                     size="xs"
@@ -2393,10 +2508,12 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                     onInsertBefore={(sid, stepType, customParams) => {
                       const ns = createNewStep(stepType)
                       if (customParams) ns.params = { ...ns.params, ...customParams }
-                      const idx = draft.steps.findIndex((s) => s.id === sid)
-                      const next = [...draft.steps]
-                      if (idx >= 0) next.splice(idx, 0, ns)
-                      else next.push(ns)
+                      // 必须插到目标步骤真正所在的位置：嵌套在循环/条件里的输入框，
+                      // 若插到主流程末尾，取数步骤会在循环之后才执行，变量永远取不到。
+                      const loc = findStepLocation(draft.steps, sid)
+                      const next = loc
+                        ? insertStepAtLocation(draft.steps, loc.parentId, loc.branch, ns, loc.index)
+                        : [...draft.steps, ns]
                       commitSteps(next, { immediateCode: true })
                       setSelectedStepId(ns.id)
                       onNotify(`已在当前步骤前插入「${ns.name}」`, 'success')
@@ -2579,6 +2696,159 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                     setDirty(true)
                   }}
                 />
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="af-label">输入契约（被其他流程调用时只接收这些参数）</label>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      const next: WorkflowInput[] = [
+                        ...(draft.inputs || []),
+                        { key: '', type: 'string', required: false, default: null, desc: '' },
+                      ]
+                      patchDraft({ inputs: next })
+                    }}
+                  >
+                    <Plus className="w-3.5 h-3.5" /> 添加参数
+                  </Button>
+                </div>
+                <div className="text-[11px] text-[#64748b] leading-relaxed">
+                  声明后，本流程被调用时<b>只接收这里声明的参数</b>（不再继承父流程变量），在步骤里用{' '}
+                  <code className="font-mono">{'{{in.参数名}}'}</code> 读取；必填缺失会在运行时直接报错，未声明的传参会被忽略并告警。
+                </div>
+                {(draft.inputs || []).map((inp, idx) => (
+                  <div key={idx} className="p-2 rounded-lg border border-[#e4e6ed] space-y-1.5">
+                    <div className="grid grid-cols-12 gap-1.5 items-center">
+                      <input
+                        className="af-input col-span-4 font-mono text-xs"
+                        placeholder="参数名"
+                        value={inp.key}
+                        onChange={(e) => {
+                          const next = [...(draft.inputs || [])]
+                          next[idx] = { ...next[idx], key: e.target.value }
+                          patchDraft({ inputs: next })
+                        }}
+                      />
+                      <SimpleSelect
+                        className="col-span-3 text-xs"
+                        value={inp.type || 'string'}
+                        onValueChange={(v) => {
+                          const next = [...(draft.inputs || [])]
+                          next[idx] = { ...next[idx], type: v as WorkflowInput['type'] }
+                          patchDraft({ inputs: next })
+                        }}
+                        options={[
+                          { value: 'string', label: '文本' },
+                          { value: 'number', label: '数字' },
+                          { value: 'boolean', label: '布尔' },
+                          { value: 'json', label: 'JSON' },
+                          { value: 'any', label: '任意' },
+                        ]}
+                      />
+                      <label className="col-span-3 flex items-center gap-1 text-[11px] text-[#64748b]">
+                        <input
+                          type="checkbox"
+                          checked={!!inp.required}
+                          onChange={(e) => {
+                            const next = [...(draft.inputs || [])]
+                            next[idx] = { ...next[idx], required: e.target.checked }
+                            patchDraft({ inputs: next })
+                          }}
+                        />
+                        必填
+                      </label>
+                      <button
+                        type="button"
+                        className="col-span-2 flex justify-end"
+                        onClick={() => patchDraft({ inputs: (draft.inputs || []).filter((_, i) => i !== idx) })}
+                      >
+                        <Trash2 className="w-3.5 h-3.5 text-rose-500" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-12 gap-1.5">
+                      <input
+                        className="af-input col-span-5 font-mono text-xs"
+                        placeholder="默认值（可留空）"
+                        value={
+                          inp.default === null || inp.default === undefined
+                            ? ''
+                            : typeof inp.default === 'object'
+                              ? JSON.stringify(inp.default)
+                              : String(inp.default)
+                        }
+                        onChange={(e) => {
+                          const next = [...(draft.inputs || [])]
+                          next[idx] = { ...next[idx], default: e.target.value === '' ? null : e.target.value }
+                          patchDraft({ inputs: next })
+                        }}
+                      />
+                      <input
+                        className="af-input col-span-7 text-xs"
+                        placeholder="说明（给调用方看）"
+                        value={inp.desc || ''}
+                        onChange={(e) => {
+                          const next = [...(draft.inputs || [])]
+                          next[idx] = { ...next[idx], desc: e.target.value }
+                          patchDraft({ inputs: next })
+                        }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="af-label">输出契约（只有声明的变量会回传调用方）</label>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      const next: WorkflowOutput[] = [...(draft.outputs || []), { key: '', desc: '' }]
+                      patchDraft({ outputs: next })
+                    }}
+                  >
+                    <Plus className="w-3.5 h-3.5" /> 添加输出
+                  </Button>
+                </div>
+                <div className="text-[11px] text-[#64748b] leading-relaxed">
+                  声明输入或输出契约后，本流程的内部变量<b>不会</b>再全量回写父流程，只有这里列出的变量会回传（也可用{' '}
+                  <code className="font-mono">out.变量名</code> 写入）。
+                </div>
+                {(draft.outputs || []).map((out, idx) => (
+                  <div key={idx} className="grid grid-cols-12 gap-1.5 items-center">
+                    <input
+                      className="af-input col-span-4 font-mono text-xs"
+                      placeholder="变量名"
+                      value={out.key}
+                      onChange={(e) => {
+                        const next = [...(draft.outputs || [])]
+                        next[idx] = { ...next[idx], key: e.target.value }
+                        patchDraft({ outputs: next })
+                      }}
+                    />
+                    <input
+                      className="af-input col-span-7 text-xs"
+                      placeholder="说明"
+                      value={out.desc || ''}
+                      onChange={(e) => {
+                        const next = [...(draft.outputs || [])]
+                        next[idx] = { ...next[idx], desc: e.target.value }
+                        patchDraft({ outputs: next })
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="col-span-1 flex justify-end"
+                      onClick={() => patchDraft({ outputs: (draft.outputs || []).filter((_, i) => i !== idx) })}
+                    >
+                      <Trash2 className="w-3.5 h-3.5 text-rose-500" />
+                    </button>
+                  </div>
+                ))}
               </div>
 
               <div className="p-4 rounded-xl bg-[#f5f3ff] border border-[#ddd6fe] space-y-2">

@@ -702,10 +702,15 @@ export function buildStepVisualSummary(
       const out = String(p.item_var || 'card_text')
       outputVar = out
       const sm = p.source_mode || 'web_cards'
+      const flt = p.filter && typeof p.filter === 'object' ? p.filter : null
+      const fltCount = flt && flt.enabled && Array.isArray(flt.conditions) ? flt.conditions.length : 0
       if (sm === 'web_cards') {
-        chips.push({ kind: 'selector', prefix: '网页卡片', label: p.selector || '待拾取' })
+        chips.push({ kind: 'selector', prefix: '网页元素', label: p.selector || '待选择元素' })
+        if (p.tab_match) chips.push({ kind: 'flag', label: `标签页:${String(p.tab_match).slice(0, 12)}` })
+        else if (p.tab_index !== null && p.tab_index !== undefined && p.tab_index !== '')
+          chips.push({ kind: 'flag', label: `标签页#${Number(p.tab_index) + 1}` })
       } else if (sm === 'uia_items') {
-        chips.push({ kind: 'target', prefix: '桌面列表', label: p.window_title || '继承前序窗口' })
+        chips.push({ kind: 'target', prefix: '桌面控件', label: p.window_title || p.uia_control_type || '待选择元素' })
       } else if (sm === 'ocr_items') {
         chips.push({ kind: 'text', prefix: 'OCR卡片', value: p.query || '待填文字' })
       } else if (sm === 'image_items') {
@@ -717,12 +722,13 @@ export function buildStepVisualSummary(
       if (sm !== 'web_cards' && sm !== 'uia_items' && p.window_title) {
         chips.push({ kind: 'flag', label: String(p.window_title).slice(0, 14) })
       }
+      if (fltCount > 0) chips.push({ kind: 'flag', label: `过滤×${fltCount}`, tone: 'amber' })
       chips.push({ kind: 'flag', label: p.click_before_children === false ? '卡内操作' : '点开卡片', tone: 'emerald' })
       if (p.max_items) chips.push({ kind: 'flag', label: `限${p.max_items}张` })
       if (p.dedupe !== false) chips.push({ kind: 'flag', label: '防重' })
       if (p.auto_scroll !== false) chips.push({ kind: 'flag', label: '滚屏' })
       chips.push({ kind: 'var_out', name: out })
-      plainText = `遍历卡片 → {{${out}}}`
+      plainText = `遍历列表 → {{${out}}}`
       break
     }
 
@@ -798,6 +804,17 @@ export function buildStepVisualSummary(
       const entries = Object.entries(varsObj).slice(0, 2)
       for (const [k, v] of entries) {
         chips.push({ kind: 'selector', label: `${k}=${String(v).slice(0, 16)}` })
+      }
+      const subInputs = targetWf?.inputs || []
+      const subOutputs = targetWf?.outputs || []
+      if (subInputs.length > 0 || subOutputs.length > 0) {
+        chips.push({ kind: 'flag', label: `契约 入${subInputs.length}/出${subOutputs.length}`, tone: 'emerald' })
+      } else if (targetWf) {
+        chips.push({ kind: 'flag', label: '全量继承', tone: 'amber' })
+      }
+      if (p.save_to) {
+        chips.push({ kind: 'var_out', name: String(p.save_to) })
+        outputVar = String(p.save_to)
       }
       plainText = `调用子流程 ${wfName}`
       break

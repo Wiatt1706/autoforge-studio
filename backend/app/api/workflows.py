@@ -108,6 +108,8 @@ def duplicate_workflow(workflow_id: str):
         steps=orig.steps,
         script_code=orig.script_code,
         variables=orig.variables,
+        inputs=orig.inputs,
+        outputs=orig.outputs,
         settings=orig.settings,
         hotkey=None,
     )

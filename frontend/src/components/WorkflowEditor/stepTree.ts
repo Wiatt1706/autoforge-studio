@@ -86,6 +86,69 @@ export function deleteManyStepsInTree(steps: WorkflowStep[], idSet: Set<string>)
     }))
 }
 
+/** 收集树中全部步骤 id（含任意嵌套层级），用于全选 */
+export function collectAllStepIds(steps: WorkflowStep[]): string[] {
+  const ids: string[] = []
+  const walk = (list: WorkflowStep[]) => {
+    for (const s of list) {
+      ids.push(s.id)
+      if (s.children?.length) walk(s.children)
+      if (s.else_children?.length) walk(s.else_children)
+    }
+  }
+  walk(steps)
+  return ids
+}
+
+/** 对树中每个步骤（含任意嵌套层级）应用更新 */
+export function mapStepsInTree(
+  steps: WorkflowStep[],
+  updater: (s: WorkflowStep) => WorkflowStep
+): WorkflowStep[] {
+  return steps.map((s) => {
+    const next = updater(s)
+    return {
+      ...next,
+      children: next.children?.length ? mapStepsInTree(next.children, updater) : next.children,
+      else_children: next.else_children?.length ? mapStepsInTree(next.else_children, updater) : next.else_children,
+    }
+  })
+}
+
+/**
+ * 找到同时包含所有选中步骤的那一层列表（同一父级/分支）。
+ * 选中步骤跨层级时返回 null —— 打包只能在同级内完成。
+ */
+export function findCommonSelectionList(
+  steps: WorkflowStep[],
+  idSet: Set<string>
+): { list: WorkflowStep[]; parentId: string | null; branch: BranchKey | null; indices: number[] } | null {
+  if (idSet.size === 0) return null
+  const examine = (
+    list: WorkflowStep[],
+    parentId: string | null,
+    branch: BranchKey | null
+  ): { list: WorkflowStep[]; parentId: string | null; branch: BranchKey | null; indices: number[] } | null => {
+    const indices = list.reduce<number[]>((acc, s, i) => {
+      if (idSet.has(s.id)) acc.push(i)
+      return acc
+    }, [])
+    if (indices.length === idSet.size) return { list, parentId, branch, indices }
+    for (const s of list) {
+      if (s.children?.length) {
+        const found = examine(s.children, s.id, 'children')
+        if (found) return found
+      }
+      if (s.else_children?.length) {
+        const found = examine(s.else_children, s.id, 'else_children')
+        if (found) return found
+      }
+    }
+    return null
+  }
+  return examine(steps, null, null)
+}
+
 export function findStepInTree(steps: WorkflowStep[], targetId: string): WorkflowStep | null {
   for (const s of steps) {
     if (s.id === targetId) return s
@@ -230,8 +293,56 @@ export function moveStepToLocation(
   return insertStepAtLocation(withoutDragged, targetParentId, targetBranch, draggedStep, insertIdx)
 }
 
-export function moveStepRelative(steps: WorkflowStep[], targetId: string, dir: -1 | 1): WorkflowStep[] {
-  const loc = findStepLocation(steps, targetId)
+/** 批量移动：把多个步骤（含跨父级）整体搬到目标位置，保持相对顺序 */
+export function moveStepsToLocation(
+  steps: WorkflowStep[],
+  draggedIds: string[],
+  targetParentId: string | null,
+  targetBranch: BranchKey | null,
+  targetIndex: number
+): WorkflowStep[] {
+  const idSet = new Set(draggedIds)
+  if (idSet.size === 0) return steps
+  // 目标位于被拖动的子树内 → 非法
+  for (const id of draggedIds) {
+    if (targetParentId && (targetParentId === id || isDescendantOf(steps, id, targetParentId))) {
+      return steps
+    }
+  }
+  // 文档顺序收集；命中祖先时不再深入，避免父子重复移动
+  const picked: WorkflowStep[] = []
+  const walk = (list: WorkflowStep[]) => {
+    for (const s of list) {
+      if (idSet.has(s.id)) {
+        picked.push(s)
+        continue
+      }
+      if (s.children?.length) walk(s.children)
+      if (s.else_children?.length) walk(s.else_children)
+    }
+  }
+  walk(steps)
+  if (picked.length === 0) return steps
+
+  // 同列表内移动时修正插入位置（原位置在目标之前的元素被移除后整体前移）
+  let insertIdx = targetIndex
+  for (const p of picked) {
+    const loc = findStepLocation(steps, p.id)
+    if (loc && loc.parentId === targetParentId && loc.branch === targetBranch && loc.index < targetIndex) {
+      insertIdx--
+    }
+  }
+  insertIdx = Math.max(0, insertIdx)
+
+  let next = deleteManyStepsInTree(steps, new Set(picked.map((p) => p.id)))
+  for (const p of picked) {
+    next = insertStepAtLocation(next, targetParentId, targetBranch, p, insertIdx)
+    insertIdx++
+  }
+  return next
+}
+
+export function moveStepRelative(steps: WorkflowStep[], targetId: string, dir: -1 | 1): WorkflowStep[] {  const loc = findStepLocation(steps, targetId)
   if (!loc) return steps
   const list =
     !loc.parentId || !loc.branch

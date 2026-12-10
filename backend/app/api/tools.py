@@ -5,9 +5,12 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from app.config import SERVER_PORT, get_lan_ips
+from app.core.list_filter import describe_filter, normalize_filter, split_items
 from app.core.overlay_tools import (
     run_crop_region_subprocess,
+    run_highlight_rects_async,
     run_pick_control_subprocess,
+    run_pick_list_subprocess,
     run_pick_point_subprocess,
     toolbox_manager,
 )
@@ -19,6 +22,7 @@ from app.core.vision_engine import VisionEngine, capture_to_base64_jpeg
 from app.core.web_engine import (
     check_cdp_status,
     launch_browser_with_cdp,
+    pick_list_items_over_cdp,
     pick_similar_web_elements_over_cdp,
     pick_web_element_over_cdp,
 )
@@ -970,62 +974,231 @@ def browser_pick_similar(req: WebPickReq = WebPickReq()):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+class ListPickWebReq(BaseModel):
+    cdp_url: str = "http://127.0.0.1:9222"
+    tab_index: Optional[int] = None
+    tab_match: str = ""
+    auto_hide_studio: bool = True
+    mode: str = "items"  # items = 选循环项；inner = 在已保存的循环项内部选点击目标
+    selector: str = ""
+
+
+class ListPickDesktopReq(BaseModel):
+    window_title: str = ""
+    hwnd: int = 0
+    process_pattern: str = ""
+    auto_hide_studio: bool = True
+
+
 class ListPreviewReq(BaseModel):
     source_mode: str = "ocr_items"  # web_cards | uia_items | ocr_items | image_items | grid_step
     selector: str = ""
     cdp_url: str = "http://127.0.0.1:9222"
+    tab_index: Optional[int] = None
+    tab_match: str = ""
     query: str = ""
     exact: bool = False
     template: str = ""
     confidence: float = 0.82
     region: Optional[dict[str, int]] = None
     window_title: str = ""
+    window_hwnd: int = 0
     uia_control_type: str = "ListItemControl,DataItemControl,TreeItemControl"
     uia_control_name: str = ""
+    uia_class_name: str = ""
+    uia_automation_id: str = ""
+    uia_container: Optional[dict[str, Any]] = None
+    uia_size: Optional[dict[str, int]] = None
     start_x: int = 0
     start_y: int = 0
     step_x: int = 0
     step_y: int = 90
     count: int = 6
+    filter: Optional[Any] = None
+    highlight: bool = False
+    highlight_ms: int = 6000
+
+
+@router.get("/browser/tabs")
+def browser_tabs(cdp_url: str = "http://127.0.0.1:9222"):
+    """List open browser tabs so the user can pick the target window/tab before capturing list items."""
+    from app.core.web_engine import WebSession
+
+    sess = WebSession(default_mode="cdp", default_cdp_url=cdp_url)
+    try:
+        sess.connect(mode="cdp", cdp_url=cdp_url)
+        tabs = sess.list_tabs()
+        return {"ok": True, "tabs": tabs, "count": len(tabs)}
+    except Exception as e:
+        return {"ok": False, "tabs": [], "count": 0, "detail": f"无法连接浏览器调试端口：{e}"}
+    finally:
+        try:
+            sess.close()
+        except Exception:
+            pass
+
+
+@router.post("/list/pick-web")
+def pick_list_web(req: ListPickWebReq):
+    """
+    Activate the chosen browser tab and run the single-click list picker: hovering live-highlights EVERY
+    element the derived selector matches (exactly what the loop will iterate); ↑/↓ adjusts the item level.
+    """
+    try:
+        res = pick_list_items_over_cdp(
+            cdp_url=req.cdp_url,
+            tab_index=req.tab_index,
+            tab_match=req.tab_match,
+            auto_hide_studio=req.auto_hide_studio,
+            mode=req.mode,
+            selector=req.selector,
+        )
+        return res or {"cancelled": True}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/list/pick-desktop")
+def pick_list_desktop(req: ListPickDesktopReq):
+    """
+    Pop up the chosen desktop window and run the interactive list picker: hovering any row live-highlights
+    EVERY sibling item that will be looped; ↑/↓ adjusts the item level; click confirms.
+    """
+    try:
+        return run_pick_list_subprocess(
+            window_title=req.window_title,
+            hwnd=req.hwnd,
+            process_pattern=req.process_pattern,
+            auto_hide_studio=req.auto_hide_studio,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+def _rect_from_hit(h: dict[str, Any]) -> dict[str, int]:
+    r = h.get("rect")
+    if isinstance(r, dict) and r.get("width"):
+        return {"left": int(r["left"]), "top": int(r["top"]), "width": int(r["width"]), "height": int(r["height"])}
+    if h.get("left") is not None and h.get("width"):
+        return {"left": int(h["left"]), "top": int(h["top"]), "width": int(h["width"]), "height": int(h["height"])}
+    cx, cy = int(h.get("cx", 0)), int(h.get("cy", 0))
+    return {"left": cx - 16, "top": cy - 10, "width": 32, "height": 20}
 
 
 @router.post("/list/preview")
 def preview_list_items(req: ListPreviewReq):
-    """Preview matched list/card items live during recording or editing."""
+    """
+    Preview the items a loop_list step would iterate — INCLUDING the configured filter — and optionally
+    highlight them live (green = enters the loop, grey = filtered out).
+    """
     mode = (req.source_mode or "ocr_items").strip()
+    fspec = normalize_filter(req.filter)
     try:
+        # ── desktop UIA ────────────────────────────────────────────────────────────────
         if mode == "uia_items":
             hits = UIAEngine().find_list_items(
                 window_title=req.window_title,
                 control_type=req.uia_control_type,
                 control_name=req.uia_control_name,
                 region=req.region,
+                class_name=req.uia_class_name,
+                automation_id=req.uia_automation_id,
+                container=req.uia_container,
+                size=req.uia_size,
             )
+            items = [
+                {
+                    "index": i,
+                    "text": h.get("text") or "",
+                    "name": h.get("name") or "",
+                    "automation_id": h.get("automation_id") or "",
+                    "control_type": h.get("control_type") or "",
+                    "class_name": h.get("class_name") or "",
+                    "cx": h.get("cx"),
+                    "cy": h.get("cy"),
+                    "rect": _rect_from_hit(h),
+                }
+                for i, h in enumerate(hits)
+            ]
+            passed, rejected = split_items(items, fspec)
+            highlighted = False
+            if req.highlight and items:
+                run_highlight_rects_async(
+                    rects=[{"rect": it["rect"], "pass": it in passed} for it in items],
+                    duration_ms=req.highlight_ms,
+                    title=req.window_title or "桌面窗口",
+                )
+                highlighted = True
             return {
                 "ok": True,
-                "count": len(hits),
-                "samples": [f"{(h['text'] or h['control_type'])[:36]} ({h['cx']},{h['cy']})" for h in hits[:6]],
-                "first_xy": [hits[0]["cx"], hits[0]["cy"]] if hits else None,
+                "count": len(items),
+                "pass_count": len(passed),
+                "filtered_count": len(rejected),
+                "samples": [f"{(it['text'] or it['control_type'])[:36]} ({it['cx']},{it['cy']})" for it in passed[:6]],
+                "first_xy": [passed[0]["cx"], passed[0]["cy"]] if passed else None,
+                "items": [{**it, "pass": it in passed} for it in items[:40]],
+                "highlighted": highlighted,
+                "filter_desc": describe_filter(fspec),
             }
 
+        # ── browser DOM ────────────────────────────────────────────────────────────────
         if mode == "web_cards":
             if not req.selector.strip():
-                return {"ok": False, "count": 0, "items": [], "detail": "请先拾取或填写选择器"}
+                return {"ok": False, "count": 0, "items": [], "detail": "请先点击「选择元素」拾取列表项，或手动填写选择器"}
             from app.core.web_engine import WebSession
+
             sess = WebSession(default_mode="cdp", default_cdp_url=req.cdp_url)
             try:
                 sess.connect(mode="cdp", cdp_url=req.cdp_url)
+                tab = sess.resolve_target_page(tab_index=req.tab_index, tab_match=req.tab_match)
                 items = sess.query_list_items(req.selector)
+                passed, rejected = split_items(items, fspec)
+                highlighted = False
+                if req.highlight and items:
+                    try:
+                        sess.highlight_list_items(
+                            marks=[
+                                {
+                                    "uid": it.get("uid", ""),
+                                    "index": it.get("index", i),
+                                    "selector": req.selector,
+                                    "pass": it in passed,
+                                }
+                                for i, it in enumerate(items)
+                            ],
+                            duration_ms=req.highlight_ms,
+                        )
+                        highlighted = True
+                    except Exception:
+                        highlighted = False
                 return {
                     "ok": True,
                     "count": len(items),
-                    "samples": [it["text"][:48] for it in items[:6]],
+                    "pass_count": len(passed),
+                    "filtered_count": len(rejected),
+                    "samples": [it["text"][:48] for it in passed[:6]],
                     "first_xy": None,
+                    "tab": tab,
+                    "items": [
+                        {
+                            "index": it.get("index", i),
+                            "text": it.get("text", ""),
+                            "href": it.get("href", ""),
+                            "id": it.get("did", ""),
+                            "attrs": it.get("attrs", {}),
+                            "pass": it in passed,
+                        }
+                        for i, it in enumerate(items[:40])
+                    ],
+                    "highlighted": highlighted,
+                    "filter_desc": describe_filter(fspec),
                 }
             finally:
                 sess.close()
 
         eng = VisionEngine()
+
+        # ── OCR text items ─────────────────────────────────────────────────────────────
         if mode == "ocr_items":
             if not req.query.strip():
                 return {"ok": False, "count": 0, "samples": [], "detail": "请输入卡片按钮文字"}
@@ -1035,13 +1208,32 @@ def preview_list_items(req: ListPreviewReq):
                 window_title=req.window_title,
                 exact=req.exact,
             )
+            items = [
+                {"index": i, "text": h.get("text", ""), "cx": h.get("cx"), "cy": h.get("cy"), "rect": _rect_from_hit(h)}
+                for i, h in enumerate(hits)
+            ]
+            passed, rejected = split_items(items, fspec)
+            highlighted = False
+            if req.highlight and items:
+                run_highlight_rects_async(
+                    rects=[{"rect": it["rect"], "pass": it in passed} for it in items],
+                    duration_ms=req.highlight_ms,
+                    title=req.window_title or "屏幕",
+                )
+                highlighted = True
             return {
                 "ok": True,
-                "count": len(hits),
-                "samples": [f"{h['text']} ({h['cx']},{h['cy']})" for h in hits[:6]],
-                "first_xy": [hits[0]["cx"], hits[0]["cy"]] if hits else None,
+                "count": len(items),
+                "pass_count": len(passed),
+                "filtered_count": len(rejected),
+                "samples": [f"{it['text']} ({it['cx']},{it['cy']})" for it in passed[:6]],
+                "first_xy": [passed[0]["cx"], passed[0]["cy"]] if passed else None,
+                "items": [{**it, "pass": it in passed} for it in items[:40]],
+                "highlighted": highlighted,
+                "filter_desc": describe_filter(fspec),
             }
 
+        # ── image template items ───────────────────────────────────────────────────────
         if mode == "image_items":
             if not req.template.strip():
                 return {"ok": False, "count": 0, "samples": [], "detail": "请先框选卡片特征按钮"}
@@ -1052,11 +1244,29 @@ def preview_list_items(req: ListPreviewReq):
                 window_title=req.window_title,
                 find_all=True,
             ) or []
+            items = [
+                {"index": i, "text": "", "cx": h.get("cx"), "cy": h.get("cy"), "rect": _rect_from_hit(h)}
+                for i, h in enumerate(hits)
+            ]
+            passed, rejected = split_items(items, fspec)
+            highlighted = False
+            if req.highlight and items:
+                run_highlight_rects_async(
+                    rects=[{"rect": it["rect"], "pass": it in passed} for it in items],
+                    duration_ms=req.highlight_ms,
+                    title=req.window_title or "屏幕",
+                )
+                highlighted = True
             return {
                 "ok": True,
-                "count": len(hits),
-                "samples": [f"卡片 #{i + 1} ({h['cx']},{h['cy']})" for i, h in enumerate(hits[:6])],
-                "first_xy": [hits[0]["cx"], hits[0]["cy"]] if hits else None,
+                "count": len(items),
+                "pass_count": len(passed),
+                "filtered_count": len(rejected),
+                "samples": [f"卡片 #{i + 1} ({it['cx']},{it['cy']})" for i, it in enumerate(passed[:6])],
+                "first_xy": [passed[0]["cx"], passed[0]["cy"]] if passed else None,
+                "items": [{**it, "pass": it in passed} for it in items[:40]],
+                "highlighted": highlighted,
+                "filter_desc": describe_filter(fspec),
             }
 
         if mode == "grid_step":
@@ -1067,8 +1277,13 @@ def preview_list_items(req: ListPreviewReq):
             return {
                 "ok": True,
                 "count": len(pts),
+                "pass_count": len(pts),
+                "filtered_count": 0,
                 "samples": [f"#{i + 1} ({x},{y})" for i, (x, y) in enumerate(pts[:6])],
                 "first_xy": pts[0] if pts else None,
+                "items": [],
+                "highlighted": False,
+                "filter_desc": describe_filter(fspec),
             }
 
         return {"ok": False, "count": 0, "samples": [], "detail": f"未知列表模式: {mode}"}

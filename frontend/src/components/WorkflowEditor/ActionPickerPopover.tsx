@@ -97,10 +97,11 @@ export const ActionPickerPopover: React.FC<Props> = ({
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
       <PopoverContent
         align={align}
-        className="w-[416px] max-w-[92vw] p-0 overflow-hidden rounded-2xl border-[#e2e5ed] shadow-[0_20px_50px_-14px_rgba(15,23,42,0.2)]"
+        collisionPadding={10}
+        className="w-[416px] max-w-[calc(100vw_-_20px)] p-0 overflow-hidden rounded-2xl border-[#e2e5ed] shadow-[0_20px_50px_-14px_rgba(15,23,42,0.2)] flex flex-col max-h-[var(--radix-popover-content-available-height)]"
       >
-        {/* Top Search & Title */}
-        <div className="px-3.5 pt-3 pb-2.5 border-b border-[#eef0f5] bg-[#fafbfd] space-y-2.5">
+        {/* Top Search & Title (fixed) */}
+        <div className="shrink-0 px-3.5 pt-3 pb-2.5 border-b border-[#eef0f5] bg-[#fafbfd] space-y-2.5">
           <div className="flex items-center justify-between">
             <span className="text-[11.5px] font-semibold text-[#18181b]">{title}</span>
             <span className="text-[10px] font-mono text-[#94a3b8]">↑↓ 选择 · Enter 插入</span>
@@ -180,8 +181,8 @@ export const ActionPickerPopover: React.FC<Props> = ({
           )}
         </div>
 
-        {/* Scrollable Action Catalog */}
-        <div className="max-h-[380px] overflow-y-auto p-2.5 space-y-3.5">
+        {/* Scrollable Action Catalog (shrinks with the window instead of overflowing it) */}
+        <div className="flex-1 min-h-0 max-h-[380px] overflow-y-auto overscroll-contain p-2.5 space-y-3.5">
           {/* Quick Favorites Grid (default unfiltered state) */}
           {!query && activeCat === 'all' && (
             <div>
@@ -283,7 +284,7 @@ export const ActionPickerPopover: React.FC<Props> = ({
 
         {/* Footer Advanced Toggle */}
         {!query && activeCat === 'all' && (
-          <div className="px-2.5 py-1.5 border-t border-[#eef0f5] bg-[#fafbfd]">
+          <div className="shrink-0 px-2.5 py-1.5 border-t border-[#eef0f5] bg-[#fafbfd]">
             <button
               type="button"
               onClick={() => setShowAdvanced((v) => !v)}

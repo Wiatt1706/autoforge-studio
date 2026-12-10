@@ -27,7 +27,7 @@ import {
 } from 'lucide-react'
 import { ACTION_MAP } from '../../constants/actions'
 import { api } from '../../api/client'
-import type { DataPool, StepExecState, TemplateAsset, WindowInfo, Workflow, WorkflowSettings, WorkflowStep } from '../../types'
+import type { DataPool, ParamPreset, StepExecState, TemplateAsset, WindowInfo, Workflow, WorkflowSettings, WorkflowStep } from '../../types'
 import { Switch } from '../ui/switch'
 import { Button } from '../ui/button'
 import { SimpleSelect } from '../ui/select'
@@ -43,6 +43,83 @@ const BINDING_DOTS = {
   vars: 'bg-[#34a853]',
   secrets: 'bg-[#f9ab00]',
 } as const
+
+/** Filterable fields per loop_list source mode — mirrors backend `list_filter.FIELDS_BY_MODE` */
+const LIST_FILTER_FIELDS: Record<string, { value: string; label: string }[]> = {
+  web_cards: [
+    { value: 'text', label: '卡片文本' },
+    { value: 'href', label: '链接 href' },
+    { value: 'id', label: '元素标识 (id/data-id)' },
+    { value: 'index', label: '序号 (从 1 开始)' },
+    { value: 'attr:data-status', label: '自定义属性 attr:data-status' },
+  ],
+  uia_items: [
+    { value: 'text', label: '控件文本' },
+    { value: 'name', label: '控件名称 Name' },
+    { value: 'automation_id', label: 'AutomationId' },
+    { value: 'control_type', label: '控件类型' },
+    { value: 'class_name', label: '类名 ClassName' },
+    { value: 'index', label: '序号 (从 1 开始)' },
+  ],
+  ocr_items: [
+    { value: 'text', label: '命中文字' },
+    { value: 'card_text', label: '卡片摘要文字' },
+    { value: 'index', label: '序号 (从 1 开始)' },
+  ],
+  image_items: [
+    { value: 'card_text', label: '卡片摘要文字' },
+    { value: 'index', label: '序号 (从 1 开始)' },
+  ],
+  grid_step: [
+    { value: 'card_text', label: '卡片摘要文字' },
+    { value: 'index', label: '序号 (从 1 开始)' },
+  ],
+}
+
+const LIST_FILTER_OPS = [
+  { value: 'contains', label: '包含' },
+  { value: 'not_contains', label: '不包含' },
+  { value: 'equals', label: '等于' },
+  { value: 'not_equals', label: '不等于' },
+  { value: 'starts_with', label: '开头是' },
+  { value: 'ends_with', label: '结尾是' },
+  { value: 'contains_any', label: '包含任一词 (逗号分隔)' },
+  { value: 'not_contains_any', label: '均不包含 (逗号分隔)' },
+  { value: 'regex', label: '匹配正则' },
+  { value: 'not_empty', label: '非空' },
+  { value: 'is_empty', label: '为空' },
+  { value: 'gt', label: '数值 >' },
+  { value: 'gte', label: '数值 ≥' },
+  { value: 'lt', label: '数值 <' },
+  { value: 'lte', label: '数值 ≤' },
+]
+const LIST_FILTER_NO_VALUE_OPS = ['not_empty', 'is_empty']
+
+/** 子流程输入契约的类型标签 —— 与后端 workflow_contract.INPUT_TYPES 对应 */
+const SUB_INPUT_TYPE_LABELS: Record<string, string> = {
+  string: '文本',
+  number: '数字',
+  boolean: '布尔',
+  json: 'JSON',
+  any: '任意',
+}
+
+function parseSubArgs(raw: any): Record<string, any> {
+  if (!raw) return {}
+  if (typeof raw === 'object') return { ...(raw as Record<string, any>) }
+  try {
+    const obj = JSON.parse(String(raw))
+    return obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : {}
+  } catch {
+    return {}
+  }
+}
+
+function omitKeys(obj: Record<string, any>, keys: string[]): Record<string, any> {
+  const next = { ...obj }
+  for (const k of keys) delete next[k]
+  return next
+}
 
 interface Props {
   step: WorkflowStep | null
@@ -80,6 +157,11 @@ export const StepInspector: React.FC<Props> = ({
   const [pools, setPools] = useState<DataPool[]>([])
   const [ctxData, setCtxData] = useState<{ pools: any[]; variables: any[] }>({ pools: [], variables: [] })
   const [busyTool, setBusyTool] = useState<string>('')
+  // loop_list: target tabs / pick result / preview result
+  const [listTabs, setListTabs] = useState<Array<{ index: number; title: string; url: string; active: boolean }>>([])
+  const [listTabsDetail, setListTabsDetail] = useState('')
+  const [listPick, setListPick] = useState<any>(null)
+  const [listPreview, setListPreview] = useState<any>(null)
   const [testResult, setTestResult] = useState<{ ok: boolean; duration_ms: number; result?: any; error?: string } | null>(null)
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [showComment, setShowComment] = useState(false)
@@ -103,10 +185,39 @@ export const StepInspector: React.FC<Props> = ({
   const [poolNewMode, setPoolNewMode] = useState<'consume_once' | 'cycle' | 'random'>('consume_once')
   // Textareas register here so binding chips can insert at the caret instead of replacing everything
   const fieldRefs = useRef<Record<string, HTMLTextAreaElement | null>>({})
+  // call_workflow: 传参预设 / 原始 JSON 开关
+  const [subPresets, setSubPresets] = useState<ParamPreset[]>([])
+  const [subPresetName, setSubPresetName] = useState('')
+  const [subArgsRaw, setSubArgsRaw] = useState(false)
+
+  const subWorkflowId = step?.type === 'call_workflow' ? String((step.params as any)?.workflow_id || '') : ''
+  useEffect(() => {
+    if (!subWorkflowId) {
+      setSubPresets([])
+      return
+    }
+    let cancelled = false
+    api
+      .listParamPresets(subWorkflowId)
+      .then((list) => {
+        if (!cancelled) setSubPresets(list)
+      })
+      .catch(() => {
+        if (!cancelled) setSubPresets([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [subWorkflowId])
 
   useEffect(() => {
     setTestResult(null)
     setShowComment(!!step?.comment)
+    // 切换步骤时必须清掉上一步的拾取/预览结果，否则不同循环步骤会显示「共用」的识别项
+    setListPick(null)
+    setListPreview(null)
+    setListTabs([])
+    setListTabsDetail('')
   }, [step?.id])
 
   const loadAuxData = async () => {
@@ -174,6 +285,53 @@ export const StepInspector: React.FC<Props> = ({
 
   const updateParams = (patch: Record<string, any>) => {
     onChange({ ...step, params: { ...p, ...patch } })
+  }
+
+  // ---- call_workflow：子流程契约 / 传参 / 预设 ----
+  const subWorkflow = step.type === 'call_workflow' ? allWorkflows.find((w) => w.id === p.workflow_id) : undefined
+  const subInputs = subWorkflow?.inputs || []
+  const subOutputs = subWorkflow?.outputs || []
+  const subArgs = parseSubArgs(p.variables)
+  const declaredInputKeys = new Set(subInputs.map((i) => i.key))
+  const extraArgKeys = Object.keys(subArgs).filter((k) => !declaredInputKeys.has(k))
+
+  const setSubArg = (key: string, value: any) => {
+    const next = { ...subArgs }
+    if (value === '' || value === null || value === undefined) delete next[key]
+    else next[key] = value
+    updateParam('variables', JSON.stringify(next, null, 2))
+  }
+
+  const applySubPreset = (presetId: string) => {
+    const preset = subPresets.find((x) => x.id === presetId)
+    if (!preset) return
+    updateParam('variables', JSON.stringify({ ...subArgs, ...(preset.values || {}) }, null, 2))
+    onNotify(`已应用预设「${preset.name}」，可继续局部修改`, 'info')
+  }
+
+  const saveSubPreset = async () => {
+    const name = subPresetName.trim()
+    if (!name) {
+      onNotify('请先填写预设名称', 'warn')
+      return
+    }
+    try {
+      await api.createParamPreset({ name, target_workflow_id: subWorkflowId, values: subArgs })
+      setSubPresetName('')
+      setSubPresets(await api.listParamPresets(subWorkflowId))
+      onNotify(`已保存预设「${name}」`, 'success')
+    } catch (e: any) {
+      onNotify(`保存预设失败: ${e.message}`, 'error')
+    }
+  }
+
+  const removeSubPreset = async (presetId: string) => {
+    try {
+      await api.deleteParamPreset(presetId)
+      setSubPresets(await api.listParamPresets(subWorkflowId))
+    } catch (e: any) {
+      onNotify(`删除预设失败: ${e.message}`, 'error')
+    }
   }
 
   const handlePickPoint = async (mode: 'coord' | 'drag_start' | 'drag_end' | 'uia' | 'approval_target' | 'grid_p1' | 'grid_p2') => {
@@ -280,55 +438,244 @@ export const StepInspector: React.FC<Props> = ({
     }
   }
 
-  const handlePickSimilarWebCards = async () => {
-    setBusyTool('websim')
-    onNotify('请在浏览器中依次点击【第 1 张卡片】和【第 2 张同类卡片】（ESC 取消）', 'info')
+  const listCdpUrl = () => p.cdp_url || workflow.settings.cdp_url || 'http://127.0.0.1:9222'
+
+  const handleRefreshTabs = async () => {
+    setBusyTool('tabs')
     try {
-      const res = await api.pickSimilarWebElements(workflow.settings.cdp_url || 'http://127.0.0.1:9222')
-      if (res.cancelled) {
-        onNotify('已取消同类卡片拾取', 'info')
-        return
-      }
-      if (res.selector) {
-        updateParams({ source_mode: 'web_cards', selector: res.selector })
-        onNotify(`已自动识别 ${res.count || 0} 张同类卡片：${res.selector}`, 'success')
-      }
+      const res = await api.listBrowserTabs(listCdpUrl())
+      setListTabs(res.tabs || [])
+      setListTabsDetail(res.ok ? '' : res.detail || '无法连接浏览器调试端口')
+      if (!res.ok) onNotify(res.detail || '无法连接浏览器调试端口', 'warn')
     } catch (e: any) {
-      onNotify(`网页拾取失败（若未开 CDP 可切换「找字/找图/两点步进」模式）: ${e.message}`, 'warn')
+      if (e?.status === 404) {
+        setListTabsDetail('后端尚未加载「标签页列表」接口（404），请重启后端服务后重试')
+        onNotify('后端尚未加载新接口，请重启后端服务后重试', 'error')
+      } else {
+        setListTabsDetail(e.message)
+        onNotify(`读取标签页失败：${e.message}`, 'error')
+      }
     } finally {
       setBusyTool('')
     }
   }
 
-  const handlePreviewList = async () => {
-    setBusyTool('listprev')
+  const handlePickListWeb = async () => {
+    setBusyTool('picklistweb')
+    onNotify(
+      '已切换到目标窗口：把鼠标移到要循环的元素上，绿色高亮 = 将被循环并点击的全部元素；↑/↓ 调整层级，左键确认，Esc 取消',
+      'info'
+    )
+    try {
+      const res = await api.pickListWeb({
+        cdp_url: listCdpUrl(),
+        tab_index: p.tab_index ?? null,
+        tab_match: p.tab_match || '',
+        mode: 'items',
+      })
+      if (res.cancelled) {
+        onNotify('已取消列表拾取', 'info')
+        return
+      }
+      setListPick({
+        mode: 'web_cards',
+        count: res.count || 0,
+        samples: res.sample_texts || [],
+        selector: res.selector || '',
+        empty: res.empty_count || 0,
+        innerSelector: res.inner_selector || '',
+        innerCount: res.inner_count || 0,
+      })
+      setListPreview(null)
+      updateParams({
+        source_mode: 'web_cards',
+        selector: res.selector || '',
+        click_inner: res.inner_selector || '',
+        tab_index: res.tab?.index ?? p.tab_index ?? null,
+      })
+      if ((res.empty_count || 0) > 0) {
+        onNotify(
+          `已识别 ${res.count || 0} 项，但其中 ${res.empty_count} 项没有任何文字（可能是纯图标元素）；如需按文字过滤请按 ↑/↓ 换一层`,
+          'warn'
+        )
+      } else {
+        onNotify(`已识别 ${res.count || 0} 个列表项：${res.selector || ''}`, 'success')
+      }
+    } catch (e: any) {
+      if (e?.status === 404) {
+        onNotify('后端尚未加载「网页列表拾取」接口（404），请重启后端服务后重试', 'error')
+      } else {
+        onNotify(`网页列表拾取失败：${e.message}`, 'error')
+      }
+    } finally {
+      setBusyTool('')
+    }
+  }
+
+  /** 在已保存的循环项内部再选一个「点击目标」：鼠标指哪就点哪，不用用户手写选择器 */
+  const handlePickInnerTarget = async () => {
+    const selector = String(p.selector || '').trim()
+    if (!selector) {
+      onNotify('请先完成「选择元素」，再选择项内点击目标', 'warn')
+      return
+    }
+    setBusyTool('pickinner')
+    onNotify('已切换到目标窗口：把鼠标移到任意一个循环项里要点击的元素上，绿色 = 每一项里将被点击的元素；左键确认，Esc 取消', 'info')
+    try {
+      const res = await api.pickListWeb({
+        cdp_url: listCdpUrl(),
+        tab_index: p.tab_index ?? null,
+        tab_match: p.tab_match || '',
+        mode: 'inner',
+        selector,
+      })
+      if (res.cancelled) {
+        onNotify('已取消点击目标选择', 'info')
+        return
+      }
+      const inner = res.inner_selector || ''
+      const hit = res.inner_count || 0
+      const total = res.count || 0
+      setListPick((prev: any) => ({
+        ...(prev || { mode: 'web_cards', count: total, samples: [], selector, empty: 0 }),
+        innerSelector: inner,
+        innerCount: hit,
+      }))
+      updateParam('click_inner', inner)
+      if (hit < total) {
+        onNotify(`点击目标只在 ${hit}/${total} 项里存在，其余 ${total - hit} 项会退回点击整项`, 'warn')
+      } else {
+        onNotify(inner ? `已设置项内点击目标（${hit}/${total} 项命中）` : '已设置为点击循环项本身', 'success')
+      }
+    } catch (e: any) {
+      onNotify(`选择点击目标失败：${e.message}`, 'error')
+    } finally {
+      setBusyTool('')
+    }
+  }
+
+  const handlePickListDesktop = async () => {
+    setBusyTool('picklistdesk')
+    onNotify(
+      '已置顶目标窗口：把鼠标移到任意一行上，绿色高亮 = 将被循环的全部元素；↑/↓ 调整层级，左键确认，右键 / Esc 取消',
+      'info'
+    )
+    try {
+      const res = await api.pickListDesktop({
+        window_title: p.window_title || '',
+        hwnd: Number(p.window_hwnd || 0),
+        auto_hide_studio: true,
+      })
+      if (res.cancelled) {
+        onNotify(res.error || '已取消列表拾取', res.error ? 'error' : 'info')
+        return
+      }
+      const item = res.item_rect || {}
+      setListPick({
+        mode: 'uia_items',
+        count: res.count || 0,
+        samples: (res.samples || []).map((s) => s.text || s.name || ''),
+        selector: `${res.control_type || ''}${res.class_name ? ` · ${res.class_name}` : ''}`,
+      })
+      setListPreview(null)
+      updateParams({
+        source_mode: 'uia_items',
+        uia_control_type: res.control_type || 'ListItemControl',
+        uia_class_name: res.class_name || '',
+        uia_automation_id: res.automation_id || '',
+        uia_container: res.container || null,
+        uia_size: item.width && item.height ? { width: Number(item.width), height: Number(item.height) } : null,
+        window_hwnd: res.window?.hwnd || Number(p.window_hwnd || 0),
+        window_title: res.window?.title || p.window_title || '',
+      })
+      onNotify(`已识别 ${res.count || 0} 个同类列表项（${res.control_type || '控件'}）`, 'success')
+    } catch (e: any) {
+      if (e?.status === 404) {
+        onNotify('后端尚未加载「桌面列表拾取」接口（404），请重启后端服务后重试', 'error')
+      } else {
+        onNotify(`桌面列表拾取失败：${e.message}`, 'error')
+      }
+    } finally {
+      setBusyTool('')
+    }
+  }
+
+  const handlePreviewList = async (highlight = false) => {
+    setBusyTool(highlight ? 'listhl' : 'listprev')
     try {
       const res = await api.previewListItems({
         source_mode: p.source_mode || 'web_cards',
         selector: p.selector || '',
-        cdp_url: workflow.settings.cdp_url || 'http://127.0.0.1:9222',
+        cdp_url: listCdpUrl(),
+        tab_index: p.tab_index ?? null,
+        tab_match: p.tab_match || '',
         query: p.query || '',
         exact: !!p.exact,
         template: p.template || '',
         confidence: p.confidence ?? 0.82,
         region: p.region || null,
         window_title: p.window_title || '',
+        window_hwnd: Number(p.window_hwnd || 0),
+        uia_control_type: p.uia_control_type || 'ListItemControl,DataItemControl,TreeItemControl',
+        uia_control_name: p.uia_control_name || '',
+        uia_class_name: p.uia_class_name || '',
+        uia_automation_id: p.uia_automation_id || '',
+        uia_container: p.uia_container || null,
+        uia_size: p.uia_size || null,
         start_x: p.start_x ?? 0,
         start_y: p.start_y ?? 0,
         step_x: p.step_x ?? 0,
         step_y: p.step_y ?? 90,
         count: p.count ?? 6,
+        filter: p.filter || null,
+        highlight,
+        highlight_ms: 6000,
       })
+      setListPreview(res)
       if (res.ok) {
-        onNotify(`当前画面扫描命中 ${res.count} 张卡片${res.samples?.length ? `（如：${res.samples.slice(0, 2).join(' / ')}）` : ''}`, res.count > 0 ? 'success' : 'warn')
+        const pass = res.pass_count ?? res.count
+        const filtered = res.filtered_count ?? 0
+        onNotify(
+          `扫描到 ${res.count} 项：进入循环 ${pass} 项${filtered ? `，条件过滤掉 ${filtered} 项` : ''}${
+            highlight ? '（已在目标窗口高亮）' : ''
+          }`,
+          pass > 0 ? 'success' : 'warn'
+        )
       } else {
-        onNotify(res.detail || '未命中任何卡片', 'warn')
+        onNotify(res.detail || '未命中任何列表项', 'warn')
       }
     } catch (e: any) {
       onNotify(`预览失败: ${e.message}`, 'error')
     } finally {
       setBusyTool('')
     }
+  }
+
+  // ── loop_list filter builder ─────────────────────────────────────────────────────────
+  const listFilter = (p.filter && typeof p.filter === 'object' ? p.filter : {}) as {
+    enabled?: boolean
+    logic?: string
+    conditions?: Array<{ field?: string; op?: string; value?: string }>
+  }
+  const listFilterConditions = Array.isArray(listFilter.conditions) ? listFilter.conditions : []
+  const listFieldOptions = LIST_FILTER_FIELDS[p.source_mode || 'web_cards'] || LIST_FILTER_FIELDS.web_cards
+  const setListFilter = (patch: { enabled?: boolean; logic?: string; conditions?: Array<any> }) =>
+    updateParam('filter', {
+      enabled: !!listFilter.enabled,
+      logic: listFilter.logic === 'any' ? 'any' : 'all',
+      conditions: listFilterConditions,
+      ...patch,
+    })
+  const updateListCondition = (idx: number, patch: { field?: string; op?: string; value?: string }) =>
+    setListFilter({ conditions: listFilterConditions.map((c, i) => (i === idx ? { ...c, ...patch } : c)) })
+  const addListCondition = () =>
+    setListFilter({
+      enabled: true,
+      conditions: [...listFilterConditions, { field: listFieldOptions[0]?.value || 'text', op: 'contains', value: '' }],
+    })
+  const removeListCondition = (idx: number) => {
+    const next = listFilterConditions.filter((_, i) => i !== idx)
+    setListFilter({ conditions: next, enabled: next.length > 0 ? !!listFilter.enabled : false })
   }
 
   const handleTestStep = async () => {
@@ -448,21 +795,86 @@ export const StepInspector: React.FC<Props> = ({
       .filter((s) => s.type === 'human_approval')
       .map((s) => s.params?.save_to || 'client_feedback')
 
+    // 运行时真正保存「数据池当前行」的变量名：
+    // - 位于「遍历动态数据池」循环体内 → 用该循环的 item_var（默认 row）
+    // - 否则用最近一个前置 pool_pop 的 save_to（默认 pool_item）
+    // 若硬编码 pool_item，循环体里插入的占位符会永远解析不到，运行时静默输入空内容。
+    const poolVarName = (() => {
+      const trail: WorkflowStep[] = []
+      const locate = (list: WorkflowStep[], path: WorkflowStep[]): boolean => {
+        for (const s of list) {
+          if (s.id === step.id) {
+            trail.push(...path)
+            return true
+          }
+          if (s.children?.length && locate(s.children, [...path, s])) return true
+          if (s.else_children?.length && locate(s.else_children, [...path, s])) return true
+        }
+        return false
+      }
+      locate(workflow.steps, [])
+      for (let i = trail.length - 1; i >= 0; i--) {
+        const a = trail[i]
+        if (a.type === 'loop' && a.params?.loop_mode === 'data_pool') {
+          return String(a.params?.item_var || 'row')
+        }
+      }
+      let name = ''
+      const scan = (list: WorkflowStep[]): boolean => {
+        for (const s of list) {
+          if (s.id === step.id) return true
+          if (s.type === 'pool_pop') name = String(s.params?.save_to || 'pool_item')
+          if (s.children?.length && scan(s.children)) return true
+          if (s.else_children?.length && scan(s.else_children)) return true
+        }
+        return false
+      }
+      scan(workflow.steps)
+      return name || 'pool_item'
+    })()
+
     const poolChips: { label: string; expr: string }[] = []
     for (const pl of ctxData.pools || []) {
       if (pl.fields?.length) {
         for (const f of pl.fields) {
-          poolChips.push({ label: `${pl.name}.${f}`, expr: `{{pool_item.${f}}}` })
+          poolChips.push({ label: `${pl.name}.${f}`, expr: `{{${poolVarName}.${f}}}` })
         }
       } else {
-        poolChips.push({ label: pl.name, expr: '{{pool_item}}' })
+        poolChips.push({ label: pl.name, expr: `{{${poolVarName}}}` })
       }
     }
     const feedbackChips = (approvalVars.length ? approvalVars : ['client_feedback']).map((v) => ({
       label: `📱 {{${v}}}`,
       expr: `{{${v}}}`,
     }))
+    // 嵌套循环：外层当前项在运行时通过 {{loops.N.变量}} / {{outer.变量}} 读取（各层互不覆盖）
+    const ancestorLoopVars = (() => {
+      const trail: WorkflowStep[] = []
+      const locate = (list: WorkflowStep[], path: WorkflowStep[]): boolean => {
+        for (const s of list) {
+          if (s.id === step.id) {
+            trail.push(...path)
+            return true
+          }
+          if (s.children?.length && locate(s.children, [...path, s])) return true
+          if (s.else_children?.length && locate(s.else_children, [...path, s])) return true
+        }
+        return false
+      }
+      locate(workflow.steps, [])
+      return trail
+        .filter((s) => s.type === 'loop_list' || s.type === 'loop')
+        .map((s) => String(s.params?.item_var || (s.type === 'loop_list' ? 'card_text' : 'item')))
+    })()
+    const outerLoopChips = [
+      ...ancestorLoopVars.map((v, i) => ({ label: `外层#${i} · ${v}`, expr: `{{loops.${i}.${v}}}` })),
+      ...(ancestorLoopVars.length > 0
+        ? [{ label: `上一层 · ${ancestorLoopVars[ancestorLoopVars.length - 1]}`, expr: `{{outer.${ancestorLoopVars[ancestorLoopVars.length - 1]}}}` }]
+        : []),
+    ]
     const varChips = [
+      ...outerLoopChips,
+      ...(workflow.inputs || []).map((i) => ({ label: `入参 · ${i.key}`, expr: `{{in.${i.key}}}` })),
       ...extractedVars.map((k) => ({ label: `提取 · ${k}`, expr: `{{${k}}}` })),
       ...Object.keys(workflow.variables || {}).map((k) => ({ label: k, expr: `{{${k}}}` })),
       ...(ctxData.variables || [])
@@ -2063,58 +2475,221 @@ export const StepInspector: React.FC<Props> = ({
         {step.type === 'loop_list' && (
           <div className="space-y-3.5">
             <div className="p-3 rounded-xl bg-[#f0fdf4] border border-[#bbf7d0] text-[11.5px] text-[#166534] leading-relaxed">
-              运行时会自动识别当前动态查出的全部卡片，逐张点开并执行循环体内的聊天与返回步骤；当前卡片摘要存入{' '}
+              流程：① 选来源 → ② 选目标窗口 → ③ 点「选择元素」，系统会自动打开该窗口并<strong>高亮全部将被循环的元素</strong> → ④ 用过滤条件决定哪些项真正进入循环。当前项文本存入{' '}
               <code className="px-1 py-0.5 rounded bg-white border border-[#bbf7d0] font-mono text-[10.5px]">{`{{${p.item_var || 'card_text'}}}`}</code>。
+              <div className="mt-1.5 pt-1.5 border-t border-[#bbf7d0]">
+                <strong>循环嵌套</strong>：每一层有独立变量作用域，内层结束会自动还原外层的当前项；内层读取外层用{' '}
+                <code className="px-1 py-0.5 rounded bg-white border border-[#bbf7d0] font-mono text-[10.5px]">{`{{outer.${p.item_var || 'card_text'}}}`}</code>
+                （上一层）或 <code className="px-1 py-0.5 rounded bg-white border border-[#bbf7d0] font-mono text-[10.5px]">{`{{loops.0.${p.item_var || 'card_text'}}}`}</code>
+                （0 = 最外层）。
+              </div>
             </div>
 
+            {/* ① 列表来源 */}
             <div>
-              <label className="af-label">卡片识别方式（兼容网页与桌面/远控软件）</label>
+              <label className="af-label">① 列表来源（网页 / 桌面程序通用）</label>
               <SimpleSelect
                 className="text-xs"
                 value={p.source_mode || 'web_cards'}
-                onValueChange={(v) => updateParam('source_mode', v)}
+                onValueChange={(v) => {
+                  updateParam('source_mode', v)
+                  setListPick(null)
+                  setListPreview(null)
+                }}
                 options={[
-                  { value: 'web_cards', label: '网页同类卡片 (点2张自动推导 DOM · 最稳)' },
-                  { value: 'ocr_items', label: '屏幕找字按钮遍历 (零 CDP · 网页/桌面/远控通用)' },
-                  { value: 'image_items', label: '屏幕找图图标遍历 (零 CDP · 网页/桌面/远控通用)' },
-                  { value: 'grid_step', label: '两点等距步进坐标 (零 CDP · 任意无按钮卡片)' },
+                  { value: 'web_cards', label: '网页同类元素 (DOM 精确识别 · 推荐)' },
+                  { value: 'uia_items', label: '桌面控件列表 (原生 UIA · 微信/钉钉/ERP 等)' },
+                  { value: 'ocr_items', label: '屏幕找字按钮 (零 CDP · 网页/桌面/远控通用)' },
+                  { value: 'image_items', label: '屏幕找图图标 (零 CDP · 网页/桌面/远控通用)' },
+                  { value: 'grid_step', label: '两点等距步进坐标 (无按钮卡片兜底)' },
                 ]}
               />
             </div>
 
-            {(p.source_mode || 'web_cards') === 'web_cards' && (
-              <div className="space-y-2.5 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">
+            {/* ② 目标窗口 */}
+            {(p.source_mode || 'web_cards') === 'web_cards' ? (
+              <div className="space-y-2 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-[#52525b]">② 目标窗口（浏览器标签页）</span>
+                  <button
+                    type="button"
+                    onClick={handleRefreshTabs}
+                    disabled={!!busyTool}
+                    className="text-[10.5px] text-[#2563eb] hover:underline flex items-center gap-1"
+                  >
+                    {busyTool === 'tabs' ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+                    刷新标签页
+                  </button>
+                </div>
+                <SimpleSelect
+                  className="text-xs"
+                  value={p.tab_index === null || p.tab_index === undefined ? '' : String(p.tab_index)}
+                  onValueChange={(v) => updateParam('tab_index', v === '' ? null : Number(v))}
+                  options={[
+                    { value: '', label: '自动（运行时取当前活动标签页）' },
+                    ...listTabs.map((t) => ({
+                      value: String(t.index),
+                      label: `#${t.index + 1} ${t.title || '(无标题)'} · ${(t.url || '').slice(0, 40)}`,
+                    })),
+                  ]}
+                />
+                {listTabsDetail && (
+                  <div className="text-[10.5px] text-[#dc2626] leading-snug">
+                    {listTabsDetail}（请用调试模式启动浏览器，或先点下方「启动调试浏览器」）
+                  </div>
+                )}
+                <div>
+                  <label className="af-label">或按标题 / 网址关键字定位（运行时自动匹配，更稳）</label>
+                  <input
+                    className="af-input text-xs"
+                    value={p.tab_match ?? ''}
+                    onChange={(e) => updateParam('tab_match', e.target.value)}
+                    placeholder="例如：BOSS直聘 或 zhipin.com"
+                  />
+                </div>
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    onClick={handlePickSimilarWebCards}
-                    disabled={!!busyTool}
-                    className="af-btn-primary py-1.5 text-xs"
-                  >
-                    {busyTool === 'websim' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Globe className="w-3.5 h-3.5" />}
-                    点2张自动识别
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handlePreviewList}
+                    onClick={handleRefreshTabs}
                     disabled={!!busyTool}
                     className="af-btn-secondary py-1.5 text-xs"
                   >
-                    {busyTool === 'listprev' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5 text-[#16a34a]" />}
-                    测试命中数
+                    <RefreshCw className="w-3.5 h-3.5" /> 重新读取标签页
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setBusyTool('launchcdp')
+                      try {
+                        await api.launchCDP({})
+                        onNotify('已启动调试浏览器，请打开目标网页后重新读取标签页', 'success')
+                      } catch (e: any) {
+                        onNotify(`启动失败：${e.message}`, 'error')
+                      } finally {
+                        setBusyTool('')
+                      }
+                    }}
+                    disabled={!!busyTool}
+                    className="af-btn-secondary py-1.5 text-xs"
+                  >
+                    <Globe className="w-3.5 h-3.5 text-[#2563eb]" /> 启动调试浏览器
                   </button>
                 </div>
+              </div>
+            ) : (
+              <div className="space-y-2 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-[#52525b]">② 目标窗口（桌面应用程序）</span>
+                  <button
+                    type="button"
+                    onClick={loadAuxData}
+                    className="text-[10.5px] text-[#2563eb] hover:underline flex items-center gap-1"
+                  >
+                    <RefreshCw className="w-3 h-3" /> 刷新窗口
+                  </button>
+                </div>
+                <SimpleSelect
+                  className="text-xs"
+                  value={p.window_title ?? ''}
+                  onValueChange={(v) => {
+                    const w = windows.find((x) => x.title === v)
+                    updateParams({ window_title: v, window_hwnd: w ? w.hwnd : 0 })
+                  }}
+                  options={[
+                    { value: '', label: '不指定（当前屏幕 / 任意窗口）' },
+                    ...windows.map((w) => ({ value: w.title, label: `${w.title}${w.process ? ` · ${w.process}` : ''}` })),
+                  ]}
+                />
                 <div>
-                  <label className="af-label">同类卡片选择器 (CSS / XPath)</label>
+                  <label className="af-label">或手动填写窗口标题关键字</label>
+                  <input
+                    className="af-input text-xs"
+                    value={p.window_title ?? ''}
+                    onChange={(e) => updateParam('window_title', e.target.value)}
+                    placeholder="例如：微信 / 钉钉 / 用友 U8"
+                  />
+                </div>
+              </div>
+            )}
+
+            {(p.source_mode || 'web_cards') === 'web_cards' && (
+              <div className="space-y-2.5 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">
+                <div className="text-[11px] font-semibold text-[#52525b]">③ 选择元素（自动打开目标窗口并高亮全部循环项）</div>
+                <button
+                  type="button"
+                  onClick={handlePickListWeb}
+                  disabled={!!busyTool}
+                  className="af-btn-primary w-full py-2 text-xs"
+                >
+                  {busyTool === 'picklistweb' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Crosshair className="w-3.5 h-3.5" />}
+                  选择元素（鼠标悬停即高亮全部同类元素）
+                </button>
+                <div className="text-[10.5px] text-[#71717a] leading-snug">
+                  点击后会自动切到目标标签页；把鼠标移到你要循环的那个元素上（例如表格里的「修改」按钮），
+                  <span className="text-[#16a34a] font-medium">绿色框 = 将被循环并点击的全部元素</span>，所见即所得；↑/↓ 可调整层级，左键确认，Esc 取消。
+                </div>
+                {listPick?.mode === 'web_cards' && (
+                  <div className="p-2 rounded-lg bg-[#f0fdf4] border border-[#bbf7d0] text-[11px] text-[#166534] space-y-1">
+                    <div className="font-medium">已识别 {listPick.count} 个列表项</div>
+                    {listPick.samples?.length > 0 && (
+                      <div className="text-[10.5px] text-[#15803d] leading-snug">
+                        示例：{listPick.samples.slice(0, 3).filter(Boolean).join(' / ') || '(无文本)'}
+                      </div>
+                    )}
+                    {listPick.empty > 0 && (
+                      <div className="text-[10.5px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-1.5 py-1 leading-snug">
+                        ⚠ 其中 {listPick.empty} 项没有任何文字（多为纯图标元素）。若这不是你要循环的对象，请重新「选择元素」并按 ↑/↓ 换一层。
+                      </div>
+                    )}
+                  </div>
+                )}
+                <div>
+                  <label className="af-label">列表项选择器 (CSS / XPath，可手工微调)</label>
                   <input
                     className="af-input font-mono text-xs"
                     value={p.selector ?? ''}
                     onChange={(e) => updateParam('selector', e.target.value)}
-                    placeholder="例如 .job-card-item 或 .list > .card"
+                    placeholder="点上方「选择元素」自动生成，例如 .job-card-item"
                   />
                 </div>
+                <div className="p-2 rounded-lg bg-white border border-[#e4e6ed] space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-[#52525b]">每轮点击哪里</span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handlePickInnerTarget}
+                        disabled={!!busyTool}
+                        className="af-btn-secondary py-1 px-2 text-[10.5px]"
+                      >
+                        {busyTool === 'pickinner' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Crosshair className="w-3 h-3" />}
+                        在页面中选择点击目标
+                      </button>
+                      {p.click_inner && (
+                        <button
+                          type="button"
+                          onClick={() => updateParam('click_inner', '')}
+                          className="text-[10.5px] text-[#71717a] hover:text-[#dc2626] flex items-center gap-0.5"
+                        >
+                          <X className="w-3 h-3" /> 恢复为整项
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="text-[10.5px] text-[#52525b] leading-snug">
+                    {p.click_inner ? (
+                      <>
+                        当前：每轮点击项内的 <code className="font-mono text-[#15803d]">{p.click_inner}</code>
+                        {listPick?.innerCount ? `（${listPick.innerCount}/${listPick.count} 项命中）` : ''}
+                        ；未命中的项会自动退回点击整项。
+                      </>
+                    ) : (
+                      <>当前：每轮直接点击高亮的循环项本身（与拾取时鼠标指着的元素一致）。</>
+                    )}
+                  </div>
+                </div>
                 <div>
-                  <label className="af-label">单张卡片聊完如何返回列表</label>
+                  <label className="af-label">单张卡片处理完如何返回列表</label>
                   <SimpleSelect
                     className="text-xs"
                     value={p.return_mode || 'none'}
@@ -2124,6 +2699,64 @@ export const StepInspector: React.FC<Props> = ({
                       { value: 'close_new_tab', label: '自动关闭新开的详情页签并返回列表页' },
                       { value: 'browser_back', label: '自动执行浏览器后退返回列表页' },
                     ]}
+                  />
+                </div>
+              </div>
+            )}
+
+            {p.source_mode === 'uia_items' && (
+              <div className="space-y-2.5 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">
+                <div className="text-[11px] font-semibold text-[#52525b]">③ 选择元素（自动置顶目标窗口并高亮全部循环项）</div>
+                <button
+                  type="button"
+                  onClick={handlePickListDesktop}
+                  disabled={!!busyTool}
+                  className="af-btn-primary w-full py-2 text-xs"
+                >
+                  {busyTool === 'picklistdesk' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Crosshair className="w-3.5 h-3.5" />}
+                  选择元素（鼠标悬停即高亮全部同类控件）
+                </button>
+                <div className="text-[10.5px] text-[#71717a] leading-snug">
+                  点击后会自动置顶目标窗口；把鼠标移到任意一行上，<span className="text-[#16a34a] font-medium">绿色框 = 将被循环的全部元素</span>，↑/↓ 调整层级，左键确认，右键 / Esc 取消。
+                </div>
+                {listPick?.mode === 'uia_items' && (
+                  <div className="p-2 rounded-lg bg-[#f0fdf4] border border-[#bbf7d0] text-[11px] text-[#166534] space-y-1">
+                    <div className="font-medium">已识别 {listPick.count} 个同类列表项</div>
+                    <div className="text-[10.5px] text-[#15803d]">匹配特征：{listPick.selector || '控件类型'}</div>
+                    {listPick.samples?.length > 0 && (
+                      <div className="text-[10.5px] text-[#15803d] leading-snug">
+                        示例：{listPick.samples.slice(0, 3).filter(Boolean).join(' / ') || '(无文本)'}
+                      </div>
+                    )}
+                  </div>
+                )}
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="af-label">控件类型 (可多选，逗号分隔)</label>
+                    <input
+                      className="af-input font-mono text-xs"
+                      value={p.uia_control_type ?? ''}
+                      onChange={(e) => updateParam('uia_control_type', e.target.value)}
+                      placeholder="ListItemControl,DataItemControl"
+                    />
+                  </div>
+                  <div>
+                    <label className="af-label">类名 ClassName（可选）</label>
+                    <input
+                      className="af-input font-mono text-xs"
+                      value={p.uia_class_name ?? ''}
+                      onChange={(e) => updateParam('uia_class_name', e.target.value)}
+                      placeholder="拾取后自动填写"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="af-label">名称过滤（正则，可选；一般留空以免漏项）</label>
+                  <input
+                    className="af-input font-mono text-xs"
+                    value={p.uia_control_name ?? ''}
+                    onChange={(e) => updateParam('uia_control_name', e.target.value)}
+                    placeholder="留空 = 不过滤名称"
                   />
                 </div>
               </div>
@@ -2143,7 +2776,7 @@ export const StepInspector: React.FC<Props> = ({
                   </div>
                   <button
                     type="button"
-                    onClick={handlePreviewList}
+                    onClick={() => handlePreviewList(false)}
                     disabled={!!busyTool}
                     className="af-btn-secondary h-9 px-3 text-xs shrink-0"
                   >
@@ -2163,7 +2796,7 @@ export const StepInspector: React.FC<Props> = ({
                   <button type="button" onClick={() => handleCropTemplate(true)} disabled={!!busyTool} className="af-btn-primary py-1.5 text-xs">
                     <Crop className="w-3.5 h-3.5" /> 框选卡片图标
                   </button>
-                  <button type="button" onClick={handlePreviewList} disabled={!!busyTool} className="af-btn-secondary py-1.5 text-xs">
+                  <button type="button" onClick={() => handlePreviewList(false)} disabled={!!busyTool} className="af-btn-secondary py-1.5 text-xs">
                     测试命中数
                   </button>
                 </div>
@@ -2216,6 +2849,149 @@ export const StepInspector: React.FC<Props> = ({
                 </div>
               </div>
             )}
+
+            {/* ④ 过滤条件 */}
+            <div className="space-y-2 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-[#52525b]">④ 过滤条件（只有满足条件的项才进入循环）</span>
+                <Switch
+                  checked={!!listFilter.enabled && listFilterConditions.length > 0}
+                  onCheckedChange={(v) => {
+                    if (v && listFilterConditions.length === 0) addListCondition()
+                    else setListFilter({ enabled: v })
+                  }}
+                />
+              </div>
+              {listFilter.enabled && listFilterConditions.length > 0 ? (
+                <>
+                  <SimpleSelect
+                    className="text-xs"
+                    value={listFilter.logic === 'any' ? 'any' : 'all'}
+                    onValueChange={(v) => setListFilter({ logic: v })}
+                    options={[
+                      { value: 'all', label: '全部条件都要满足（且）' },
+                      { value: 'any', label: '满足任一条件即可（或）' },
+                    ]}
+                  />
+                  <div className="space-y-1.5">
+                    {listFilterConditions.map((c, idx) => (
+                      <div key={idx} className="space-y-1">
+                        <div className="flex items-start gap-1.5">
+                          <div className="w-[40%]">
+                            <SimpleSelect
+                              className="text-xs"
+                              value={c.field || 'text'}
+                              onValueChange={(v) => updateListCondition(idx, { field: v })}
+                              options={listFieldOptions}
+                            />
+                          </div>
+                          <div className="w-[34%]">
+                            <SimpleSelect
+                              className="text-xs"
+                              value={c.op || 'contains'}
+                              onValueChange={(v) => updateListCondition(idx, { op: v })}
+                              options={LIST_FILTER_OPS}
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => removeListCondition(idx)}
+                            className="text-[#a1a1aa] hover:text-[#dc2626] px-1 pt-1.5"
+                            title="删除条件"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        {LIST_FILTER_NO_VALUE_OPS.includes(c.op || '') ? null : (
+                          <input
+                            className="af-input text-xs"
+                            value={c.value ?? ''}
+                            onChange={(e) => updateListCondition(idx, { value: e.target.value })}
+                            placeholder="对比值，可写 {{变量}}；多词用逗号分隔"
+                          />
+                        )}
+                        {String(c.field || '').startsWith('attr:') && (
+                          <input
+                            className="af-input font-mono text-xs"
+                            value={String(c.field || '').slice(5)}
+                            onChange={(e) => updateListCondition(idx, { field: `attr:${e.target.value}` })}
+                            placeholder="属性名，如 data-status"
+                          />
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                  <button type="button" onClick={addListCondition} className="af-btn-secondary w-full py-1.5 text-xs">
+                    <Plus className="w-3.5 h-3.5" /> 添加条件
+                  </button>
+                </>
+              ) : (
+                <div className="text-[10.5px] text-[#71717a] leading-snug">
+                  未启用：识别到的每一项都会进入循环。开启后可按「文本 / 链接 / 属性 / 序号」等条件筛选，是「只处理符合条件的项」的核心能力。
+                </div>
+              )}
+            </div>
+
+            {/* ⑤ 预览与高亮 */}
+            <div className="space-y-2 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">
+              <div className="text-[11px] font-semibold text-[#52525b]">⑤ 预览与高亮（配置期验证准确度）</div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => handlePreviewList(false)}
+                  disabled={!!busyTool}
+                  className="af-btn-secondary py-1.5 text-xs"
+                >
+                  {busyTool === 'listprev' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5 text-[#16a34a]" />}
+                  扫描命中数
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handlePreviewList(true)}
+                  disabled={!!busyTool}
+                  className="af-btn-primary py-1.5 text-xs"
+                >
+                  {busyTool === 'listhl' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Crosshair className="w-3.5 h-3.5" />}
+                  在目标窗口高亮
+                </button>
+              </div>
+              <div className="text-[10.5px] text-[#71717a] leading-snug">
+                高亮预览会直接打开目标窗口并标出：<span className="text-[#16a34a] font-medium">绿色 = 进入循环</span>
+                {listFilter.enabled ? '，灰色 = 被条件过滤掉' : ''}。
+              </div>
+              {listPreview?.ok && (
+                <div className="p-2 rounded-lg bg-white border border-[#eceef2] space-y-1">
+                  <div className="text-[11px] text-[#27272a]">
+                    共识别 <span className="font-semibold">{listPreview.count}</span> 项 · 进入循环{' '}
+                    <span className="font-semibold text-[#16a34a]">{listPreview.pass_count ?? listPreview.count}</span> 项
+                    {(listPreview.filtered_count ?? 0) > 0 && (
+                      <>
+                        {' '}· 被过滤 <span className="font-semibold text-[#71717a]">{listPreview.filtered_count}</span> 项
+                      </>
+                    )}
+                  </div>
+                  {Array.isArray(listPreview.items) &&
+                    listPreview.items.filter((it: any) => !(it.text || it.name || it.href)).length > 0 && (
+                      <div className="text-[10.5px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-1.5 py-1 leading-snug">
+                        其中 {listPreview.items.filter((it: any) => !(it.text || it.name || it.href)).length} 项无文本，
+                        通常是表头 / 占位行 / 纯图标元素；请确认选择器是否命中了你真正要循环的对象。
+                      </div>
+                    )}
+                  {Array.isArray(listPreview.items) && listPreview.items.length > 0 && (
+                    <div className="max-h-32 overflow-auto space-y-0.5 pt-1 border-t border-[#f0f1f4]">
+                      {listPreview.items.slice(0, 12).map((it: any, i: number) => (
+                        <div
+                          key={i}
+                          className={`text-[10.5px] truncate ${it.pass === false ? 'text-[#a1a1aa] line-through' : 'text-[#3f3f46]'}`}
+                        >
+                          {it.pass === false ? '✕' : '✓'} #{i + 1} {it.text || it.name || it.href || '(无文本)'}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
 
             {/* Shared List Region Clamp (for screen modes) */}
             {(p.source_mode || 'web_cards') !== 'web_cards' && (
@@ -2417,7 +3193,143 @@ export const StepInspector: React.FC<Props> = ({
                 ]}
               />
             </div>
-            <div><label className="af-label">传参 JSON</label><textarea rows={2} className="af-input font-mono text-xs" value={typeof p.variables === 'string' ? p.variables : JSON.stringify(p.variables || {})} onChange={(e) => updateParam('variables', e.target.value)} /></div>
+
+            {subWorkflow && subInputs.length > 0 && (
+              <div className="space-y-2">
+                <div className="text-[11px] text-[#64748b] leading-relaxed">
+                  该子流程已声明输入契约：<b>只接收下列参数</b>，与父流程变量彻底隔离。子流程内用{' '}
+                  <code className="font-mono">{'{{in.参数名}}'}</code> 读取。
+                </div>
+                {subInputs.map((inp) => {
+                  const val = subArgs[inp.key]
+                  const isTpl = typeof val === 'string' && val.includes('{{')
+                  const missing = inp.required && (val === undefined || val === null || String(val).trim() === '')
+                  const shown = val === undefined || val === null ? '' : typeof val === 'object' ? JSON.stringify(val) : String(val)
+                  const defaultText =
+                    inp.default !== undefined && inp.default !== null
+                      ? `默认 ${typeof inp.default === 'object' ? JSON.stringify(inp.default) : String(inp.default)}`
+                      : inp.required
+                        ? '必填'
+                        : '留空则不传'
+                  return (
+                    <div key={inp.key} className="space-y-1">
+                      <label className="af-label flex items-center gap-1">
+                        <span className="font-mono">{inp.key}</span>
+                        {inp.required && <span className="text-rose-500">*</span>}
+                        <span className="text-[10px] text-[#94a3b8]">{SUB_INPUT_TYPE_LABELS[inp.type] || '任意'}</span>
+                      </label>
+                      {inp.type === 'boolean' && !isTpl ? (
+                        <SimpleSelect
+                          className="text-xs"
+                          value={val === undefined || val === null ? '' : String(Boolean(val))}
+                          onValueChange={(v) => setSubArg(inp.key, v === '' ? '' : v === 'true')}
+                          options={[
+                            { value: '', label: `未设置（${defaultText}）` },
+                            { value: 'true', label: '是 (true)' },
+                            { value: 'false', label: '否 (false)' },
+                          ]}
+                        />
+                      ) : (
+                        <input
+                          className={cn('af-input font-mono text-xs', missing && 'border-rose-400')}
+                          value={shown}
+                          placeholder={defaultText}
+                          onChange={(e) => setSubArg(inp.key, e.target.value)}
+                        />
+                      )}
+                      {inp.desc && <div className="text-[10.5px] text-[#94a3b8]">{inp.desc}</div>}
+                    </div>
+                  )
+                })}
+                {extraArgKeys.length > 0 && (
+                  <div className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1.5">
+                    子流程未声明这些参数，运行时会被忽略：{extraArgKeys.join('、')}
+                    <button
+                      type="button"
+                      className="ml-2 underline"
+                      onClick={() => updateParam('variables', JSON.stringify(omitKeys(subArgs, extraArgKeys), null, 2))}
+                    >
+                      移除
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {subWorkflow && subInputs.length === 0 && (
+              <div className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1.5 leading-relaxed">
+                该子流程尚未声明输入契约：将<b>全量继承父流程变量</b>（隐式耦合）。建议在子流程的「流程配置 → 输入/输出契约」中声明参数。
+              </div>
+            )}
+
+            {(subInputs.length === 0 || subArgsRaw) && (
+              <div>
+                <label className="af-label">传参 JSON</label>
+                <textarea
+                  rows={3}
+                  className="af-input font-mono text-xs"
+                  value={typeof p.variables === 'string' ? p.variables : JSON.stringify(p.variables || {}, null, 2)}
+                  onChange={(e) => updateParam('variables', e.target.value)}
+                />
+              </div>
+            )}
+            {subInputs.length > 0 && (
+              <button type="button" className="text-[11px] text-[#64748b] underline" onClick={() => setSubArgsRaw(!subArgsRaw)}>
+                {subArgsRaw ? '收起原始 JSON' : '编辑原始 JSON（高级）'}
+              </button>
+            )}
+
+            <div>
+              <label className="af-label">返回值存入变量（可选）</label>
+              <input
+                className="af-input font-mono text-xs"
+                value={p.save_to ?? ''}
+                placeholder="留空则按契约平铺回当前流程"
+                onChange={(e) => updateParam('save_to', e.target.value)}
+              />
+              {subOutputs.length > 0 && (
+                <div className="text-[10.5px] text-[#94a3b8] mt-1">
+                  该子流程声明的输出：{subOutputs.map((o) => o.key).join('、')}（只有这些会回传）
+                </div>
+              )}
+            </div>
+
+            {subWorkflowId && (
+              <div className="space-y-2 pt-2 border-t border-[#f0f1f5]">
+                <label className="af-label">传参预设（多个主流程复用同一份参数）</label>
+                {subPresets.length > 0 && (
+                  <SimpleSelect
+                    className="text-xs"
+                    value=""
+                    onValueChange={(v) => applySubPreset(v)}
+                    options={[{ value: '', label: '-- 选择预设以应用 --' }, ...subPresets.map((x) => ({ value: x.id, label: x.name }))]}
+                  />
+                )}
+                <div className="flex items-center gap-2">
+                  <input
+                    className="af-input text-xs flex-1"
+                    placeholder="把当前传参存为预设，填写名称"
+                    value={subPresetName}
+                    onChange={(e) => setSubPresetName(e.target.value)}
+                  />
+                  <Button variant="outline" size="sm" onClick={saveSubPreset}>
+                    保存预设
+                  </Button>
+                </div>
+                {subPresets.length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {subPresets.map((x) => (
+                      <span key={x.id} className="inline-flex items-center gap-1 text-[10.5px] px-1.5 py-0.5 rounded bg-[#f1f5f9] text-[#475569]">
+                        {x.name}
+                        <button type="button" className="text-rose-500" onClick={() => removeSubPreset(x.id)}>
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
 

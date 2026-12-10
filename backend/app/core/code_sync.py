@@ -266,7 +266,9 @@ def _render_step_body_lines(s: WorkflowStep) -> list[str]:
                 vars_obj = {}
         else:
             vars_obj = vars_raw or {}
-        return [f"ctx.call_workflow({wf_id!r}, {vars_obj!r})"]
+        save_to = str(p.get("save_to") or "").strip()
+        call_line = f"ctx.call_workflow({wf_id!r}, {vars_obj!r})"
+        return [f"ctx.vars[{save_to!r}] = {call_line}" if save_to else call_line]
 
     if t == "loop_control":
         act = str(p.get("action") or "continue").strip().lower()
@@ -971,7 +973,10 @@ def _parse_ctx_call(call: ast.Call, save_to: Optional[str] = None) -> Optional[t
     if chain == ["ctx", "call_workflow"]:
         wf_id = str(_arg_val(pos, kw, 0, "workflow_id", "") or "")
         v = _arg_val(pos, kw, 1, "variables", {})
-        return "call_workflow", f"调用子流程 {wf_id}", {"workflow_id": wf_id, "variables": v or {}}
+        params: dict[str, Any] = {"workflow_id": wf_id, "variables": v or {}}
+        if save_to:
+            params["save_to"] = save_to
+        return "call_workflow", f"调用子流程 {wf_id}", params
 
     return None
 

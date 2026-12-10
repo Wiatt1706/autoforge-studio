@@ -266,17 +266,20 @@ class ExecutionContext:
         ai_bridge: AIBridge,
         log_fn: Callable[[str, str], None],
         stop_checker: Callable[[], None],
-        call_workflow_fn: Optional[Callable[[str, dict[str, Any]], dict[str, Any]]] = None,
+        call_workflow_fn: Optional[Callable[..., dict[str, Any]]] = None,
         workflow_id: str = "",
         workflow_name: str = "",
         card_stack: Optional[list[dict[str, Any]]] = None,
         last_window_title: str = "",
         call_stack: Optional[list[str]] = None,
+        global_vars: Optional[dict[str, Any]] = None,
     ) -> None:
         self.run_id = run_id
         self.vars = variables
         self.secrets = secrets_map
         self.env = dict(os.environ)
+        # 全局变量 / 密钥始终跨流程可见（与父流程局部变量无关）
+        self.globals: dict[str, Any] = dict(global_vars or {})
 
         self._input_engine = input_engine
         self._card_stack: list[dict[str, Any]] = card_stack if card_stack is not None else []
@@ -504,10 +507,14 @@ class ExecutionContext:
             self.vars["loop_index"] = idx
             yield it
 
-    def call_workflow(self, workflow_id: str, variables: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    def call_workflow(self, workflow_id: str, variables: Optional[dict[str, Any]] = None, save_to: str = "") -> dict[str, Any]:
+        """调用子流程。声明了输入契约的子流程只接收自己声明的参数，返回值只含声明的输出。
+
+        save_to 非空时，返回值整体存入该变量（不再平铺回当前作用域）。
+        """
         if not self._call_workflow_fn:
             raise RuntimeError("当前上下文不支持调用子流程")
-        return self._call_workflow_fn(workflow_id, variables or {})
+        return self._call_workflow_fn(workflow_id, variables or {}, save_to)
 
 
 from app.core.code_sync import python_to_steps, steps_to_python  # noqa: E402,F401

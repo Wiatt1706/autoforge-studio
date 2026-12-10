@@ -5,6 +5,7 @@ from typing import Any
 
 from app.config import TEMPLATES_DIR
 from app.core.runner import classify_workflow_concurrency
+from app.core.workflow_contract import parse_args, resolve_inputs
 from app.database import db
 from app.models import Workflow, WorkflowCreate, WorkflowStep
 
@@ -244,6 +245,49 @@ def diagnose_workflow(wf: Workflow | WorkflowCreate, workflow_id: str = "") -> d
                                 _collect_calls(sub_obj.steps or [])
                         if has_cycle:
                             add("error", "CYCLE_SUB_WF", "检测到间接循环调用子流程（A → B → A），运行时会中止", "请移除子流程中回到当前流程的引用", s.id, s.name)
+
+                    # 传参与子流程输入契约是否匹配
+                    if sub_id and sub_id in wf_ids:
+                        sub_obj = db.get_workflow(sub_id)
+                        declared = list(getattr(sub_obj, "inputs", None) or []) if sub_obj else []
+                        if sub_obj and declared:
+                            raw_args = p.get("variables")
+                            if isinstance(raw_args, str) and _TPL_RE.fullmatch(raw_args.strip()):
+                                # 传参整体引用一个变量，运行期才解析，静态不做校验
+                                passed, args_err = None, ""
+                            else:
+                                passed, args_err = parse_args(raw_args)
+                            if args_err:
+                                add("error", "BAD_SUB_ARGS", f"子流程「{sub_obj.name}」{args_err}", "请填写合法的 JSON 对象，形如 {\"key\": \"值\"}", s.id, s.name)
+                            elif passed is not None:
+                                _, in_errors, in_extras = resolve_inputs(declared, passed, static=True)
+                                for err in in_errors:
+                                    add(
+                                        "error",
+                                        "SUB_INPUT_MISMATCH",
+                                        f"子流程「{sub_obj.name}」{err}",
+                                        "在传参中补充该参数，或在子流程的输入契约中设置默认值 / 取消必填",
+                                        s.id,
+                                        s.name,
+                                    )
+                                if in_extras:
+                                    add(
+                                        "warning",
+                                        "SUB_INPUT_EXTRA",
+                                        f"子流程「{sub_obj.name}」未声明这些参数，运行时会被忽略：{', '.join(in_extras)}",
+                                        "在子流程输入契约中补充声明，或从传参中删除",
+                                        s.id,
+                                        s.name,
+                                    )
+                        elif sub_obj:
+                            add(
+                                "info",
+                                "SUB_NO_CONTRACT",
+                                f"子流程「{sub_obj.name}」未声明输入契约，将全量继承父流程变量（隐式耦合）",
+                                "建议在子流程中声明输入/输出契约，以获得参数校验与作用域隔离",
+                                s.id,
+                                s.name,
+                            )
                 elif t in ("ai_ask", "ai_vision"):
                     is_local = "127.0.0.1" in (cfg.ai_base_url or "") or "localhost" in (cfg.ai_base_url or "")
                     if not (cfg.ai_api_key or "").strip() and not is_local:

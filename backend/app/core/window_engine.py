@@ -753,6 +753,75 @@ class UIAEngine:
                         pass
         return controls
 
+    def snapshot_control_tree(
+        self,
+        hwnd: int,
+        max_depth: int = 10,
+        max_nodes: int = 1200,
+    ) -> list[dict[str, Any]]:
+        """
+        Flat UIA tree snapshot WITH parent links so the interactive list picker can derive
+        "all sibling items of the hovered level" exactly like the browser DevTools picker.
+        """
+        import uiautomation as auto
+
+        nodes: list[dict[str, Any]] = []
+        with auto.UIAutomationInitializerInThread():
+            root = auto.ControlFromHandle(int(hwnd))
+            if not root:
+                return []
+            queue: list[tuple[Any, int, int]] = [(root, 0, -1)]
+            visited = 0
+            while queue and visited < max_nodes:
+                curr, depth, parent_idx = queue.pop(0)
+                visited += 1
+                my_idx = len(nodes)
+                try:
+                    rect = curr.BoundingRectangle
+                    if rect:
+                        l, t, r, b = int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
+                        box = {"left": l, "top": t, "right": r, "bottom": b, "width": max(0, r - l), "height": max(0, b - t)}
+                    else:
+                        box = {"left": 0, "top": 0, "right": 0, "bottom": 0, "width": 0, "height": 0}
+                except Exception:
+                    box = {"left": 0, "top": 0, "right": 0, "bottom": 0, "width": 0, "height": 0}
+                try:
+                    name = curr.Name or ""
+                except Exception:
+                    name = ""
+                try:
+                    ctype = curr.ControlTypeName or ""
+                except Exception:
+                    ctype = ""
+                try:
+                    aid = curr.AutomationId or ""
+                except Exception:
+                    aid = ""
+                try:
+                    cls = curr.ClassName or ""
+                except Exception:
+                    cls = ""
+                nodes.append(
+                    {
+                        "index": my_idx,
+                        "parent": parent_idx,
+                        "depth": depth,
+                        "name": name,
+                        "control_type": ctype,
+                        "automation_id": aid,
+                        "class_name": cls,
+                        "rect": box,
+                        "area": max(0, box["width"]) * max(0, box["height"]),
+                    }
+                )
+                if depth < max_depth:
+                    try:
+                        for ch in curr.GetChildren():
+                            queue.append((ch, depth + 1, my_idx))
+                    except Exception:
+                        pass
+        return nodes
+
     def find_list_items(
         self,
         window_title: str = "",
@@ -761,10 +830,18 @@ class UIAEngine:
         control_name: str = "",
         region: Optional[dict[str, int]] = None,
         max_nodes: int = 900,
+        class_name: str = "",
+        automation_id: str = "",
+        container: Optional[dict[str, Any]] = None,
+        size: Optional[dict[str, int]] = None,
+        size_tolerance: float = 0.4,
     ) -> list[dict[str, Any]]:
         """
         Discover visible desktop list/card items inside a Windows application via UIA.
         Works natively on WeChat, DingTalk, ERP clients, Explorer, Qt/WPF/Electron desktop apps.
+
+        `class_name` / `automation_id` / `container` / `size` are the anchors captured by the
+        interactive list picker so runtime iteration matches exactly what the user confirmed.
         """
         import uiautomation as auto
 
@@ -774,6 +851,34 @@ class UIAEngine:
 
         want_types = [t.strip().lower() for t in (control_type or "ListItemControl,DataItemControl,TreeItemControl").split(",") if t.strip()]
         bounds = region if (region and region.get("width", 0) > 0 and region.get("height", 0) > 0) else (win["rect"] if win else None)
+        want_container = container if isinstance(container, dict) else None
+        want_size = size if isinstance(size, dict) and size.get("width") and size.get("height") else None
+
+        def _container_ok(parent_info: dict[str, str]) -> bool:
+            if not want_container:
+                return True
+            cid = str(want_container.get("automation_id") or "").strip()
+            ccls = str(want_container.get("class_name") or "").strip()
+            ctype = str(want_container.get("control_type") or "").strip()
+            cname = str(want_container.get("name") or "").strip()
+            if cid and parent_info.get("automation_id", "") != cid:
+                return False
+            if ccls and parent_info.get("class_name", "") != ccls:
+                return False
+            if ctype and parent_info.get("control_type", "").lower() != ctype.lower():
+                return False
+            if cname and parent_info.get("name", "") != cname:
+                return False
+            return True
+
+        def _size_ok(w: int, h: int) -> bool:
+            if not want_size:
+                return True
+            ww, wh = int(want_size.get("width") or 0), int(want_size.get("height") or 0)
+            if ww <= 0 or wh <= 0:
+                return True
+            tol = max(0.05, float(size_tolerance))
+            return abs(w - ww) <= ww * tol and abs(h - wh) <= wh * tol
 
         def _extract_item_text(node: Any) -> str:
             parts: list[str] = []
@@ -790,6 +895,19 @@ class UIAEngine:
             except Exception:
                 pass
             return " · ".join(parts)[:180]
+
+        def _parent_info(node: Any) -> dict[str, str]:
+            info = {"name": "", "control_type": "", "automation_id": "", "class_name": ""}
+            try:
+                p = node.GetParentControl()
+                if p:
+                    info["name"] = p.Name or ""
+                    info["control_type"] = p.ControlTypeName or ""
+                    info["automation_id"] = p.AutomationId or ""
+                    info["class_name"] = p.ClassName or ""
+            except Exception:
+                pass
+            return info
 
         found: list[dict[str, Any]] = []
         with auto.UIAutomationInitializerInThread():
@@ -812,7 +930,7 @@ class UIAEngine:
                                 if rect:
                                     l, t, r, b = int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
                                     w, h = r - l, b - t
-                                    if w >= 24 and h >= 14:
+                                    if w >= 24 and h >= 14 and _size_ok(w, h):
                                         cx, cy = l + w // 2, t + h // 2
                                         in_bounds = True
                                         if bounds:
@@ -820,21 +938,30 @@ class UIAEngine:
                                             br, bb = bl + int(bounds["width"]), bt + int(bounds["height"])
                                             in_bounds = (bl <= cx <= br) and (bt <= cy <= bb)
                                         if in_bounds:
-                                            txt = _extract_item_text(curr)
-                                            fp = re.sub(r"\s+", " ", txt).strip().lower()[:90] or f"uia_{curr.AutomationId or ''}_{w}x{h}_{cy // 12}"
-                                            found.append(
-                                                {
-                                                    "cx": cx,
-                                                    "cy": cy,
-                                                    "rect": {"left": l, "top": t, "right": r, "bottom": b, "width": w, "height": h},
-                                                    "text": txt,
-                                                    "name": nm,
-                                                    "control_type": curr.ControlTypeName or "",
-                                                    "automation_id": curr.AutomationId or "",
-                                                    "fingerprint": fp,
-                                                }
-                                            )
-                                            is_match = True
+                                            parent_info = _parent_info(curr)
+                                            if _container_ok(parent_info):
+                                                txt = _extract_item_text(curr)
+                                                aid = curr.AutomationId or ""
+                                                cls = curr.ClassName or ""
+                                                fp = (
+                                                    re.sub(r"\s+", " ", txt).strip().lower()[:90]
+                                                    or f"uia_{aid}_{cls}_{w}x{h}_{cy // 12}"
+                                                )
+                                                found.append(
+                                                    {
+                                                        "cx": cx,
+                                                        "cy": cy,
+                                                        "rect": {"left": l, "top": t, "right": r, "bottom": b, "width": w, "height": h},
+                                                        "text": txt,
+                                                        "name": nm,
+                                                        "control_type": curr.ControlTypeName or "",
+                                                        "automation_id": aid,
+                                                        "class_name": cls,
+                                                        "container": parent_info,
+                                                        "fingerprint": fp,
+                                                    }
+                                                )
+                                                is_match = True
                             except Exception:
                                 pass
                 if not is_match and depth < 8:
@@ -846,4 +973,6 @@ class UIAEngine:
 
         # Sort naturally top-to-bottom, left-to-right
         found.sort(key=lambda it: (it["rect"]["top"] // 12, it["rect"]["left"]))
+        for i, it in enumerate(found):
+            it["index"] = i
         return found

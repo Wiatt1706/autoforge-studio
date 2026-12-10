@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import approvals, blueprints, pools, runs, schedules, tools, updates, vault, webhooks, workflows
+from app.api import approvals, blueprints, pools, presets, runs, schedules, tools, updates, vault, webhooks, workflows
 from app.config import (
     APP_VERSION,
     APPROVALS_DIR,
@@ -144,6 +144,7 @@ app.include_router(webhooks.router)
 app.include_router(approvals.router)
 app.include_router(blueprints.router)
 app.include_router(pools.router)
+app.include_router(presets.router)
 
 app.mount("/media/templates", StaticFiles(directory=str(TEMPLATES_DIR)), name="templates")
 app.mount("/media/screenshots", StaticFiles(directory=str(SCREENSHOTS_DIR)), name="screenshots")

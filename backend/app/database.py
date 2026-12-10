@@ -11,6 +11,7 @@ from cryptography.fernet import Fernet
 from app.config import DB_PATH, SECRET_KEY_PATH
 from app.models import (
     Workflow, WorkflowCreate, WorkflowUpdate, WorkflowSettings, WorkflowStep,
+    WorkflowInput, WorkflowOutput, ParamPreset, ParamPresetCreate, ParamPresetUpdate,
     Schedule, ScheduleCreate, ScheduleUpdate, GlobalConfig,
     DataPoolCreate, DataPoolUpdate, new_id
 )
@@ -190,10 +191,36 @@ class Database:
                     created_at TEXT NOT NULL,
                     FOREIGN KEY (pool_id) REFERENCES data_pools(id) ON DELETE CASCADE
                 );
+
+                CREATE TABLE IF NOT EXISTS param_presets (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    description TEXT DEFAULT '',
+                    target_workflow_id TEXT DEFAULT '',
+                    values_json TEXT DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 """
+            )
+            self._ensure_columns(
+                conn,
+                "workflows",
+                {
+                    "inputs_json": "TEXT DEFAULT '[]'",
+                    "outputs_json": "TEXT DEFAULT '[]'",
+                },
             )
             self._seed_defaults_if_empty(conn)
             self._seed_default_pool_if_empty(conn)
+
+    @staticmethod
+    def _ensure_columns(conn: sqlite3.Connection, table: str, columns: dict[str, str]) -> None:
+        """Lightweight forward migration: add missing columns to an existing table."""
+        existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        for name, ddl in columns.items():
+            if name not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
 
     def _seed_default_pool_if_empty(self, conn: sqlite3.Connection) -> None:
         c = conn.execute("SELECT COUNT(*) FROM data_pools").fetchone()[0]
@@ -390,6 +417,19 @@ class Database:
             )
 
     # ---------- Workflows ----------
+    @staticmethod
+    def _load_json(row: sqlite3.Row, key: str, default: Any) -> Any:
+        try:
+            raw = row[key]
+        except (IndexError, KeyError):
+            return default
+        if raw in (None, ""):
+            return default
+        try:
+            return json.loads(raw)
+        except Exception:
+            return default
+
     def _row_to_workflow(self, row: sqlite3.Row) -> Workflow:
         return Workflow(
             id=row["id"],
@@ -401,6 +441,8 @@ class Database:
             steps=[WorkflowStep(**s) for s in json.loads(row["steps_json"] or "[]")],
             script_code=row["script_code"] or "",
             variables=json.loads(row["variables_json"] or "{}"),
+            inputs=[WorkflowInput(**i) for i in self._load_json(row, "inputs_json", [])],
+            outputs=[WorkflowOutput(**o) for o in self._load_json(row, "outputs_json", [])],
             settings=WorkflowSettings(**json.loads(row["settings_json"] or "{}")),
             webhook_token=row["webhook_token"],
             hotkey=row["hotkey"],
@@ -429,9 +471,9 @@ class Database:
                 """
                 INSERT INTO workflows (
                     id, name, description, category, tags_json, mode, steps_json,
-                    script_code, variables_json, settings_json, webhook_token, hotkey,
+                    script_code, variables_json, inputs_json, outputs_json, settings_json, webhook_token, hotkey,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     wf_id,
@@ -443,6 +485,8 @@ class Database:
                     json.dumps([s.model_dump() for s in data.steps], ensure_ascii=False),
                     data.script_code,
                     json.dumps(data.variables, ensure_ascii=False),
+                    json.dumps([i.model_dump() for i in data.inputs], ensure_ascii=False),
+                    json.dumps([o.model_dump() for o in data.outputs], ensure_ascii=False),
                     data.settings.model_dump_json(),
                     token,
                     data.hotkey,
@@ -466,6 +510,7 @@ class Database:
                 UPDATE workflows SET
                     name = ?, description = ?, category = ?, tags_json = ?,
                     mode = ?, steps_json = ?, script_code = ?, variables_json = ?,
+                    inputs_json = ?, outputs_json = ?,
                     settings_json = ?, hotkey = ?, updated_at = ?
                 WHERE id = ?
                 """,
@@ -478,6 +523,8 @@ class Database:
                     json.dumps(merged["steps"], ensure_ascii=False),
                     merged["script_code"],
                     json.dumps(merged["variables"], ensure_ascii=False),
+                    json.dumps(merged.get("inputs") or [], ensure_ascii=False),
+                    json.dumps(merged.get("outputs") or [], ensure_ascii=False),
                     json.dumps(merged["settings"], ensure_ascii=False),
                     merged["hotkey"],
                     now,
@@ -1155,6 +1202,84 @@ class Database:
                 (json.dumps(data, ensure_ascii=False),),
             )
         return self.get_global_config()
+
+    # ---------- Param Presets (子流程传参预设，跨主流程复用) ----------
+    @staticmethod
+    def _row_to_preset(row: sqlite3.Row) -> ParamPreset:
+        return ParamPreset(
+            id=row["id"],
+            name=row["name"] or "",
+            description=row["description"] or "",
+            target_workflow_id=row["target_workflow_id"] or "",
+            values=json.loads(row["values_json"] or "{}"),
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+    def list_param_presets(self, target_workflow_id: Optional[str] = None) -> list[ParamPreset]:
+        with self._lock, self._connect() as conn:
+            if target_workflow_id:
+                rows = conn.execute(
+                    "SELECT * FROM param_presets WHERE target_workflow_id IN ('', ?) ORDER BY updated_at DESC",
+                    (target_workflow_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM param_presets ORDER BY updated_at DESC").fetchall()
+            return [self._row_to_preset(r) for r in rows]
+
+    def get_param_preset(self, preset_id: str) -> Optional[ParamPreset]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM param_presets WHERE id = ?", (preset_id,)).fetchone()
+            return self._row_to_preset(row) if row else None
+
+    def create_param_preset(self, data: ParamPresetCreate) -> ParamPreset:
+        now = utc_now_iso()
+        pid = new_id("preset")
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO param_presets (id, name, description, target_workflow_id, values_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    pid,
+                    data.name.strip() or "未命名预设",
+                    data.description,
+                    data.target_workflow_id,
+                    json.dumps(data.values, ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+        return self.get_param_preset(pid)  # type: ignore
+
+    def update_param_preset(self, preset_id: str, data: ParamPresetUpdate) -> Optional[ParamPreset]:
+        existing = self.get_param_preset(preset_id)
+        if not existing:
+            return None
+        merged = existing.model_dump()
+        merged.update(data.model_dump(exclude_unset=True))
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE param_presets SET name = ?, description = ?, target_workflow_id = ?, values_json = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    merged["name"],
+                    merged["description"],
+                    merged["target_workflow_id"],
+                    json.dumps(merged["values"], ensure_ascii=False),
+                    utc_now_iso(),
+                    preset_id,
+                ),
+            )
+        return self.get_param_preset(preset_id)
+
+    def delete_param_preset(self, preset_id: str) -> bool:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM param_presets WHERE id = ?", (preset_id,))
+            return cur.rowcount > 0
 
 
 db = Database()

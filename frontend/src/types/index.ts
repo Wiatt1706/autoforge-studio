@@ -34,6 +34,29 @@ export interface WorkflowStep {
   else_children: WorkflowStep[]
 }
 
+export interface WorkflowInput {
+  key: string
+  type: 'string' | 'number' | 'boolean' | 'json' | 'any'
+  required: boolean
+  default?: any
+  desc: string
+}
+
+export interface WorkflowOutput {
+  key: string
+  desc: string
+}
+
+export interface ParamPreset {
+  id: string
+  name: string
+  description: string
+  target_workflow_id: string
+  values: Record<string, any>
+  created_at?: string
+  updated_at?: string
+}
+
 export interface Workflow {
   id: string
   name: string
@@ -44,6 +67,8 @@ export interface Workflow {
   steps: WorkflowStep[]
   script_code: string
   variables: Record<string, any>
+  inputs?: WorkflowInput[]
+  outputs?: WorkflowOutput[]
   settings: WorkflowSettings
   webhook_token: string
   hotkey?: string | null

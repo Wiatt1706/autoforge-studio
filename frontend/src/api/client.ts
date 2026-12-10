@@ -8,6 +8,7 @@ import type {
   ExecutionQueueInfo,
   GlobalConfig,
   MobileInfo,
+  ParamPreset,
   PickPointResult,
   RunRecord,
   Schedule,
@@ -185,6 +186,14 @@ export const api = {
     req<Workflow>(`/api/workflows/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteWorkflow: (id: string) => req<{ ok: boolean }>(`/api/workflows/${id}`, { method: 'DELETE' }),
   duplicateWorkflow: (id: string) => req<Workflow>(`/api/workflows/${id}/duplicate`, { method: 'POST' }),
+  // 子流程传参预设（跨主流程复用同一份传参）
+  listParamPresets: (targetWorkflowId = '') =>
+    req<ParamPreset[]>(`/api/param-presets?target_workflow_id=${encodeURIComponent(targetWorkflowId)}`),
+  createParamPreset: (data: Partial<ParamPreset>) =>
+    req<ParamPreset>('/api/param-presets', { method: 'POST', body: JSON.stringify(data) }),
+  updateParamPreset: (id: string, data: Partial<ParamPreset>) =>
+    req<ParamPreset>(`/api/param-presets/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteParamPreset: (id: string) => req<{ ok: boolean }>(`/api/param-presets/${id}`, { method: 'DELETE' }),
   runWorkflow: (id: string, opts: RunOptions = {}) =>
     req<{ run_id: string }>(`/api/workflows/${id}/run`, {
       method: 'POST',
@@ -360,10 +369,70 @@ export const api = {
       title?: string
     }>('/api/tools/browser/pick-similar', { method: 'POST', body: JSON.stringify({ cdp_url, tab_index }) }),
   previewListItems: (payload: Record<string, any>) =>
-    req<{ ok: boolean; count: number; samples?: string[]; first_xy?: number[] | null; detail?: string }>(
-      '/api/tools/list/preview',
-      { method: 'POST', body: JSON.stringify(payload) }
+    req<{
+      ok: boolean
+      count: number
+      pass_count?: number
+      filtered_count?: number
+      samples?: string[]
+      first_xy?: number[] | null
+      items?: Array<{
+        index: number
+        text?: string
+        href?: string
+        id?: string
+        name?: string
+        attrs?: Record<string, string>
+        pass?: boolean
+      }>
+      highlighted?: boolean
+      filter_desc?: string
+      tab?: { index: number; url: string; title: string }
+      detail?: string
+    }>('/api/tools/list/preview', { method: 'POST', body: JSON.stringify(payload) }),
+
+  listBrowserTabs: (cdp_url = 'http://127.0.0.1:9222') =>
+    req<{ ok: boolean; tabs: Array<{ index: number; title: string; url: string; active: boolean }>; count: number; detail?: string }>(
+      `/api/tools/browser/tabs?cdp_url=${encodeURIComponent(cdp_url)}`
     ),
+
+  pickListWeb: (payload: {
+    cdp_url?: string
+    tab_index?: number | null
+    tab_match?: string
+    mode?: 'items' | 'inner'
+    selector?: string
+  }) =>
+    req<{
+      cancelled: boolean
+      mode?: string
+      selector?: string
+      count?: number
+      empty_count?: number
+      inner_selector?: string
+      inner_count?: number
+      missing_count?: number
+      sample_texts?: string[]
+      items?: Array<{ index: number; text: string; href: string; did: string; attrs: Record<string, string> }>
+      url?: string
+      title?: string
+      tab?: { index: number; url: string; title: string }
+    }>('/api/tools/list/pick-web', { method: 'POST', body: JSON.stringify(payload) }),
+
+  pickListDesktop: (payload: { window_title?: string; hwnd?: number; process_pattern?: string; auto_hide_studio?: boolean }) =>
+    req<{
+      cancelled: boolean
+      error?: string
+      control_type?: string
+      class_name?: string
+      automation_id?: string
+      container?: { control_type?: string; class_name?: string; automation_id?: string }
+      item_rect?: Record<string, number>
+      count?: number
+      samples?: Array<{ text: string; name: string; control_type: string; automation_id: string; rect: Record<string, number> }>
+      rects?: Array<Record<string, number>>
+      window?: { hwnd: number; title: string }
+    }>('/api/tools/list/pick-desktop', { method: 'POST', body: JSON.stringify(payload) }),
 
   // Vault & Global Config
   listVariables: () => req<VariableItem[]>('/api/vault/variables'),

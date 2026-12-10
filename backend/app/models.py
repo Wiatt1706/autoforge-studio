@@ -50,6 +50,23 @@ class WorkflowStep(BaseModel):
 WorkflowStep.model_rebuild()
 
 
+class WorkflowInput(BaseModel):
+    """子流程输入契约：声明后只接收该参数，与父流程变量彻底解耦。"""
+
+    key: str
+    type: Literal["string", "number", "boolean", "json", "any"] = "string"
+    required: bool = False
+    default: Any = None
+    desc: str = ""
+
+
+class WorkflowOutput(BaseModel):
+    """子流程输出契约：只有声明的变量才会回写父流程。"""
+
+    key: str
+    desc: str = ""
+
+
 class WorkflowCreate(BaseModel):
     name: str
     description: str = ""
@@ -59,6 +76,8 @@ class WorkflowCreate(BaseModel):
     steps: list[WorkflowStep] = Field(default_factory=list)
     script_code: str = ""
     variables: dict[str, Any] = Field(default_factory=dict)
+    inputs: list[WorkflowInput] = Field(default_factory=list)
+    outputs: list[WorkflowOutput] = Field(default_factory=list)
     settings: WorkflowSettings = Field(default_factory=WorkflowSettings)
     hotkey: Optional[str] = None
 
@@ -72,6 +91,8 @@ class WorkflowUpdate(BaseModel):
     steps: Optional[list[WorkflowStep]] = None
     script_code: Optional[str] = None
     variables: Optional[dict[str, Any]] = None
+    inputs: Optional[list[WorkflowInput]] = None
+    outputs: Optional[list[WorkflowOutput]] = None
     settings: Optional[WorkflowSettings] = None
     hotkey: Optional[str] = None
 
@@ -201,3 +222,24 @@ class DataPoolPushRequest(BaseModel):
     items: list[Any] = Field(default_factory=list)
     bulk_text: str = ""  # Optional multiline text or JSON lines!
     parse_json_lines: bool = True
+
+
+# ---- 子流程传参预设（跨主流程复用同一份传参 JSON） ----
+class ParamPresetCreate(BaseModel):
+    name: str
+    description: str = ""
+    target_workflow_id: str = ""  # 为哪个子流程准备；留空表示通用预设
+    values: dict[str, Any] = Field(default_factory=dict)
+
+
+class ParamPresetUpdate(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    target_workflow_id: Optional[str] = None
+    values: Optional[dict[str, Any]] = None
+
+
+class ParamPreset(ParamPresetCreate):
+    id: str = Field(default_factory=lambda: new_id("preset"))
+    created_at: str = ""
+    updated_at: str = ""

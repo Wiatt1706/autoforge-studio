@@ -167,6 +167,56 @@ def run_pick_control_subprocess(
     return json.loads(lines[-1])
 
 
+def run_pick_list_subprocess(
+    window_title: str = "",
+    hwnd: int = 0,
+    process_pattern: str = "",
+    timeout: int = 180,
+    auto_hide_studio: bool = True,
+) -> dict[str, Any]:
+    """
+    Pop up the target desktop window and run the interactive LIST picker: hovering any row live-highlights
+    EVERY sibling item that will be looped (↑/↓ adjusts the item level), so the user confirms what they see.
+    """
+    minimized_studio, target_hwnd, target_title = _prepare_window_for_pick(
+        window_title=window_title,
+        hwnd=hwnd,
+        process_pattern=process_pattern,
+        auto_hide_studio=auto_hide_studio,
+    )
+    cmd = _overlay_cmd("pick_list", str(target_hwnd), target_title)
+    proc = subprocess.Popen(cmd, cwd=_overlay_cwd(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", creationflags=_NO_WIN)
+    register_overlay_pid(proc.pid)
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    finally:
+        unregister_overlay_pid(proc.pid)
+        _restore_after_pick(minimized_studio)
+    if proc.returncode != 0:
+        raise RuntimeError(f"桌面列表拾取器启动失败: {(stderr or '').strip()}")
+    lines = [ln for ln in (stdout or "").splitlines() if ln.strip()]
+    if not lines:
+        return {"cancelled": True}
+    return json.loads(lines[-1])
+
+
+def run_highlight_rects_async(
+    rects: list[dict[str, Any]],
+    duration_ms: int = 6000,
+    title: str = "",
+    auto_hide_studio: bool = False,
+) -> int:
+    """
+    Fire-and-forget highlight overlay for the config-time preview: draws pass (green) / filtered-out (grey)
+    marks over desktop items for a few seconds without blocking the API call.
+    """
+    payload = json.dumps({"rects": rects, "duration_ms": int(duration_ms), "title": title}, ensure_ascii=False)
+    cmd = _overlay_cmd("highlight_rects", payload)
+    proc = subprocess.Popen(cmd, cwd=_overlay_cwd(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True, encoding="utf-8", creationflags=_NO_WIN)
+    register_overlay_pid(proc.pid)
+    return proc.pid
+
+
 def run_crop_region_subprocess(
     save_name: str = "",
     timeout: int = 120,
@@ -684,6 +734,359 @@ def _main_pick_control(target_hwnd_str: str = "0", target_title: str = "") -> No
         "uia": uia_info,
     }
     print(json.dumps(out, ensure_ascii=False))
+
+
+def _main_pick_list(target_hwnd_str: str = "0", target_title: str = "") -> None:
+    """
+    Interactive DESKTOP list picker (mirrors the browser DevTools picker):
+      - hovering any row live-highlights EVERY sibling item that the loop will iterate
+      - ↑/↓ (or W/S) moves the item level outward / inward
+      - left click confirms, right click / ESC cancels
+    """
+    ensure_dpi_aware()
+    import tkinter as tk
+    from PIL import ImageTk
+    from app.core.window_engine import UIAEngine, user32
+
+    try:
+        target_hwnd = int(target_hwnd_str or 0)
+    except Exception:
+        target_hwnd = 0
+    if not target_hwnd:
+        try:
+            target_hwnd = int(user32.GetForegroundWindow() or 0)
+        except Exception:
+            target_hwnd = 0
+
+    tree: list[dict[str, Any]] = []
+    if target_hwnd:
+        try:
+            tree = UIAEngine().snapshot_control_tree(target_hwnd, max_depth=10, max_nodes=1200)
+        except Exception:
+            tree = []
+    if not tree:
+        print(json.dumps({"cancelled": True, "error": "未能读取目标窗口的控件树，请确认窗口已打开且未被管理员权限隔离"}, ensure_ascii=False))
+        return
+
+    children: dict[int, list[int]] = {}
+    for n in tree:
+        children.setdefault(int(n["parent"]), []).append(int(n["index"]))
+
+    def node_text(idx: int) -> str:
+        parts: list[str] = []
+        nm = (tree[idx].get("name") or "").strip()
+        if nm:
+            parts.append(nm)
+        for cidx in children.get(idx, [])[:12]:
+            cn = (tree[cidx].get("name") or "").strip()
+            if cn and cn not in parts:
+                parts.append(cn)
+            if len(parts) >= 5:
+                break
+        return " · ".join(parts)[:180]
+
+    def similar(idx: int) -> list[int]:
+        node = tree[idx]
+        sibs = children.get(int(node["parent"]), [])
+        ct = (node.get("control_type") or "").lower()
+        cls = node.get("class_name") or ""
+        out: list[int] = []
+        for s in sibs:
+            sn = tree[s]
+            if (sn.get("control_type") or "").lower() != ct:
+                continue
+            if cls and (sn.get("class_name") or "") != cls:
+                continue
+            r = sn.get("rect") or {}
+            if int(r.get("width", 0)) < 16 or int(r.get("height", 0)) < 10:
+                continue
+            out.append(int(s))
+        return out
+
+    def chain_of(idx: int) -> list[int]:
+        out: list[int] = []
+        cur: Optional[int] = idx
+        guard = 0
+        while cur is not None and cur >= 0 and guard < 10:
+            out.append(int(cur))
+            cur = int(tree[cur]["parent"])
+            guard += 1
+        return out
+
+    def hit_test(ax: int, ay: int) -> Optional[int]:
+        best: Optional[int] = None
+        for n in tree:
+            r = n.get("rect") or {}
+            if int(r.get("width", 0)) <= 0 or int(r.get("height", 0)) <= 0:
+                continue
+            if int(r["left"]) <= ax <= int(r["right"]) and int(r["top"]) <= ay <= int(r["bottom"]):
+                if best is None or int(n["area"]) < int(tree[best]["area"]):
+                    best = int(n["index"])
+        return best
+
+    time.sleep(0.04)
+    img, vx, vy, vw, vh = _capture_virtual_pil()
+
+    root = tk.Tk()
+    root.overrideredirect(True)
+    root.attributes("-topmost", True)
+    root.geometry(f"{vw}x{vh}+{vx}+{vy}")
+    root.configure(cursor="crosshair", bg="black")
+
+    tk_img = ImageTk.PhotoImage(img)
+    canvas = tk.Canvas(root, width=vw, height=vh, highlightthickness=0, bd=0)
+    canvas.pack(fill="both", expand=True)
+    canvas.create_image(0, 0, anchor="nw", image=tk_img)
+
+    banner_w = 760
+    bx = (vw - banner_w) // 2
+    canvas.create_rectangle(bx, 14, bx + banner_w, 50, fill="#0f172a", outline="#16a34a", width=1.5)
+    banner_text = canvas.create_text(
+        bx + banner_w // 2,
+        32,
+        text=f"AutoForge 循环列表拾取 · 「{(target_title or '当前窗口')[:24]}」 | 鼠标移到任意一行，绿色 = 将被循环的全部元素",
+        fill="#e2e8f0",
+        font=("Microsoft YaHei UI", 10, "bold"),
+    )
+
+    hover_box = canvas.create_rectangle(-100, -100, -100, -100, outline="#2563eb", width=2, fill="")
+
+    state: dict[str, Any] = {"cancelled": True, "candidates": [], "level": 0, "hovered": None, "busy": False}
+
+    def paint() -> None:
+        canvas.delete("dyn")
+        cands = state["candidates"]
+        lvl = state["level"]
+        if not cands or lvl >= len(cands):
+            return
+        node_idx, sim = cands[lvl]
+        for i, sidx in enumerate(sim):
+            r = tree[sidx]["rect"]
+            x1, y1 = int(r["left"]) - vx, int(r["top"]) - vy
+            x2, y2 = int(r["right"]) - vx, int(r["bottom"]) - vy
+            canvas.create_rectangle(x1, y1, x2, y2, outline="#16a34a", width=2, fill="#16a34a", stipple="gray25", tags="dyn")
+            canvas.create_text(x1 + 4, y1 + 2, anchor="nw", text=f"#{i + 1}", fill="#bbf7d0", font=("Consolas", 8, "bold"), tags="dyn")
+        sample = (node_text(node_idx) or "")[:24]
+        canvas.itemconfig(
+            banner_text,
+            text=f"将循环 {len(sim)} 项 · 层级 {lvl + 1}/{len(cands)}（↑/↓ 调整）"
+            + (f" · 「{sample}」" if sample else "")
+            + " · 左键确认 · 右键/ESC 取消",
+        )
+
+    def on_move(event):
+        if state["busy"]:
+            return
+        abs_x, abs_y = vx + int(event.x), vy + int(event.y)
+        hit = hit_test(abs_x, abs_y)
+        if hit is None or hit == state["hovered"]:
+            return
+        state["hovered"] = hit
+        chain = chain_of(hit)
+        cands: list[tuple[int, list[int]]] = []
+        for idx in chain:
+            sim = similar(idx)
+            if sim:
+                cands.append((idx, sim))
+        state["candidates"] = cands
+        default = next((i for i, (_idx, sim) in enumerate(cands) if len(sim) >= 2), 0)
+        state["level"] = default
+        r = tree[hit]["rect"]
+        canvas.coords(hover_box, int(r["left"]) - vx, int(r["top"]) - vy, int(r["right"]) - vx, int(r["bottom"]) - vy)
+        paint()
+
+    def on_click(_event=None):
+        cands = state["candidates"]
+        lvl = state["level"]
+        if not cands or lvl >= len(cands):
+            return
+        node_idx, sim = cands[lvl]
+        node = tree[node_idx]
+        parent = tree[int(node["parent"])] if int(node["parent"]) >= 0 else None
+        aids = {(tree[s].get("automation_id") or "") for s in sim}
+        shared_aid = next(iter(aids)) if len(aids) == 1 else ""
+        state["cancelled"] = False
+        state["result"] = {
+            "cancelled": False,
+            "control_type": node.get("control_type") or "",
+            "class_name": node.get("class_name") or "",
+            "automation_id": shared_aid,
+            "container": (
+                {
+                    "control_type": parent.get("control_type") or "",
+                    "class_name": parent.get("class_name") or "",
+                    "automation_id": parent.get("automation_id") or "",
+                }
+                if parent
+                else {}
+            ),
+            "item_rect": node.get("rect") or {},
+            "count": len(sim),
+            "samples": [
+                {
+                    "text": node_text(s),
+                    "name": tree[s].get("name") or "",
+                    "control_type": tree[s].get("control_type") or "",
+                    "automation_id": tree[s].get("automation_id") or "",
+                    "rect": tree[s].get("rect") or {},
+                }
+                for s in sim[:12]
+            ],
+            "rects": [tree[s].get("rect") or {} for s in sim],
+            "window": {"hwnd": target_hwnd, "title": target_title},
+        }
+        root.quit()
+
+    def on_cancel(_event=None):
+        state["cancelled"] = True
+        root.quit()
+
+    def on_key(event):
+        cands = state["candidates"]
+        if not cands:
+            return
+        keysym = getattr(event, "keysym", "")
+        if keysym in ("Up", "w", "W"):
+            if state["level"] < len(cands) - 1:
+                state["level"] += 1
+                paint()
+        elif keysym in ("Down", "s", "S"):
+            if state["level"] > 0:
+                state["level"] -= 1
+                paint()
+
+    canvas.bind("<Motion>", on_move)
+    canvas.bind("<Button-1>", on_click)
+    canvas.bind("<Button-3>", on_cancel)
+    root.bind_all("<Escape>", on_cancel)
+    root.bind_all("<Key>", on_key)
+    try:
+        import ctypes as _ct
+
+        root.update_idletasks()
+        hwnd_tk = _ct.windll.user32.GetParent(root.winfo_id()) or root.winfo_id()
+        _ct.windll.user32.SetForegroundWindow(hwnd_tk)
+    except Exception:
+        pass
+    try:
+        root.grab_set()
+    except Exception:
+        pass
+    root.focus_force()
+
+    def _poll_esc():
+        try:
+            import ctypes as _ct
+
+            if _ct.windll.user32.GetAsyncKeyState(0x1B) & 0x8000:
+                on_cancel()
+                return
+        except Exception:
+            pass
+        root.after(35, _poll_esc)
+
+    root.after(60, _poll_esc)
+    root.mainloop()
+    root.destroy()
+
+    if state.get("cancelled"):
+        print(json.dumps({"cancelled": True}, ensure_ascii=False))
+        return
+    print(json.dumps(state.get("result") or {"cancelled": True}, ensure_ascii=False))
+
+
+def _main_highlight_rects(payload_json: str = "") -> None:
+    """
+    Click-through highlight overlay used by the config-time list preview (pass = green, filtered = grey).
+    Auto-closes after `duration_ms` or on ESC.
+    """
+    ensure_dpi_aware()
+    import tkinter as tk
+
+    try:
+        payload = json.loads(payload_json or "{}")
+    except Exception:
+        payload = {}
+    rects = payload.get("rects") or []
+    if not rects:
+        return
+    duration = max(1500, int(payload.get("duration_ms") or 6000))
+    title = (payload.get("title") or "")[:28]
+
+    try:
+        import mss
+
+        with mss.mss() as sct:
+            mon = sct.monitors[0]
+            vx, vy, vw, vh = int(mon["left"]), int(mon["top"]), int(mon["width"]), int(mon["height"])
+    except Exception:
+        vx, vy, vw, vh = 0, 0, 1920, 1080
+
+    KEY = "#010203"
+    root = tk.Tk()
+    root.overrideredirect(True)
+    root.attributes("-topmost", True)
+    root.geometry(f"{vw}x{vh}+{vx}+{vy}")
+    root.configure(bg=KEY)
+    try:
+        root.attributes("-transparentcolor", KEY)
+    except Exception:
+        pass
+
+    canvas = tk.Canvas(root, width=vw, height=vh, bg=KEY, highlightthickness=0, bd=0)
+    canvas.pack(fill="both", expand=True)
+
+    n_pass = 0
+    n_fail = 0
+    for i, item in enumerate(rects):
+        r = item.get("rect") or {}
+        w, h = int(r.get("width", 0)), int(r.get("height", 0))
+        if w <= 1 or h <= 1:
+            continue
+        ok = bool(item.get("pass", True))
+        if ok:
+            n_pass += 1
+        else:
+            n_fail += 1
+        x1, y1 = int(r.get("left", 0)) - vx, int(r.get("top", 0)) - vy
+        x2, y2 = x1 + w, y1 + h
+        color = "#16a34a" if ok else "#94a3b8"
+        canvas.create_rectangle(x1, y1, x2, y2, outline=color, width=2, fill=color, stipple="gray25")
+        canvas.create_text(x1 + 4, y1 + 2, anchor="nw", text=("✓ #" if ok else "✕ #") + str(i + 1), fill="#ffffff", font=("Consolas", 8, "bold"))
+
+    banner_w = 620
+    bx = (vw - banner_w) // 2
+    canvas.create_rectangle(bx, 14, bx + banner_w, 50, fill="#0f172a", outline="#3b82f6", width=1.5)
+    canvas.create_text(
+        bx + banner_w // 2,
+        32,
+        text=(f"循环预览「{title}」· 命中 {n_pass} 项" + (f" · 过滤掉 {n_fail} 项" if n_fail else "") + "（绿色 = 进入循环）· ESC 关闭"),
+        fill="#e2e8f0",
+        font=("Microsoft YaHei UI", 10, "bold"),
+    )
+
+    try:
+        import ctypes as _ct
+
+        root.update_idletasks()
+        hwnd_tk = _ct.windll.user32.GetParent(root.winfo_id()) or root.winfo_id()
+        GWL_EXSTYLE = -20
+        WS_EX_LAYERED = 0x00080000
+        WS_EX_TRANSPARENT = 0x00000020
+        style = _ct.windll.user32.GetWindowLongW(hwnd_tk, GWL_EXSTYLE)
+        _ct.windll.user32.SetWindowLongW(hwnd_tk, GWL_EXSTYLE, style | WS_EX_LAYERED | WS_EX_TRANSPARENT)
+    except Exception:
+        pass
+
+    root.bind_all("<Escape>", lambda _e=None: root.quit())
+    root.after(duration, root.quit)
+    try:
+        root.mainloop()
+    finally:
+        try:
+            root.destroy()
+        except Exception:
+            pass
 
 
 def _main_crop_region(save_name: str = "") -> None:
@@ -2220,6 +2623,10 @@ def run_overlay_cli(argv: list[str]) -> None:
         _main_pick_point()
     elif mode == "pick_control":
         _main_pick_control(argv[1] if len(argv) > 1 else "0", argv[2] if len(argv) > 2 else "")
+    elif mode == "pick_list":
+        _main_pick_list(argv[1] if len(argv) > 1 else "0", argv[2] if len(argv) > 2 else "")
+    elif mode == "highlight_rects":
+        _main_highlight_rects(argv[1] if len(argv) > 1 else "")
     elif mode == "crop_region":
         _main_crop_region(argv[1] if len(argv) > 1 else "")
     elif mode == "hud":
