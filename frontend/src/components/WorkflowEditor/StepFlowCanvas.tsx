@@ -180,10 +180,14 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
     end: (commit: boolean, target: DropIndicator | null) => void
     schedule: () => void
   } | null>(null)
-  // 多选编排：画布框选
-  const [marqueeBox, setMarqueeBox] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null)
-  const marqueeStartRef = useRef<{ x: number; y: number } | null>(null)
+  // 多选编排：画布框选（坐标统一使用内容坐标系，随滚动稳定；贴边自动滚动）
+  const [marqueeActive, setMarqueeActive] = useState(false)
+  /** 框选起点（内容坐标），滚动时保持不动 */
+  const marqueeAnchorRef = useRef<{ x: number; y: number } | null>(null)
   const marqueeBoxRef = useRef<{ x0: number; y0: number; x1: number; y1: number } | null>(null)
+  const marqueeElRef = useRef<HTMLDivElement | null>(null)
+  const marqueePointerRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 })
+  const marqueeRafRef = useRef<number | null>(null)
   const marqueeAdditiveRef = useRef(false)
 
   const metrics = useMemo(() => collectFlowMetrics(workflow.steps), [workflow.steps])
@@ -770,6 +774,66 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
     }
   }, [])
 
+  /** 指针位置 -> 内容坐标系（以滚动容器可视区为原点，叠加当前滚动量，滚动时稳定） */
+  const toCanvasPoint = (clientX: number, clientY: number) => {
+    const container = scrollContainerRef.current
+    if (!container) return null
+    const cr = container.getBoundingClientRect()
+    const x = Math.min(Math.max(clientX - cr.left, 0), container.clientWidth)
+    const y = Math.min(Math.max(clientY - cr.top, 0), container.clientHeight)
+    return { x: x + container.scrollLeft, y: y + container.scrollTop }
+  }
+
+  /** 直接改选框 DOM，避免框选/自动滚动期间逐帧触发整棵流程重渲染 */
+  const applyMarqueeBox = (box: { x0: number; y0: number; x1: number; y1: number }) => {
+    marqueeBoxRef.current = box
+    const el = marqueeElRef.current
+    if (!el) return
+    el.style.left = `${Math.min(box.x0, box.x1)}px`
+    el.style.top = `${Math.min(box.y0, box.y1)}px`
+    el.style.width = `${Math.abs(box.x1 - box.x0)}px`
+    el.style.height = `${Math.abs(box.y1 - box.y0)}px`
+  }
+
+  /** 锚点固定 + 最新指针 + 当前滚动 重算选框：滚动时起点不会跟着视口漂移 */
+  const syncMarqueeBox = () => {
+    const anchor = marqueeAnchorRef.current
+    const p = toCanvasPoint(marqueePointerRef.current.x, marqueePointerRef.current.y)
+    if (!anchor || !p) return
+    applyMarqueeBox({ x0: anchor.x, y0: anchor.y, x1: p.x, y1: p.y })
+  }
+
+  const scheduleMarqueeFrame = () => {
+    if (marqueeRafRef.current !== null) return
+    marqueeRafRef.current = requestAnimationFrame(runMarqueeFrame)
+  }
+
+  const runMarqueeFrame = () => {
+    marqueeRafRef.current = null
+    const container = scrollContainerRef.current
+    if (!container || !marqueeAnchorRef.current) return
+    const cr = container.getBoundingClientRect()
+    const { y } = marqueePointerRef.current
+
+    // 贴近上下边缘时自动滚动，速度随距离线性增强
+    let scrolled = false
+    if (y < cr.top + AUTO_SCROLL_EDGE) {
+      const ratio = Math.min(1, (cr.top + AUTO_SCROLL_EDGE - y) / AUTO_SCROLL_EDGE)
+      const before = container.scrollTop
+      container.scrollTop = before - Math.max(2, Math.round(ratio * AUTO_SCROLL_MAX))
+      scrolled = container.scrollTop !== before
+    } else if (y > cr.bottom - AUTO_SCROLL_EDGE) {
+      const ratio = Math.min(1, (y - (cr.bottom - AUTO_SCROLL_EDGE)) / AUTO_SCROLL_EDGE)
+      const before = container.scrollTop
+      container.scrollTop = before + Math.max(2, Math.round(ratio * AUTO_SCROLL_MAX))
+      scrolled = container.scrollTop !== before
+    }
+
+    syncMarqueeBox()
+    // 仍在边缘且还能继续滚动时保持帧循环，选框随内容一起延伸
+    if (scrolled) scheduleMarqueeFrame()
+  }
+
   // 画布按下：卡片上 = 准备拖拽（移动超过阈值才真正开始）；空白处 = 框选（仅多选编排模式）
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return
@@ -793,35 +857,43 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
     }
     if (!packMode || !callbacks.onSetPackIds) return
     if (target.closest('[data-step-id], [data-readonly-subwf], [data-no-marquee]')) return
-    const rect = e.currentTarget.getBoundingClientRect()
-    marqueeStartRef.current = { x: e.clientX - rect.left, y: e.clientY - rect.top }
+    const start = toCanvasPoint(e.clientX, e.clientY)
+    if (!start) return
+    marqueeAnchorRef.current = start
+    marqueePointerRef.current = { x: e.clientX, y: e.clientY }
     marqueeAdditiveRef.current = e.ctrlKey || e.metaKey || e.shiftKey
-    marqueeBoxRef.current = {
-      x0: marqueeStartRef.current.x,
-      y0: marqueeStartRef.current.y,
-      x1: marqueeStartRef.current.x,
-      y1: marqueeStartRef.current.y,
-    }
-    setMarqueeBox(marqueeBoxRef.current)
+    setMarqueeActive(true)
+    applyMarqueeBox({ x0: start.x, y0: start.y, x1: start.x, y1: start.y })
     e.currentTarget.setPointerCapture(e.pointerId)
     e.preventDefault()
   }
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const start = marqueeStartRef.current
-    if (!start) return
-    const rect = e.currentTarget.getBoundingClientRect()
-    marqueeBoxRef.current = { x0: start.x, y0: start.y, x1: e.clientX - rect.left, y1: e.clientY - rect.top }
-    setMarqueeBox(marqueeBoxRef.current)
+    if (!marqueeAnchorRef.current) return
+    marqueePointerRef.current = { x: e.clientX, y: e.clientY }
+    syncMarqueeBox()
+    const container = scrollContainerRef.current
+    if (!container) return
+    const cr = container.getBoundingClientRect()
+    // 贴边后启动自动滚动帧循环，即使指针不再移动也能持续延伸选框
+    if (e.clientY < cr.top + AUTO_SCROLL_EDGE || e.clientY > cr.bottom - AUTO_SCROLL_EDGE) {
+      scheduleMarqueeFrame()
+    }
   }
 
   const handleCanvasPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    const start = marqueeStartRef.current
-    if (!start) return
-    marqueeStartRef.current = null
+    if (!marqueeAnchorRef.current) return
+    // 用最终指针位置与当前滚动量结算，保证自动滚动后选框仍然精确
+    marqueePointerRef.current = { x: e.clientX, y: e.clientY }
+    syncMarqueeBox()
     const box = marqueeBoxRef.current
+    marqueeAnchorRef.current = null
     marqueeBoxRef.current = null
-    setMarqueeBox(null)
+    setMarqueeActive(false)
+    if (marqueeRafRef.current !== null) {
+      cancelAnimationFrame(marqueeRafRef.current)
+      marqueeRafRef.current = null
+    }
     const additive = marqueeAdditiveRef.current
     const container = scrollContainerRef.current
     if (!container || !box) return
@@ -833,14 +905,20 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
       return
     }
     const cr = container.getBoundingClientRect()
-    const left = cr.left + Math.min(box.x0, box.x1)
-    const right = cr.left + Math.max(box.x0, box.x1)
-    const top = cr.top + Math.min(box.y0, box.y1)
-    const bottom = cr.top + Math.max(box.y0, box.y1)
+    const sx = container.scrollLeft
+    const sy = container.scrollTop
+    const left = Math.min(box.x0, box.x1)
+    const right = Math.max(box.x0, box.x1)
+    const top = Math.min(box.y0, box.y1)
+    const bottom = Math.max(box.y0, box.y1)
     const picked: string[] = []
     container.querySelectorAll<HTMLElement>('[data-step-id]').forEach((el) => {
       const r = el.getBoundingClientRect()
-      if (r.right >= left && r.left <= right && r.bottom >= top && r.top <= bottom) {
+      const elLeft = r.left - cr.left + sx
+      const elRight = r.right - cr.left + sx
+      const elTop = r.top - cr.top + sy
+      const elBottom = r.bottom - cr.top + sy
+      if (elRight >= left && elLeft <= right && elBottom >= top && elTop <= bottom) {
         const id = el.dataset.stepId
         if (id) picked.push(id)
       }
@@ -999,14 +1077,18 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
         <div
           ref={scrollContainerRef}
           className={cn(
-            'relative flex-1 overflow-y-auto px-4 sm:px-6 py-5',
+            'relative flex-1 overflow-y-auto px-4 sm:px-6 py-5 af-flow-canvas-grid',
             packMode && !dragging && 'cursor-crosshair',
-            (marqueeBox || dragging) && 'select-none'
+            (marqueeActive || dragging) && 'select-none'
           )}
           onPointerDown={handleCanvasPointerDown}
           onPointerMove={handleCanvasPointerMove}
           onPointerUp={handleCanvasPointerUp}
           onPointerCancel={handleCanvasPointerUp}
+          onScroll={() => {
+            // 框选期间滚动（滚轮或自动滚动）时按内容坐标系重算选框
+            if (marqueeAnchorRef.current) syncMarqueeBox()
+          }}
         >
           <div className={cn('mx-auto transition-all', isSplitView ? 'max-w-full' : 'max-w-[980px]')}>
           {workflow.steps.length === 0 ? (
@@ -1336,20 +1418,21 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
               <span className="flex-1 h-[2px] rounded-full bg-[#2563eb] shadow-[0_0_0_1px_rgba(37,99,235,0.18)]" />
             </div>
           )}
-        </div>
 
-        {/* 框选矩形（仅多选编排模式） */}
-        {marqueeBox && (
-          <div
-            className="pointer-events-none absolute z-30 rounded-md border border-[#2563eb]/70 bg-[#2563eb]/10"
-            style={{
-              left: Math.min(marqueeBox.x0, marqueeBox.x1),
-              top: Math.min(marqueeBox.y0, marqueeBox.y1),
-              width: Math.abs(marqueeBox.x1 - marqueeBox.x0),
-              height: Math.abs(marqueeBox.y1 - marqueeBox.y0),
-            }}
-          />
-        )}
+          {/* 框选矩形（仅多选编排模式）：内容坐标系，随滚动与内容同步位移；rAF 直接改样式不触发重渲染 */}
+          {marqueeActive && marqueeBoxRef.current && (
+            <div
+              ref={marqueeElRef}
+              className="pointer-events-none absolute z-30 rounded-md border border-[#2563eb]/70 bg-[#2563eb]/10"
+              style={{
+                left: Math.min(marqueeBoxRef.current.x0, marqueeBoxRef.current.x1),
+                top: Math.min(marqueeBoxRef.current.y0, marqueeBoxRef.current.y1),
+                width: Math.abs(marqueeBoxRef.current.x1 - marqueeBoxRef.current.x0),
+                height: Math.abs(marqueeBoxRef.current.y1 - marqueeBoxRef.current.y0),
+              }}
+            />
+          )}
+        </div>
       </div>
 
       {/* 跟随指针的轻量拖拽浮标：浅色卡片 + 多选堆叠层（rAF 直接改 transform，不触发重渲染） */}

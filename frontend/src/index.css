@@ -120,11 +120,18 @@
   @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-[13px] font-medium bg-[#fef2f2] hover:bg-[#fee2e2] text-[#dc2626] transition duration-150 active:scale-[0.98] disabled:opacity-45;
 }
 
-/* Step-Flow Studio Canvas: Restrained Porcelain + Whisper-Fine Dot Grid */
+/* Step-Flow Studio Canvas: Restrained Porcelain Surface */
 .af-flow-canvas-bg {
   background-color: #f7f8fa;
-  background-image: radial-gradient(circle, rgba(148, 163, 184, 0.22) 1px, transparent 1px);
+}
+
+/* Canvas dot grid locked to the flow content: the grid scrolls together with the
+   steps (background-attachment: local), giving a real position reference instead
+   of a static decorative pattern. */
+.af-flow-canvas-grid {
+  background-image: radial-gradient(circle, rgba(148, 163, 184, 0.24) 1px, transparent 1px);
   background-size: 20px 20px;
+  background-attachment: local;
 }
 
 /* Folded Container Stacked-Deck Surface (unmistakably conveys tucked child steps) */

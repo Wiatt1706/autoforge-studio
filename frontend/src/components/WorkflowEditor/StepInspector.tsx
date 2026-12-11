@@ -24,6 +24,7 @@ import {
   Search,
   Plus,
   RotateCcw,
+  ArrowUpRight,
 } from 'lucide-react'
 import { ACTION_MAP } from '../../constants/actions'
 import { api } from '../../api/client'
@@ -130,6 +131,8 @@ interface Props {
   onChange: (updated: WorkflowStep) => void
   onSelectStep?: (stepId: string) => void
   onOpenCode?: (stepId: string) => void
+  onOpenSubWorkflow?: (workflowId: string) => void
+  onCreateSubWorkflow?: (stepId: string, suggestedName?: string) => void | Promise<void>
   onRunFromHere: (stepId: string) => void
   onRunToHere: (stepId: string) => void
   onReplayThenRecordAfter: (stepId: string) => void
@@ -146,6 +149,8 @@ export const StepInspector: React.FC<Props> = ({
   onChange,
   onSelectStep,
   onOpenCode,
+  onOpenSubWorkflow,
+  onCreateSubWorkflow,
   onRunFromHere,
   onRunToHere,
   onReplayThenRecordAfter,
@@ -429,10 +434,56 @@ export const StepInspector: React.FC<Props> = ({
         onNotify('已取消网页拾取', 'info')
         return
       }
-      updateParam(targetField, res.selector)
-      onNotify(`已拾取网页选择器：${res.selector}`, 'success')
+      // 选择器 + 候选指纹一起落盘：主选择器将来失效时，运行期可自动自愈
+      updateParams({
+        [targetField]: res.selector,
+        selector_candidates: res.candidates || [],
+      })
+      if (res.verified) {
+        onNotify(
+          res.unique
+            ? `已拾取并校验：唯一命中「${res.selector}」，可点击`
+            : `已拾取并校验：命中 ${res.match_count} 个，已精确锁定被拾取的那个`,
+          'success'
+        )
+      } else {
+        onNotify(`已拾取选择器：${res.selector}（未能自动校验，建议点「验证」确认）`, 'warn')
+      }
     } catch (e: any) {
       onNotify(`网页拾取失败: ${e.message}`, 'error')
+    } finally {
+      setBusyTool('')
+    }
+  }
+
+  const handleVerifyWebSelector = async (field = 'selector') => {
+    const sel = String(p[field] ?? '').trim()
+    if (!sel) {
+      onNotify('请先拾取或填写元素选择器', 'warn')
+      return
+    }
+    setBusyTool('webverify')
+    try {
+      const res = await api.verifyWebSelector({
+        cdp_url: p.cdp_url || workflow.settings.cdp_url || 'http://127.0.0.1:9222',
+        tab_index: p.tab_index ?? null,
+        selector: sel,
+        parent_selector: p.parent_selector || '',
+        parent_index: p.parent_index ?? null,
+      })
+      if (res.ok) {
+        onNotify(`校验通过：命中 ${res.matched} 个，元素可见且可点击（页面已绿色高亮）`, 'success')
+      } else if (res.reason === 'occluded') {
+        onNotify(`命中了，但点击会落到浮层「${res.occluder}」上，建议调整选择器或用滚动/等待后重试`, 'warn')
+      } else if (res.reason === 'not_found') {
+        onNotify('页面上没有匹配元素：选择器可能已失效，请重新拾取', 'error')
+      } else if (res.reason === 'invalid_selector') {
+        onNotify('选择器语法无法解析，请检查 CSS/XPath 写法', 'error')
+      } else {
+        onNotify(`校验未通过：${res.reason || '元素当前不可见'}`, 'warn')
+      }
+    } catch (e: any) {
+      onNotify(`校验失败: ${e.message}`, 'error')
     } finally {
       setBusyTool('')
     }
@@ -2020,11 +2071,22 @@ export const StepInspector: React.FC<Props> = ({
 
         {(step.type === 'web_click' || step.type === 'web_input' || step.type === 'web_wait' || step.type === 'web_extract' || step.type === 'web_select') && (
           <div className="space-y-3">
-            <button onClick={() => handlePickWebElement('selector')} disabled={!!busyTool} className="w-full af-btn-secondary border-[#c7d2fe] bg-[#eef2ff]/60 text-[#4338ca] hover:bg-[#e0e7ff] py-2 text-xs">
-              {busyTool === 'webpick' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Globe className="w-4 h-4" />}
-              从实时浏览器画面拾取网页元素 (CDP)
-            </button>
+            <div className="grid grid-cols-2 gap-2">
+              <button onClick={() => handlePickWebElement('selector')} disabled={!!busyTool} className="w-full af-btn-secondary border-[#c7d2fe] bg-[#eef2ff]/60 text-[#4338ca] hover:bg-[#e0e7ff] py-2 text-xs">
+                {busyTool === 'webpick' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Globe className="w-4 h-4" />}
+                从实时浏览器拾取
+              </button>
+              <button onClick={() => handleVerifyWebSelector('selector')} disabled={!!busyTool} className="w-full af-btn-secondary border-[#bbf7d0] bg-[#f0fdf4]/70 text-[#15803d] hover:bg-[#dcfce7] py-2 text-xs">
+                {busyTool === 'webverify' ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                验证能否点到
+              </button>
+            </div>
             <div><label className="af-label">元素选择器 (CSS / XPath / text=...)</label><input className="af-input font-mono text-xs" value={p.selector ?? ''} onChange={(e) => updateParam('selector', e.target.value)} /></div>
+            {Array.isArray(p.selector_candidates) && p.selector_candidates.length > 1 && (
+              <div className="text-[11px] text-[#52525b] bg-[#fafafa] border border-[#e4e4e7] rounded-lg px-2.5 py-1.5">
+                已缓存 {p.selector_candidates.length - 1} 个备用选择器：主选择器失效时运行期会自动自愈
+              </div>
+            )}
             {step.type === 'web_input' && (
               <>
                 {renderDynamicDataBar('text')}
@@ -3192,6 +3254,28 @@ export const StepInspector: React.FC<Props> = ({
                   ...allWorkflows.filter((w) => w.id !== workflow.id).map((w) => ({ value: w.id, label: w.name })),
                 ]}
               />
+              <div className="flex gap-2 mt-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="flex-1 text-xs"
+                  disabled={!subWorkflowId || !onOpenSubWorkflow}
+                  onClick={() => onOpenSubWorkflow?.(subWorkflowId)}
+                >
+                  <ArrowUpRight className="w-3.5 h-3.5" /> 进入子流程编排
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="flex-1 text-xs"
+                  disabled={!onCreateSubWorkflow}
+                  onClick={() => onCreateSubWorkflow?.(step.id)}
+                >
+                  <Plus className="w-3.5 h-3.5" /> 新建组件并绑定
+                </Button>
+              </div>
             </div>
 
             {subWorkflow && subInputs.length > 0 && (

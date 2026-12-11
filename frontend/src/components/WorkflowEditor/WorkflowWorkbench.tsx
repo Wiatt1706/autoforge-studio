@@ -35,6 +35,7 @@ import {
   Search,
   Settings2,
   ShieldAlert,
+  ShieldCheck,
   SkipForward,
   SlidersHorizontal,
   Square,
@@ -175,6 +176,8 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   const [diag, setDiag] = useState<WorkflowDiagnosis | null>(null)
   const [diagOpen, setDiagOpen] = useState(false)
   const [diagBusy, setDiagBusy] = useState(false)
+  // 环境体检（反检测自检）忙碌态
+  const [detectBusy, setDetectBusy] = useState(false)
 
   // Unified Steps <-> Split <-> Code single-entity synchronized view state
   const [viewMode, setViewMode] = useState<EditorViewMode>('steps')
@@ -2682,6 +2685,75 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                       ]}
                     />
                   </div>
+                </div>
+              </div>
+
+              <div className="p-4 rounded-xl bg-[#fafafa] border border-[#e4e4e7] space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="text-xs font-semibold text-[#18181b]">拟人感与反检测（按站点风控强度选）</div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="text-[11px] h-7"
+                    disabled={detectBusy}
+                    onClick={async () => {
+                      setDetectBusy(true)
+                      try {
+                        const r = await api.detectionReport(draft.settings.cdp_url || 'http://127.0.0.1:9222')
+                        if (!r.risks.length) {
+                          onNotify(`环境体检通过（得分 ${r.score}）：当前浏览器未暴露明显自动化特征`, 'success')
+                        } else {
+                          onNotify(`环境体检得分 ${r.score}：${r.risks.slice(0, 2).join('；')}${r.risks.length > 2 ? ` 等 ${r.risks.length} 项` : ''}`, 'warn')
+                        }
+                      } catch (e: any) {
+                        onNotify(`体检失败: ${e.message}`, 'error')
+                      } finally {
+                        setDetectBusy(false)
+                      }
+                    }}
+                  >
+                    {detectBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <ShieldCheck className="w-3 h-3" />} 环境体检
+                  </Button>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="af-label">拟人感档位（行为判定）</label>
+                    <SimpleSelect
+                      className="text-xs"
+                      value={draft.settings.human_level || (draft.settings.human_like ? 'medium' : 'off')}
+                      onValueChange={(v) =>
+                        patchDraft({
+                          settings: { ...draft.settings, human_level: v as any, human_like: v !== 'off' },
+                        })
+                      }
+                      options={[
+                        { value: 'off', label: '关闭 · 内网/自建系统' },
+                        { value: 'low', label: '低 · 有轨迹有停留' },
+                        { value: 'medium', label: '中 · 默认（普通站点）' },
+                        { value: 'high', label: '高 · 强风控站点（较慢）' },
+                      ]}
+                    />
+                  </div>
+                  <div>
+                    <label className="af-label">反检测档位（环境判定）</label>
+                    <SimpleSelect
+                      className="text-xs"
+                      value={draft.settings.stealth_level || 'balanced'}
+                      onValueChange={(v) => patchDraft({ settings: { ...draft.settings, stealth_level: v as any } })}
+                      options={[
+                        { value: 'off', label: '关闭 · 不加固' },
+                        { value: 'balanced', label: '普通站点 · 指纹加固' },
+                        { value: 'strict', label: '风控站点 · 禁用未受信事件' },
+                      ]}
+                    />
+                  </div>
+                </div>
+                <div className="text-[11px] text-[#71717a] leading-relaxed">
+                  针对的是真实可采集信号：<code className="font-mono">isTrusted</code>（合成事件）、点击前是否先悬停、
+                  落点是否永远是元素正中、输入是否有按键序列（<code className="font-mono">fill</code> 没有），以及
+                  <code className="font-mono">navigator.webdriver</code>、插件/语言、WebGL 软件渲染、Playwright 残留等环境指纹。
+                  严格的档位不会为了「像人」而空等，只在判定点上有区别。优先使用 CDP 模式驱动本机真实 Chrome。
                 </div>
               </div>
 
