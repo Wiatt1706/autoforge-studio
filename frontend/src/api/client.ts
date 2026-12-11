@@ -359,6 +359,34 @@ export const api = {
     req<CDPStatus>('/api/tools/browser/launch-cdp', { method: 'POST', body: JSON.stringify(payload) }),
   pickWebElement: (cdp_url = 'http://127.0.0.1:9222', tab_index?: number) =>
     req<any>('/api/tools/browser/pick-element', { method: 'POST', body: JSON.stringify({ cdp_url, tab_index }) }),
+  verifyWebSelector: (payload: {
+    cdp_url?: string
+    tab_index?: number | null
+    selector: string
+    parent_selector?: string
+    parent_index?: number | null
+  }) =>
+    req<{
+      ok: boolean
+      reason?: string
+      matched: number
+      visible?: boolean
+      clickable?: boolean
+      in_viewport?: boolean
+      occluder?: string
+      tag?: string
+      text?: string
+      scope?: string
+    }>('/api/tools/browser/verify-selector', { method: 'POST', body: JSON.stringify(payload) }),
+  detectionReport: (cdp_url = 'http://127.0.0.1:9222', tab_index?: number) =>
+    req<{
+      score: number
+      risks: string[]
+      signals: Record<string, any>
+      mode?: string
+      human_level?: string
+      stealth_level?: string
+    }>('/api/tools/browser/detection-report', { method: 'POST', body: JSON.stringify({ cdp_url, tab_index }) }),
   pickSimilarWebElements: (cdp_url = 'http://127.0.0.1:9222', tab_index?: number) =>
     req<{
       cancelled: boolean

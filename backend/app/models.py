@@ -12,6 +12,10 @@ def new_id(prefix: str = "") -> str:
 class WorkflowSettings(BaseModel):
     human_like: bool = True
     mouse_speed: float = 1.0  # 0.3 slow -> 3.0 fast; <=0 means instant
+    # 拟人感档位：只作用于真实可采集的行为判定点（悬停/落点/按键节奏/轨迹连续性）
+    human_level: Literal["off", "low", "medium", "high"] = "medium"
+    # 反检测档位：balanced=普通站点（指纹加固，允许兜底派发）；strict=风控站点（禁用未受信事件、键入优先）
+    stealth_level: Literal["off", "balanced", "strict"] = "balanced"
     default_delay_ms: int = 120
     screenshot_on_error: bool = True
     show_hud: bool = True

@@ -179,13 +179,20 @@ def _render_step_body_lines(s: WorkflowStep) -> list[str]:
         return [f"ctx.web.goto({p.get('url', '')!r}, wait_until={p.get('wait_until', 'domcontentloaded')!r})"]
 
     if t == "web_click":
-        return [f"ctx.web.click({p.get('selector', '')!r}, button={p.get('button', 'left')!r}, clicks={int(p.get('clicks', 1) or 1)})"]
+        cands = p.get("selector_candidates") or []
+        extra = f", selector_candidates={list(cands)!r}" if isinstance(cands, list) and cands else ""
+        return [
+            f"ctx.web.click({p.get('selector', '')!r}, button={p.get('button', 'left')!r}, "
+            f"clicks={int(p.get('clicks', 1) or 1)}{extra})"
+        ]
 
     if t == "web_input":
+        cands = p.get("selector_candidates") or []
+        extra = f", selector_candidates={list(cands)!r}" if isinstance(cands, list) and cands else ""
         return [
             f"ctx.web.input_text({p.get('selector', '')!r}, {p.get('text', '')!r}, "
             f"input_mode={p.get('input_mode', 'fill')!r}, clear_before={bool(p.get('clear_before', True))}, "
-            f"press_enter={bool(p.get('press_enter', False))})"
+            f"press_enter={bool(p.get('press_enter', False))}{extra})"
         ]
 
     if t == "web_wait":

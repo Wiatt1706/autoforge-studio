@@ -1,6 +1,8 @@
 export interface WorkflowSettings {
   human_like: boolean
   mouse_speed: number
+  human_level?: 'off' | 'low' | 'medium' | 'high'
+  stealth_level?: 'off' | 'balanced' | 'strict'
   default_delay_ms: number
   screenshot_on_error: boolean
   show_hud: boolean

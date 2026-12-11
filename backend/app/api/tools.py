@@ -25,6 +25,8 @@ from app.core.web_engine import (
     pick_list_items_over_cdp,
     pick_similar_web_elements_over_cdp,
     pick_web_element_over_cdp,
+    verify_web_selector_over_cdp,
+    inspect_web_detection_over_cdp,
 )
 from app.core.window_engine import UIAEngine, list_windows
 from app.database import db
@@ -88,6 +90,12 @@ class LaunchCDPReq(BaseModel):
 class WebPickReq(BaseModel):
     cdp_url: str = "http://127.0.0.1:9222"
     tab_index: Optional[int] = None
+
+
+class WebVerifyReq(WebPickReq):
+    selector: str = ""
+    parent_selector: str = ""
+    parent_index: Optional[int] = None
 
 
 @router.post("/pick-point")
@@ -961,6 +969,30 @@ def browser_launch_cdp(req: LaunchCDPReq = LaunchCDPReq()):
 def browser_pick_element(req: WebPickReq = WebPickReq()):
     try:
         return pick_web_element_over_cdp(cdp_url=req.cdp_url, tab_index=req.tab_index)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/browser/verify-selector")
+def browser_verify_selector(req: WebVerifyReq):
+    """配置期校验：该选择器能否命中、是否可见可点，并在页面上高亮回显。"""
+    try:
+        return verify_web_selector_over_cdp(
+            cdp_url=req.cdp_url,
+            tab_index=req.tab_index,
+            selector=req.selector,
+            parent_selector=req.parent_selector,
+            parent_index=req.parent_index,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/browser/detection-report")
+def browser_detection_report(req: WebPickReq = WebPickReq()):
+    """配置期环境体检：列出站点实际可采集的自动化信号与风险项。"""
+    try:
+        return inspect_web_detection_over_cdp(cdp_url=req.cdp_url, tab_index=req.tab_index)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

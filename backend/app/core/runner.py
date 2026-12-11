@@ -263,6 +263,14 @@ def _lookup_path(path: str, variables: dict[str, Any], secrets_map: dict[str, st
     return cur
 
 
+def _safe_int(val: Any, default: int) -> int:
+    """步骤参数可能被清空或写成字符串，安全转 int，非法值回退默认值。"""
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
 def _coerce_input_text(raw_template: Any, rendered_val: Any, log_fn: Callable[..., None], step_id: str, step_name: str) -> str:
     """
     Safely convert rendered template value to plain text for input boxes:
@@ -951,6 +959,10 @@ class WorkflowRunner:
             default_channel=settings.browser_channel,
             default_headless=settings.headless,
             stop_checker=dummy_stop,
+            human_level=settings.human_level,
+            stealth_level=settings.stealth_level,
+            human_like=settings.human_like,
+            mouse_speed=settings.mouse_speed,
         )
         ai = AIBridge()
         ctx = ExecutionContext("debug_step", merged, secrets_map, inp, vis, uia, web, ai, _log, dummy_stop)
@@ -1042,6 +1054,10 @@ class WorkflowRunner:
             default_channel=settings.browser_channel,
             default_headless=settings.headless,
             stop_checker=handle.check_stop,
+            human_level=settings.human_level,
+            stealth_level=settings.stealth_level,
+            human_like=settings.human_like,
+            mouse_speed=settings.mouse_speed,
         )
         ai = AIBridge()
 
@@ -1933,13 +1949,24 @@ class WorkflowRunner:
 
         # ---- 5. Web Automation ----
         if t == "web_connect":
-            return ctx.web.connect(
+            res = ctx.web.connect(
                 mode=str(p.get("mode", settings.browser_mode)),
                 cdp_url=str(p.get("cdp_url", settings.cdp_url)),
                 channel=str(p.get("channel", settings.browser_channel)),
                 headless=bool(p.get("headless", settings.headless)),
                 profile_name=str(p.get("profile_name", "default")),
+                human_level=str(p.get("human_level") or settings.human_level),
+                stealth_level=str(p.get("stealth_level") or settings.stealth_level),
             )
+            log_fn(
+                f"浏览器已连接（{res.get('mode')}）：拟人感 {res.get('human_level')}，反检测 {res.get('stealth_level')}",
+                "info",
+                step.id,
+                step.name,
+            )
+            for warn in res.get("warnings") or []:
+                log_fn(f"⚠ {warn}", "warn", step.id, step.name)
+            return res
 
         if t == "web_goto":
             return ctx.web.goto(
@@ -1950,30 +1977,78 @@ class WorkflowRunner:
 
         if t == "web_click":
             card = ctx.current_card if p.get("within_current_card") else None
-            return ctx.web.click(
+            raw_cands = p.get("selector_candidates") or p.get("selectorCandidates") or []
+            candidates = [str(c) for c in raw_cands] if isinstance(raw_cands, list) else []
+            res = ctx.web.click(
                 selector=str(p.get("selector", "")),
                 button=str(p.get("button", "left")),
-                clicks=int(p.get("clicks", 1)),
+                clicks=_safe_int(p.get("clicks"), 1),
                 force=bool(p.get("force", False)),
-                timeout_ms=int(p.get("timeout_ms", 10000)),
+                timeout_ms=_safe_int(p.get("timeout_ms"), 10000),
                 parent_selector=str(card.get("selector", "")) if card else "",
                 parent_index=card.get("index") if card else None,
+                selector_candidates=candidates,
             )
+            method = str((res or {}).get("click_method", "click"))
+            if method == "force":
+                log_fn(
+                    f"⚠ 目标被遮挡或不可直接点击，已降级为强制坐标点击：{p.get('selector', '')}",
+                    "warn",
+                    step.id,
+                    step.name,
+                )
+            elif method == "dispatch":
+                log_fn(
+                    f"⚠ 目标被浮层遮挡，已改用 DOM 事件派发（该事件的 isTrusted=false，站点理论上可识别）：{p.get('selector', '')}",
+                    "warn",
+                    step.id,
+                    step.name,
+                )
+            elif method == "human":
+                ptr = (res or {}).get("pointer") or {}
+                log_fn(
+                    f"拟人点击完成（落点 {ptr.get('x')}, {ptr.get('y')}）",
+                    "info",
+                    step.id,
+                    step.name,
+                )
+            used = str((res or {}).get("selector_used") or "")
+            if used and used != str(p.get("selector", "")):
+                log_fn(f"主选择器未命中，已自愈为候选选择器：{used}", "info", step.id, step.name)
+            if (res or {}).get("healed"):
+                log_fn("目标疑似被遮挡，已通过滚动/悬停自动解除遮挡后点击", "info", step.id, step.name)
+            if (res or {}).get("opened_new_tab"):
+                log_fn("点击后已自动切换到新打开的标签页", "info", step.id, step.name)
+            return res
 
         if t == "web_input":
             final_text = _coerce_input_text(raw_params.get("text"), p.get("text", ""), log_fn, step.id, step.name)
             card = ctx.current_card if p.get("within_current_card") else None
-            return ctx.web.input_text(
+            raw_cands = p.get("selector_candidates") or p.get("selectorCandidates") or []
+            candidates = [str(c) for c in raw_cands] if isinstance(raw_cands, list) else []
+            res = ctx.web.input_text(
                 selector=str(p.get("selector", "")),
                 text=final_text,
                 input_mode=str(p.get("input_mode", "fill")),
                 clear_before=bool(p.get("clear_before", True)),
                 press_enter=bool(p.get("press_enter", False)),
-                delay_ms=int(p.get("delay_ms", 35)),
-                timeout_ms=int(p.get("timeout_ms", 10000)),
+                delay_ms=_safe_int(p.get("delay_ms"), 35),
+                timeout_ms=_safe_int(p.get("timeout_ms"), 10000),
                 parent_selector=str(card.get("selector", "")) if card else "",
                 parent_index=card.get("index") if card else None,
+                selector_candidates=candidates,
             )
+            want = str(p.get("input_mode", "fill"))
+            got = str((res or {}).get("input_mode") or want)
+            if got != want:
+                label = "真实逐字键入" if got == "type" else got
+                log_fn(
+                    f"严格反检测模式：为避免 fill/粘贴的无按键序列特征，已改为{label}",
+                    "info",
+                    step.id,
+                    step.name,
+                )
+            return res
 
         if t == "web_wait":
             return ctx.web.wait_for(
