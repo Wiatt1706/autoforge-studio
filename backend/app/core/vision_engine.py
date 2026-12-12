@@ -1,9 +1,11 @@
 from __future__ import annotations
 import base64
+import hashlib
 import io
 import re
 import threading
 import time
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -172,6 +174,21 @@ def _read_image_unicode(path: Path) -> np.ndarray:
     return img
 
 
+@lru_cache(maxsize=24)
+def _decode_template(path: Path, mtime_ns: int, size: int) -> np.ndarray:
+    image = _read_image_unicode(path)
+    image.setflags(write=False)
+    return image
+
+
+def read_template(path: Path) -> np.ndarray:
+    """Reuse small immutable templates across polls. Re-recording invalidates the entry."""
+    stat = path.stat()
+    if stat.st_size > 512 * 1024:
+        return _read_image_unicode(path)
+    return _decode_template(path, stat.st_mtime_ns, stat.st_size)
+
+
 def _save_image_unicode(path: Path, bgr_img: np.ndarray) -> None:
     ext = path.suffix.lower() or ".png"
     ok, buf = cv2.imencode(ext, bgr_img)
@@ -284,6 +301,7 @@ class VisionEngine:
     ) -> None:
         self.input_engine = input_engine or InputEngine(stop_checker=stop_checker)
         self.stop_checker = stop_checker
+        self._card_texts: dict[tuple[tuple[int, ...], bytes], str] = {}
 
     def _check_stop(self) -> None:
         if self.stop_checker:
@@ -301,7 +319,7 @@ class VisionEngine:
     ) -> dict[str, Any] | list[dict[str, Any]] | None:
         self._check_stop()
         tpl_path = resolve_template_path(template)
-        tpl_bgr = _read_image_unicode(tpl_path)
+        tpl_bgr = read_template(tpl_path)
         scr_bgr, ox, oy = capture_screen(region=region, window_title=window_title)
 
         if grayscale:
@@ -388,8 +406,8 @@ class VisionEngine:
         state: str = "appear",  # appear | disappear
         poll_interval: float = 0.3,
     ) -> Optional[dict[str, Any]]:
-        deadline = time.time() + max(0.2, timeout_sec)
-        while time.time() <= deadline:
+        deadline = time.perf_counter() + max(0.2, timeout_sec)
+        while time.perf_counter() < deadline:
             self._check_stop()
             m = self.find_image(
                 template=template,
@@ -403,7 +421,7 @@ class VisionEngine:
                 return m
             if state == "disappear" and m is None:
                 return {"found": False, "disappeared": True}
-            time.sleep(poll_interval)
+            time.sleep(min(poll_interval, max(0, deadline - time.perf_counter())))
         return None
 
     def click_image(
@@ -448,6 +466,10 @@ class VisionEngine:
     ) -> list[dict[str, Any]]:
         self._check_stop()
         bgr, ox, oy = capture_screen(region=region, window_title=window_title)
+        return self._recognize(bgr, ox, oy, min_confidence)
+
+    @staticmethod
+    def _recognize(bgr: np.ndarray, ox: int, oy: int, min_confidence: float) -> list[dict[str, Any]]:
         ocr = _get_ocr()
         if ocr == "winrt":
             return _winrt_ocr_fallback(bgr, ox, oy)
@@ -500,8 +522,8 @@ class VisionEngine:
         index: int = 0,
         min_confidence: float = 0.45,
     ) -> Optional[dict[str, Any]]:
-        deadline = time.time() + max(0.2, timeout_sec)
-        while time.time() <= deadline:
+        deadline = time.perf_counter() + max(0.2, timeout_sec)
+        while time.perf_counter() < deadline:
             self._check_stop()
             items = self.scan_ocr(region=region, window_title=window_title, min_confidence=min_confidence)
             matched = []
@@ -517,7 +539,7 @@ class VisionEngine:
                     matched.append(item)
             if len(matched) > index:
                 return matched[index]
-            time.sleep(0.35)
+            time.sleep(min(0.35, max(0, deadline - time.perf_counter())))
         return None
 
     def find_all_texts(
@@ -574,8 +596,18 @@ class VisionEngine:
             height = band_h
 
         band = {"left": left, "top": top, "width": max(24, width), "height": max(24, height)}
+        self._check_stop()
+        bgr, ox, oy = capture_screen(region=band)
+        # Rescans revisit all prior rows. Reuse OCR only for identical pixels in
+        # this run, never just because a recycled row has the same coordinates.
+        key = (bgr.shape, hashlib.blake2b(bgr, digest_size=16).digest())
         try:
-            text = self.read_text(region=band, separator=" ", clean_mode="single_line")
+            if key not in self._card_texts:
+                items = self._recognize(bgr, ox, oy, 0.45)
+                if len(self._card_texts) >= 128:
+                    self._card_texts.pop(next(iter(self._card_texts)))
+                self._card_texts[key] = " ".join(item["text"] for item in items)
+            text = self._card_texts[key]
         except Exception:
             text = ""
 
@@ -587,7 +619,6 @@ class VisionEngine:
 
         # Fallback: 8x8 perceptual dHash on the card band
         try:
-            bgr, _, _ = capture_screen(region=band)
             gray = cv2.resize(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY), (9, 8))
             bits = (gray[:, 1:] > gray[:, :-1]).flatten()
             hval = "".join("1" if b else "0" for b in bits)

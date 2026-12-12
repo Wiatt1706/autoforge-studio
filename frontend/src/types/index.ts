@@ -4,6 +4,7 @@ export interface WorkflowSettings {
   human_level?: 'off' | 'low' | 'medium' | 'high'
   stealth_level?: 'off' | 'balanced' | 'strict'
   default_delay_ms: number
+  web_action_interval_ms?: number
   screenshot_on_error: boolean
   show_hud: boolean
   failsafe_corner: boolean
@@ -189,6 +190,10 @@ export interface ActiveRunInfo {
   paused_reason?: string
   current_step_id?: string
   current_step_name?: string
+  step_index?: number
+  step_total?: number
+  step_context?: string
+  waiting?: boolean
   last_error?: string
   debug_mode?: boolean
   step_states?: Record<string, StepExecState>

@@ -629,7 +629,7 @@ export const StepNodeCard = React.memo(function StepNodeCard({
   // ---- WAIT CONNECTOR ROW ----
   if (tier === 'connector') {
     const recordedMs = Number(p.ms ?? 1000)
-    const idleCapMs = Number(p.idle_cap_ms ?? 1400)
+    const waitLimitMs = Number(p.max_wait_ms ?? 10000)
     return (
       <div
         data-step-id={isReadOnlySubWf ? undefined : step.id}
@@ -701,7 +701,7 @@ export const StepNodeCard = React.memo(function StepNodeCard({
             {p.smart_wait ? (
               <>
                 <span className="font-medium text-[#b45309] text-[10.5px]">智能</span>
-                <span className="font-mono tabular-nums font-medium text-[#27272a]">≤{formatDurationCompact(idleCapMs)}</span>
+                <span className="font-mono tabular-nums font-medium text-[#27272a]">≤{formatDurationCompact(waitLimitMs)}</span>
                 <span className="font-mono tabular-nums text-[10px] text-[#94a3b8]">原 {formatDurationCompact(recordedMs)}</span>
               </>
             ) : (

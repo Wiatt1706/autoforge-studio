@@ -38,10 +38,8 @@ import {
   Settings2,
   ShieldAlert,
   ShieldCheck,
-  SkipForward,
   SlidersHorizontal,
   Square,
-  StepForward,
   Trash2,
   Upload,
   Webhook,
@@ -54,6 +52,7 @@ import { createNewStep } from '../../constants/actions'
 import type { ActiveRunInfo, StepExecState, Workflow, WorkflowDiagnosis, WorkflowInput, WorkflowOutput, WorkflowStep } from '../../types'
 import { WorkflowAssistant } from './WorkflowAssistant'
 import { ActionPickerPopover } from './ActionPickerPopover'
+import { RunToolbar } from './RunToolbar'
 import { StepFlowCanvas } from './StepFlowCanvas'
 import {
   applyDraft,
@@ -71,6 +70,7 @@ import {
   moveStepRelative,
   moveStepsToLocation,
   moveStepToLocation,
+  optimizeWaitSteps,
   updateStepInTree,
   type BranchKey,
 } from './stepTree'
@@ -181,7 +181,6 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     typeof window !== 'undefined' ? window.innerWidth >= 1280 : true
   )
   const [showSettings, setShowSettings] = useState(false)
-  const [showLiveVars, setShowLiveVars] = useState(false)
   const [varsJsonText, setVarsJsonText] = useState('{}')
   const [copiedWebhook, setCopiedWebhook] = useState(false)
   const [diag, setDiag] = useState<WorkflowDiagnosis | null>(null)
@@ -1009,7 +1008,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   }
 
   /** Batch wrap selected steps into a Loop List / Generic Loop / IF Condition container (works inside any nesting level) */
-  const handlePackSelectedIntoContainer = (containerType: 'loop_list' | 'loop' | 'condition_if') => {
+  const handlePackSelectedIntoContainer = (containerType: 'loop_list' | 'loop' | 'condition_if' | 'random_choice' | 'step_group') => {
     if (!draft || packIds.length === 0) return
     // 支持嵌套层级：只要所选步骤同属一个父级/分支即可在原地打包
     const common = findCommonSelectionList(draft.steps, new Set(packIds))
@@ -1020,11 +1019,19 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     const firstIdx = common.indices[0]
     const lastIdx = common.indices[common.indices.length - 1]
     const block = common.list.slice(firstIdx, lastIdx + 1)
+    if (block.some(s => !packIdSet.has(s.id) && (s.type !== 'wait' || containerType === 'random_choice'))) {
+      onNotify('请选择同一分支内连续的步骤，避免带入未选中的操作', 'warn')
+      return
+    }
     const carriedWaits = block.filter((s) => s.type === 'wait').length
     const opCount = block.filter((s) => s.type !== 'wait').length
 
     const container = createNewStep(containerType)
-    if (containerType === 'loop_list') {
+    if (containerType === 'random_choice') {
+      container.name = '随机入口'
+    } else if (containerType === 'step_group') {
+      container.name = '步骤组'
+    } else if (containerType === 'loop_list') {
       container.name = `遍历列表卡片（含 ${opCount} 个操作${carriedWaits ? ` · ${carriedWaits} 个等待` : ''}）`
     } else if (containerType === 'loop') {
       container.name = `循环执行（含 ${opCount} 个操作）`
@@ -1170,7 +1177,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                     idle_cap_ms: s.params?.idle_cap_ms || 1400,
                     max_wait_ms: Math.max(raw, Number(s.params?.max_wait_ms || 10000)),
                   }
-                : {}),
+                : { min_ms: '', max_ms: '' }),
             },
           }
         })
@@ -1379,7 +1386,13 @@ export const WorkflowWorkbench: React.FC<Props> = ({
 
   const webhookUrl = draft ? `${window.location.origin}/api/webhooks/${draft.id}?token=${draft.webhook_token}` : ''
   const totalStepCount = useMemo(() => draft ? countAllSteps(draft.steps) : 0, [draft?.steps])
-  const hasLongWait = draft?.steps.some((s) => s.type === 'wait' && !s.params?.smart_wait && Number(s.params?.ms || 0) >= 800)
+  const [waitMenu, setWaitMenu] = useState(false)
+  const waitPlans = useMemo(() => waitMenu && draft ? [
+    { label: tr('合并固定等待', 'Merge fixed waits'), hint: tr('合入下一动作，保留总时长', 'Keep total delay before the next action'),
+      ...optimizeWaitSteps(draft.steps, draft.settings.default_delay_ms, 'merge') },
+    { label: tr('改用智能等待', 'Use smart waits'), hint: tr('将至少 800 ms 的停顿改为就绪后继续', 'Optimize pauses of at least 800 ms'),
+      ...optimizeWaitSteps(draft.steps, draft.settings.default_delay_ms, 'smart') },
+  ] : [], [waitMenu, draft?.steps, draft?.settings.default_delay_ms, tr])
 
   // Shared Diagnostics Bottom Drawer (works identically across Steps, Split, and Code!)
   const diagnosticsDrawer = diagOpen && diag && (
@@ -2032,91 +2045,14 @@ export const WorkflowWorkbench: React.FC<Props> = ({
 
           {/* Live Interactive Debugger Control Ribbon */}
           {isCurrentWfRunning && activeRun && (
-            <div
-              className={cn(
-                'px-4 py-2 border-b flex items-center justify-between gap-3 flex-wrap',
-                activeRun.paused_reason === 'error'
-                  ? 'bg-[#fef2f2] border-[#fecaca]'
-                  : activeRun.paused
-                  ? 'bg-[#fffbeb] border-[#fde68a]'
-                  : 'bg-[#eff6ff] border-[#bfdbfe]'
-              )}
-            >
-              <div className="flex items-center gap-2.5 text-xs min-w-0">
-                <span
-                  className={cn(
-                    'w-2 h-2 rounded-full shrink-0',
-                    activeRun.paused_reason === 'error'
-                      ? 'bg-[#dc2626]'
-                      : activeRun.paused
-                      ? 'bg-[#f59e0b]'
-                      : 'bg-[#2563eb] animate-ping'
-                  )}
-                />
-                <span className="font-semibold text-[#18181b] truncate">
-                  {activeRun.paused_reason === 'error'
-                    ? `出错冻结于「${activeRun.current_step_name}」— 右侧修改保存后点「重试」或直接「接管续录」`
-                    : activeRun.paused_reason === 'human_intervention'
-                    ? `✋ 检测到人工操作键鼠，已自动断点在「${activeRun.current_step_name}」`
-                    : activeRun.paused_reason === 'approval'
-                    ? `挂起等待手机协助「${activeRun.current_step_name}」...`
-                    : activeRun.paused
-                    ? `已暂停于「${activeRun.current_step_name}」`
-                    : `正在执行「${activeRun.current_step_name}」`}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
-                {activeRun.paused ? (
-                  <>
-                    <Button
-                      variant="brand"
-                      size="xs"
-                      onClick={async () => {
-                        await api.takeoverRecordRun(activeRun.run_id)
-                        onNotify('已接管当前步骤并进入续录模式，按 ESC 自动插回流程', 'success')
-                      }}
-                    >
-                      <CircleDot className="w-3 h-3" /> 接管续录
-                    </Button>
-                    <Button
-                      variant="default"
-                      size="xs"
-                      onClick={async () => {
-                        if (dirty) await handleSave()
-                        await api.retryStepRun(activeRun.run_id)
-                      }}
-                    >
-                      <RotateCcw className="w-3 h-3" /> 保存并重试
-                    </Button>
-                    <Button variant="outline" size="xs" onClick={() => api.stepOverRun(activeRun.run_id)}>
-                      <StepForward className="w-3 h-3" /> 单步
-                    </Button>
-                    <Button variant="tonalBlue" size="xs" onClick={() => api.resumeRun(activeRun.run_id)}>
-                      <Play className="w-3 h-3 fill-current" /> 继续
-                    </Button>
-                    <Button variant="outline" size="xs" onClick={() => api.skipStepRun(activeRun.run_id)}>
-                      <SkipForward className="w-3 h-3" /> 跳过
-                    </Button>
-                  </>
-                ) : (
-                  <Button variant="outline" size="xs" onClick={() => api.pauseRun(activeRun.run_id)}>
-                    <Pause className="w-3 h-3" /> {tr('暂停', 'Pause')}
-                  </Button>
-                )}
-                <Button variant="outline" size="xs" onClick={() => setShowLiveVars(!showLiveVars)}>
-                  变量 ({Object.keys(liveVars).length})
-                </Button>
-                <Button variant="destructive" size="xs" onClick={() => api.stopRun(activeRun.run_id)}>
-                  <Square className="w-3 h-3 fill-current" /> {tr('停止', 'Stop')}
-                </Button>
-              </div>
-            </div>
-          )}
-
-          {showLiveVars && isCurrentWfRunning && (
-            <div className="px-4 py-2 bg-white border-b border-[#e5e7ef] max-h-32 overflow-y-auto font-mono text-[11px] text-[#1d4ed8]">
-              <pre className="whitespace-pre-wrap break-all">{JSON.stringify(liveVars, null, 2)}</pre>
-            </div>
+            <RunToolbar key={activeRun.run_id} run={activeRun} variables={liveVars}
+              dirty={dirty} save={handleSave} notify={onNotify}
+              locate={id => {
+                setSelectedStepId(id)
+                setFlowScrollTick(t => t + 1)
+                setCodeFocusTick(t => t + 1)
+              }}
+            />
           )}
 
           {/* 运行结束后残留状态的手动复位入口（异常/完成想回到干净画布时使用） */}
@@ -2253,34 +2189,32 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 </Button>
               )}
 
-              {hasLongWait && (
-                <Button
-                  variant="tonalBlue"
-                  size="sm"
-                  onClick={() => {
-                    const nextSteps = draft.steps.map((s) => {
-                      if (s.type !== 'wait') return s
-                      const raw = Number(s.params?.ms || 1000)
-                      if (raw < 800) return s
-                      return {
-                        ...s,
-                        name: `智能等待（原 ${(raw / 1000).toFixed(1)}s · 就绪即走）`,
-                        params: {
-                          ...s.params,
-                          ms: raw,
-                          smart_wait: true,
-                          min_ms: 240,
-                          idle_cap_ms: 1400,
-                          max_wait_ms: Math.max(raw, 10000),
-                        },
-                      }
-                    })
-                    commitSteps(nextSteps, { immediateCode: true })
-                    onNotify('已将长停顿升级为智能加速等待（发呆秒过、慢加载自动等待）', 'success')
-                  }}
-                >
-                  <Zap className="w-3.5 h-3.5 text-[#d97706]" /> {tr('智能浓缩停顿', 'Optimize waits')}
-                </Button>
+              {viewMode !== 'code' && !recording && !packMode && draft.steps.length > 0 && (
+                <Popover open={waitMenu} onOpenChange={setWaitMenu}>
+                  <PopoverTrigger asChild>
+                    <Button variant="outline" size="sm" disabled={codeDirty || codeSyncing || !!codeSyncError}>
+                      <Zap className="w-3.5 h-3.5 text-[#d97706]" /> {tr('精简等待', 'Optimize waits')}
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent align="end" className="w-72 space-y-1">
+                    {waitPlans.map(plan => (
+                      <button key={plan.label} type="button" disabled={!plan.count}
+                        className="block text-left w-full rounded-lg px-3 py-2 hover:bg-blue-50 disabled:opacity-50 disabled:hover:bg-transparent"
+                        onClick={() => {
+                          commitSteps(plan.steps, { immediateCode: true })
+                          if (selectedStepId) setSelectedStepId(plan.focus.get(selectedStepId) ?? selectedStepId)
+                          setWaitMenu(false)
+                          onNotify(tr(`已更新 ${plan.count} 处等待，可撤销`, `Updated ${plan.count} waits. Undo is available.`), 'success')
+                        }}>
+                        <span className="flex justify-between text-xs font-semibold">{plan.label}<span>{plan.count}</span></span>
+                        <span className="text-[11px] text-slate-500">{plan.hint}</span>
+                      </button>
+                    ))}
+                    <p className="border-t px-3 pt-2 pb-1 text-[11px] text-slate-500">
+                      {tr('包含循环和分支。跳过禁用、断点、注释和随机等待。', 'Includes loops and branches. Skips disabled steps, breakpoints, comments and random delays.')}
+                    </p>
+                  </PopoverContent>
+                </Popover>
               )}
 
               <Popover>
@@ -2401,6 +2335,8 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                   >
                     <GitBranch className="w-3 h-3 text-[#d97706]" /> 条件 IF
                   </Button>
+                  <Button variant="outline" size="xs" disabled={!packIds.length} onClick={() => handlePackSelectedIntoContainer('step_group')}>组成步骤组</Button>
+                  <Button variant="outline" size="xs" disabled={!packIds.length} onClick={() => handlePackSelectedIntoContainer('random_choice')}>随机入口</Button>
                   <Button
                     variant="outline"
                     size="xs"
@@ -2700,7 +2636,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                     />
                   </label>
                   <label className="flex items-center justify-between gap-2 p-2 rounded-lg bg-white border border-[#e4e4e7]">
-                    <span>{tr('智能浓缩停顿', 'Optimize waits')}</span>
+                    <span>{tr('录制目标检查与自动等待', 'Recorded targets and auto waits')}</span>
                     <Switch
                       checked={draft.settings.smart_pacing !== false}
                       onCheckedChange={(v) => patchDraft({ settings: { ...draft.settings, smart_pacing: v } })}
@@ -2797,7 +2733,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
 
               <div className="p-4 rounded-xl bg-[#fafafa] border border-[#e4e4e7] space-y-3">
                 <div className="flex items-center justify-between">
-                  <div className="text-xs font-semibold text-[#18181b]">拟人感与反检测（按站点风控强度选）</div>
+                  <div className="text-xs font-semibold text-[#18181b]">网页交互与访问保护</div>
                   <Button
                     type="button"
                     variant="outline"
@@ -2809,7 +2745,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                       try {
                         const r = await api.detectionReport(draft.settings.cdp_url || 'http://127.0.0.1:9222')
                         if (!r.risks.length) {
-                          onNotify(`环境体检通过（得分 ${r.score}）：当前浏览器未暴露明显自动化特征`, 'success')
+                          onNotify(`环境体检通过（得分 ${r.score}）：此结果不能保证平台允许自动化访问`, 'success')
                         } else {
                           onNotify(`环境体检得分 ${r.score}：${r.risks.slice(0, 2).join('；')}${r.risks.length > 2 ? ` 等 ${r.risks.length} 项` : ''}`, 'warn')
                         }
@@ -2822,6 +2758,14 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                   >
                     {detectBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <ShieldCheck className="w-3 h-3" />} 环境体检
                   </Button>
+                </div>
+                <div>
+                  <label className="af-label" htmlFor="web-action-interval">网页动作最小间隔 (ms)</label>
+                  <input id="web-action-interval" type="number" min={0} step={1} className="af-input font-mono text-xs"
+                    value={draft.settings.web_action_interval_ms ?? 0}
+                    onChange={e => patchDraft({ settings: { ...draft.settings,
+                      web_action_interval_ms: Math.max(0, Math.round(Number(e.target.value))) } })}/>
+                  <p className="mt-1 text-[11px] text-slate-500">按平台允许的频率设置，0 表示不额外等待。按本次运行中相邻动作开始时间计算，包含加载耗时。单个动作可能发出多个请求。</p>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
@@ -2838,7 +2782,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                         { value: 'off', label: '关闭 · 内网/自建系统' },
                         { value: 'low', label: '低 · 有轨迹有停留' },
                         { value: 'medium', label: '中 · 默认（普通站点）' },
-                        { value: 'high', label: '高 · 强风控站点（较慢）' },
+                        { value: 'high', label: '高 · 较慢' },
                       ]}
                     />
                   </div>
@@ -2851,16 +2795,14 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                       options={[
                         { value: 'off', label: '关闭 · 不加固' },
                         { value: 'balanced', label: '普通站点 · 指纹加固' },
-                        { value: 'strict', label: '风控站点 · 禁用未受信事件' },
+                        { value: 'strict', label: '严格 · 禁用未受信事件' },
                       ]}
                     />
                   </div>
                 </div>
                 <div className="text-[11px] text-[#71717a] leading-relaxed">
-                  针对的是真实可采集信号：<code className="font-mono">isTrusted</code>（合成事件）、点击前是否先悬停、
-                  落点是否永远是元素正中、输入是否有按键序列（<code className="font-mono">fill</code> 没有），以及
-                  <code className="font-mono">navigator.webdriver</code>、插件/语言、WebGL 软件渲染、Playwright 残留等环境指纹。
-                  严格的档位不会为了「像人」而空等，只在判定点上有区别。优先使用 CDP 模式驱动本机真实 Chrome。
+                  请只操作获授权的页面，优先使用平台开放接口。环境体检无法预测账号限制。
+                  当前页面或同源接口返回 HTTP 403 / 429 时，本次运行会停止。遇到验证请暂停并人工处理。
                 </div>
               </div>
 

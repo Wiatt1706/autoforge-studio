@@ -74,6 +74,7 @@ export function getStepVisualMeta(type: string): StepVisualMeta {
       return { icon: Clock, iconBg: 'bg-[#fafafa]', iconColor: 'text-[#52525b]', accentBorder: 'border-[#e4e4e7]', tagLabel: '等待' }
     case 'window_activate':
     case 'window_wait':
+    case 'file_search':
     case 'app_launch':
       return { icon: AppWindow, iconBg: 'bg-[#f4f4f5]', iconColor: 'text-[#3f3f46]', accentBorder: 'border-[#e4e4e7]', tagLabel: '窗口' }
     case 'uia_click':
@@ -100,6 +101,10 @@ export function getStepVisualMeta(type: string): StepVisualMeta {
       return { icon: Globe, iconBg: 'bg-[#eff6ff]', iconColor: 'text-[#1d4ed8]', accentBorder: 'border-[#bfdbfe]', tagLabel: '网页' }
     case 'web_extract':
       return { icon: ExtractResultIcon, iconBg: 'bg-[#ecfeff]', iconColor: 'text-[#0e7490]', accentBorder: 'border-[#a5f3fc]', tagLabel: '网页取数' }
+    case 'random_choice':
+      return { icon: GitBranch, iconBg: 'bg-violet-50', iconColor: 'text-violet-700', accentBorder: 'border-violet-200', tagLabel: '随机入口' }
+    case 'step_group':
+      return { icon: Layers, iconBg: 'bg-indigo-50', iconColor: 'text-indigo-700', accentBorder: 'border-indigo-200', tagLabel: '步骤组' }
     case 'condition_if':
       return { icon: GitBranch, iconBg: 'bg-[#fffbeb]', iconColor: 'text-[#b45309]', accentBorder: 'border-[#fde68a]', tagLabel: '条件分支' }
     case 'loop_list':

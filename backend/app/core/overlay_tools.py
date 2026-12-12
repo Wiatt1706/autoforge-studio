@@ -248,25 +248,41 @@ def run_crop_region_subprocess(
 class RuntimeHUDProcess:
     def __init__(self, workflow_name: str, api_base: str, run_id: str) -> None:
         self.proc: Optional[subprocess.Popen] = None
+        self._condition = threading.Condition()
+        self._pending: Optional[dict[str, Any]] = None
+        self._closed = False
         try:
             from app.config import DATA_DIR
             log_dir = DATA_DIR / "logs"
             log_dir.mkdir(parents=True, exist_ok=True)
-            err_fh = open(log_dir / "overlay.log", "a", encoding="utf-8")
             cmd = _overlay_cmd("hud", workflow_name, api_base, run_id)
-            self.proc = subprocess.Popen(
-                cmd,
-                cwd=_overlay_cwd(),
-                stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
-                stderr=err_fh,
-                text=True,
-                encoding="utf-8",
-                creationflags=_NO_WIN,
-            )
+            with open(log_dir / "overlay.log", "a", encoding="utf-8") as err_fh:
+                self.proc = subprocess.Popen(
+                    cmd, cwd=_overlay_cwd(), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                    stderr=err_fh, creationflags=_NO_WIN,
+                )
             register_overlay_pid(self.proc.pid)
+            threading.Thread(target=self._write_updates, args=(self.proc,), daemon=True).start()
         except Exception:
-            self.proc = None
+            self.close()
+
+    def _write_updates(self, proc: subprocess.Popen) -> None:
+        # The Tk subprocess can be slow to start. Never block replay on a full pipe.
+        if proc.stdin is None:
+            return
+        try:
+            with proc.stdin as stream:
+                while True:
+                    with self._condition:
+                        self._condition.wait_for(lambda: self._closed or self._pending is not None)
+                        if self._closed:
+                            return
+                        payload, self._pending = self._pending, None
+                    # ASCII-safe JSON is independent of the system code page (including GBK).
+                    stream.write(json.dumps(payload, ensure_ascii=True).encode("ascii") + b"\n")
+                    stream.flush()
+        except (OSError, ValueError):
+            return
 
     def update(
         self,
@@ -275,43 +291,29 @@ class RuntimeHUDProcess:
         paused: bool = False,
         reason: str = "",
         step_id: str = "",
+        context: str = "",
+        detail: str = "",
     ) -> None:
-        if not self.proc or self.proc.poll() is not None or not self.proc.stdin:
-            return
-        try:
-            payload = json.dumps(
-                {
-                    "step": step_text,
-                    "text": step_text,
-                    "progress": progress,
-                    "paused": paused,
-                    "reason": reason,
-                    "step_id": step_id,
-                },
-                ensure_ascii=False,
-            )
-            self.proc.stdin.write(payload + "\n")
-            self.proc.stdin.flush()
-        except Exception:
-            pass
+        with self._condition:
+            if not self.proc or self._closed:
+                return
+            self._pending = {
+                "step": step_text, "progress": progress, "paused": paused,
+                "reason": reason, "step_id": step_id, "context": context, "detail": detail,
+            }
+            self._condition.notify()
 
     def close(self) -> None:
-        if not self.proc:
-            return
-        pid = self.proc.pid
-        try:
-            if self.proc.stdin:
-                self.proc.stdin.write("__CLOSE__\n")
-                self.proc.stdin.flush()
-                self.proc.stdin.close()
-        except Exception:
-            pass
-        try:
-            self.proc.terminate()
-        except Exception:
-            pass
-        unregister_overlay_pid(pid)
-        self.proc = None
+        with self._condition:
+            self._closed = True
+            self._condition.notify()
+            proc, self.proc = self.proc, None
+        if proc:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+            unregister_overlay_pid(proc.pid)
 
 
 class FloatingToolboxManager:

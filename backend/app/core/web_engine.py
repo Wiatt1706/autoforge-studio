@@ -5,6 +5,7 @@ import random
 import subprocess
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 from typing import Any, Callable, Optional
 import httpx
 
@@ -1200,6 +1201,14 @@ LIST_HIGHLIGHT_JS = r"""
 """
 
 
+class WebAccessRestricted(RuntimeError):
+    """An explicit refusal must not be retried by a step or an enclosing loop."""
+
+    def __init__(self, status: int) -> None:
+        detail = "请求过于频繁" if status == 429 else "访问被拒绝"
+        super().__init__(f"HTTP {status} {detail}，已停止本次运行。请人工检查访问权限和平台限额。")
+
+
 class WebSession:
     """Dual-mode Playwright browser controller: CDP real-browser hijack + persistent isolated browser."""
 
@@ -1236,6 +1245,20 @@ class WebSession:
         self._active_mode: Optional[str] = None
         self._connection = {}
         self._connection_key = None
+        self._restricted_status: Optional[int] = None
+        self._last_action_at: Optional[float] = None
+
+    def wait_for_action_slot(self, interval_ms: int, sleep: Callable[[float], None]) -> None:
+        """Space action starts within a single run. Include work done since the last start."""
+        self._check_stop()
+        if interval_ms <= 0:
+            return
+        if self._last_action_at is not None:
+            remaining = self._last_action_at + interval_ms / 1000 - time.monotonic()
+            if remaining > 0:
+                sleep(remaining)
+            self.check_access(flush=True)
+        self._last_action_at = time.monotonic()
 
     @property
     def human_profile(self) -> dict[str, Any]:
@@ -1249,6 +1272,36 @@ class WebSession:
     def _check_stop(self) -> None:
         if self.stop_checker:
             self.stop_checker()
+        self.check_access()
+
+    def _observe_response(self, response: Any) -> None:
+        # Event handlers only latch the refusal. Raise on the workflow thread at
+        # the next action boundary. Ignore assets, embeds and unrelated CDP tabs.
+        if response.status not in (403, 429) or self._restricted_status:
+            return
+        try:
+            frame = response.request.frame
+            if self._page is None or frame != self._page.main_frame:
+                return
+            kind = response.request.resource_type
+            if kind == "document" or (
+                kind in ("xhr", "fetch") and urlsplit(response.url)[:2] == urlsplit(self._page.url)[:2]
+            ):
+                self._restricted_status = response.status
+        except Exception:
+            # A detached frame or service-worker request has no usable page identity.
+            return
+
+    def check_access(self, *, flush: bool = False) -> None:
+        if flush and not self._restricted_status and self._page and not self._page.is_closed():
+            # Sync Playwright delivers pending responses on the next protocol call.
+            try:
+                self._page.wait_for_timeout(0)
+            except Exception:
+                if not self._page.is_closed() and not self._restricted_status:
+                    raise
+        if self._restricted_status:
+            raise WebAccessRestricted(self._restricted_status)
 
     def connect(
         self,
@@ -1363,6 +1416,7 @@ class WebSession:
         self._connection_key = key
         self._page_events = []
         self._followed_events = 0
+        self._context.on("response", self._observe_response)
         try:
             self._context.on("page", lambda pg: self._page_events.append(pg))
         except Exception:
@@ -1491,7 +1545,10 @@ class WebSession:
         self._set_window_state(window_state)
         if not url.startswith(("http://", "https://", "file://", "about:", "data:", "chrome://", "edge://")):
             url = "https://" + url
-        page.goto(url, wait_until=wait_until, timeout=timeout_ms)
+        response = page.goto(url, wait_until=wait_until, timeout=timeout_ms)
+        if response and response.status in (403, 429):
+            self._restricted_status = response.status
+        self.check_access()
         return {"url": page.url, "title": page.title()}
 
     # 内嵌框架扫描上限：广告/统计类 iframe 经常几十个，全扫一遍纯属浪费协议往返
@@ -1711,6 +1768,7 @@ class WebSession:
         pages_before = len(self._context.pages) if self._context else 0
         events_before = len(self._page_events)
         remaining_ms = max(1500, int((deadline - time.monotonic()) * 1000))
+        self.check_access()
 
         # 2) 优先拟人点击（真实 CDP 输入事件，isTrusted=true）
         method = "click"
@@ -1825,6 +1883,7 @@ class WebSession:
         )
         if loc is None:
             raise RuntimeError(f"输入文本：{timeout_ms}ms 内未找到输入框（选择器：{sel}）")
+        self.check_access()
 
         # 聚焦：真实鼠标点击（isTrusted），但跳过落点微调与悬停停顿 ——
         # 输入框的可信度由后续键入节奏提供，这里多等只是拖慢速度
@@ -1847,7 +1906,9 @@ class WebSession:
             except Exception:
                 clicked = False
         if not clicked:
+            self.check_access()
             loc.click(timeout=timeout_ms)
+        self.check_access()
 
         # fill() 只产生一次 input 事件、没有 keydown 序列，风控站点能直接看出来；
         # 严格档统一改走真实键入（短文本；长文本仍走 fill 以免拖垮流程）
@@ -1887,6 +1948,7 @@ class WebSession:
 
         if press_enter:
             time.sleep(random.uniform(0.05, 0.14))
+            self.check_access(flush=True)
             page.keyboard.press("Enter")
         return {
             "selector": selector,
@@ -1950,6 +2012,7 @@ class WebSession:
         page = self._ensure_page()
         loc = self._locator(page, selector)
         loc.wait_for(state="visible", timeout=timeout_ms)
+        self.check_access()
         if label:
             return loc.select_option(label=label, timeout=timeout_ms)
         return loc.select_option(value=value, timeout=timeout_ms)
@@ -2151,7 +2214,10 @@ class WebSession:
         events_before = len(self._page_events)
         try:
             click_method = self._click_locator(loc, timeout_ms, allow_dispatch=allow_dispatch)
+        except WebAccessRestricted:
+            raise
         except Exception:
+            self.check_access()
             if not inner_used:
                 raise
             # 项内目标被固定列/浮层遮挡时回退成点击整项，保证循环不中断
@@ -2217,10 +2283,12 @@ class WebSession:
                 except Exception:
                     pass
 
+        self.check_access()
         n = max(1, int(clicks or 1))
         profile = self.human_profile
 
         def _act(frc: bool, budget: int) -> None:
+            self.check_access()
             if n == 2:
                 loc.dblclick(button=button, force=frc, timeout=budget)
             else:
@@ -2233,6 +2301,7 @@ class WebSession:
             except Exception:
                 if not allow_dispatch:
                     raise
+            self.check_access()
             loc.dispatch_event("click")
             return "dispatch"
 
@@ -2259,6 +2328,7 @@ class WebSession:
         ways = ("force", "dispatch") if (not occluded or not allow_dispatch) else ("dispatch", "force")
         last_err = ""
         for way in ways:
+            self.check_access()
             if way == "dispatch" and not allow_dispatch:
                 continue
             try:

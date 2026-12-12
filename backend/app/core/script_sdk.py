@@ -1,5 +1,8 @@
 from __future__ import annotations
 import json
+import fnmatch
+import random
+import stat
 from contextlib import contextmanager
 from copy import deepcopy
 import os
@@ -333,12 +336,102 @@ class ExecutionContext:
         self._log_fn = log_fn
         self._stop_checker = stop_checker
         self._call_workflow_fn = call_workflow_fn
+        self._previous_entries: dict[str, int] = {}
+
+    def find_file(self, directory: str, pattern: str, recursive: bool = True,
+                  mode: str = "unique", open_result: bool = False, timeout_sec: float = 30) -> str | list[str]:
+        """Search an explicit local directory, without following junctions or links."""
+        root = os.path.expanduser(os.path.expandvars(directory.strip()))
+        pattern = pattern.strip()
+        if not os.path.isabs(root) or (os.name == "nt" and not os.path.splitdrive(root)[0]) or not os.path.isdir(root):
+            raise ValueError("请填写存在的绝对目录路径")
+        if not pattern or any(ch in pattern for ch in "/\\:"):
+            raise ValueError("请填写文件名或通配符，目录请单独设置")
+        if mode not in ("unique", "newest", "all") or (open_result and mode == "all"):
+            raise ValueError("打开文件时请选择唯一匹配或最新文件")
+        deadline = time.monotonic() + max(0.1, timeout_sec)
+        pending = [root]
+        matches: list[str] = []
+        newest = -1
+        skipped = 0
+
+        def check() -> None:
+            self.check_stop()
+            if time.monotonic() >= deadline:
+                raise TimeoutError("文件检索超时，请缩小搜索目录或增加超时时间")
+
+        while pending:
+            check()
+            folder = pending.pop()
+            try:
+                with os.scandir(folder) as entries:
+                    for i, entry in enumerate(entries):
+                        if i % 64 == 0:
+                            check()
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            if recursive and not (getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
+                                                  & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                                pending.append(entry.path)
+                            continue
+                        if not fnmatch.fnmatch(entry.name, pattern) or not entry.is_file(follow_symlinks=False):
+                            continue
+                        if mode == "newest":
+                            stamp = entry.stat(follow_symlinks=False).st_mtime_ns
+                            if not matches or stamp > newest or (stamp == newest and entry.path < matches[0]):
+                                newest = stamp
+                                matches = [entry.path]
+                        else:
+                            matches.append(entry.path)
+                            if mode == "unique" and len(matches) > 1:
+                                raise ValueError("匹配到多个文件，未打开。请缩小范围或选择最新文件")
+                            if len(matches) > 500:
+                                raise ValueError("匹配超过 500 个文件，请缩小检索范围")
+            except (PermissionError, FileNotFoundError):
+                skipped += 1
+        check()
+        if skipped:
+            self.log(f"检索时跳过 {skipped} 个无法读取或已移动的目录", "warn")
+        if not matches:
+            raise FileNotFoundError(f"未找到匹配文件 {pattern}")
+        if mode == "all":
+            return sorted(matches, key=str.casefold)
+        if open_result:
+            os.startfile(matches[0])
+        return matches[0]
+
+    def choose_entry(self, entries: list[Optional[str]], key: str, avoid_repeat: bool = True,
+                     save_to: str = "entry") -> int:
+        indices = [i for i, name in enumerate(entries, 1) if name is not None]
+        if not indices:
+            raise ValueError("随机入口中没有已启用的候选步骤")
+        previous = self._previous_entries.get(key)
+        if avoid_repeat and len(indices) > 1 and previous in indices:
+            indices.remove(previous)
+        index = random.choice(indices)
+        self._previous_entries[key] = index
+        if save_to:
+            self.vars[save_to] = {"index": index, "name": entries[index - 1]}
+        return index
+
+    @contextmanager
+    def step_group(self):
+        """A sequential group is a single candidate inside a random choice."""
+        yield
 
     def log(self, message: Any, level: str = "info") -> None:
         self._log_fn(str(message), level)
 
     def check_stop(self) -> None:
         self._stop_checker()
+
+    def wait_ready(self, **options: Any) -> dict[str, Any]:
+        """Use the same readiness checks in a Python step and in the visual editor."""
+        from app.core.runner import runner
+        from app.models import WorkflowSettings
+        step = WorkflowStep(type="wait", params={**options, "smart_wait": True})
+        return runner._execute_step_core(step, self, WorkflowSettings(), None, 0)
 
     def sleep(self, seconds: float) -> None:
         end = time.perf_counter() + max(0.0, float(seconds))

@@ -400,7 +400,7 @@ export const StepInspector: React.FC<Props> = ({
     }
   }
 
-  const handleCropTemplate = async (saveAsTemplate = true) => {
+  const handleCropTemplate = async (saveAsTemplate = true, regionKey = 'region') => {
     setBusyTool('crop')
     onNotify('区域框选已开启：拖拽框选目标区域，ESC 取消', 'info')
     try {
@@ -417,7 +417,7 @@ export const StepInspector: React.FC<Props> = ({
         if (step.type === 'human_approval') {
           updateParams({ capture_mode: 'region', region: res.region })
         } else {
-          updateParam('region', res.region)
+          updateParam(regionKey, res.region)
         }
         onNotify(`已设定框选区域 (${res.region.left},${res.region.top}) ${res.width}×${res.height}`, 'success')
       }
@@ -777,7 +777,9 @@ export const StepInspector: React.FC<Props> = ({
   const collectExtracted = (list: WorkflowStep[]): string[] => {
     const out: string[] = []
     for (const s of list) {
-      if (['ocr_read', 'web_extract', 'clipboard_get', 'uia_get_text', 'web_eval_js'].includes(s.type) && s.params?.save_to) {
+      if (s.type === 'random_choice' && s.params?.save_to) {
+        out.push(s.params.save_to + '.name', s.params.save_to + '.index')
+      } else if (['file_search', 'ocr_read', 'web_extract', 'clipboard_get', 'uia_get_text', 'web_eval_js'].includes(s.type) && s.params?.save_to) {
         out.push(String(s.params.save_to))
       } else if (s.type === 'set_var' && s.params?.key) {
         out.push(String(s.params.key))
@@ -1281,6 +1283,38 @@ export const StepInspector: React.FC<Props> = ({
   const StepIconComp = visMeta.icon
   const breadcrumb = findStepBreadcrumb(workflow.steps, step.id)
   const links = stepLinks(workflow.steps, step, workflow.settings.default_delay_ms)
+  const readinessFields = (
+    <div className="space-y-2">
+      <label className="af-label">{tr('就绪标志文字（可选）', 'Ready text (optional)')}</label>
+      <input className="af-input text-xs" value={p.ready_text ?? ''}
+        onChange={e => updateParam('ready_text', e.target.value)}
+        placeholder={tr('例如「加载完成」或订单号', 'For example, an order number')} />
+      {String(p.ready_text ?? '').trim() ? (
+        <>
+          <label className="flex items-center justify-between gap-2 text-xs">
+            {tr('整段文字精确匹配', 'Match the entire text block')}
+            <Switch checked={!!p.ready_exact} onCheckedChange={v => updateParam('ready_exact', v)} />
+          </label>
+          {renderWindowPicker('ready_window_title', tr('仅在指定窗口置于前台后识别（可选）', 'Foreground window title (optional)'))}
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={() => handleCropTemplate(false, 'ready_region')} disabled={!!busyTool} className="af-btn-secondary text-xs">
+              <Crop size={14}/>{p.ready_region ? tr('重选识别区域', 'Change region') : tr('框选文字区域', 'Select text region')}
+            </button>
+            {p.ready_region && <button type="button" className="text-xs text-slate-500" onClick={() => updateParam('ready_region', null)}>{tr('清除', 'Clear')}</button>}
+          </div>
+          <p className="text-[11px] text-slate-500">{p.ready_region ? `${p.ready_region.width} × ${p.ready_region.height} · ` : p.ready_window_title ? tr('指定窗口 · ', 'Window · ') : tr('全屏 · ', 'Screen · ')}
+            {p.ready_exact ? tr('匹配完整的文字识别结果，可区分“完成”和“未完成”。', 'An entire recognized text block must match.') : tr('按包含文字匹配，请选加载完成后才出现的内容。', 'Choose text that only appears when loading finishes. Matches substrings.')}</p>
+        </>
+      ) : (
+        <p className="text-[11px] text-slate-500">{tr('优先等下一步的目标。控件、找图等动作使用自身超时。没有目标时根据画面稳定性判断。', 'Targeted actions use their own timeout. Otherwise, wait for a stable screen.')}</p>
+      )}
+      <div className="flex items-center justify-between gap-2">
+        <label className="af-label">{tr('智能等待超时 (ms)', 'Wait timeout (ms)')}</label>
+        <input type="number" min={1} className="af-input font-mono text-xs max-w-28" value={p.max_wait_ms ?? 10000}
+          onChange={e => updateParam('max_wait_ms', Number(e.target.value))}/>
+      </div>
+    </div>
+  )
   const windowMode = (
     <div>
       <label className="af-label">浏览器窗口</label>
@@ -1714,6 +1748,13 @@ export const StepInspector: React.FC<Props> = ({
           </div>
         )}
 
+        {step.type === 'mouse_click' && p.ready_patch && workflow.settings.smart_pacing !== false && (
+          <label className="flex items-center justify-between gap-2 text-xs">
+            {tr('点击前核对录制图像', 'Check recorded image before clicking')}
+            <Switch checked={p.check_ready !== false} onCheckedChange={v => updateParam('check_ready', v)}/>
+          </label>
+        )}
+
         {step.type === 'mouse_drag' && (
           <div className="space-y-3">
             <div className="grid grid-cols-2 gap-2">
@@ -1834,6 +1875,28 @@ export const StepInspector: React.FC<Props> = ({
                 ]}
               />
             </div>
+          </div>
+        )}
+
+        {step.type === 'file_search' && (
+          <div className="space-y-3">
+            <div>
+              <label className="af-label">搜索目录</label>
+              <input className="af-input font-mono text-xs" value={p.directory ?? ''} placeholder="例如 D:\工作目录" onChange={e => updateParam('directory', e.target.value)} />
+            </div>
+            <div>
+              <label className="af-label">文件名或通配符</label>
+              <input className="af-input font-mono text-xs" value={p.pattern ?? ''} placeholder="例如 管理器.exe 或 报表*.xlsx" onChange={e => updateParam('pattern', e.target.value)} />
+            </div>
+            <SimpleSelect value={p.mode || 'unique'} onValueChange={v => updateParams({ mode: v, open_result: v !== 'all' && !!p.open_result })}
+              options={[{ value: 'unique', label: '唯一匹配 · 多个结果时报错' }, { value: 'newest', label: '最近修改的文件' }, { value: 'all', label: '全部路径 · 用于遍历列表' }]} />
+            <label className="flex items-center justify-between text-xs">包含子目录<Switch checked={p.recursive !== false} onCheckedChange={v => updateParam('recursive', v)} /></label>
+            {p.mode !== 'all' && <label className="flex items-center justify-between text-xs">找到后打开文件或启动程序<Switch checked={!!p.open_result} onCheckedChange={v => updateParam('open_result', v)} /></label>}
+            <div className="grid grid-cols-2 gap-2">
+              <div><label className="af-label">存入变量</label><input className="af-input font-mono text-xs" value={p.save_to ?? 'file_path'} onChange={e => updateParam('save_to', e.target.value)} /></div>
+              <div><label className="af-label">超时（秒）</label><input type="number" min={1} className="af-input text-xs" value={p.timeout_sec ?? 30} onChange={e => updateParam('timeout_sec', Number(e.target.value))} /></div>
+            </div>
+            <p className="text-[11px] leading-relaxed text-slate-500">{p.mode === 'all' ? '最多返回 500 条路径。下一步可添加通用循环，遍历该变量。' : p.open_result ? '请指定可信目录。打开后可用「激活窗口」等待应用出现。' : '只保存匹配到的完整路径。'}</p>
           </div>
         )}
 
@@ -1974,6 +2037,10 @@ export const StepInspector: React.FC<Props> = ({
             <div><label className="af-label">文件名（可选）</label><input className="af-input font-mono text-xs" value={p.filename ?? ''} onChange={(e) => updateParam('filename', e.target.value)} /></div>
             <div><label className="af-label">路径存入变量</label><input className="af-input font-mono" value={p.save_to ?? 'shot_path'} onChange={(e) => updateParam('save_to', e.target.value)} /></div>
           </div>
+        )}
+
+        {['web_connect', 'web_goto', 'http_request'].includes(step.type) && (
+          <p className="text-xs text-slate-500">{tr('访问被拒绝或限流（HTTP 403 / 429）时停止本次运行，不自动重试。', 'A 403 or 429 stops this run without retries.')}</p>
         )}
 
         {step.type === 'web_connect' && (
@@ -2187,7 +2254,7 @@ export const StepInspector: React.FC<Props> = ({
                   <button
                     key={String(m.smart)}
                     type="button"
-                    onClick={() => updateParam('smart_wait', m.smart)}
+                    onClick={() => !active && updateParams({ smart_wait: m.smart, min_ms: m.smart ? 240 : '', max_ms: '' })}
                     className={cn(
                       'flex items-start gap-2 p-2.5 rounded-xl border text-left transition',
                       active
@@ -2209,9 +2276,9 @@ export const StepInspector: React.FC<Props> = ({
               <div className="space-y-2.5">
                 <div className="flex flex-wrap gap-1.5">
                   {[
-                    { label: '极速', cap: '0.8s', min_ms: 180, idle_cap_ms: 800, max_wait_ms: 8000 },
-                    { label: '推荐', cap: '1.4s', min_ms: 240, idle_cap_ms: 1400, max_wait_ms: 10000 },
-                    { label: '防卡顿', cap: '2.5s', min_ms: 350, idle_cap_ms: 2500, max_wait_ms: 15000 },
+                    { label: '快速', cap: '8s', min_ms: 180, idle_cap_ms: 800, max_wait_ms: 8000 },
+                    { label: '常规', cap: '10s', min_ms: 240, idle_cap_ms: 1400, max_wait_ms: 10000 },
+                    { label: '慢加载', cap: '15s', min_ms: 350, idle_cap_ms: 2500, max_wait_ms: 15000 },
                   ].map((preset) => (
                     <button
                       key={preset.label}
@@ -2219,7 +2286,7 @@ export const StepInspector: React.FC<Props> = ({
                       onClick={() => updateParams({ min_ms: preset.min_ms, idle_cap_ms: preset.idle_cap_ms, max_wait_ms: preset.max_wait_ms })}
                       className={cn(
                         'px-2.5 py-1 rounded-full text-[11px] border transition',
-                        (p.idle_cap_ms ?? 1400) === preset.idle_cap_ms
+                        (p.max_wait_ms ?? 10000) === preset.max_wait_ms && (p.idle_cap_ms ?? 1400) === preset.idle_cap_ms
                           ? 'bg-[#eff6ff] border-[#2563eb] text-[#1d4ed8] font-medium'
                           : 'bg-white border-[#e4e4e7] text-[#52525b] hover:bg-[#f4f4f5]'
                       )}
@@ -2228,14 +2295,14 @@ export const StepInspector: React.FC<Props> = ({
                     </button>
                   ))}
                 </div>
+                {readinessFields}
                 <button type="button" onClick={() => setShowWaitTune((v) => !v)} className="text-[11px] text-[#2563eb] hover:underline">
-                  {showWaitTune ? '收起微调' : '微调三个时间参数'}
+                  {showWaitTune ? '收起微调' : '调整缓冲与静止观察时间'}
                 </button>
                 {showWaitTune && (
-                  <div className="grid grid-cols-3 gap-2">
-                    <div><label className="af-label">最短缓冲(ms)</label><input type="number" className="af-input font-mono text-xs" value={p.min_ms || 240} onChange={(e) => updateParam('min_ms', Number(e.target.value))} /></div>
-                    <div><label className="af-label">发呆封顶(ms)</label><input type="number" className="af-input font-mono text-xs" value={p.idle_cap_ms ?? 1400} onChange={(e) => updateParam('idle_cap_ms', Number(e.target.value))} /></div>
-                    <div><label className="af-label">最长上限(ms)</label><input type="number" className="af-input font-mono text-xs" value={p.max_wait_ms ?? 10000} onChange={(e) => updateParam('max_wait_ms', Number(e.target.value))} /></div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div><label className="af-label">最短缓冲 (ms)</label><input type="number" min={0} className="af-input font-mono text-xs" value={p.min_ms === '' ? 240 : p.min_ms ?? 240} onChange={(e) => updateParam('min_ms', Number(e.target.value))} /></div>
+                    <div><label className="af-label">静止观察上限 (ms)</label><input type="number" min={0} className="af-input font-mono text-xs" value={p.idle_cap_ms ?? 1400} onChange={(e) => updateParam('idle_cap_ms', Number(e.target.value))} /></div>
                   </div>
                 )}
               </div>
@@ -2277,6 +2344,23 @@ export const StepInspector: React.FC<Props> = ({
             <label className="flex items-center gap-2 text-xs text-[#3c4043]"><input type="checkbox" checked={!!p.is_expression} onChange={(e) => updateParam('is_expression', e.target.checked)} /> Python 表达式</label>
           </div>
         )}
+
+        {step.type === 'random_choice' && (
+          <div className="space-y-3">
+            <div className="rounded-xl border border-violet-100 bg-violet-50/60 p-3 text-xs text-slate-700">
+              <strong>每次只执行一个入口</strong>
+              <p className="mt-1 leading-relaxed">每个直接子步骤都是候选。若一个入口需要多个动作，请先组成「步骤组」。</p>
+              <ol className="mt-2 space-y-1">
+                {step.children.map((child, i) => <li key={child.id} className={cn('truncate', !child.enabled && 'text-slate-400 line-through')}>{i + 1}. {child.name}</li>)}
+              </ol>
+              {step.children.filter(c => c.enabled).length < 2 && <p className="mt-2 text-amber-700">请添加至少两个可用入口才能随机切换。</p>}
+            </div>
+            <label className="flex items-center justify-between text-xs">本次运行避免连续选中同一入口<Switch checked={p.avoid_repeat !== false} onCheckedChange={v => updateParam('avoid_repeat', v)} /></label>
+            <div><label className="af-label">选中结果存入变量（可留空）</label><input className="af-input font-mono text-xs" value={p.save_to ?? 'entry'} onChange={e => updateParam('save_to', e.target.value)} /></div>
+            {p.save_to && <p className="text-xs text-slate-500">可引用 <code>{'{{' + p.save_to + '.name}}'}</code> 和 <code>{'{{' + p.save_to + '.index}}'}</code></p>}
+          </div>
+        )}
+        {step.type === 'step_group' && <p className="text-xs leading-relaxed text-slate-600">依次执行组内步骤。放入「随机入口」后，整组作为一个候选。</p>}
 
         {step.type === 'condition_if' && (() => {
           const condType = (p.cond_type || 'expr') as 'var_check' | 'screen_text' | 'screen_image' | 'web_element' | 'expr'
@@ -3044,7 +3128,7 @@ export const StepInspector: React.FC<Props> = ({
 
             {/* Safety & Anti-Duplicate Switches */}
             <details className="af-fold space-y-2">
-              <summary>处理规则 · {p.max_items === 0 ? '不限数量' : '最多 ' + (p.max_items ?? 30) + ' 项'}</summary>
+              <summary>处理规则 · {p.max_items === 0 ? '最多 500 项' : '最多 ' + (p.max_items ?? 30) + ' 项'}</summary>
               <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#fafafa] border border-[#eceef2] text-xs text-[#27272a]">
                 <span>先打开当前项</span>
                 <Switch checked={p.click_before_children !== false} onCheckedChange={(v) => updateParam('click_before_children', v)} />
@@ -3064,14 +3148,34 @@ export const StepInspector: React.FC<Props> = ({
                   onCheckedChange={(v) => updateParam('on_item_error', v ? 'continue_item' : 'fail')}
                 />
               </label>
-              <div className="grid grid-cols-3 gap-2 pt-1">
-                <div>
-                  <label className="af-label">最多处理(张)</label>
-                  <input type="number" min={0} max={500} className="af-input font-mono text-xs" value={p.max_items ?? 30} onChange={(e) => updateParam('max_items', Number(e.target.value))} />
+              {p.click_before_children !== false && (
+                <div className="space-y-2 rounded-xl border p-2.5">
+                  {p.source_mode !== 'web_cards' && (
+                    <label className="flex items-center justify-between gap-2 text-xs">
+                      {tr('点开后智能等待', 'Wait until ready after opening')}
+                      <Switch checked={p.after_click_mode === 'smart'} onCheckedChange={v => updateParam('after_click_mode', v ? 'smart' : 'fixed')}/>
+                    </label>
+                  )}
+                  {p.source_mode !== 'web_cards' && p.after_click_mode === 'smart' ? readinessFields : (
+                    <div>
+                      <label className="af-label">点开后固定等待 (ms)</label>
+                      <input type="number" min={0} className="af-input font-mono text-xs" value={p.after_click_wait_ms ?? 600} onChange={(e) => updateParam('after_click_wait_ms', Number(e.target.value))} />
+                    </div>
+                  )}
                 </div>
+              )}
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                {p.source_mode !== 'grid_step' && <div>
+                  <label className="af-label">等列表出现 (秒)</label>
+                  <input type="number" min={0} max={30} step={0.5} className="af-input font-mono text-xs" value={p.initial_wait_sec ?? 3.5} onChange={e => updateParam('initial_wait_sec', Number(e.target.value))}/>
+                </div>}
+                {p.auto_scroll !== false && <div>
+                  <label className="af-label">{p.source_mode === 'web_cards' ? '滚动后等待 (ms)' : '滚动超时 (ms)'}</label>
+                  <input type="number" min={200} className="af-input font-mono text-xs" value={p.scroll_wait_ms ?? 900} onChange={e => updateParam('scroll_wait_ms', Number(e.target.value))}/>
+                </div>}
                 <div>
-                  <label className="af-label">点开后等(ms)</label>
-                  <input type="number" min={0} className="af-input font-mono text-xs" value={p.after_click_wait_ms ?? 600} onChange={(e) => updateParam('after_click_wait_ms', Number(e.target.value))} />
+                  <label className="af-label">最多处理 (含失败)</label>
+                  <input type="number" min={0} max={500} className="af-input font-mono text-xs" value={p.max_items ?? 30} onChange={(e) => updateParam('max_items', Number(e.target.value))} />
                 </div>
                 <div>
                   <label className="af-label">摘要变量名</label>

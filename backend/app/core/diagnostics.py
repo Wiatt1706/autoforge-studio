@@ -132,7 +132,18 @@ def diagnose_workflow(wf: Workflow | WorkflowCreate, workflow_id: str = "") -> d
                         page_ready = True
                 if t == "web_switch_tab":
                     page_ready = True
-                if t == "web_goto":
+                if t == "file_search":
+                    if not str(p.get("directory") or "").strip() or not str(p.get("pattern") or "").strip():
+                        add("error", "FILE_SEARCH_MISSING", "文件检索缺少目录或文件名", "填写检索目录和文件名", s.id, s.name)
+                    if p.get("mode") == "all" and p.get("open_result"):
+                        add("error", "FILE_SEARCH_OPEN_ALL", "不能一次打开全部结果", "选择唯一匹配或最新文件", s.id, s.name)
+                elif t == "random_choice":
+                    count = sum(child.enabled for child in s.children)
+                    if not count:
+                        add("error", "EMPTY_CHOICE", "没有可选入口", "添加至少一个已启用的动作或步骤组", s.id, s.name)
+                    elif count == 1:
+                        add("warning", "ONE_CHOICE", "只有一个可用入口", "添加第二个候选后才能随机切换", s.id, s.name)
+                elif t == "web_goto":
                     url = str(p.get("url") or "").strip()
                     if not url or url in ("http://", "https://"):
                         add("error", "EMPTY_URL", "网页跳转 URL 未填写", "请输入完整网址或 {{变量}}", s.id, s.name)

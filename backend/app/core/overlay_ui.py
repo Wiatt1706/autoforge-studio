@@ -974,257 +974,308 @@ def _snap_window_coords(
     return nx, ny, snapped
 
 
-def main_hud_light(workflow_name: str, api_base: str, run_id: str) -> None:
-    """
-    Sleek Top-Center Floating Debug & Execution Pill:
-    - Live step progress tracking ("第 3/12 步 · 点击提交按钮") + elapsed timer
-    - Instant visual highlight when Human Intervention pauses execution
-    - 1-click 「接管续录」 to seamlessly take over & continue recording from the paused step!
-    """
-    ensure_dpi_aware()
-    import tkinter as tk
+def _hud_stream():
+    """Windowed PyInstaller can leave sys.stdin unset even when Windows inherited a pipe."""
+    if sys.stdin is not None:
+        return getattr(sys.stdin, "buffer", sys.stdin)
+    import msvcrt
+    import os
 
+    get_handle = ctypes.windll.kernel32.GetStdHandle
+    get_handle.restype = ctypes.c_void_p
+    handle = get_handle(-10)  # STD_INPUT_HANDLE
+    if not handle or handle == ctypes.c_void_p(-1).value:
+        return ()
+    return os.fdopen(msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY), "rb")
+
+
+def _hud_messages(stream):
+    for raw in stream:
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", errors="replace")
+        if raw.strip() == "__CLOSE__":
+            break
+        try:
+            msg = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(msg, dict):
+            yield msg
+
+
+def _hud_text(value: Any) -> str:
+    # Keep multi-line step names and exception messages from resizing the bar.
+    return " ".join(str(value or "").replace("\x00", "").split())
+
+
+def _fit_hud_text(font: Any, text: str, width: int) -> str:
+    if font.measure(text) <= width:
+        return text
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if font.measure(text[:mid] + "…") <= width:
+            lo = mid
+        else:
+            hi = mid - 1
+    return text[:lo] + "…"
+
+
+def main_hud_light(workflow_name: str, api_base: str, run_id: str) -> None:
+    """Non-activating runtime strip. Tk work stays on the UI thread."""
+    from collections import deque
+    import tkinter as tk
+    import tkinter.font as tkfont
+
+    ensure_dpi_aware()
     root = tk.Tk()
     root.title("Runfold 运行中")
     root.overrideredirect(True)
     root.attributes("-topmost", True)
     root.configure(bg=C_BG)
+    sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+    scale = min(1.8, max(1, root.winfo_fpixels("1i") / 96))
 
-    sw = root.winfo_screenwidth()
-    sh = root.winfo_screenheight()
-    pill_h = 52
-    root.geometry(f"+{max(12, (sw - 780) // 2)}+12")
+    def px(size):
+        return round(size * scale)
+
+    body_font = tkfont.Font(family=UI_FONT, size=-px(14), weight="bold")
+    small = tkfont.Font(family=UI_FONT, size=-px(11))
+    badge_font = tkfont.Font(family=UI_FONT, size=-px(12), weight="bold")
+    http = _LocalHttp(api_base)
+    latest = deque(maxlen=1)
+    replies = deque()
+    pending = set()
+    start = time.monotonic()
+    current = {"step": "准备执行", "reason": "running"}
+    expanded = False
+    notice = ""
+    notice_until = 0.0
+    last_style = None
 
     outer = tk.Frame(root, bg=C_BG, highlightbackground=C_BORDER_STRONG, highlightthickness=1)
     outer.pack(fill="both", expand=True)
+    bar = tk.Frame(outer, bg=C_BG, padx=px(12), pady=px(9))
+    bar.pack(fill="x")
+    grip = tk.Canvas(bar, width=px(10), height=px(24), bg=C_BG, highlightthickness=0)
+    grip.pack(side="left", padx=(0, px(9)))
+    for x in (2, 7):
+        for y in (5, 11, 17):
+            grip.create_oval(px(x), px(y), px(x+2), px(y+2), fill="#95A5C2", outline="")
 
-    bar = tk.Frame(outer, bg=C_BG, padx=12, pady=9)
-    bar.pack(fill="both", expand=True)
+    info = tk.Frame(bar, bg=C_BG)
+    info.pack(side="left", fill="x", expand=True)
+    heading = tk.Frame(info, bg=C_BG)
+    heading.pack(anchor="w")
+    badge = tk.Label(heading, font=badge_font, padx=px(6), pady=1, bd=0)
+    badge.pack(side="left", padx=(0, px(7)))
+    title = tk.Label(heading, anchor="w", bg=C_BG, fg=C_INK, font=body_font, padx=0, pady=0)
+    title.pack(side="left")
+    meta = tk.Label(info, anchor="w", bg=C_BG, fg=C_MUTED, font=small, padx=0, pady=0)
+    meta.pack(anchor="w", pady=(px(3), 0))
 
-    drag_pos = {"x": 0, "y": 0}
+    actions = tk.Frame(bar, bg=C_BG)
+    actions.pack(side="right")
+    timer = tk.Label(actions, bg=C_BG, fg=C_SEC, font=(MONO_FONT, -px(13), "bold"), width=6, padx=0)
+    timer.pack(side="left")
+    tk.Frame(actions, bg=C_BORDER, width=1, height=px(24)).pack(side="left", padx=(px(7), px(4)))
+    progress = tk.Canvas(outer, height=px(3), bg=C_BORDER, highlightthickness=0)
+    progress.pack(side="bottom", fill="x")
 
-    def _sdrag(e):
-        drag_pos.update(x=e.x, y=e.y)
+    drawer = tk.Frame(outer, bg=C_BG, padx=px(14), pady=px(7))
+    detail = tk.Label(drawer, anchor="w", justify="left", fg=C_SEC, bg=C_BG, font=small, padx=0)
+    detail.pack(fill="x", pady=(0, px(7)))
+    tools = tk.Frame(drawer, bg=C_BG)
+    tools.pack(fill="x")
+    drag = {}
 
-    def _ddrag(e):
-        nx, ny, snapped = _snap_window_coords(
-            root.winfo_x() + e.x - drag_pos["x"],
-            root.winfo_y() + e.y - drag_pos["y"],
-            root.winfo_width(),
-            root.winfo_height(),
-            sw,
-            sh,
-        )
-        outer.config(highlightbackground=C_BLUE if snapped else C_BORDER_STRONG)
-        root.geometry(f"+{nx}+{ny}")
+    def begin(e):
+        drag.update(x=e.x_root - root.winfo_x(), y=e.y_root - root.winfo_y())
 
-    def _edrag(_e):
-        outer.config(highlightbackground=C_BORDER_STRONG)
+    def move(e):
+        if drag:
+            x, y, _ = _snap_window_coords(e.x_root - drag["x"], e.y_root - drag["y"],
+                                          root.winfo_width(), root.winfo_height(), sw, sh)
+            root.geometry(f"+{x}+{y}")
 
-    left = tk.Frame(bar, bg=C_BG, cursor="fleur")
-    left.pack(side="left")
-    for w_drag in (left,):
-        w_drag.bind("<Button-1>", _sdrag)
-        w_drag.bind("<B1-Motion>", _ddrag)
-        w_drag.bind("<ButtonRelease-1>", _edrag)
+    for widget in (bar, info, grip, badge, heading, title, meta, timer, detail):
+        widget.configure(cursor="fleur")
+        widget.bind("<Button-1>", begin)
+        widget.bind("<B1-Motion>", move)
 
-    dot_lbl = tk.Label(left, text="●", fg=C_BLUE, bg=C_BG, font=("Segoe UI", 10, "bold"), cursor="fleur")
-    dot_lbl.pack(side="left", padx=(0, 5))
-    dot_lbl.bind("<Button-1>", _sdrag)
-    dot_lbl.bind("<B1-Motion>", _ddrag)
-    dot_lbl.bind("<ButtonRelease-1>", _edrag)
+    def send(action):
+        if action in pending or ("stop" in pending and action != "stop"):
+            return
+        if pending and action != "stop":
+            return
+        pending.add(action)
 
-    prog_lbl = tk.Label(left, text="准备", fg=C_BLUE_INK, bg=C_BLUE_TINT, font=(MONO_FONT, 8, "bold"), padx=6, pady=2, cursor="fleur")
-    prog_lbl.pack(side="left", padx=(0, 7))
-    prog_lbl.bind("<Button-1>", _sdrag)
-    prog_lbl.bind("<B1-Motion>", _ddrag)
-    prog_lbl.bind("<ButtonRelease-1>", _edrag)
-
-    step_lbl = tk.Label(left, text=f"{workflow_name[:18]} · 准备启动...", fg=C_INK, bg=C_BG, font=(UI_FONT, 9, "bold"), width=24, anchor="w", cursor="fleur")
-    step_lbl.pack(side="left")
-    step_lbl.bind("<Button-1>", _sdrag)
-    step_lbl.bind("<B1-Motion>", _ddrag)
-    step_lbl.bind("<ButtonRelease-1>", _edrag)
-
-    timer_lbl = tk.Label(left, text="0.0s", fg=C_MUTED, bg=C_BG, font=(MONO_FONT, 8), padx=6, cursor="fleur")
-    timer_lbl.pack(side="left")
-    timer_lbl.bind("<Button-1>", _sdrag)
-    timer_lbl.bind("<B1-Motion>", _ddrag)
-    timer_lbl.bind("<ButtonRelease-1>", _edrag)
-
-    tk.Frame(bar, bg=C_BORDER, width=1, height=22).pack(side="left", padx=7)
-
-    state = {"paused": False, "reason": "running", "start": time.time()}
-    http = _LocalHttp(api_base)
-
-    def post_action(action: str, close_after: bool = False):
-        def _go():
+        def request():
             try:
-                http.post_json(f"/api/runs/{run_id}/{action}", timeout=4.0)
+                response = http.post_json(f"/api/runs/{run_id}/{action}", timeout=4)
+                ok = bool(response.get("ok"))
             except Exception:
-                pass
-            if close_after:
-                try:
-                    root.after(0, root.quit)
-                except Exception:
-                    pass
-        threading.Thread(target=_go, daemon=True).start()
+                ok = False
+            replies.append((action, ok))
 
-    pause_btn = CanvasPillButton(
-        bar,
-        "暂停",
-        lambda: post_action("resume" if state["paused"] else "pause"),
-        icon="pause",
-        fg=C_INK,
-        bg=C_SUB,
-        hover_bg=C_MUTED_BG,
-        border=C_BORDER,
-        height=30,
-        radius=15,
-        padx=10,
-    )
-    pause_btn.pack(side="left", padx=(0, 5))
+        threading.Thread(target=request, daemon=True).start()
 
-    CanvasPillButton(
-        bar,
-        "单步",
-        lambda: post_action("step-over"),
-        fg=C_BLUE_INK,
-        bg=C_BLUE_TINT,
-        hover_bg="#DBEAFE",
-        border=C_BLUE_BORDER,
-        height=30,
-        radius=15,
-        padx=9,
-    ).pack(side="left", padx=(0, 5))
+    def toggle():
+        nonlocal expanded
+        expanded = not expanded
+        render()
 
-    takeover_btn = CanvasPillButton(
-        bar,
-        "接管续录",
-        lambda: post_action("takeover-record", close_after=True),
-        icon="spark",
-        fg=C_INK,
-        bg=C_BG,
-        hover_bg=C_MUTED_BG,
-        border=C_BORDER,
-        height=30,
-        radius=15,
-        padx=10,
-        bold=True,
-    )
-    takeover_btn.pack(side="left", padx=(0, 5))
+    def primary_action():
+        if current.get("reason") == "error":
+            send("retry-step")
+        elif current.get("reason") == "approval":
+            send("restore-studio")
+        else:
+            send("resume" if current.get("paused") else "pause")
 
-    CanvasPillButton(
-        bar,
-        "主窗",
-        lambda: post_action("restore-studio"),
-        fg=C_SEC,
-        bg=C_BG,
-        hover_bg=C_MUTED_BG,
-        border=C_BORDER,
-        height=30,
-        radius=15,
-        padx=9,
-    ).pack(side="left", padx=(0, 5))
+    def button(parent, text, command, **style):
+        return CanvasPillButton(parent, text, command, height=px(31), radius=px(15),
+                                padx=px(10), font_size=9, **style)
 
-    CanvasPillButton(
-        bar,
-        "停止",
-        lambda: post_action("stop"),
-        icon="stop",
-        fg=C_RED_INK,
-        bg=C_RED_TINT,
-        hover_bg="#FEE2E2",
-        border=C_RED_BORDER,
-        height=30,
-        radius=15,
-        padx=10,
-        bold=True,
-    ).pack(side="left")
+    more = button(actions, "更多", toggle, fg=C_SEC, border=C_BORDER)
+    more.pack(side="left", padx=px(4))
+    primary = button(actions, "暂停", primary_action, icon="pause", bg=C_BLUE, fg="#FFFFFF",
+                     hover_bg=C_BLUE_HOVER, border=C_BLUE, min_width=px(78), bold=True)
+    primary.pack(side="left", padx=px(3))
+    button(actions, "停止", lambda: send("stop"), icon="stop", fg=C_RED_INK, border=C_RED_BORDER,
+           bg=C_RED_TINT, hover_bg="#FEE2E2", bold=True).pack(side="left", padx=(px(4), 0))
+
+    studio = button(tools, "返回主窗", lambda: send("restore-studio"), fg=C_SEC, border=C_BORDER)
+    step = button(tools, "单步", lambda: send("step-over"), fg=C_BLUE_INK, border=C_BLUE_BORDER, bg=C_BLUE_TINT)
+    skip = button(tools, "跳过本步", lambda: send("skip-step"), fg=C_AMBER_INK, border=C_AMBER_BORDER, bg=C_AMBER_TINT)
+    takeover = button(tools, "接管续录", lambda: send("takeover-record"), fg=C_INK, border=C_BORDER)
+    hint = tk.Label(tools, text="F12  紧急停止", font=small, bg=C_BG, fg=C_MUTED)
+    hint.pack(side="right")
 
     root.update_idletasks()
-    w0 = outer.winfo_reqwidth()
-    root.geometry(f"{w0}x{pill_h}+{max(12, (sw - w0) // 2)}+12")
-    _apply_google_light_glass(root, alpha=0.98, no_activate=True)
+    width = min(sw - 28, px(682))
+    root.geometry(f"{width}x{px(66)}+{(sw - width)//2}+12")
+    hwnd = _apply_google_light_glass(root, alpha=0.95, no_activate=True)
+    if hwnd:
+        try:
+            # Native transient backdrop where supported. Retain the tinted overlay on older systems.
+            backdrop = ctypes.c_int(3)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 38, ctypes.byref(backdrop), 4)
+        except OSError:
+            pass
 
-    def tick_timer():
-        timer_lbl.config(text=f"{time.time() - state['start']:.1f}s")
-        root.after(250, tick_timer)
+    def render():
+        nonlocal last_style
+        reason = current.get("reason") or ("manual" if current.get("paused") else "running")
+        paused = bool(current.get("paused"))
+        status = {
+            "error": "执行出错", "manual": "已暂停", "human_intervention": "人工介入",
+            "breakpoint": "断点暂停", "step_over": "单步暂停", "approval": "等待审批",
+            "waiting": "等待就绪",
+        }.get(reason, "已暂停" if paused else "运行中")
+        ink, tint, accent = (C_BLUE_INK, C_SUB, C_BLUE)
+        if reason == "error":
+            ink, tint, accent = C_RED_INK, C_RED_TINT, C_RED
+        elif paused or reason == "approval":
+            ink, tint, accent = C_AMBER_INK, C_AMBER_TINT, "#D97706"
+        elif reason == "waiting":
+            ink, tint, accent = C_VIOLET_INK, C_VIOLET_TINT, "#8B5CF6"
 
-    def read_stdin():
-        for raw in sys.stdin:
-            line = raw.strip()
-            if line == "__CLOSE__":
-                http.close()
-                root.after(0, root.quit)
+        style = (reason, paused, expanded)
+        if style != last_style:
+            last_style = style
+            badge.configure(text=status, fg=ink, bg=tint)
+            more.configure_style(text="收起" if expanded else "更多")
+            caption, icon = ("继续", "play") if paused else ("暂停", "pause")
+            if reason == "error":
+                caption, icon = "重试", "undo"
+            elif reason == "approval":
+                caption, icon = "主窗", ""
+            primary.configure_style(text=caption, icon=icon)
+            for control in (studio, step, skip, takeover):
+                control.pack_forget()
+            if reason in ("error", "breakpoint", "step_over"):
+                skip.pack(side="left", padx=(0, px(6)))
+            if reason not in ("approval", "error"):
+                step.pack(side="left", padx=(0, px(6)))
+            if reason != "approval":
+                takeover.pack(side="left", padx=(0, px(6)))
+            studio.pack(side="left")
+            if expanded:
+                drawer.pack(fill="x")
+            else:
+                drawer.pack_forget()
+            root.update_idletasks()
+
+        text = _hud_text(current.get("step") or current.get("text") or workflow_name)
+        budget = width - actions.winfo_reqwidth() - grip.winfo_reqwidth() - px(50)
+        title.configure(text=_fit_hud_text(body_font, text, budget - badge.winfo_reqwidth() - px(8)))
+        prog = _hud_text(current.get("progress"))
+        context = _hud_text(current.get("context"))
+        parts = [f"步骤 {prog}" if prog else "", context, _hud_text(workflow_name)]
+        subtitle = notice or "   ·   ".join(part for part in parts if part)
+        meta.configure(text=_fit_hud_text(small, subtitle, budget), fg=C_RED_INK if notice else C_MUTED)
+        fraction = 0
+        if re.fullmatch(r"\d+/\d+", prog):
+            idx, total = map(int, prog.split("/"))
+            fraction = min(1, idx / max(1, total))
+        progress.delete("all")
+        progress.create_rectangle(0, 0, round(width * fraction), px(3), fill=accent, outline="")
+        if expanded:
+            note = _hud_text(current.get("detail"))
+            detail.configure(text=_fit_hud_text(small, note or text, width - px(36)),
+                             fg=ink if note else C_SEC)
+        root.update_idletasks()
+        height = outer.winfo_reqheight()
+        if height != root.winfo_height():
+            x, y, _ = _snap_window_coords(root.winfo_x(), root.winfo_y(), width, height, sw, sh)
+            root.geometry(f"{width}x{height}+{x}+{y}")
+
+    def receive():
+        try:
+            for msg in _hud_messages(_hud_stream()):
+                latest.append(msg)
+        finally:
+            latest.append(None)
+
+    def tick():
+        nonlocal current, expanded, notice, notice_until
+        now = time.monotonic()
+        dirty = False
+        if latest:
+            msg = latest.popleft()
+            if msg is None:
+                root.quit()
                 return
-            try:
-                msg = json.loads(line)
-                t = str(msg.get("step") or msg.get("text") or "")
-                prog = str(msg.get("progress") or "")
-                p = bool(msg.get("paused", False))
-                reason = str(msg.get("reason") or ("manual" if p else "running"))
-                state["paused"] = p
-                state["reason"] = reason
+            if msg.get("reason") == "error" and current.get("reason") != "error":
+                expanded = True
+            current = msg
+            dirty = True
+        while replies:
+            action, ok = replies.popleft()
+            pending.discard(action)
+            if not ok:
+                notice, notice_until = "操作未完成，请检查运行状态后重试", now + 3
+                dirty = True
+        if notice and now >= notice_until:
+            notice = ""
+            dirty = True
+        if dirty:
+            render()
+        seconds = int(now - start)
+        label = f"{seconds // 60:02d}:{seconds % 60:02d}"
+        if timer.cget("text") != label:
+            timer.configure(text=label)
+        root.after(60, tick)
 
-                def _apply(tt=t, pr=prog, pp=p, rsn=reason):
-                    step_lbl.config(text=tt[:28] if tt else workflow_name[:22])
-                    if pr:
-                        prog_lbl.config(text=f"第 {pr} 步")
-                    if rsn == "error":
-                        dot_lbl.config(fg=C_RED)
-                        prog_lbl.config(fg=C_RED_INK, bg=C_RED_TINT)
-                        outer.config(highlightbackground=C_RED_BORDER)
-                    elif pp:
-                        dot_lbl.config(fg=C_AMBER_INK)
-                        prog_lbl.config(fg=C_AMBER_INK, bg=C_AMBER_TINT)
-                        outer.config(highlightbackground=C_AMBER_BORDER)
-                    else:
-                        dot_lbl.config(fg=C_BLUE)
-                        prog_lbl.config(fg=C_BLUE_INK, bg=C_BLUE_TINT)
-                        outer.config(highlightbackground=C_BORDER_STRONG)
-                    pause_btn.configure_style(
-                        text="继续" if pp else "暂停",
-                        icon="play" if pp else "pause",
-                        bg=C_GREEN_TINT if pp else C_SUB,
-                        hover_bg="#DCFCE7" if pp else C_MUTED_BG,
-                        fg=C_GREEN_INK if pp else C_INK,
-                        border=C_GREEN_BORDER if pp else C_BORDER,
-                    )
-                    # Highlight 「接管续录」 prominently whenever human intervenes or execution pauses!
-                    if pp:
-                        takeover_btn.configure_style(
-                            text="接管续录",
-                            bg=C_BLUE,
-                            hover_bg=C_BLUE_HOVER,
-                            fg="#FFFFFF",
-                            border=C_BLUE,
-                        )
-                    else:
-                        takeover_btn.configure_style(
-                            text="接管续录",
-                            bg=C_BG,
-                            hover_bg=C_MUTED_BG,
-                            fg=C_INK,
-                            border=C_BORDER,
-                        )
-                    root.update_idletasks()
-                    nw = outer.winfo_reqwidth()
-                    if abs(nw - root.winfo_width()) > 8:
-                        root.geometry(f"{nw}x{pill_h}")
-
-                root.after(0, _apply)
-            except Exception:
-                pass
-
-    threading.Thread(target=read_stdin, daemon=True).start()
-    root.after(250, tick_timer)
-    root.mainloop()
-    http.close()
+    render()
+    threading.Thread(target=receive, daemon=True).start()
+    root.after(60, tick)
     try:
+        root.mainloop()
+    finally:
+        http.close()
         root.destroy()
-    except Exception:
-        pass
 
 
 # ============================================================================
@@ -2719,6 +2770,7 @@ def main_recorder_pill_light(api_base: str) -> None:
                     "item_var": "card_text",
                     "click_before_children": not is_in_card,
                     "after_click_wait_ms": 600,
+                    "after_click_mode": "fixed" if m == "web_cards" else "smart",
                     "dedupe": dedupe_sw.get(),
                     "auto_scroll": scroll_sw.get(),
                     "scroll_clicks": -4,

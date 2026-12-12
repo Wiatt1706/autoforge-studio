@@ -59,6 +59,84 @@ class PoolIterationTests(unittest.TestCase):
         self.assertEqual(self.ctx.pool.remaining("orders"), 3)
         self.assertEqual(self.ctx.pool.pop("orders")["id"], 3)
 
+    @patch("app.core.runner.is_remote_desktop_foreground", return_value=False)
+    @patch("app.core.runner.get_cursor_pos", return_value=(0, 0))
+    @patch("app.core.runner.activate_window")
+    @patch("os.startfile", create=True)
+    def test_vm_blueprint_waits_selects_and_only_inserts_positive_results(self, start, activate, *_):
+        from app.api import blueprints
+
+        with patch.object(blueprints, "db", self.db):
+            installed = blueprints.install_blueprint("bp_vm_list_collection")
+        self.assertTrue(installed["pool_created"])
+        self.ctx.vars.update(installed["workflow"]["variables"])
+        steps = [WorkflowStep(**s) for s in installed["workflow"]["steps"]]
+        ok, restored, err, _ = python_to_steps(steps_to_python(steps), [])
+        self.assertTrue(ok, err)
+        self.assertEqual(restored[2].children[1].params, steps[2].children[1].params)
+        self.assertEqual(restored[2].children[0].type, "random_choice")
+        self.assertEqual(restored[2].children[0].children[0].params["window_title"], "{{vm_window}}")
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        file = folder / "模拟管理器.exe"
+        file.touch()
+        steps[0].params.update(directory=str(folder), pattern=file.name)
+        steps[2].params.update(max_items=2)
+        activate.return_value = {"title": "管理应用窗口", "rect": dict(left=0, top=0, width=900, height=700)}
+        vm = dict(activate.return_value, title="虚拟机窗口", foreground=True)
+        self.enterContext(patch("app.core.runner.find_window", return_value=vm))
+        row = dict(cx=150, cy=175, rect={}, text="甲", fingerprint="甲")
+        self.ctx.uia.find_list_items.return_value = [row, dict(row, cy=300, text="乙", fingerprint="乙")]
+        self.ctx.vision.scan_ocr.side_effect = [
+            [{"text": "正在启动"}], [{"text": "选择入口"}], [{"text": "未处理完成"}], [{"text": "处理完成"}],
+            [{"text": "选择入口"}], [{"text": "处理完成"}],
+        ]
+        positive = '状态：合格\n内容为"有效"'
+        self.ctx.vision.read_text.side_effect = [positive, "状态：不合格"]
+        self.execute(*steps)
+        self.assertEqual(self.ctx.vision.scan_ocr.call_count, 6)
+        start.assert_called_once_with(str(file))
+        clicks = [c.kwargs["query"] for c in self.ctx.vision.click_text.call_args_list]
+        self.assertEqual(set(clicks[::2]), {"入口一", "入口二"})
+        self.assertEqual(clicks[1::2], ["返回列表"] * 2)
+        records = self.db.get_pool("虚拟机采集结果")["items"]
+        self.assertEqual([r["value"] for r in records], [{"来源": "甲", "入口": clicks[0], "结果": positive}])
+
+    def test_choice_group_runs_in_order_skips_disabled_and_roundtrips(self):
+        off = record("disabled")
+        off.enabled = False
+        group = WorkflowStep(type="step_group", name="分支甲", children=[record("a1"), record("a2")])
+        choice = WorkflowStep(type="random_choice", name="入口", children=[group, off, record("b")])
+        ok, parsed, err, _ = python_to_steps(steps_to_python([choice]), [choice])
+        self.assertTrue(ok, err)
+        self.assertEqual([s.enabled for s in parsed[0].children], [True, False, True])
+        self.assertEqual(parsed[0].children[0].type, "step_group")
+        with patch("app.core.script_sdk.random.choice", side_effect=lambda seq: seq[0]):
+            self.assertEqual(self.execute(loop(parsed[0], mode="times", times=3)), ["a1", "a2", "b", "a1", "a2"])
+        self.assertEqual(self.ctx.vars["entry"], {"index": 1, "name": "分支甲"})
+        with self.assertRaisesRegex(ValueError, "已启用"):
+            self.ctx.choose_entry([None], "empty")
+
+    @patch("os.startfile", create=True)
+    def test_find_file_rejects_ambiguous_open_and_can_list_or_pick_newest(self, start):
+        import os
+
+        root = Path(self.enterContext(TemporaryDirectory()))
+        (root / "子目录").mkdir()
+        a, b = root / "报表1.txt", root / "子目录" / "报表2.txt"
+        a.touch()
+        b.touch()
+        os.utime(a, (1000, 1000))
+        args = (str(root), "报表*.txt")
+        with self.assertRaisesRegex(ValueError, "多个"):
+            self.ctx.find_file(*args, open_result=True)
+        with self.assertRaises(ValueError):
+            self.ctx.find_file(*args, mode="all", open_result=True)
+        start.assert_not_called()
+        self.assertEqual(self.ctx.find_file(*args, recursive=False), str(a))
+        self.assertEqual(set(self.ctx.find_file(*args, mode="all")), {str(a), str(b)})
+        self.assertEqual(self.ctx.find_file(*args, mode="newest", open_result=True), str(b))
+        start.assert_called_once_with(str(b))
+
     def test_element_list_consumes_only_one_per_element(self):
         self.ctx.web.query_list_items.return_value = [
             {"index": i, "text": str(i), "fingerprint": str(i)} for i in range(2)]

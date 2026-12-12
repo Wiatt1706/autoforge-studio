@@ -48,6 +48,7 @@ const PRESENTATION_BY_TYPE: Record<string, StepPresentation> = {
   web_select: 'action',
   web_scroll: 'action',
   app_launch: 'action',
+  file_search: 'action',
   window_activate: 'action',
   human_approval: 'action',
   ai_vision: 'action',
@@ -57,6 +58,8 @@ const PRESENTATION_BY_TYPE: Record<string, StepPresentation> = {
 
   // —— 控制容器：判断与循环 ——
   condition_if: 'container',
+  random_choice: 'container',
+  step_group: 'container',
   loop: 'container',
   loop_list: 'container',
 }
@@ -153,6 +156,13 @@ export const ACTION_DEFS: ActionDef[] = [
   },
 
   // Window & UIA
+  {
+    type: 'file_search',
+    label: '检索文件',
+    category: 'window_uia',
+    desc: '按文件名或通配符搜索指定目录，可打开匹配的程序或文档',
+    defaultParams: { directory: '', pattern: '', recursive: true, mode: 'unique', open_result: false, timeout_sec: 30, save_to: 'file_path' },
+  },
   {
     type: 'app_launch',
     label: '启动程序 / 命令',
@@ -357,9 +367,9 @@ export const ACTION_DEFS: ActionDef[] = [
   // Control Flow & Data
   {
     type: 'wait',
-    label: '等待 / 智能浓缩',
+    label: '等待 / 智能等待',
     category: 'control',
-    desc: '支持智能自适应等待（去除人类发呆冗余，加载慢则耐心等到就绪）或固定/随机毫秒延迟',
+    desc: '按就绪文字、下一步目标或画面稳定性等待，也可设置固定时长',
     defaultParams: { ms: 1000, smart_wait: false, min_ms: '', max_ms: '', idle_cap_ms: 1400, max_wait_ms: 10000 },
   },
   {
@@ -368,6 +378,22 @@ export const ACTION_DEFS: ActionDef[] = [
     category: 'control',
     desc: '赋值或通过 Python 表达式计算流程变量',
     defaultParams: { key: 'my_var', value: '', is_expression: false },
+  },
+  {
+    type: 'random_choice',
+    label: '随机入口',
+    category: 'control',
+    desc: '从已启用的子步骤中随机选一个执行。多个动作可以先组成步骤组。',
+    defaultParams: { avoid_repeat: true, save_to: 'entry' },
+    hasChildren: true,
+  },
+  {
+    type: 'step_group',
+    label: '步骤组',
+    category: 'control',
+    desc: '按顺序执行内部步骤，可作为随机入口的一条完整路径',
+    defaultParams: {},
+    hasChildren: true,
   },
   {
     type: 'condition_if',
@@ -421,6 +447,8 @@ export const ACTION_DEFS: ActionDef[] = [
       click_before_children: true,
       click_inner: '',
       after_click_wait_ms: 600,
+      after_click_mode: 'smart',
+      max_wait_ms: 10000,
       dedupe: true,
       auto_scroll: true,
       scroll_clicks: -4,

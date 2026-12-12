@@ -33,6 +33,9 @@ const ACTION_ALIASES: Record<string, string> = {
   web_extract: '抓取 采集 读取',
   loop: '重复 遍历 清单',
   condition_if: '如果 否则 判断',
+  random_choice: '随机分支 随机选择 入口 抽选',
+  step_group: '分组 操作组合',
+  file_search: '查找 搜索 系统文件 打开应用 目录',
   wait: '暂停 延时 休眠',
 }
 
@@ -42,7 +45,7 @@ const QUICK_GROUPS = [
   ['输入', 'text_input', 'uia_set_text', 'web_input'],
   ['读取', 'uia_get_text', 'web_extract', 'ocr_read'],
   ['等待', 'wait', 'window_wait', 'web_wait', 'image_wait'],
-  ['逻辑', 'condition_if', 'loop', 'loop_list', 'call_workflow'],
+  ['逻辑', 'condition_if', 'loop', 'loop_list', 'random_choice', 'step_group', 'call_workflow'],
 ]
 const QUICK_LABELS: Record<string, string> = {
   mouse_click: '坐标', uia_click: '控件', web_click: '网页', ocr_click: '文字', image_click: '图片',
@@ -50,6 +53,7 @@ const QUICK_LABELS: Record<string, string> = {
   uia_get_text: '控件', web_extract: '网页', ocr_read: '屏幕文字',
   wait: '时长', window_wait: '窗口', web_wait: '网页', image_wait: '图片',
   condition_if: '条件', loop: '循环', loop_list: '遍历列表', call_workflow: '子流程',
+  random_choice: '随机入口', step_group: '步骤组',
 }
 const QUICK_TYPES = new Set(QUICK_GROUPS.flatMap(([, ...types]) => types))
 const ADVANCED_COUNT = ACTION_DEFS.filter(a => a.advanced && !QUICK_TYPES.has(a.type)).length

@@ -284,6 +284,14 @@ export default function DesktopStudioApp() {
           setSelectedRunId(evt.data.run_id)
           refreshAll()
         } else if (evt.type === 'step_started') {
+          const { run_id, step_name, step_id, step_index, step_total, step_context, waiting } = evt.data
+          setStats(prev => prev?.active_runs?.some(run => run.run_id === run_id) ? {
+            ...prev,
+            active_runs: prev.active_runs.map(run => run.run_id !== run_id ? run : {
+              ...run, current_step_id: step_id, current_step_name: step_name,
+              step_index, step_total, step_context, waiting,
+            }),
+          } : prev)
           setStepStates((prev) => ({ ...prev, [evt.data.step_id]: { status: 'running' } }))
           if (evt.data.variables) setLiveVars(evt.data.variables)
         } else if (evt.type === 'step_finished') {
@@ -562,13 +570,13 @@ export default function DesktopStudioApp() {
                     {activeRuns[0].paused ? '已暂停 · ' : '执行中 · '}
                     {activeRuns[0].workflow_name}
                   </span>
-                  <button
+                  {!['error', 'approval'].includes(activeRuns[0].paused_reason || '') && <button
                     onClick={() => (activeRuns[0].paused ? api.resumeRun(activeRuns[0].run_id) : api.pauseRun(activeRuns[0].run_id))}
                     className="p-0.5 rounded hover:bg-[#d2e3fc] text-[#1967d2]"
                     title={activeRuns[0].paused ? '继续执行' : '暂停'}
                   >
                     {activeRuns[0].paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-                  </button>
+                  </button>}
                 </div>
                 {(stats?.queue?.queued_count || 0) > 0 && (
                   <button
@@ -706,7 +714,7 @@ export default function DesktopStudioApp() {
               <WorkflowWorkbench
                 workflows={workflows}
                 selectedId={selectedWorkflowId}
-                activeRun={activeRuns[0] || null}
+                activeRun={activeRuns.find(run => run.workflow_id === selectedWorkflowId) || null}
                 stepStates={stepStates}
                 onClearRunStates={() => setStepStates({})}
                 liveVars={liveVars}

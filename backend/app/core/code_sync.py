@@ -100,6 +100,12 @@ def _render_step_body_lines(s: WorkflowStep) -> list[str]:
         var_name = p.get("save_to") or "clip_text"
         return [f"ctx.vars[{var_name!r}] = ctx.input.get_clipboard()"]
 
+    if t == "file_search":
+        out = p.get("save_to") or "file_path"
+        return [f"ctx.vars[{out!r}] = ctx.find_file({p.get('directory', '')!r}, {p.get('pattern', '')!r}, "
+                f"recursive={bool(p.get('recursive', True))}, mode={p.get('mode', 'unique')!r}, "
+                f"open_result={bool(p.get('open_result'))}, timeout_sec={p.get('timeout_sec', 30)!r})"]
+
     if t == "app_launch":
         return [f"ctx.window.launch({p.get('target', '')!r}, {p.get('args', '')!r})"]
 
@@ -152,9 +158,10 @@ def _render_step_body_lines(s: WorkflowStep) -> list[str]:
         ]
 
     if t == "ocr_click":
+        scope = "".join(f", {key}={p[key]!r}" for key in ("window_title", "region") if p.get(key))
         return [
             f"ctx.ocr.click_text({p.get('query', '')!r}, "
-            f"timeout={p.get('timeout_sec', 8)}, exact={bool(p.get('exact', False))})"
+            f"timeout={p.get('timeout_sec', 8)}, exact={bool(p.get('exact', False))}{scope})"
         ]
 
     if t == "ocr_read":
@@ -248,6 +255,11 @@ def _render_step_body_lines(s: WorkflowStep) -> list[str]:
         return [f"ctx.pool.push({p.get('pool_name', '')!r}, {p.get('value', '')!r})"]
 
     if t == "wait":
+        if p.get("smart_wait"):
+            keys = ("ms", "ready_text", "ready_region", "ready_window_title", "ready_exact",
+                    "min_ms", "idle_cap_ms", "max_wait_ms")
+            args = ", ".join(f"{k}={p[k]!r}" for k in keys if k in p)
+            return [f"ctx.wait_ready({args})"]
         ms = int(p.get("ms", 1000) or 1000)
         sec = round(ms / 1000.0, 3)
         return [f"ctx.sleep({sec})"]
@@ -473,6 +485,28 @@ def steps_to_python(steps: list[WorkflowStep], indent: int = 0, *, _numbers: dic
             lines.append("")
             continue
 
+        if t == "random_choice":
+            names = [child.name if child.enabled else None for child in s.children]
+            lines.append(f"{pad}match ctx.choose_entry({names!r}, key={s.id!r}, "
+                         f"avoid_repeat={bool(p.get('avoid_repeat', True))}, save_to={p.get('save_to', 'entry')!r}):")
+            for number, child in enumerate(s.children, 1):
+                lines.append(f"{pad}    case {number}:")
+                lines.append(steps_to_python([child], indent=indent + 8, _numbers=_numbers))
+                if not child.enabled:
+                    lines.append(f"{pad}        pass")
+            if not s.children:
+                lines.append(f"{pad}    case _: pass")
+            lines.append("")
+            continue
+
+        if t == "step_group":
+            lines.append(f"{pad}with ctx.step_group():")
+            lines.append(steps_to_python(s.children, indent=indent + 4, _numbers=_numbers))
+            if not any(c.enabled for c in s.children):
+                lines.append(f"{pad}    pass")
+            lines.append("")
+            continue
+
         if t == "loop_list":
             item_var = str(p.get("item_var") or "card_text").strip() or "card_text"
             sm = str(p.get("source_mode") or "web_cards")
@@ -507,9 +541,13 @@ def steps_to_python(steps: list[WorkflowStep], indent: int = 0, *, _numbers: dic
                 kw_parts.append(f"region={p.get('region')!r}")
             if p.get("click_before_children") is False:
                 kw_parts.append("click_before_children=False")
+            for key in ("after_click_mode", "after_click_wait_ms", "initial_wait_sec", "scroll_wait_ms",
+                        "ready_text", "ready_region", "ready_window_title", "ready_exact", "max_wait_ms", "on_item_error"):
+                if p.get(key) not in (None, ""):
+                    kw_parts.append(f"{key}={p[key]!r}")
             kw_parts.append(f"dedupe={bool(p.get('dedupe', True))}")
             kw_parts.append(f"auto_scroll={bool(p.get('auto_scroll', True))}")
-            kw_parts.append(f"max_items={int(p.get('max_items', 30) or 30)}")
+            kw_parts.append(f"max_items={int(p['max_items']) if p.get('max_items') not in (None, '') else 30}")
             lines.append(f"{pad}for {item_var} in ctx.iter_list({', '.join(kw_parts)}):")
             if s.children:
                 lines.append(steps_to_python(s.children, indent=indent + 4, _numbers=_numbers))
@@ -791,6 +829,12 @@ def _parse_ctx_call(call: ast.Call, save_to: Optional[str] = None) -> Optional[t
             "title_pattern": title, "process_pattern": proc, "state": state, "timeout_sec": timeout
         }
 
+    if chain == ["ctx", "find_file"] and save_to:
+        fields = (("directory", ""), ("pattern", ""), ("recursive", True), ("mode", "unique"),
+                  ("open_result", False), ("timeout_sec", 30))
+        params = {k: _arg_val(pos, kw, i, k, default) for i, (k, default) in enumerate(fields)}
+        return "file_search", "检索文件", {**params, "save_to": save_to}
+
     if chain == ["ctx", "window", "launch"]:
         target = str(_arg_val(pos, kw, 0, "target", "") or "")
         args = str(_arg_val(pos, kw, 1, "args", "") or "")
@@ -844,7 +888,9 @@ def _parse_ctx_call(call: ast.Call, save_to: Optional[str] = None) -> Optional[t
         query = str(_arg_val(pos, kw, 0, "text", "") or "")
         timeout = float(_arg_val(pos, kw, 1, "timeout", 8.0) or 8.0)
         exact = bool(_arg_val(pos, kw, 4, "exact", False))
-        return "ocr_click", f"点击文字「{query[:16]}」", {"query": query, "timeout_sec": timeout, "exact": exact}
+        scope = {k: _arg_val(pos, kw, i, k) for i, k in [(2, "region"), (3, "window_title")]
+                 if i < len(pos) or k in kw}
+        return "ocr_click", f"点击文字「{query[:16]}」", {"query": query, "timeout_sec": timeout, "exact": exact, **scope}
 
     if chain == ["ctx", "ocr", "read"]:
         reg = _arg_val(pos, kw, 0, "region", None)
@@ -972,6 +1018,12 @@ def _parse_ctx_call(call: ast.Call, save_to: Optional[str] = None) -> Optional[t
         win = str(_arg_val(pos, kw, 1, "window_title", "") or "")
         var = save_to or "ai_pos"
         return "ai_vision", f"AI 视觉定位 → {var}", {"prompt": prompt, "window_title": win, "save_to": var}
+
+    if chain == ["ctx", "wait_ready"]:
+        if pos or len(kw) != len(call.keywords) or not all(ok for ok, _ in kw.values()):
+            return None
+        params = {k: v for k, (_, v) in kw.items()}
+        return "wait", "智能等待", {**params, "smart_wait": True}
 
     if chain == ["ctx", "sleep"]:
         sec = float(_arg_val(pos, kw, 0, "seconds", 1.0) or 1.0)
@@ -1265,6 +1317,43 @@ def _parse_block(
             continue
         if in_tagged_py_block:
             flush_raw_py()
+
+        if isinstance(stmt, ast.With) and len(stmt.items) == 1:
+            group = stmt.items[0].context_expr
+            if isinstance(group, ast.Call) and _attr_chain(group.func) == ["ctx", "step_group"]:
+                flush_raw_py()
+                children = _parse_block(stmt.body, code, lines, existing_by_id, stmt.lineno, stmt_end + 1, indent_col + 4)
+                steps.append(_merge_with_existing(existing_by_id, sid, "step_group", hname, "步骤组", {}, bp, children=children))
+                prev_end = stmt_end
+                continue
+
+        if (isinstance(stmt, ast.Match) and isinstance(stmt.subject, ast.Call)
+                and _attr_chain(stmt.subject.func) == ["ctx", "choose_entry"]):
+            pos, kw = _extract_call_args(stmt.subject)
+            names = _arg_val(pos, kw, 0, "entries")
+            numbered = isinstance(names, list) and len(names) == len(stmt.cases) and all(
+                not c.guard and isinstance(c.pattern, ast.MatchValue) and _lit(c.pattern.value) == (True, i)
+                for i, c in enumerate(stmt.cases, 1)
+            )
+            empty = (names == [] and len(stmt.cases) == 1 and not stmt.cases[0].guard
+                     and isinstance(stmt.cases[0].pattern, ast.MatchAs)
+                     and all(isinstance(s, ast.Pass) for s in stmt.cases[0].body))
+            if (numbered or empty) and len(kw) == len(stmt.subject.keywords) and all(ok for ok, _ in [*pos, *kw.values()]):
+                flush_raw_py()
+                entries = []
+                for case in stmt.cases:
+                    children = _parse_block(case.body, code, lines, existing_by_id, case.pattern.lineno,
+                                            case.body[-1].end_lineno + 1, indent_col + 8)
+                    if len(children) == 1:
+                        entries.append(children[0])
+                    elif children:
+                        entries.append(WorkflowStep(type="step_group", name="步骤组", children=children))
+                params = {"avoid_repeat": _arg_val(pos, kw, 2, "avoid_repeat", True),
+                          "save_to": _arg_val(pos, kw, 3, "save_to", "entry")}
+                steps.append(_merge_with_existing(existing_by_id, sid, "random_choice", hname, "随机入口",
+                                                  params, bp, children=entries))
+                prev_end = stmt_end
+                continue
 
         # 1) Standalone `ctx.*(...)` call expression
         if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):

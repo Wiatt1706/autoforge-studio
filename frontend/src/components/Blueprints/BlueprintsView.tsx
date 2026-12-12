@@ -64,7 +64,7 @@ const StepTreePreview: React.FC<{ steps: WorkflowStep[]; depth?: number }> = ({ 
           {s.children?.length > 0 && (
             <div className="mt-1.5">
               <div className="text-[10px] text-sky-400/80 pl-7 mb-1">
-                {s.type === 'condition_if' ? '满足条件执行 (THEN)' : '循环体步骤'}
+                {s.type === 'condition_if' ? '满足条件执行 (THEN)' : s.type === 'random_choice' ? '随机执行一个入口' : s.type === 'step_group' ? '组内顺序执行' : '循环体步骤'}
               </div>
               <StepTreePreview steps={s.children} depth={depth + 1} />
             </div>

@@ -14,6 +14,8 @@ def check():
     config = dict(emergency_stop_hotkey="F12", default_cdp_url="http://127.0.0.1:9222",
                   ai_base_url="", ai_model="", ai_vision_model="", ai_api_key="")
     run = dict(id="test", workflow_name="示例运行", status="completed", logs=[], variables={})
+    workflows = []
+    active_runs = []
 
     def route(request_route):
         request = request_route.request
@@ -21,15 +23,20 @@ def check():
         if url.hostname != "studio.invalid":
             return request_route.abort()
         if url.path.startswith("/api/"):
+            if url.path == "/api/workflows/demo" and request.method == "PUT":
+                workflows[0].update(request.post_data_json)
+                return request_route.fulfill(json=workflows[0])
             if url.path == "/api/vault/config" and request.method == "PUT":
                 config.update(request.post_data_json)
             fixtures = {
+                "/api/workflows": workflows,
+                "/api/workflows/render-code": {"code": ""},
                 "/api/tools/mobile-info": {"mobile_url": "http://pc.invalid/mobile", "access_mode": "lan"},
                 "/api/workflows/plan": {"reply": "Welcome to Runfold"},
                 "/api/vault/config": config,
                 "/api/tools/env-check": {"checks": []},
                 "/api/runs": [run], "/api/runs/test": run,
-                "/api/runs/stats": {}, "/api/health": {},
+                "/api/runs/stats": {"active_runs": active_runs}, "/api/health": {},
             }
             return request_route.fulfill(json=fixtures.get(url.path, []))
         file = (DIST / (url.path.lstrip("/") or "index.html")).resolve()
@@ -86,6 +93,49 @@ def check():
         page.keyboard.press("Escape")
         page.get_by_role("dialog").wait_for(state="hidden")
         page.set_viewport_size({"width": 1280, "height": 800})
+        common = dict(enabled=True, delay_before_ms=0, retry_count=0, on_error="fail",
+                      comment="", children=[], else_children=[])
+        wait = dict(common, id="pause", type="wait", name="等待", params=dict(smart_wait=False, ms=1200))
+        key = dict(common, id="next", type="key_press", name="确认", params=dict(key="enter"))
+        loop = dict(common, id="cards", type="loop_list", name="订单列表", children=[wait, key],
+                    params=dict(source_mode="uia_items", after_click_mode="smart"))
+        workflows.append(dict(id="demo", name="加载测试", steps=[loop], settings=dict(default_delay_ms=120),
+                              variables={}, category="测试", tags=[], description="", mode="steps", script_code=""))
+        page.reload()
+        click("流程工坊")
+        click("精简等待")
+        page.get_by_role("button", name="合并固定等待").click()
+        page.locator('[data-step-id="pause"]').wait_for(state="detached")
+        page.get_by_text("订单列表", exact=True).first.click()
+        page.get_by_text("处理规则", exact=False).first.click()
+        page.get_by_text("点开后智能等待", exact=True).wait_for()
+        page.get_by_placeholder("例如「加载完成」或订单号").fill("详情已加载")
+        page.get_by_text("框选文字区域", exact=True).wait_for()
+        search = dict(common, id="find", type="file_search", name="查找管理应用", params={})
+        group = dict(common, id="branch", type="step_group", name="入口甲", params={}, children=[key])
+        choice = dict(common, id="choice", type="random_choice", name="选择业务入口", params=dict(save_to="entry"),
+                      children=[group, dict(key, id="second", name="入口乙")])
+        workflows[0]["steps"] = [search, choice]
+        active_runs.append(dict(run_id="live", workflow_id="demo", workflow_name="加载测试", paused=True,
+                                paused_reason="error", current_step_id="next", current_step_name="等待虚拟机就绪",
+                                last_error="指定文字未出现", elapsed_sec=78, step_index=2, step_total=2,
+                                step_context="第 2 轮"))
+        page.reload()
+        click("流程工坊")
+        toolbar = page.get_by_role("region", name="运行工具栏")
+        toolbar.get_by_text("指定文字未出现").wait_for()
+        toolbar.get_by_text("等待虚拟机就绪", exact=True).click()
+        toolbar.get_by_text("重试", exact=True).wait_for()
+        assert toolbar.get_by_text("继续", exact=True).count() == 0
+        assert "第 2 轮" in toolbar.inner_text() and "01:18" in toolbar.inner_text()
+        assert toolbar.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        page.get_by_text("查找管理应用", exact=True).first.click()
+        page.get_by_text("找到后打开文件或启动程序", exact=True).wait_for()
+        page.get_by_text("选择业务入口", exact=True).first.click()
+        page.get_by_text("每次只执行一个入口", exact=True).wait_for()
+        page.get_by_text("本次运行避免连续选中同一入口", exact=True).wait_for()
+        active_runs.clear()
+        workflows.clear()
         page.goto("http://studio.invalid/?lang=en")
         page.get_by_placeholder("Describe a task or find an existing workflow…").fill("Hello")
         click("Send")

@@ -830,10 +830,13 @@ export function buildFlattenedFlowRows({
         const childTrack = trackForDepth(depth + 1)
 
         const isIf = step.type === 'condition_if'
+        const isLoop = step.type === 'loop' || step.type === 'loop_list'
         // Rail colors identify the level/type, so both condition branches share one hue (amber);
         // THEN vs ELSE is told apart by the header label and track position, not by color.
         const primaryColor = isIf ? '#d6ad6b' : step.type === 'loop_list' ? '#10b981' : '#a89bdd'
-        const primaryLabel = isIf
+        const primaryLabel = step.type === 'random_choice' ? '随机执行一个入口'
+          : step.type === 'step_group' ? '按顺序执行'
+          : isIf
           ? '满足条件'
           : step.type === 'loop_list'
           ? step.params?.click_before_children === false
@@ -899,8 +902,8 @@ export function buildFlattenedFlowRows({
           key: `${step.id}:ftr:children:${readOnlyCtx?.callerId || ''}`,
           parentStep: step,
           branch: 'children',
-          isLoop: !isIf,
-          loopHint: !isIf
+          isLoop,
+          loopHint: isLoop
             ? step.type === 'loop_list'
               ? '完成本卡后返回继续下一张'
               : '完成本轮后返回进入下一轮'
@@ -1073,6 +1076,77 @@ export function applyDraft(
   return updateStepInTree(steps, parentId, parent => ({ ...parent, [branch]: splice(parent[branch]) }))
 }
 
+function plainFixedWait(step: WorkflowStep) {
+  const p = step.params
+  return step.enabled && step.type === 'wait' && p.smart_wait === false &&
+    [p.min_ms, p.max_ms].every(v => v == null || v === '') &&
+    Number.isSafeInteger(p.ms) && p.ms > 0 &&
+    !step.comment && !step.breakpoint && !step.retry_count && !step.thumbnail &&
+    (!step.on_error || step.on_error === 'fail') && !step.children.length && !step.else_children.length
+}
+
+function mergedDelay(step: WorkflowStep, next: WorkflowStep | undefined, defaultDelay: number) {
+  if (!plainFixedWait(step) || !next?.enabled || next.breakpoint ||
+      ['wait','loop','loop_list','condition_if','loop_control','random_choice','step_group'].includes(next.type)) return null
+  const times = [step.delay_before_ms, step.params.ms, step.delay_after_ms ?? defaultDelay, next.delay_before_ms]
+  if (!times.every(t => Number.isSafeInteger(t) && t >= 0)) return null
+  const total = times.reduce((sum, t) => sum + t, 0)
+  return Number.isSafeInteger(total) ? total : null
+}
+
+/** Plan a single undoable edit. Only copy branches that actually change. */
+export function optimizeWaitSteps(steps: WorkflowStep[], defaultDelay: number, mode: 'merge' | 'smart') {
+  let count = 0
+  const focus = new Map<string, string>()
+  function visit(list: WorkflowStep[]): WorkflowStep[] {
+    const startCount = count
+    const result: WorkflowStep[] = []
+    // A smart wait looks ahead to its next enabled step. Removing a wait from
+    // that chain would change the target it probes, even across disabled rows.
+    const protectedWaits = new Set<string>()
+    if (mode === 'merge') {
+      let followsSmart = false
+      for (const s of list) {
+        if (!s.enabled) continue
+        if (followsSmart && s.type === 'wait') protectedWaits.add(s.id)
+        followsSmart = s.type === 'wait' && s.params.smart_wait !== false
+      }
+    }
+    for (let i = list.length - 1; i >= 0; i--) {
+      let step = list[i]
+      if (step.enabled) {
+        // Each candidate is independent. Only merge consecutive steps inside its own group.
+        const children = !step.children.length ? step.children : step.type === 'random_choice'
+          ? step.children.map(candidate => visit([candidate])[0])
+          : visit(step.children)
+        const else_children = step.else_children.length ? visit(step.else_children) : step.else_children
+        if (children !== step.children || else_children !== step.else_children)
+          step = { ...step, children, else_children }
+        const next = result[result.length - 1]
+        if (mode === 'merge') {
+          const delay = protectedWaits.has(step.id) ? null : mergedDelay(step, next, defaultDelay)
+          if (delay !== null) {
+            count++
+            focus.set(step.id, next.id)
+            result[result.length - 1] = { ...next, delay_before_ms: delay }
+            continue
+          }
+        } else if (plainFixedWait(step) && step.params.ms >= 800 && next?.enabled && next.type !== 'wait') {
+          count++
+          step = { ...step, params: {
+            ...step.params, smart_wait: true, min_ms: 240, idle_cap_ms: 1400,
+            max_wait_ms: Math.max(step.params.ms, 10000),
+          } }
+        }
+      }
+      result.push(step)
+    }
+    return startCount === count ? list : result.reverse()
+  }
+  const updated = visit(steps)
+  return { steps: updated, count, focus }
+}
+
 /** Only reason about neighbours in the same branch. */
 export function stepLinks(steps: WorkflowStep[], step: WorkflowStep, defaultDelay: number) {
   const loc = findStepLocation(steps, step.id)
@@ -1088,6 +1162,7 @@ export function stepLinks(steps: WorkflowStep[], step: WorkflowStep, defaultDela
     apply: () => updateStepInTree(steps, step.id, s => ({ ...s, params: { ...s.params, ...patch } })),
   })
   if (!loc || !step.enabled) return links
+  if (loc.parentId && findStepInTree(steps, loc.parentId)?.type === 'random_choice') return links
   if (before?.enabled) {
     if (before.type === 'web_wait' && before.params.selector && !p.selector &&
         ['visible', 'attached'].includes(before.params.state || 'visible') &&
@@ -1105,18 +1180,16 @@ export function stepLinks(steps: WorkflowStep[], step: WorkflowStep, defaultDela
         ['uia_click','uia_set_text','uia_get_text','screenshot'].includes(step.type))
       suggest('沿用上一步窗口', {window_title: before.params.title_pattern})
   }
-  if (step.type === 'wait' && p.smart_wait === false && !p.min_ms && !p.max_ms &&
-      !step.comment && !step.breakpoint && !step.retry_count && !step.thumbnail &&
-      !step.children.length && !step.else_children.length && next?.enabled && !next.breakpoint &&
-      !['loop','loop_list','condition_if','loop_control'].includes(next.type)) {
-    const times = [step.delay_before_ms, p.ms, step.delay_after_ms ?? defaultDelay, next.delay_before_ms]
-    if (times.every(t => Number.isSafeInteger(t) && t >= 0) && p.ms > 0) {
-      const delay = times.reduce((sum, t) => sum + t, 0)
-      links.push({
-        label: '合入下一步 · 执行前等待 ' + delay + ' ms', focus: next.id,
-        apply: () => updateStepInTree(deleteStepInTree(steps, step.id), next.id, s => ({...s, delay_before_ms: delay})),
-      })
-    }
+  let prevEnabled = index - 1
+  while (prevEnabled >= 0 && !siblings[prevEnabled].enabled) prevEnabled--
+  const previous = siblings[prevEnabled]
+  const delay = previous?.type === 'wait' && previous.params.smart_wait !== false
+    ? null : mergedDelay(step, next, defaultDelay)
+  if (delay !== null) {
+    links.push({
+      label: '合入下一步 · 执行前等待 ' + delay + ' ms', focus: next.id,
+      apply: () => updateStepInTree(deleteStepInTree(steps, step.id), next.id, s => ({...s, delay_before_ms: delay})),
+    })
   }
   return links
 }

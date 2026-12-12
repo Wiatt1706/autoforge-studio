@@ -92,6 +92,62 @@ test('inline fixed waits preserve timing and skip breakpoints and smart waits', 
   assert.equal(tree.stepLinks([wait,{...next,breakpoint:true}],wait,100).length,0)
   const smart = {...wait,params:{ms:1000,smart_wait:true}}
   assert.equal(tree.stepLinks([smart,next],smart,0).length,0)
+  const chain = [{...smart, id:'smart'}, {...step('off'), enabled:false}, wait, next]
+  assert.equal(tree.stepLinks(chain,wait,0).length,0)
+  assert.equal(tree.optimizeWaitSteps(chain,100,'merge').steps,chain)
+})
+
+test('batch merge preserves nested branch timing, selection and untouched references', () => {
+  const wait = { ...step('first'), enabled: true, params: { ms: 1000, smart_wait: false }, delay_before_ms: 10 }
+  const next = { ...step('click', 'mouse_click'), enabled: true, delay_before_ms: 80 }
+  const children = [wait, { ...wait, id: 'second', delay_after_ms: 0 }, next]
+  const nested = { ...branch, enabled: true, children, else_children: [{ ...wait, id: 'end' }] }
+  const source = [{ ...step('loop', 'loop_list'), enabled: true, children: [nested] }, next]
+  const plan = tree.optimizeWaitSteps(source, 120, 'merge')
+  const updated = plan.steps[0].children[0]
+  assert.equal(plan.count, 2)
+  assert.equal(plan.focus.get('first'), 'click')
+  assert.equal(updated.children.length, 1)
+  assert.equal(updated.children[0].delay_before_ms, 2220)
+  assert.equal(updated.else_children, nested.else_children)
+  assert.equal(next.delay_before_ms, 80)
+  assert.equal(tree.optimizeWaitSteps(plan.steps, 120, 'merge').steps, plan.steps)
+})
+
+test('random alternatives stay independent while sequential steps inside them can be merged', () => {
+  const wait = { ...step('w'), enabled: true, params: { ms: 900, smart_wait: false }, delay_before_ms: 0 }
+  const click = { ...step('click', 'uia_click'), enabled: true, delay_before_ms: 10 }
+  const group = { ...step('group', 'step_group'), enabled: true, children: [
+    { ...wait, id: 'w2' }, { ...click, id: 'inner' },
+  ] }
+  const choices = [{ ...step('choice', 'random_choice'), enabled: true, children: [wait, click, group] }]
+  assert.equal(tree.stepLinks(choices, wait, 0).length, 0)
+  const plan = tree.optimizeWaitSteps(choices, 0, 'merge')
+  assert.equal(plan.count, 1)
+  assert.equal(plan.steps[0].children.length, 3)
+  assert.equal(plan.steps[0].children[2].children[0].delay_before_ms, 910)
+  assert.equal(plan.steps[0].children[0], wait)
+  assert.equal(tree.optimizeWaitSteps(choices, 0, 'smart').steps[0].children[0], wait)
+})
+
+test('smart optimization preserves protected waits and existing tuning across branches', () => {
+  const wait = { ...step('w'), enabled: true, name: '加载', params: { ms: 800, smart_wait: false }, delay_before_ms: 0 }
+  const click = { ...step('click', 'uia_click'), enabled: true, delay_before_ms: 0 }
+  const branch = { ...step('branch', 'condition_if'), enabled: true, else_children: [wait, click] }
+  const smart = tree.optimizeWaitSteps([branch], 120, 'smart')
+  assert.equal(smart.count, 1)
+  assert.equal(smart.steps[0].else_children[0].name, '加载')
+  assert.equal(smart.steps[0].else_children[0].params.smart_wait, true)
+  assert.equal(wait.params.smart_wait, false)
+  assert.equal(tree.optimizeWaitSteps(smart.steps, 120, 'smart').steps, smart.steps)
+  for (const patch of [
+    { comment: '留出时间' }, { enabled: false }, { breakpoint: true }, { retry_count: 1 },
+    { params: { ...wait.params, min_ms: 0, max_ms: 1000 } },
+    { params: { ...wait.params, smart_wait: true, max_wait_ms: 3500 } },
+  ]) {
+    const source = [{ ...wait, ...patch }, click, { ...branch, enabled: false }]
+    for (const mode of ['smart', 'merge']) assert.equal(tree.optimizeWaitSteps(source, 120, mode).steps, source)
+  }
 })
 
 test('suggestions only fill blank targets in the same branch', () => {

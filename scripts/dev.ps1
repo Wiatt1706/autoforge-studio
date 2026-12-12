@@ -4,7 +4,9 @@
     [switch]$NoBrowser,
     [switch]$NoReload,
     [switch]$BackendOnly,
-    [switch]$FrontendOnly
+    [switch]$FrontendOnly,
+    [switch]$Restart,
+    [switch]$Stop
 )
 
 # Runfold Studio — 开发模式一键启动
@@ -14,6 +16,9 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\dev.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts\dev.ps1 -BackendOnly
 #   powershell -ExecutionPolicy Bypass -File scripts\dev.ps1 -NoReload -NoBrowser
+#   powershell -ExecutionPolicy Bypass -File scripts\dev.ps1 -Restart -NoBrowser
+#   powershell -ExecutionPolicy Bypass -File scripts\dev.ps1 -Stop
+# 也可双击/运行: 启动_AutoForge.bat dev | dev-stop
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
@@ -23,9 +28,61 @@ $VenvPython = Join-Path $BackendDir ".venv\Scripts\python.exe"
 
 function Write-Step([string]$msg) { Write-Host "[Runfold] $msg" -ForegroundColor Cyan }
 
+function Stop-ProcessTree([int]$ProcessId) {
+    if ($ProcessId -le 0) { return }
+    $children = Get-CimInstance Win32_Process -Filter "ParentProcessId=$ProcessId" -ErrorAction SilentlyContinue
+    foreach ($child in $children) { Stop-ProcessTree $child.ProcessId }
+    $proc = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
+    if ($proc) {
+        Write-Step "停止进程 PID $ProcessId ($($proc.ProcessName))"
+        Stop-Process -Id $ProcessId -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Stop-DevServices {
+    $ports = @()
+    if (-not $FrontendOnly) { $ports += $BackendPort }
+    if (-not $BackendOnly) { $ports += $FrontendPort }
+    foreach ($port in ($ports | Sort-Object -Unique)) {
+        $conns = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)
+        if ($conns.Count -eq 0) {
+            Write-Step "端口 $port 无监听"
+            continue
+        }
+        foreach ($procId in ($conns.OwningProcess | Sort-Object -Unique)) {
+            # 若监听者是 reload 工作进程，先结束 uvicorn 父进程，防止它自动拉起新实例
+            $procInfo = Get-CimInstance Win32_Process -Filter "ProcessId=$procId" -ErrorAction SilentlyContinue
+            if ($procInfo) {
+                $parent = Get-CimInstance Win32_Process -Filter "ProcessId=$($procInfo.ParentProcessId)" -ErrorAction SilentlyContinue
+                if ($parent -and $parent.Name -match 'python' -and $parent.CommandLine -match 'uvicorn\s+main:app') {
+                    Stop-ProcessTree $parent.ProcessId
+                }
+            }
+            # 父进程可能已退出，仍需清理继承监听 socket 的残留工作子进程
+            $workers = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$procId" -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -match 'python|node' })
+            foreach ($worker in $workers) { Stop-ProcessTree $worker.ProcessId }
+            Stop-ProcessTree $procId
+        }
+    }
+
+    for ($i = 0; $i -lt 30; $i++) {
+        $busy = $false
+        foreach ($port in $ports) {
+            if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) { $busy = $true }
+        }
+        if (-not $busy) {
+            Write-Step "开发端口已释放"
+            return
+        }
+        Start-Sleep -Milliseconds 300
+    }
+    throw "部分开发端口仍被占用；若旧服务以管理员身份运行，请用管理员终端执行 -Restart/-Stop。"
+}
+
 function Assert-FreePort([int]$port) {
     if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) {
-        throw "端口 $port 已被占用，请先关闭现有服务或指定其他端口。"
+        throw "端口 $port 已被占用，可执行 scripts\dev.ps1 -Restart 自动清理后重启。"
     }
 }
 
@@ -129,11 +186,19 @@ function Start-Frontend {
     if ($LASTEXITCODE -ne 0) { throw "Vite 启动失败" }
 }
 
+if ($Stop -and $Restart) { throw "-Stop 与 -Restart 不能同时使用" }
+
 Write-Host "=====================================================" -ForegroundColor Cyan
 Write-Host "  Runfold Studio · 开发模式" -ForegroundColor Cyan
 if (-not $BackendOnly) { Write-Host "  工作台入口     : http://127.0.0.1:$FrontendPort" -ForegroundColor Green }
 Write-Host "  API 端口       : $BackendPort" -ForegroundColor Gray
 Write-Host "=====================================================" -ForegroundColor Cyan
+
+if ($Stop) {
+    Stop-DevServices
+    exit 0
+}
+if ($Restart) { Stop-DevServices }
 
 if ($FrontendOnly) {
     Start-Frontend

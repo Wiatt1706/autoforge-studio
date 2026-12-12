@@ -3,7 +3,8 @@ import ctypes
 from ctypes import wintypes
 import re
 import time
-from typing import Any, Optional
+from collections import deque
+from typing import Any, Callable, Optional
 import psutil
 
 from app.core.input_engine import InputEngine, ensure_dpi_aware
@@ -432,6 +433,16 @@ def resolve_coords(
 
 # ---- Windows UI Automation (UIA) Engine ----
 class UIAEngine:
+    def __init__(self, stop_checker: Optional[Callable[[], None]] = None) -> None:
+        self._stop_checker = stop_checker
+
+    @staticmethod
+    def _actionable(ctrl: Any) -> bool:
+        if not ctrl.IsEnabled or ctrl.IsOffscreen:
+            return False
+        rect = ctrl.BoundingRectangle
+        return bool(rect and rect.right > rect.left and rect.bottom > rect.top)
+
     """Thread-safe Windows UI Automation engine for real desktop control inspection and interaction."""
 
     def _serialize_control(self, ctrl: Any) -> dict[str, Any]:
@@ -518,23 +529,28 @@ class UIAEngine:
         class_name: str = "",
         index: int = 0,
         timeout_sec: float = 5.0,
+        actionable: bool = False,
     ) -> Any:
-        deadline = time.time() + max(0.5, timeout_sec)
-        while time.time() <= deadline:
+        deadline = time.monotonic() + max(0.1, timeout_sec)
+        while time.monotonic() < deadline:
+            if self._stop_checker:
+                self._stop_checker()
             root = auto.GetRootControl()
             if window_title or process_name:
                 win = find_window(title_pattern=window_title, process_pattern=process_name)
                 if win:
                     root = auto.ControlFromHandle(win["hwnd"])
                 else:
-                    time.sleep(0.2)
+                    time.sleep(min(0.15, max(0, deadline - time.monotonic())))
                     continue
 
             matched = []
-            queue = [(root, 0)]
+            queue = deque([(root, 0)])
             visited = 0
-            while queue and visited < 1200:
-                curr, depth = queue.pop(0)
+            while queue and visited < 1200 and time.monotonic() < deadline:
+                if self._stop_checker and visited % 32 == 0:
+                    self._stop_checker()
+                curr, depth = queue.popleft()
                 visited += 1
                 if depth > 0:
                     ok = True
@@ -552,6 +568,9 @@ class UIAEngine:
                     if ok:
                         matched.append(curr)
                         if len(matched) > index:
+                            # Keep the original ordinal when the requested item is disabled.
+                            if actionable and not self._actionable(matched[index]):
+                                break
                             return matched[index]
                 if depth < 8:
                     try:
@@ -559,10 +578,10 @@ class UIAEngine:
                             queue.append((ch, depth + 1))
                     except Exception:
                         pass
-            time.sleep(0.25)
+            time.sleep(min(0.15, max(0, deadline - time.monotonic())))
 
         raise RuntimeError(
-            f"未找到 UIA 控件 (window='{window_title}', name='{control_name}', id='{automation_id}', type='{control_type}')"
+            f"未找到就绪的 UIA 控件 (window='{window_title}', name='{control_name}', id='{automation_id}', type='{control_type}')"
         )
 
     def click_control(
@@ -587,7 +606,8 @@ class UIAEngine:
 
         with auto.UIAutomationInitializerInThread():
             ctrl = self._find_control_in_thread(
-                auto, window_title, process_name, control_name, automation_id, control_type, class_name, index, timeout_sec
+                auto, window_title, process_name, control_name, automation_id, control_type, class_name, index, timeout_sec,
+                actionable=True,
             )
             info = self._serialize_control(ctrl)
             if use_invoke and button == "left" and clicks == 1:
@@ -625,7 +645,8 @@ class UIAEngine:
 
         with auto.UIAutomationInitializerInThread():
             ctrl = self._find_control_in_thread(
-                auto, window_title, process_name, control_name, automation_id, control_type, class_name, index, timeout_sec
+                auto, window_title, process_name, control_name, automation_id, control_type, class_name, index, timeout_sec,
+                actionable=True,
             )
             info = self._serialize_control(ctrl)
             eng = input_engine or InputEngine()
@@ -721,10 +742,10 @@ class UIAEngine:
             root = auto.ControlFromHandle(int(hwnd))
             if not root:
                 return []
-            queue: list[tuple[Any, int]] = [(root, 0)]
+            queue = deque([(root, 0)])
             visited = 0
             while queue and visited < max_nodes:
-                curr, depth = queue.pop(0)
+                curr, depth = queue.popleft()
                 visited += 1
                 try:
                     rect = curr.BoundingRectangle
@@ -770,10 +791,10 @@ class UIAEngine:
             root = auto.ControlFromHandle(int(hwnd))
             if not root:
                 return []
-            queue: list[tuple[Any, int, int]] = [(root, 0, -1)]
+            queue = deque([(root, 0, -1)])
             visited = 0
             while queue and visited < max_nodes:
-                curr, depth, parent_idx = queue.pop(0)
+                curr, depth, parent_idx = queue.popleft()
                 visited += 1
                 my_idx = len(nodes)
                 try:
@@ -835,6 +856,7 @@ class UIAEngine:
         container: Optional[dict[str, Any]] = None,
         size: Optional[dict[str, int]] = None,
         size_tolerance: float = 0.4,
+        actionable: bool = False,
     ) -> list[dict[str, Any]]:
         """
         Discover visible desktop list/card items inside a Windows application via UIA.
@@ -914,10 +936,12 @@ class UIAEngine:
             root = auto.ControlFromHandle(win["hwnd"]) if win else auto.GetRootControl()
             if not root:
                 return []
-            queue: list[tuple[Any, int]] = [(root, 0)]
+            queue = deque([(root, 0)])
             visited = 0
             while queue and visited < max_nodes:
-                curr, depth = queue.pop(0)
+                if self._stop_checker and visited % 32 == 0:
+                    self._stop_checker()
+                curr, depth = queue.popleft()
                 visited += 1
                 is_match = False
                 if depth > 0:
@@ -937,7 +961,7 @@ class UIAEngine:
                                             bl, bt = int(bounds["left"]), int(bounds["top"])
                                             br, bb = bl + int(bounds["width"]), bt + int(bounds["height"])
                                             in_bounds = (bl <= cx <= br) and (bt <= cy <= bb)
-                                        if in_bounds:
+                                        if in_bounds and not curr.IsOffscreen and (not actionable or curr.IsEnabled):
                                             parent_info = _parent_info(curr)
                                             if _container_ok(parent_info):
                                                 txt = _extract_item_text(curr)

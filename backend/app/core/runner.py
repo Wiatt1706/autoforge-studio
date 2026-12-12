@@ -24,11 +24,12 @@ from app.core.input_engine import (
     set_clipboard_text,
 )
 from app.core.overlay_tools import RuntimeHUDProcess
+from app.core.readiness import poll_until, wait_for_patch, wait_for_screen
 from app.core.recorder import recorder
 from app.core.code_sync import python_to_steps
 from app.core.script_sdk import ExecutionContext
 from app.core.vision_engine import VisionEngine, capture_to_file
-from app.core.web_engine import WebSession
+from app.core.web_engine import WebAccessRestricted, WebSession
 from app.core.workflow_contract import collect_outputs, parse_args, resolve_inputs
 from app.core.window_engine import (
     UIAEngine,
@@ -231,8 +232,7 @@ def _restore_loop_scope_after_children(ctx: ExecutionContext, pre_page: Any, pre
             ctx.web._page = pre_page
     except Exception:
         pass
-    if pre_win:
-        ctx._last_window_title = pre_win
+    ctx._last_window_title = pre_win
 
 
 def _maybe_parse_json_container(obj: Any) -> Any:
@@ -348,6 +348,8 @@ class ActiveRunHandle:
         self.current_step_name: str = ""
         self.step_index: int = 0
         self.step_total: int = 0
+        self.hud_context = ""
+        self.waiting = False
         self.last_error: str = ""
         self.step_states: dict[str, dict[str, Any]] = {}
         self.live_vars: dict[str, Any] = {}
@@ -362,6 +364,22 @@ class ActiveRunHandle:
     def _progress_str(self) -> str:
         return f"{self.step_index}/{self.step_total}" if self.step_total > 0 else ""
 
+    def refresh_hud(self, *, detail: str = "", reason: str = "") -> None:
+        if reason:
+            self.waiting = reason == "waiting"
+        if not self.hud:
+            return
+        status = self.paused_reason or ("waiting" if self.waiting else "running")
+        self.hud.update(
+            self.current_step_name or "准备执行", self._progress_str(),
+            paused=not self.pause_event.is_set(), reason=status,
+            step_id=self.current_step_id, context=self.hud_context, detail=detail,
+        )
+
+    def step_progress(self) -> dict[str, Any]:
+        return {"step_index": self.step_index, "step_total": self.step_total,
+                "step_context": self.hud_context, "waiting": self.waiting}
+
     def check_stop(self) -> None:
         if self.takeover_record_requested:
             raise TakeoverRecordError("已切换为接管续录模式")
@@ -372,7 +390,7 @@ class ActiveRunHandle:
             if x <= 2 and y <= 2:
                 self.stop_event.set()
                 raise StopRequestedError("触发左上角安全防线 (0,0)，任务紧急停止")
-        while not self.pause_event.is_set():
+        while not self.pause_event.is_set() or self.stop_event.is_set() or self.takeover_record_requested:
             if self.takeover_record_requested:
                 raise TakeoverRecordError("已切换为接管续录模式")
             if self.stop_event.is_set():
@@ -395,13 +413,7 @@ class ActiveRunHandle:
             "reason": reason,
             "error": error_msg,
         }
-        if self.hud:
-            lbl = (
-                f"出错暂停: {step_name}"
-                if reason == "error"
-                else (f"人工接管暂停: {step_name}" if reason == "human_intervention" else f"断点暂停: {step_name}")
-            )
-            self.hud.update(lbl, self._progress_str(), paused=True, reason=reason, step_id=step_id)
+        self.refresh_hud(detail=error_msg)
 
         broadcaster.emit(
             "debug_paused",
@@ -416,7 +428,7 @@ class ActiveRunHandle:
             },
         )
 
-        while not self.pause_event.is_set():
+        while not self.pause_event.is_set() or self.stop_event.is_set() or self.takeover_record_requested:
             if self.takeover_record_requested:
                 raise TakeoverRecordError("已切换为接管续录模式")
             if self.stop_event.is_set():
@@ -437,8 +449,7 @@ class ActiveRunHandle:
         sname = self.current_step_name or "当前步骤"
         if sid:
             self.step_states[sid] = {"status": "paused", "reason": "human_intervention", "error": detail}
-        if self.hud:
-            self.hud.update(f"✋ {detail} · 停在「{sname}」", self._progress_str(), paused=True, reason="human_intervention", step_id=sid)
+        self.refresh_hud(detail=detail)
         db.add_run_log(self.run_id, "warn", f"✋ {detail}，已自动断点暂停在「{sname}」——可点浮窗「继续」或「接管续录」", step_id=sid or None, step_name=sname)
         broadcaster.emit(
             "debug_paused",
@@ -468,8 +479,7 @@ class ActiveRunHandle:
     def pause(self) -> None:
         self.paused_reason = "manual"
         self.pause_event.clear()
-        if self.hud:
-            self.hud.update(f"已暂停: {self.current_step_name or '等待继续'}", self._progress_str(), paused=True, reason="manual", step_id=self.current_step_id)
+        self.refresh_hud()
         broadcaster.emit("run_status", {"run_id": self.run_id, "status": "paused"})
 
     def resume(self) -> None:
@@ -479,8 +489,7 @@ class ActiveRunHandle:
         if self.human_guard:
             self.human_guard.arm_grace(0.75)
         self.pause_event.set()
-        if self.hud:
-            self.hud.update(self.current_step_name or "恢复执行...", self._progress_str(), paused=False, reason="running", step_id=self.current_step_id)
+        self.refresh_hud()
         broadcaster.emit("run_status", {"run_id": self.run_id, "status": "running"})
 
     def step_over(self) -> None:
@@ -490,6 +499,7 @@ class ActiveRunHandle:
         if self.human_guard:
             self.human_guard.arm_grace(0.75)
         self.pause_event.set()
+        self.refresh_hud()
         broadcaster.emit("run_status", {"run_id": self.run_id, "status": "running"})
 
     def retry_current(self) -> None:
@@ -498,6 +508,7 @@ class ActiveRunHandle:
         if self.human_guard:
             self.human_guard.arm_grace(0.75)
         self.pause_event.set()
+        self.refresh_hud()
         broadcaster.emit("run_status", {"run_id": self.run_id, "status": "running"})
 
     def skip_current(self) -> None:
@@ -506,6 +517,7 @@ class ActiveRunHandle:
         if self.human_guard:
             self.human_guard.arm_grace(0.75)
         self.pause_event.set()
+        self.refresh_hud()
         broadcaster.emit("run_status", {"run_id": self.run_id, "status": "running"})
 
     def stop(self) -> None:
@@ -546,6 +558,8 @@ _DESKTOP_SCRIPT_MARKERS = (
     "ctx.uia",
     "ctx.vision",
     "ctx.ocr",
+    "ctx.wait_ready",
+    "ctx.find_file",
     "ctx.ai.see",
     "headless=False",
     'mode="cdp"',
@@ -575,6 +589,10 @@ def classify_workflow_concurrency(workflow: Workflow) -> str:
             if not s.enabled:
                 continue
             if s.type in _DESKTOP_STEP_TYPES:
+                return True
+            if s.type == "file_search" and s.params.get("open_result"):
+                return True
+            if s.type == "wait" and s.params.get("smart_wait") and s.params.get("ready_text"):
                 return True
             if s.type.startswith("web_") and not workflow.settings.headless:
                 if s.type == "web_connect" and s.params.get("headless"):
@@ -697,6 +715,7 @@ class WorkflowRunner:
                     "paused_reason": h.paused_reason,
                     "current_step_id": h.current_step_id,
                     "current_step_name": h.current_step_name,
+                    **h.step_progress(),
                     "last_error": h.last_error,
                     "debug_mode": h.debug_mode,
                     "step_states": h.step_states,
@@ -760,35 +779,35 @@ class WorkflowRunner:
 
     def pause_run(self, run_id: str) -> bool:
         h = self._get(run_id)
-        if h:
+        if h and not h.paused_reason:
             h.pause()
             return True
         return False
 
     def resume_run(self, run_id: str) -> bool:
         h = self._get(run_id)
-        if h:
+        if h and h.paused_reason not in ("error", "approval"):
             h.resume()
             return True
         return False
 
     def step_over_run(self, run_id: str) -> bool:
         h = self._get(run_id)
-        if h:
+        if h and h.paused_reason not in ("error", "approval"):
             h.step_over()
             return True
         return False
 
     def retry_step_run(self, run_id: str) -> bool:
         h = self._get(run_id)
-        if h:
+        if h and h.paused_reason == "error":
             h.retry_current()
             return True
         return False
 
     def skip_step_run(self, run_id: str) -> bool:
         h = self._get(run_id)
-        if h:
+        if h and h.paused_reason in ("error", "breakpoint", "step_over"):
             h.skip_current()
             return True
         return False
@@ -971,6 +990,7 @@ class WorkflowRunner:
         t0 = time.perf_counter()
         try:
             res = self._execute_step_core(step, ctx, settings, handle=None, depth=0)
+            web.check_access(flush=True)
             return {
                 "ok": True,
                 "duration_ms": int((time.perf_counter() - t0) * 1000),
@@ -1049,7 +1069,7 @@ class WorkflowRunner:
 
         inp = InputEngine(human_like=settings.human_like, mouse_speed=settings.mouse_speed, stop_checker=handle.check_stop)
         vis = VisionEngine(input_engine=inp, stop_checker=handle.check_stop)
-        uia = UIAEngine()
+        uia = UIAEngine(stop_checker=handle.check_stop)
         web = WebSession(
             default_mode=settings.browser_mode,
             default_cdp_url=settings.cdp_url,
@@ -1065,7 +1085,8 @@ class WorkflowRunner:
 
         MAX_SUB_WORKFLOW_DEPTH = 12
 
-        def _make_sub_caller(parent_ctx_holder: list[ExecutionContext], base_depth: int) -> Callable[..., dict[str, Any]]:
+        def _make_sub_caller(parent_ctx_holder: list[ExecutionContext], base_depth: int,
+                             web_interval: int) -> Callable[..., dict[str, Any]]:
             def call_sub_workflow(sub_id: str, sub_vars: dict[str, Any], save_to: str = "") -> dict[str, Any]:
                 parent_ctx = parent_ctx_holder[0]
                 sub_wf = db.get_workflow(sub_id)
@@ -1117,6 +1138,9 @@ class WorkflowRunner:
 
                 child_holder: list[ExecutionContext] = []
                 child_depth = base_depth + 1
+                child_settings = sub_wf.settings.model_copy(update={
+                    "web_action_interval_ms": max(web_interval, sub_wf.settings.web_action_interval_ms)
+                })
                 sub_ctx = ExecutionContext(
                     run_id,
                     merged_sub,
@@ -1128,7 +1152,7 @@ class WorkflowRunner:
                     ai,
                     lambda m, lvl="info": emit_log(m, lvl),
                     handle.check_stop,
-                    _make_sub_caller(child_holder, child_depth),
+                    _make_sub_caller(child_holder, child_depth, child_settings.web_action_interval_ms),
                     workflow_id=sub_wf.id,
                     workflow_name=sub_wf.name,
                     card_stack=parent_ctx._card_stack,
@@ -1137,6 +1161,7 @@ class WorkflowRunner:
                     global_vars=getattr(parent_ctx, "globals", None),
                 )
                 sub_ctx.pool = parent_ctx.pool
+                sub_ctx._previous_entries = parent_ctx._previous_entries
                 child_holder.append(sub_ctx)
 
                 result_vars: dict[str, Any] = {}
@@ -1146,7 +1171,7 @@ class WorkflowRunner:
                         self._run_steps_list(
                             sub_steps,
                             sub_ctx,
-                            sub_wf.settings,
+                            child_settings,
                             handle,
                             emit_log,
                             depth=child_depth,
@@ -1204,7 +1229,7 @@ class WorkflowRunner:
             ai,
             lambda m, lvl="info": emit_log(m, lvl),
             handle.check_stop,
-            _make_sub_caller(root_ctx_holder, 0),
+            _make_sub_caller(root_ctx_holder, 0, settings.web_action_interval_ms),
             workflow_id=workflow.id,
             workflow_name=workflow.name,
             call_stack=[workflow.id],
@@ -1413,6 +1438,16 @@ class WorkflowRunner:
                 emit_log(f"跳过已禁用步骤: {step.name}", "info", step.id, step.name)
                 continue
 
+            if handle:
+                if depth == 0:
+                    handle.step_index, handle.step_total = idx, total
+                    handle.hud_context = ""
+                else:
+                    loop_path = " / ".join(str(frame.values["loop_index"] + 1)
+                                           for frame in getattr(ctx, "_loop_frames", ())
+                                           if isinstance(frame.values.get("loop_index"), int))
+                    handle.hud_context = (f"第 {loop_path} 轮   ·   " if loop_path else "") + f"子步骤 {idx}/{total}"
+
             # Interactive Breakpoint or Step-Over Pause BEFORE running step!
             if handle and (step.breakpoint or handle.step_over_once):
                 reason = "breakpoint" if step.breakpoint else "step_over"
@@ -1433,11 +1468,11 @@ class WorkflowRunner:
                     handle.current_step_name = live_step.name
                     handle.step_states[live_step.id] = {"status": "running"}
                     if depth == 0:
-                        handle.step_index = idx
-                        handle.step_total = total
                         db.update_run(handle.run_id, current_step=live_step.name, completed_steps=completed)
-                        if handle.hud:
-                            handle.hud.update(live_step.name, f"{idx}/{total}", paused=False, reason="running", step_id=live_step.id)
+                    waiting = live_step.type in ("window_wait", "image_wait", "web_wait") or (
+                        live_step.type == "wait" and live_step.params.get("smart_wait")
+                    )
+                    handle.refresh_hud(reason="waiting" if waiting else "running")
                     broadcaster.emit(
                         "step_started",
                         {
@@ -1446,6 +1481,7 @@ class WorkflowRunner:
                             "step_name": live_step.name,
                             "index": idx,
                             "total": total,
+                            **handle.step_progress(),
                             "variables": ctx.vars,
                         },
                     )
@@ -1472,6 +1508,7 @@ class WorkflowRunner:
                         next_enabled = None
                         if live_step.type == "wait":
                             next_enabled = next((steps[j] for j in range(idx, len(steps)) if steps[j].enabled), None)
+                        ctx.web.check_access()
                         res = self._execute_step_core(
                             live_step,
                             ctx,
@@ -1482,6 +1519,7 @@ class WorkflowRunner:
                             workflow_id=workflow_id,
                             next_step=next_enabled,
                         )
+                        ctx.web.check_access(flush=live_step.type in ("web_click", "web_input", "web_select", "web_scroll"))
                         last_err = None
                         step_ms = int((time.perf_counter() - step_t0) * 1000)
                         emit_log(f"✓ 完成「{live_step.name}」({step_ms}ms)", "success", live_step.id, live_step.name)
@@ -1504,6 +1542,12 @@ class WorkflowRunner:
                         raise
                     except Exception as e:
                         last_err = e
+                        try:
+                            ctx.web.check_access()
+                        except WebAccessRestricted as restricted:
+                            last_err = restricted
+                        if isinstance(last_err, WebAccessRestricted):
+                            break
                         if attempt < attempts:
                             emit_log(f"步骤「{live_step.name}」失败，{live_step.retry_interval_ms}ms 后重试: {e}", "warn", live_step.id, live_step.name)
                             ctx.sleep(max(0.1, live_step.retry_interval_ms / 1000.0))
@@ -1524,6 +1568,9 @@ class WorkflowRunner:
                             "variables": ctx.vars,
                         },
                     )
+
+                if isinstance(last_err, WebAccessRestricted):
+                    raise last_err
 
                 if handle and handle.pause_on_error and live_step.on_error == "fail":
                     emit_log(
@@ -1623,6 +1670,14 @@ class WorkflowRunner:
     ) -> Any:
         log_fn = emit_log or (lambda m, lvl="info", *_a: ctx.log(m, lvl))
         raw_params = step.params or {}
+        if step.type == "pool_push":
+            # Parse structured templates before inserting OCR text containing quotes or newlines.
+            raw = raw_params.get("value")
+            if isinstance(raw, str) and raw.lstrip().startswith(("{", "[")) and not _TEMPLATE_RE.fullmatch(raw.strip()):
+                try:
+                    raw_params = {**raw_params, "value": json.loads(raw)}
+                except json.JSONDecodeError:
+                    pass  # A template may also have unquoted numeric placeholders.
         if step.type in ("python_script", "condition_if"):
             p = dict(raw_params)
         else:
@@ -1641,19 +1696,6 @@ class WorkflowRunner:
             return ctx._input_engine.move_to(x, y, jitter_px=int(p.get("jitter_px", 0)))
 
         if t == "mouse_click":
-            if p.get("relative_to_card") and ctx.current_card and ctx.current_card.get("x") is not None:
-                x = int(ctx.current_card["x"]) + int(p.get("card_offset_x", 0) or 0)
-                y = int(ctx.current_card["y"]) + int(p.get("card_offset_y", 0) or 0)
-            else:
-                use_rel = bool(p.get("relative_to_window", False))
-                raw_x = int(p.get("rel_x", p.get("x", 0))) if use_rel else int(p.get("x", 0))
-                raw_y = int(p.get("rel_y", p.get("y", 0))) if use_rel else int(p.get("y", 0))
-                x, y = resolve_coords(
-                    raw_x,
-                    raw_y,
-                    window_title=str(p.get("window_title", "")),
-                    relative_to_window=use_rel,
-                )
             if p.get("activate_window") and p.get("window_title"):
                 activate_window(
                     title_pattern=str(p["window_title"]),
@@ -1679,25 +1721,21 @@ class WorkflowRunner:
                         input_engine=ctx._input_engine,
                     )
                     return {"tab_clicked": tab_name, "via": "uia"}
+                except (StopRequestedError, TakeoverRecordError):
+                    raise
                 except Exception:
                     # Gracefully fall back to recorded coordinates if tab title changed
                     pass
 
-            # Pre-click visual readiness guard (especially vital for Remote Desktop / slow app loading!)
-            patch_file = p.get("ready_patch")
-            if patch_file and (THUMBNAILS_DIR / str(patch_file)).is_file() and getattr(settings, "smart_pacing", True):
-                self._wait_click_target_ready(
-                    patch_path=str(THUMBNAILS_DIR / str(patch_file)),
-                    tx=x + int(p.get("offset_x", 0)),
-                    ty=y + int(p.get("offset_y", 0)),
-                    ctx=ctx,
-                    log_fn=log_fn,
-                    step=step,
-                )
+            x, y = self._click_position(p, ctx)
+            if p.get("ready_patch") and p.get("check_ready", True) and settings.smart_pacing:
+                remote = is_remote_desktop_foreground()
+                deadline = time.perf_counter() + (7.5 if remote else 2.8)
+                wait_for_patch(ctx, THUMBNAILS_DIR / str(p["ready_patch"]), lambda: (x, y), deadline)
+                ctx.check_stop()
 
             return ctx._input_engine.click(
-                x + int(p.get("offset_x", 0)),
-                y + int(p.get("offset_y", 0)),
+                x, y,
                 button=str(p.get("button", "left")),
                 clicks=int(p.get("clicks", 1)),
                 jitter_px=int(p.get("jitter_px", 0)),
@@ -1774,6 +1812,17 @@ class WorkflowRunner:
             return txt
 
         # ---- 3. Window & Desktop UIA ----
+        if t == "file_search":
+            key = str(p.get("save_to") or "file_path").strip() or "file_path"
+            ctx.vars.pop(key, None)
+            result = ctx.find_file(
+                str(p.get("directory") or ""), str(p.get("pattern") or ""),
+                recursive=bool(p.get("recursive", True)), mode=str(p.get("mode") or "unique"),
+                open_result=bool(p.get("open_result")), timeout_sec=float(p.get("timeout_sec", 30)),
+            )
+            ctx.vars[key] = result
+            return result
+
         if t == "app_launch":
             target = str(p.get("target", ""))
             args = str(p.get("args", ""))
@@ -1865,6 +1914,8 @@ class WorkflowRunner:
                     index=int(p.get("index", 0)),
                     timeout_sec=float(p.get("timeout_sec", 4.0)),
                 )
+            except (StopRequestedError, TakeoverRecordError):
+                raise
             except Exception:
                 if p.get("fallback_region"):
                     log_fn("UIA 未直接命中控件，已自动降级为原位置区域 OCR 提取", "warn", step.id, step.name)
@@ -1954,6 +2005,11 @@ class WorkflowRunner:
             return cap
 
         # ---- 5. Web Automation ----
+        if t in ("web_goto", "web_click", "web_input", "web_select", "web_scroll", "web_eval_js", "http_request") or (
+            t == "web_switch_tab" and p.get("new_url")
+        ):
+            ctx.web.wait_for_action_slot(settings.web_action_interval_ms, ctx.sleep)
+
         if t == "web_connect":
             res = ctx.web.connect(
                 window_state=p.get("window_state", "keep"),
@@ -2111,8 +2167,7 @@ class WorkflowRunner:
             if handle:
                 handle.paused_reason = "approval"
                 handle.step_states[step.id] = {"status": "waiting_approval"}
-                if handle.hud:
-                    handle.hud.update(f"等待手机/客户端审批: {p.get('title', step.name)}", paused=True)
+                handle.refresh_hud(detail=str(p.get("title") or step.name))
             log_fn(f"📱 已截屏并发送审批/验证码请求至客户端「{p.get('title', step.name)}」，挂起等待回传...", "warn", step.id, step.name)
 
             opts = p.get("options") or []
@@ -2140,8 +2195,7 @@ class WorkflowRunner:
             )
             if handle:
                 handle.paused_reason = ""
-                if handle.hud:
-                    handle.hud.update(f"已收到审批回传，继续执行...", paused=False)
+                handle.refresh_hud()
 
             save_var = str(p.get("save_to") or "captcha_code")
             ctx.vars[save_var] = apr_res.get("text", "")
@@ -2221,6 +2275,21 @@ class WorkflowRunner:
             return {"added": res["added"], "pool": pool_name}
 
         # ---- 7. Control Flow & Data ----
+        if t in ("random_choice", "step_group"):
+            children = step.children
+            result = {}
+            if t == "random_choice":
+                selected = ctx.choose_entry(
+                    [s.name if s.enabled else None for s in children], step.id,
+                    avoid_repeat=bool(p.get("avoid_repeat", True)), save_to=str(p.get("save_to", "entry")).strip(),
+                )
+                child = children[selected - 1]
+                children = [child]
+                result = {"index": selected, "name": child.name}
+                log_fn(f"随机选中第 {selected} 个入口「{child.name}」", "info", step.id, step.name)
+            self._run_steps_list(children, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
+            return result
+
         if t == "wait":
             use_smart = bool(p.get("smart_wait", False))
             raw_ms = int(p.get("ms", 1000))
@@ -2291,6 +2360,8 @@ class WorkflowRunner:
                 headers=headers,
                 json_body=body if body else None,
             )
+            if res["status"] in (403, 429):
+                raise WebAccessRestricted(res["status"])
             if p.get("save_to"):
                 ctx.vars[str(p["save_to"])] = res["data"]
             return res
@@ -2462,7 +2533,7 @@ class WorkflowRunner:
                 return "continue"
             except _LoopBreakSignal:
                 return "break"
-            except (StopRequestedError, SkipRemainingError, TakeoverRecordError, ValueError):
+            except (StopRequestedError, SkipRemainingError, TakeoverRecordError, WebAccessRestricted, ValueError):
                 # Never silently swallow configuration errors (ValueError) like missing selector/sub-workflow!
                 raise
             except Exception as item_err:
@@ -2606,7 +2677,9 @@ class WorkflowRunner:
         click_before = bool(p.get("click_before_children", True))
         # 循环项内部的点击目标（如表格行里的「修改」按钮）；为空表示直接点循环项本身
         click_inner = str(p.get("click_inner") or "").strip()
-        after_click_wait_ms = max(0, int(p.get("after_click_wait_ms", 600) or 600))
+        after_click_wait_ms = max(0, _safe_int(p.get("after_click_wait_ms"), 600))
+        smart_click = source_mode != "web_cards" and p.get("after_click_mode") == "smart"
+        first_child = next((s for s in step.children if s.enabled), None)
         dedupe = bool(p.get("dedupe", True))
         auto_scroll = bool(p.get("auto_scroll", True))
         scroll_clicks = int(p.get("scroll_clicks", -6) or -6)
@@ -2643,6 +2716,53 @@ class WorkflowRunner:
         empty_scrolls = 0
         active_win_rect: Optional[dict[str, int]] = None
 
+        def _run_card_children() -> None:
+            _sync_loop_frame(ctx)
+            if handle:
+                handle.current_step_id = step.id
+                handle.current_step_name = step.name
+                handle.hud_context = f"第 {processed + failed_items + 1} 项   ·   已完成 {processed}   ·   失败 {failed_items}"
+                handle.refresh_hud(reason="waiting" if smart_click and click_before else "running")
+            if click_before and source_mode != "web_cards":
+                _after_desktop_click()
+            if not step.children:
+                return
+            page = getattr(ctx.web, "_page", None)
+            window = getattr(ctx, "_last_window_title", "")
+            try:
+                with ctx.pool.iteration():
+                    self._run_steps_list(step.children, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
+            finally:
+                _restore_loop_scope_after_children(ctx, page, window)
+
+        def _after_desktop_click() -> None:
+            if not smart_click:
+                if after_click_wait_ms:
+                    ctx.sleep(after_click_wait_ms / 1000)
+                return
+            raw_marker = str(step.params.get("ready_text") or "").strip()
+            if not raw_marker and first_child and (first_child.type == "wait" or first_child.delay_before_ms > 0):
+                return  # The user has already specified how to wait.
+            marker = render_template(raw_marker, ctx.vars, ctx.secrets)
+            self._execute_smart_wait({
+                "ready_text": marker, "ready_region": p.get("ready_region"),
+                "ready_window_title": render_template(step.params.get("ready_window_title", ""), ctx.vars, ctx.secrets),
+                "ready_exact": p.get("ready_exact", False),
+                "max_wait_ms": p.get("max_wait_ms", 10000),
+            }, after_click_wait_ms, first_child, ctx, log_fn, step)
+
+        def _scan_list(scan: Callable[[], list[dict[str, Any]]]) -> list[dict[str, Any]]:
+            # A list may disappear briefly when returning from a detail view.
+            deadline = time.perf_counter() + initial_wait_sec
+            items = scan()
+            if items or initial_wait_sec <= 0 or (processed + failed_items and not smart_click):
+                return items
+            items = poll_until(ctx, deadline, scan, interval=0.16, max_interval=0.5,
+                               initial_delay=0.12) or []
+            if not items:
+                log_fn(f"等待 {initial_wait_sec:g}s 后仍未发现列表项，结束本轮遍历", "warn", step.id, step.name)
+            return items
+
         if filter_spec["enabled"]:
             log_fn(f"🔎 循环过滤条件：{describe_filter(filter_spec)}", "info", step.id, step.name)
 
@@ -2658,7 +2778,7 @@ class WorkflowRunner:
         has_prev_card_idx = "card_index" in ctx.vars
         prev_card_idx = ctx.vars.get("card_index")
 
-        def _ensure_target_window(quiet: bool = True) -> Optional[dict[str, int]]:
+        def _ensure_target_window() -> Optional[dict[str, int]]:
             """Bring target desktop window to foreground and refresh its live bounds before scanning/scrolling."""
             nonlocal active_win_rect
             if not effective_window_title and not raw_window_hwnd:
@@ -2674,8 +2794,7 @@ class WorkflowRunner:
                     ctx._last_window_title = effective_window_title or str(w.get("title") or "")
                     return active_win_rect
             except Exception as we:
-                if not quiet:
-                    log_fn(f"⚠ 未能置顶目标窗口「{effective_window_title or raw_window_hwnd}」：{we}", "warn", step.id, step.name)
+                raise RuntimeError(f"未能置顶目标窗口「{effective_window_title or raw_window_hwnd}」：{we}") from we
             return active_win_rect
 
         def _effective_bounds() -> Optional[dict[str, int]]:
@@ -2684,9 +2803,6 @@ class WorkflowRunner:
             if active_win_rect and active_win_rect.get("width", 0) > 0 and active_win_rect.get("height", 0) > 0:
                 return active_win_rect
             return None
-
-        if (effective_window_title or raw_window_hwnd) and source_mode != "web_cards":
-            _ensure_target_window(quiet=False)
 
         def _restore_outer_indices() -> None:
             if has_prev_loop_idx:
@@ -2753,11 +2869,13 @@ class WorkflowRunner:
                 else:
                     # Safe neutral left margin (never (0,0) hot corner, never over center cards)
                     px, py = 10, max(90, min(sh_all - 90, sh_all // 2))
-                ctx._input_engine.move(px, py, duration=0.0)
-                if settle_sec > 0:
-                    ctx.sleep(settle_sec)
-            except Exception:
+                if get_cursor_pos() == (px, py):
+                    return
+            except OSError:
                 pass
+            ctx._input_engine.move_to(px, py, human_like=False)
+            if settle_sec > 0:
+                ctx.sleep(settle_sec)
 
         def _is_in_safe_viewport(cx: int, cy: int) -> bool:
             """Skip cards clipped within 22px of the bottom/top edge so scroll brings them cleanly into view first."""
@@ -2792,9 +2910,11 @@ class WorkflowRunner:
             Returns True if the list visually moved, False if we reached the true bottom!
             """
             if effective_window_title or raw_window_hwnd:
-                _ensure_target_window(quiet=True)
+                _ensure_target_window()
             scan_reg = region or None
             before = _VE.capture_region_thumb(region=scan_reg, window_title=effective_window_title)
+            if before is None:
+                raise RuntimeError("无法获取滚动前的列表位置")
             # Gentle overlap-safe clicks: default -4 instead of huge jumps so ~35% overlap prevents skipped cards
             gentle_clicks = scroll_clicks if p.get("scroll_clicks") not in (None, "") else -4
             sx, sy = _scroll_gutter(fallback_xy)
@@ -2802,22 +2922,27 @@ class WorkflowRunner:
             def _do_wheel_and_settle(x_pos: Optional[int], y_pos: Optional[int]) -> float:
                 ctx._input_engine.scroll(clicks=gentle_clicks, x=x_pos, y=y_pos)
                 _park_mouse_safe(settle_sec=0.14)
-                if before is None:
-                    ctx.sleep(scroll_wait_ms / 1000.0)
-                    return 1.0
-                # Poll frame settle (smooth scroll / lazy-load) up to scroll_wait_ms
-                deadline = time.time() + max(0.35, scroll_wait_ms / 1000.0)
-                prev_f = _VE.capture_region_thumb(region=scan_reg, window_title=effective_window_title)
-                while time.time() < deadline:
-                    if handle:
-                        handle.check_stop()
-                    ctx.sleep(0.16)
-                    cur_f = _VE.capture_region_thumb(region=scan_reg, window_title=effective_window_title)
-                    if _VE.thumb_diff_ratio(prev_f, cur_f) < 0.005:
-                        prev_f = cur_f
-                        break
-                    prev_f = cur_f
-                return _VE.thumb_diff_ratio(before, prev_f)
+                # A static old frame immediately after a wheel event is not the bottom.
+                deadline = time.perf_counter() + scroll_wait_ms / 1000
+                previous = before
+                stable = 0
+
+                def moved_and_settled() -> bool:
+                    nonlocal stable, previous
+                    current = _VE.capture_region_thumb(region=scan_reg, window_title=effective_window_title)
+                    if current is None:
+                        raise RuntimeError("滚动后无法确认列表位置")
+                    moved = _VE.thumb_diff_ratio(before, current) >= 0.008
+                    quiet = _VE.thumb_diff_ratio(previous, current) < 0.005
+                    previous = current
+                    stable = stable + 1 if moved and quiet else 0
+                    return stable >= 2
+
+                settled = poll_until(ctx, deadline, moved_and_settled, interval=0.05, max_interval=0.12)
+                movement = _VE.thumb_diff_ratio(before, previous)
+                if not settled and movement >= 0.008:
+                    raise TimeoutError("列表仍在滚动，请增加滚动等待上限")
+                return movement
 
             moved_ratio = _do_wheel_and_settle(sx, sy)
             if moved_ratio < 0.008 and fallback_xy and (sx, sy) != fallback_xy:
@@ -2840,21 +2965,28 @@ class WorkflowRunner:
                         step.id,
                         step.name,
                     )
+                except WebAccessRestricted:
+                    raise
                 except Exception as te:
                     log_fn(f"⚠ 未能定位目标标签页：{te}", "warn", step.id, step.name)
             list_page = ctx.web._ensure_page()
             epoch = 0
             nodupe_keys: set[str] = set()
 
+            def _return_to_list(mode: str) -> None:
+                if mode not in ("close_new_tab", "browser_back"):
+                    return
+                if mode == "browser_back":
+                    ctx.web.wait_for_action_slot(settings.web_action_interval_ms, ctx.sleep)
+                ctx.web.return_to_list_page(list_page, return_mode=mode)
+                ctx.sleep(0.35)
+
             def _resolve_web_target(t: dict[str, Any]) -> Optional[dict[str, Any]]:
                 """
                 Re-scan immediately before acting and resolve the SAME item (uid → fingerprint → index),
                 so a re-render / lazy-load between scan and click can never make us click a different card.
                 """
-                try:
-                    fresh = ctx.web.query_list_items(selector)
-                except Exception:
-                    return t
+                fresh = ctx.web.query_list_items(selector)
                 if not fresh:
                     return None
                 for it in fresh:
@@ -2868,7 +3000,7 @@ class WorkflowRunner:
                     return fresh[idx]
                 return None
 
-            while processed < cap:
+            while processed + failed_items < cap:
                 if handle:
                     handle.check_stop()
                 if list_page and not list_page.is_closed():
@@ -2880,18 +3012,9 @@ class WorkflowRunner:
 
                 # Park virtual pointer at neutral (2, 2) so CSS :hover popups don't block cards
                 ctx.web.park_mouse_neutral()
-                items = ctx.web.query_list_items(selector)
-                # Smart initial readiness wait: in nested loops (e.g. outer loop just searched a new keyword),
-                # wait patiently for cards to finish rendering instead of exiting with 0 items!
-                if not items and processed == 0 and initial_wait_sec > 0:
-                    wait_deadline = time.time() + initial_wait_sec
-                    while not items and time.time() < wait_deadline:
-                        if handle:
-                            handle.check_stop()
-                        ctx.sleep(0.35)
-                        items = ctx.web.query_list_items(selector)
-                    if not items:
-                        log_fn(f"等待 {initial_wait_sec:.1f}s 后仍未检测到网页卡片 ({selector})，本轮子循环结束", "warn", step.id, step.name)
+                items = _scan_list(lambda: ctx.web.query_list_items(selector))
+                if not items:
+                    break
                 target: Optional[dict[str, Any]] = None
                 passed_items, rejected_items = split_items(items, filter_spec)
                 for it in rejected_items:
@@ -2924,6 +3047,7 @@ class WorkflowRunner:
                         empty_scrolls += 1
                         epoch += 1
                         log_fn(f"当前屏卡片已全部处理，对齐滚动加载更多（第 {empty_scrolls}/2 次）...", "info", step.id, step.name)
+                        ctx.web.wait_for_action_slot(settings.web_action_interval_ms, ctx.sleep)
                         moved = ctx.web.scroll_list_aligned(selector=selector, delta_y=scroll_delta_y)
                         ctx.sleep(scroll_wait_ms / 1000.0)
                         if not moved and empty_scrolls >= 2:
@@ -2936,19 +3060,22 @@ class WorkflowRunner:
                 card_label = target["text"][:32] or f"#{target['index'] + 1}"
 
                 # Resolve the live element right before acting (guards against DOM re-render drift).
+                if click_before:
+                    ctx.web.wait_for_action_slot(settings.web_action_interval_ms, ctx.sleep)
                 live = _resolve_web_target(target)
                 if live is None:
+                    failed_items += 1
                     log_fn(f"⚠ 卡片已从列表中消失或内容已变化，自动跳过：{card_label}", "warn", step.id, step.name)
                     continue
 
-                ctx.vars["loop_index"] = processed
-                ctx.vars["card_index"] = processed + 1
+                ctx.vars["loop_index"] = processed + failed_items
+                ctx.vars["card_index"] = processed + failed_items + 1
                 ctx.vars[item_var] = live["text"]
-                ctx.vars["item_index"] = processed + 1
+                ctx.vars["item_index"] = processed + failed_items + 1
                 ctx.vars["item_href"] = live.get("href", "")
                 ctx.vars["item_id"] = live.get("did", "")
                 ctx.vars["item_attrs"] = live.get("attrs", {})
-                log_fn(f"▶ 开始处理第 {processed + 1} 张网页卡片：{card_label}", "info", step.id, step.name)
+                log_fn(f"▶ 开始处理第 {ctx.vars['card_index']} 张网页卡片：{card_label}", "info", step.id, step.name)
 
                 card_rect = {
                     "left": int(live.get("left", 0) or 0),
@@ -2976,6 +3103,7 @@ class WorkflowRunner:
                         ctx.web.click_nth(selector, live.get("dom_index", live["index"]), uid=live.get("uid", ""), inner=click_inner)
                         if after_click_wait_ms > 0:
                             ctx.sleep(after_click_wait_ms / 1000.0)
+                        ctx.web.check_access(flush=True)
                     else:
                         # In-card mode: center card cleanly in viewport without opening detail page!
                         fresh_r = ctx.web.center_nth(selector, live.get("dom_index", live["index"]), uid=live.get("uid", ""))
@@ -2986,38 +3114,25 @@ class WorkflowRunner:
                                 ctx._card_stack[-1]["x"] = ctx.vars["card_x"]
                                 ctx._card_stack[-1]["y"] = ctx.vars["card_y"]
                                 ctx._card_stack[-1]["region"] = fresh_r
-                    _sync_loop_frame(ctx)
-                    _pre_page = getattr(ctx.web, "_page", None)
-                    _pre_win = getattr(ctx, "_last_window_title", "")
-                    if step.children:
-                        with ctx.pool.iteration():
-                            self._run_steps_list(step.children, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
-                    _restore_loop_scope_after_children(ctx, _pre_page, _pre_win)
-                    if return_mode in ("close_new_tab", "browser_back"):
-                        ctx.web.return_to_list_page(list_page, return_mode=return_mode)
-                        ctx.sleep(0.35)
+                    _run_card_children()
+                    _return_to_list(return_mode)
                     processed += 1
                 except _LoopContinueSignal:
                     processed += 1
-                    if return_mode in ("close_new_tab", "browser_back"):
-                        ctx.web.return_to_list_page(list_page, return_mode=return_mode)
-                        ctx.sleep(0.35)
+                    _return_to_list(return_mode)
                 except _LoopBreakSignal:
                     processed += 1
                     break_requested = True
-                    if return_mode in ("close_new_tab", "browser_back"):
-                        ctx.web.return_to_list_page(list_page, return_mode=return_mode)
-                        ctx.sleep(0.35)
-                except (StopRequestedError, SkipRemainingError, TakeoverRecordError, ValueError):
+                    _return_to_list(return_mode)
+                except (StopRequestedError, SkipRemainingError, TakeoverRecordError, WebAccessRestricted, ValueError):
                     raise
                 except Exception as item_err:
+                    ctx.web.check_access()
                     if on_item_error == "continue_item":
                         failed_items += 1
-                        log_fn(f"⚠ 第 {processed + 1} 张卡片处理异常，已自动跳过继续下一张：{item_err}", "warn", step.id, step.name)
+                        log_fn(f"⚠ 第 {ctx.vars['card_index']} 张卡片处理异常，已自动跳过继续下一张：{item_err}", "warn", step.id, step.name)
                         eff_ret = "close_new_tab" if (ctx.web._page and list_page and ctx.web._page != list_page) else return_mode
-                        if eff_ret in ("close_new_tab", "browser_back"):
-                            ctx.web.return_to_list_page(list_page, return_mode=eff_ret)
-                            ctx.sleep(0.35)
+                        _return_to_list(eff_ret)
                     else:
                         raise
                 finally:
@@ -3063,26 +3178,19 @@ class WorkflowRunner:
                     automation_id=uia_automation_id,
                     container=uia_container,
                     size=uia_size,
+                    actionable=click_before,
                 )
 
-            while processed < cap:
+            while processed + failed_items < cap:
                 if handle:
                     handle.check_stop()
                 if effective_window_title or raw_window_hwnd:
-                    _ensure_target_window(quiet=True)
+                    _ensure_target_window()
                 _park_mouse_safe(settle_sec=0.1)
 
-                uia_hits = _scan_uia()
-                if not uia_hits and processed == 0 and initial_wait_sec > 0:
-                    wait_deadline = time.time() + initial_wait_sec
-                    while not uia_hits and time.time() < wait_deadline:
-                        if handle:
-                            handle.check_stop()
-                        ctx.sleep(0.35)
-                        uia_hits = _scan_uia()
-                    if not uia_hits:
-                        log_fn(f"等待 {initial_wait_sec:.1f}s 后未在窗口「{effective_window_title or '当前桌面'}」发现 UIA 列表项，结束本轮遍历", "warn", step.id, step.name)
-
+                uia_hits = _scan_list(_scan_uia)
+                if not uia_hits:
+                    break
                 picked_uia: Optional[dict[str, Any]] = None
                 clipped_remaining = False
                 passed_hits, rejected_hits = split_items(uia_hits, filter_spec)
@@ -3128,16 +3236,16 @@ class WorkflowRunner:
                 empty_scrolls = 0
                 seen_fps.add(picked_uia["fingerprint"])
                 last_hit_xy = (int(picked_uia["cx"]), int(picked_uia["cy"]))
-                ctx.vars["loop_index"] = processed
-                ctx.vars["card_index"] = processed + 1
+                ctx.vars["loop_index"] = processed + failed_items
+                ctx.vars["card_index"] = processed + failed_items + 1
                 ctx.vars[item_var] = picked_uia.get("text") or picked_uia.get("name") or ""
-                ctx.vars["item_index"] = processed + 1
+                ctx.vars["item_index"] = processed + failed_items + 1
                 ctx.vars["item_name"] = picked_uia.get("name") or ""
                 ctx.vars["item_automation_id"] = picked_uia.get("automation_id") or ""
                 ctx.vars["item_control_type"] = picked_uia.get("control_type") or ""
                 ctx.vars["item_class_name"] = picked_uia.get("class_name") or ""
                 log_fn(
-                    f"▶ 开始处理第 {processed + 1} 项桌面列表控件：{str(ctx.vars[item_var])[:32]}",
+                    f"▶ 开始处理第 {ctx.vars['card_index']} 项桌面列表控件：{str(ctx.vars[item_var])[:32]}",
                     "info",
                     step.id,
                     step.name,
@@ -3158,27 +3266,19 @@ class WorkflowRunner:
                 try:
                     if click_before:
                         ctx._input_engine.click(int(picked_uia["cx"]) + ox, int(picked_uia["cy"]) + oy)
-                        if after_click_wait_ms > 0:
-                            ctx.sleep(after_click_wait_ms / 1000.0)
-                    _sync_loop_frame(ctx)
-                    _pre_page = getattr(ctx.web, "_page", None)
-                    _pre_win = getattr(ctx, "_last_window_title", "")
-                    if step.children:
-                        with ctx.pool.iteration():
-                            self._run_steps_list(step.children, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
-                    _restore_loop_scope_after_children(ctx, _pre_page, _pre_win)
+                    _run_card_children()
                     processed += 1
                 except _LoopContinueSignal:
                     processed += 1
                 except _LoopBreakSignal:
                     processed += 1
                     break_requested = True
-                except (StopRequestedError, SkipRemainingError, TakeoverRecordError, ValueError):
+                except (StopRequestedError, SkipRemainingError, TakeoverRecordError, WebAccessRestricted, ValueError):
                     raise
                 except Exception as item_err:
                     if on_item_error == "continue_item":
                         failed_items += 1
-                        log_fn(f"⚠ 第 {processed + 1} 项桌面控件执行失败，已跳过继续下一项：{item_err}", "warn", step.id, step.name)
+                        log_fn(f"⚠ 第 {ctx.vars['card_index']} 项桌面控件执行失败，已跳过继续下一项：{item_err}", "warn", step.id, step.name)
                     else:
                         raise
                 finally:
@@ -3221,32 +3321,18 @@ class WorkflowRunner:
                     return ctx.vision.find_all_texts(query=query, region=region, window_title=effective_window_title, exact=exact)
                 return ctx.vision.find_image(template=template, confidence=confidence, region=region, window_title=effective_window_title, find_all=True) or []
 
-            while processed < cap:
+            while processed + failed_items < cap:
                 if handle:
                     handle.check_stop()
                 if effective_window_title or raw_window_hwnd:
-                    _ensure_target_window(quiet=True)
+                    _ensure_target_window()
 
                 # Park cursor cleanly out of hover range before scanning the list!
                 _park_mouse_safe(settle_sec=0.12)
 
-                hits = _scan_visual_hits()
-                # Smart initial list readiness polling: wait cleanly if outer loop just navigated/searched!
-                if not hits and processed == 0 and initial_wait_sec > 0:
-                    wait_deadline = time.time() + initial_wait_sec
-                    while not hits and time.time() < wait_deadline:
-                        if handle:
-                            handle.check_stop()
-                        ctx.sleep(0.35)
-                        hits = _scan_visual_hits()
-                    if not hits:
-                        log_fn(
-                            f"等待 {initial_wait_sec:.1f}s 后仍未扫描到匹配项（{query or template}），本轮子循环结束",
-                            "warn",
-                            step.id,
-                            step.name,
-                        )
-
+                hits = _scan_list(_scan_visual_hits)
+                if not hits:
+                    break
                 picked: Optional[tuple[dict[str, Any], str, str]] = None
                 clipped_remaining = False
                 eligible: list[tuple[dict[str, Any], str, str]] = []
@@ -3303,12 +3389,12 @@ class WorkflowRunner:
                 empty_scrolls = 0
                 seen_fps.add(fp)
                 last_hit_xy = (int(hit["cx"]), int(hit["cy"]))
-                ctx.vars["loop_index"] = processed
-                ctx.vars["card_index"] = processed + 1
+                ctx.vars["loop_index"] = processed + failed_items
+                ctx.vars["card_index"] = processed + failed_items + 1
                 ctx.vars[item_var] = summary or str(hit.get("text") or "")
-                ctx.vars["item_index"] = processed + 1
+                ctx.vars["item_index"] = processed + failed_items + 1
                 ctx.vars["item_text"] = str(hit.get("text") or "")
-                log_fn(f"▶ 开始处理第 {processed + 1} 张屏幕卡片 ({hit['cx']},{hit['cy']}) {summary[:28]}", "info", step.id, step.name)
+                log_fn(f"▶ 开始处理第 {ctx.vars['card_index']} 张屏幕卡片 ({hit['cx']},{hit['cy']}) {summary[:28]}", "info", step.id, step.name)
 
                 card_reg = _make_card_region(int(hit["cx"]), int(hit["cy"]))
                 _push_card_ctx({"x": int(hit["cx"]), "y": int(hit["cy"]), "region": card_reg, "text": summary})
@@ -3316,27 +3402,19 @@ class WorkflowRunner:
                 try:
                     if click_before:
                         ctx._input_engine.click(int(hit["cx"]) + ox, int(hit["cy"]) + oy)
-                        if after_click_wait_ms > 0:
-                            ctx.sleep(after_click_wait_ms / 1000.0)
-                    _sync_loop_frame(ctx)
-                    _pre_page = getattr(ctx.web, "_page", None)
-                    _pre_win = getattr(ctx, "_last_window_title", "")
-                    if step.children:
-                        with ctx.pool.iteration():
-                            self._run_steps_list(step.children, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
-                    _restore_loop_scope_after_children(ctx, _pre_page, _pre_win)
+                    _run_card_children()
                     processed += 1
                 except _LoopContinueSignal:
                     processed += 1
                 except _LoopBreakSignal:
                     processed += 1
                     break_requested = True
-                except (StopRequestedError, SkipRemainingError, TakeoverRecordError, ValueError):
+                except (StopRequestedError, SkipRemainingError, TakeoverRecordError, WebAccessRestricted, ValueError):
                     raise
                 except Exception as item_err:
                     if on_item_error == "continue_item":
                         failed_items += 1
-                        log_fn(f"⚠ 第 {processed + 1} 张卡片执行失败，已跳过继续下一张：{item_err}", "warn", step.id, step.name)
+                        log_fn(f"⚠ 第 {ctx.vars['card_index']} 张卡片执行失败，已跳过继续下一张：{item_err}", "warn", step.id, step.name)
                     else:
                         raise
                 finally:
@@ -3369,11 +3447,11 @@ class WorkflowRunner:
         page_no = 0
         last_xy: tuple[int, int] = (start_x, start_y)
 
-        while processed < cap:
+        while processed + failed_items < cap:
             if handle:
                 handle.check_stop()
             if effective_window_title or raw_window_hwnd:
-                _ensure_target_window(quiet=True)
+                _ensure_target_window()
 
             # Park mouse safely before scanning so hover tooltips/menus never interfere!
             _park_mouse_safe(settle_sec=0.12)
@@ -3391,6 +3469,8 @@ class WorkflowRunner:
                     )
                     if len(detected) >= 2:
                         candidate_slots = detected
+                except (StopRequestedError, TakeoverRecordError):
+                    raise
                 except Exception:
                     candidate_slots = []
 
@@ -3420,6 +3500,8 @@ class WorkflowRunner:
                 else:
                     summary = str(sl.get("text") or "")
                     fp = f"grid_{page_no}_{tx}_{ty}"
+                    if fp in seen_fps:
+                        continue
                 ok, _why = eval_filter(
                     filter_spec,
                     {"index": i_s, "text": str(sl.get("text") or ""), "card_text": summary},
@@ -3457,38 +3539,30 @@ class WorkflowRunner:
             empty_scrolls = 0
             seen_fps.add(fp)
             last_xy = (tx, ty)
-            ctx.vars["loop_index"] = processed
-            ctx.vars["card_index"] = processed + 1
+            ctx.vars["loop_index"] = processed + failed_items
+            ctx.vars["card_index"] = processed + failed_items + 1
             ctx.vars[item_var] = summary
-            ctx.vars["item_index"] = processed + 1
-            log_fn(f"▶ 智能定位处理第 {processed + 1} 张卡片 ({tx},{ty}) {summary[:26]}", "info", step.id, step.name)
+            ctx.vars["item_index"] = processed + failed_items + 1
+            log_fn(f"▶ 智能定位处理第 {ctx.vars['card_index']} 张卡片 ({tx},{ty}) {summary[:26]}", "info", step.id, step.name)
             card_reg = _make_card_region(tx, ty, slot_top=sl_top, slot_bot=sl_bot)
             _push_card_ctx({"x": tx, "y": ty, "region": card_reg, "text": summary})
             break_requested = False
             try:
                 if click_before:
                     ctx._input_engine.click(tx, ty)
-                    if after_click_wait_ms > 0:
-                        ctx.sleep(after_click_wait_ms / 1000.0)
-                _sync_loop_frame(ctx)
-                _pre_page = getattr(ctx.web, "_page", None)
-                _pre_win = getattr(ctx, "_last_window_title", "")
-                if step.children:
-                    with ctx.pool.iteration():
-                        self._run_steps_list(step.children, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
-                _restore_loop_scope_after_children(ctx, _pre_page, _pre_win)
+                _run_card_children()
                 processed += 1
             except _LoopContinueSignal:
                 processed += 1
             except _LoopBreakSignal:
                 processed += 1
                 break_requested = True
-            except (StopRequestedError, SkipRemainingError, TakeoverRecordError, ValueError):
+            except (StopRequestedError, SkipRemainingError, TakeoverRecordError, WebAccessRestricted, ValueError):
                 raise
             except Exception as item_err:
                 if on_item_error == "continue_item":
                     failed_items += 1
-                    log_fn(f"⚠ 第 {processed + 1} 张卡片异常已跳过：{item_err}", "warn", step.id, step.name)
+                    log_fn(f"⚠ 第 {ctx.vars['card_index']} 张卡片异常已跳过：{item_err}", "warn", step.id, step.name)
                 else:
                     raise
             finally:
@@ -3511,99 +3585,19 @@ class WorkflowRunner:
             "source_mode": source_mode,
         }
 
-    def _wait_click_target_ready(
-        self,
-        patch_path: str,
-        tx: int,
-        ty: int,
-        ctx: ExecutionContext,
-        log_fn: Callable[..., None],
-        step: WorkflowStep,
-    ) -> None:
-        """
-        Zero-overhead pre-click readiness check (<8ms when already loaded):
-        - If the recorded visual anchor at (tx, ty) is already visible (max_val >= 0.78), returns IMMEDIATELY.
-        - If NOT visible yet (e.g. Remote Desktop / slow web page still rendering), patiently waits
-          up to 7.5s on Remote Desktop (or 2.8s on local apps) until either the visual target appears
-          OR the screen settles cleanly after loading!
-        """
-        try:
-            import cv2
-            import mss
-            import numpy as np_arr
-
-            tpl = cv2.imread(patch_path, cv2.IMREAD_COLOR)
-            if tpl is None or tpl.size == 0:
-                return
-            th, tw = tpl.shape[:2]
-            roi = {
-                "left": int(tx) - max(96, tw),
-                "top": int(ty) - max(72, th),
-                "width": max(192, tw * 2),
-                "height": max(144, th * 2),
-            }
-            with mss.mss() as sct:
-                shot = sct.grab(roi)
-                bgr = np_arr.frombuffer(shot.bgra, dtype=np_arr.uint8).reshape(shot.height, shot.width, 4)[:, :, :3]
-                if bgr.shape[0] < th or bgr.shape[1] < tw:
-                    return
-                res = cv2.matchTemplate(bgr, tpl, cv2.TM_CCOEFF_NORMED)
-                _, max_val, _, _ = cv2.minMaxLoc(res)
-                if max_val >= 0.78:
-                    return  # Already visible -> 0ms overhead!
-
-                remote_fg = is_remote_desktop_foreground()
-                max_wait_s = 7.5 if remote_fg else 2.8
-                t0 = time.perf_counter()
-                deadline = t0 + max_wait_s
-                log_fn(
-                    f"⏳ 检测到目标区域尚未渲染就绪（匹配度 {max_val:.2f}{' · 远程桌面加载中' if remote_fg else ''}），自动等待画面呈现...",
-                    "info",
-                    step.id,
-                    step.name,
-                )
-                prev_gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-                stable_hits = 0
-                while time.perf_counter() < deadline:
-                    ctx.sleep(0.16)
-                    shot = sct.grab(roi)
-                    bgr = np_arr.frombuffer(shot.bgra, dtype=np_arr.uint8).reshape(shot.height, shot.width, 4)[:, :, :3]
-                    res = cv2.matchTemplate(bgr, tpl, cv2.TM_CCOEFF_NORMED)
-                    _, max_val, _, _ = cv2.minMaxLoc(res)
-                    if max_val >= 0.78:
-                        ms = int((time.perf_counter() - t0) * 1000)
-                        log_fn(f"✓ 目标控件已加载就绪 ({ms}ms，匹配度 {max_val:.2f})", "success", step.id, step.name)
-                        return
-                    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-                    # Check both mean diff and blank/solid loading state
-                    diff = float(np_arr.mean(cv2.absdiff(gray, prev_gray)))
-                    is_blank = float(np_arr.std(gray)) < 8.0
-                    prev_gray = gray
-                    if diff < 1.0 and not is_blank:
-                        stable_hits += 1
-                    else:
-                        stable_hits = 0
-                    # On local non-RD dynamic UIs, don't stall past 1.6s if screen isn't blank/changing
-                    if not remote_fg and stable_hits >= 6 and (time.perf_counter() - t0) >= 1.4:
-                        return
-        except Exception:
-            return
-
     @staticmethod
-    def _tile_max_diff(prev_small: Any, cur_small: Any) -> tuple[float, float, float]:
-        """Compute (global_mean_diff, max_tile_diff, frame_std) over an 8x6 grid so small spinners ARE detected!"""
-        import cv2
-        import numpy as np_arr
-
-        absd = cv2.absdiff(cur_small, prev_small)
-        mean_d = float(np_arr.mean(absd))
-        h, w = absd.shape[:2]
-        gh, gw = max(1, h // 6), max(1, w // 8)
-        cropped = absd[: gh * 6, : gw * 8].reshape(6, gh, 8, gw)
-        tile_means = cropped.mean(axis=(1, 3))
-        max_tile = float(tile_means.max())
-        std_val = float(np_arr.std(cur_small))
-        return mean_d, max_tile, std_val
+    def _click_position(p: dict[str, Any], ctx: ExecutionContext) -> tuple[int, int]:
+        if p.get("relative_to_card") and ctx.current_card and ctx.current_card.get("x") is not None:
+            x = int(ctx.current_card["x"]) + int(p.get("card_offset_x", 0) or 0)
+            y = int(ctx.current_card["y"]) + int(p.get("card_offset_y", 0) or 0)
+        else:
+            relative = bool(p.get("relative_to_window"))
+            x, y = resolve_coords(
+                int(p.get("rel_x", p.get("x", 0))) if relative else int(p.get("x", 0)),
+                int(p.get("rel_y", p.get("y", 0))) if relative else int(p.get("y", 0)),
+                window_title=str(p.get("window_title", "")), relative_to_window=relative,
+            )
+        return x + int(p.get("offset_x", 0)), y + int(p.get("offset_y", 0))
 
     def _execute_smart_wait(
         self,
@@ -3614,141 +3608,96 @@ class WorkflowRunner:
         log_fn: Callable[..., None],
         step: WorkflowStep,
     ) -> dict[str, Any]:
-        """
-        Remote-Desktop-Aware Adaptive Smart Wait:
-        - Eliminates redundant daydreaming when the next UI target is ALREADY ready.
-        - Patiently waits through Remote Desktop (向日葵/ToDesk/RDP) loading screens, black frames,
-          progressive redraws, and localized loading spinners (via 8x6 tile max-diff + visual anchor matching)!
-        """
-        t0 = time.perf_counter()
-        remote_fg = is_remote_desktop_foreground()
-        next_proc = str((next_step.params or {}).get("process_pattern") or "").lower() if next_step else ""
-        is_remote = remote_fg or any(rp in next_proc for rp in REMOTE_DESKTOP_PROCESSES)
+        start = time.perf_counter()
+        kind = next_step.type if next_step else ""
+        target = render_template(next_step.params, ctx.vars, ctx.secrets) if next_step and kind in (
+            "mouse_click", "window_activate", "window_wait"
+        ) else {}
+        proc = str(target.get("process_pattern") or "")
+        title = str(target.get("title_pattern") or "")
+        remote = is_remote_desktop_foreground() or any(rp in proc.lower() for rp in REMOTE_DESKTOP_PROCESSES)
+        limit = _safe_int(p.get("max_wait_ms"), 10000)
+        floor = max(0, _safe_int(p.get("min_ms"), 360 if remote else 240))
+        idle = max(0, _safe_int(p.get("idle_cap_ms"), 3200 if remote else 1400))
+        deadline = start + limit / 1000
+        if floor >= limit:
+            raise ValueError("智能等待的最短缓冲必须小于超时时间")
+        marker = str(p["ready_text"] if p.get("ready_text") is not None else "").strip().casefold()
+        if not marker and str(step.params.get("ready_text") or "").strip():
+            raise ValueError("就绪文字为空，请检查引用的变量")
+        window_target = kind in ("window_activate", "window_wait") and (title or proc)
+        patch_target = kind == "mouse_click" and target.get("ready_patch") and target.get("check_ready", True) and not (
+            target.get("tab_name") or target.get("activate_window")
+        )
+        self_waiting = kind in ("image_click", "image_wait", "ocr_click", "uia_click", "uia_set_text",
+                                "uia_get_text", "web_wait", "web_click", "web_input", "web_select", "web_extract")
+        if floor and (marker or window_target or patch_target or self_waiting):
+            ctx.sleep(min(floor / 1000, max(0, deadline - time.perf_counter())))
 
-        floor_ms = max(220 if is_remote else 140, int(p.get("min_ms") or (360 if is_remote else 240)))
-        idle_cap_ms = max(floor_ms, int(p.get("idle_cap_ms") or (3200 if is_remote else 1600)))
-        max_wait_ms = max(int(raw_ms * (1.6 if is_remote else 1.2)), int(p.get("max_wait_ms") or (14000 if is_remote else 10000)))
+        if marker:
+            exact = bool(p.get("ready_exact"))
+            ready_window = str(p.get("ready_window_title") or "").strip()
+            if not ready_window and str(step.params.get("ready_window_title") or "").strip():
+                raise ValueError("就绪窗口标题为空，请检查引用的变量")
+            window_visible = False
 
-        ctx.sleep(floor_ms / 1000.0)
+            def text_visible() -> bool:
+                nonlocal window_visible
+                region = p.get("ready_region")
+                if ready_window:
+                    win = find_window(title_pattern=ready_window)
+                    window_visible = bool(win and win.get("foreground") and not win.get("minimized"))
+                    if not window_visible:
+                        return False
+                    bounds = win["rect"]
+                    if region:
+                        # The crop is in absolute desktop coordinates. Never scan outside the target.
+                        left, top = max(region["left"], bounds["left"]), max(region["top"], bounds["top"])
+                        right = min(r["left"] + r["width"] for r in (region, bounds))
+                        bottom = min(r["top"] + r["height"] for r in (region, bounds))
+                        if right <= left or bottom <= top:
+                            return False
+                        region = dict(left=left, top=top, width=right-left, height=bottom-top)
+                    else:
+                        region = bounds
+                items = ctx.vision.scan_ocr(region=region)
+                texts = (item["text"].strip().casefold() for item in items)
+                return any(text == marker if exact else marker in text for text in texts)
 
-        reason = "settled"
-        # 1. Lookahead Strategy A: Next step activates/waits for a window -> fire once window appears (and settles on RD)!
-        if next_step and next_step.type in ("window_activate", "window_wait"):
-            np = next_step.params or {}
-            tp = str(np.get("title_pattern") or "")
-            pp = str(np.get("process_pattern") or "")
-            if tp or pp:
-                deadline = t0 + max_wait_ms / 1000.0
-                while time.perf_counter() < deadline:
-                    if find_window(title_pattern=tp, process_pattern=pp, allow_studio_host=bool(np.get("allow_studio_host", False))):
-                        ctx.sleep(0.45 if is_remote else 0.22)
-                        reason = "window_ready"
-                        break
-                    ctx.sleep(0.14)
-                elapsed = int((time.perf_counter() - t0) * 1000)
-                saved = max(0, raw_ms - elapsed)
-                if saved > 300:
-                    log_fn(f"⚡ 智能等待：目标窗口已就绪 ({elapsed}ms，原录 {raw_ms}ms，省时 {saved/1000:.1f}s)", "success", step.id, step.name)
-                return {"slept_ms": elapsed, "smart": True, "reason": reason, "saved_ms": saved}
+            if not poll_until(ctx, deadline, text_visible, interval=0.2, max_interval=0.5):
+                if ready_window and not window_visible:
+                    raise TimeoutError(f"等待就绪窗口出现在前台超时（{limit}ms），请检查窗口标题和遮挡")
+                raise TimeoutError(f"等待指定文字出现超时（{limit}ms）")
+            reason = "text_visible"
+        elif window_target:
+            closing = kind == "window_wait" and target.get("state") == "close"
 
-        # 2. Lookahead Strategy B: Next click step has a visual ready_patch -> match local ROI + respect Remote Desktop loading!
-        if next_step and next_step.type == "mouse_click":
-            np = next_step.params or {}
-            patch_file = np.get("ready_patch")
-            tx = np.get("x")
-            ty = np.get("y")
-            if patch_file and tx is not None and ty is not None and (THUMBNAILS_DIR / str(patch_file)).is_file():
-                try:
-                    import cv2
-                    import mss
-                    import numpy as np_arr
+            def window_ready() -> bool:
+                found = find_window(title_pattern=title, process_pattern=proc,
+                                    allow_studio_host=bool(target.get("allow_studio_host")))
+                return bool(found) != closing
 
-                    tpl = cv2.imread(str(THUMBNAILS_DIR / str(patch_file)), cv2.IMREAD_COLOR)
-                    if tpl is not None and tpl.size > 0:
-                        th, tw = tpl.shape[:2]
-                        roi = {
-                            "left": int(tx) - max(96, tw),
-                            "top": int(ty) - max(72, th),
-                            "width": max(192, tw * 2),
-                            "height": max(144, th * 2),
-                        }
-                        deadline = t0 + max_wait_ms / 1000.0
-                        # For Remote Desktop, NEVER give up before recorded raw_ms if the target anchor hasn't rendered yet!
-                        fallback_min_ms = max(idle_cap_ms, min(raw_ms, 8000)) if is_remote else idle_cap_ms
-                        prev_gray = None
-                        stable_hits = 0
-                        with mss.mss() as sct:
-                            while time.perf_counter() < deadline:
-                                shot = sct.grab(roi)
-                                bgr = np_arr.frombuffer(shot.bgra, dtype=np_arr.uint8).reshape(shot.height, shot.width, 4)[:, :, :3]
-                                res = cv2.matchTemplate(bgr, tpl, cv2.TM_CCOEFF_NORMED)
-                                _, max_val, _, _ = cv2.minMaxLoc(res)
-                                if max_val >= 0.80:
-                                    reason = f"visual_anchor_ready({max_val:.2f})"
-                                    break
-                                gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-                                is_blank = float(np_arr.std(gray)) < 8.5
-                                if prev_gray is not None:
-                                    mad = float(np_arr.mean(cv2.absdiff(gray, prev_gray)))
-                                    if mad < 1.0 and not is_blank:
-                                        stable_hits += 1
-                                    else:
-                                        stable_hits = 0
-                                prev_gray = gray
-                                elapsed_now = (time.perf_counter() - t0) * 1000
-                                if stable_hits >= (6 if is_remote else 4) and elapsed_now >= fallback_min_ms:
-                                    reason = "roi_stable_cap"
-                                    break
-                                ctx.sleep(0.16)
-                        elapsed = int((time.perf_counter() - t0) * 1000)
-                        saved = max(0, raw_ms - elapsed)
-                        if saved > 300:
-                            log_fn(f"⚡ 智能等待：目标控件已就绪 ({elapsed}ms，原录 {raw_ms}ms，省时 {saved/1000:.1f}s)", "success", step.id, step.name)
-                        return {"slept_ms": elapsed, "smart": True, "reason": reason, "saved_ms": saved}
-                except Exception:
-                    pass
+            if not poll_until(ctx, deadline, window_ready):
+                raise TimeoutError(f"等待目标窗口{'关闭' if closing else '出现'}超时（{limit}ms）")
+            reason = "window_closed" if closing else "window_ready"
+        elif patch_target:
+            wait_for_patch(ctx, THUMBNAILS_DIR / str(target["ready_patch"]),
+                           lambda: self._click_position(target, ctx), deadline)
+            reason = "visual_anchor_ready"
+        elif self_waiting:
+            # The action has its own lookup and timeout. Avoid a second OCR/UIA scan
+            # and don't wait for unrelated animations before an explicit target check.
+            reason = "next_step_wait"
+        else:
+            guard = min(raw_ms, max(idle, 2400) if remote else idle)
+            wait_for_screen(ctx, deadline, start + guard / 1000, remote, not_before=start + floor / 1000)
+            reason = "screen_tiles_stable"
 
-        # 3. General Strategy C: Tile-level (8x6) frame stability + blank-screen guard (catches RD loading & spinners!)
-        try:
-            import cv2
-            import mss
-            import numpy as np_arr
-
-            deadline = t0 + max_wait_ms / 1000.0
-            # On Remote Desktop without visual anchor, honor at least min(raw_ms, 2400ms) so static loading splash doesn't fool us
-            rd_min_ms = min(raw_ms, 2400) if is_remote else floor_ms
-            prev_small = None
-            stable_frames = 0
-            needed_stable = 4 if is_remote else 3
-            with mss.mss() as sct:
-                mon = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
-                while time.perf_counter() < deadline:
-                    shot = sct.grab(mon)
-                    arr = np_arr.frombuffer(shot.bgra, dtype=np_arr.uint8).reshape(shot.height, shot.width, 4)[:, :, :3]
-                    small = cv2.resize(cv2.cvtColor(arr, cv2.COLOR_BGR2GRAY), (240, 144))
-                    if prev_small is not None:
-                        mean_d, max_tile, std_val = self._tile_max_diff(prev_small, small)
-                        is_loading_blank = std_val < 9.0
-                        # Both whole-screen mean AND every 8x6 tile must be calm (catches small loading spinners!)
-                        if mean_d <= 1.2 and max_tile <= 4.0 and not is_loading_blank:
-                            stable_frames += 1
-                            if stable_frames >= needed_stable and (time.perf_counter() - t0) * 1000 >= rd_min_ms:
-                                reason = "screen_tiles_stable"
-                                break
-                        else:
-                            stable_frames = 0
-                    prev_small = small
-                    ctx.sleep(0.20)
-        except Exception:
-            rem = max(0, min(raw_ms, idle_cap_ms) - int((time.perf_counter() - t0) * 1000))
-            if rem > 0:
-                ctx.sleep(rem / 1000.0)
-            reason = "idle_cap_fallback"
-
-        elapsed = int((time.perf_counter() - t0) * 1000)
+        elapsed = int((time.perf_counter() - start) * 1000)
         saved = max(0, raw_ms - elapsed)
         if saved > 300:
-            log_fn(f"⚡ 智能等待：画面已稳定就绪 ({elapsed}ms，原录 {raw_ms}ms，省时 {saved/1000:.1f}s)", "success", step.id, step.name)
+            detail = "下一步自行等待目标" if reason == "next_step_wait" else "满足等待条件"
+            log_fn(f"智能等待 {elapsed}ms，{detail}，原停顿 {raw_ms}ms", "info", step.id, step.name)
         return {"slept_ms": elapsed, "smart": True, "reason": reason, "saved_ms": saved}
 
 

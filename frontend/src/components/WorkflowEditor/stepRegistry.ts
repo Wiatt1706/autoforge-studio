@@ -203,6 +203,9 @@ const STEP_ACCENT_BY_TYPE: Record<string, StepAccentFamily> = {
   clipboard_get: 'cyan',
   clipboard_set: 'cyan',
   app_launch: 'slate',
+  file_search: 'slate',
+  random_choice: 'violet',
+  step_group: 'indigo',
   window_activate: 'slate',
   window_wait: 'slate',
   uia_click: 'cyan',
@@ -439,6 +442,26 @@ export function buildStepVisualSummary(
       break
     }
 
+    case 'file_search': {
+      outputVar = String(p.save_to || 'file_path')
+      chips.push({ kind: 'target', prefix: p.open_result ? '检索并打开' : '检索', label: p.pattern || '未填写文件名' })
+      chips.push({ kind: 'var_out', name: outputVar })
+      plainText = `检索 ${p.pattern || ''} → {{${outputVar}}}`
+      break
+    }
+    case 'random_choice': {
+      const n = step.children.filter(s => s.enabled).length
+      plainText = n ? `${n} 个入口选 1 个` : '请添加候选步骤'
+      chips.push({ kind: 'flag', label: plainText })
+      if (n > 1 && p.avoid_repeat !== false) chips.push({ kind: 'flag', label: '避免连续重复' })
+      if (p.save_to) chips.push({ kind: 'var_out', name: p.save_to })
+      break
+    }
+    case 'step_group': {
+      plainText = `顺序执行 ${step.children.filter(s => s.enabled).length} 步`
+      chips.push({ kind: 'flag', label: plainText })
+      break
+    }
     case 'app_launch': {
       chips.push({ kind: 'selector', prefix: '运行', label: p.target || '未指定程序' })
       if (p.args) chips.push({ kind: 'flag', label: String(p.args).slice(0, 22) })
@@ -631,9 +654,9 @@ export function buildStepVisualSummary(
     }
 
     case 'wait': {
-      const idleCap = Number(p.idle_cap_ms ?? 1400)
+      const waitLimitMs = Number(p.max_wait_ms ?? 10000)
       const ms = Number(p.ms ?? 1000)
-      plainText = p.smart_wait ? `智能等待 ≤${formatDurationCompact(idleCap)} (原 ${formatDurationCompact(ms)})` : `固定等待 ${formatDurationCompact(ms)}`
+      plainText = p.smart_wait ? `智能等待 ≤${formatDurationCompact(waitLimitMs)} (原 ${formatDurationCompact(ms)})` : `固定等待 ${formatDurationCompact(ms)}`
       break
     }
 
