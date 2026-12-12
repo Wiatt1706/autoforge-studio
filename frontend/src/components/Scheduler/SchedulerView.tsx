@@ -1,8 +1,8 @@
-import React, { useEffect, useState } from 'react'
-import { Clock, Plus, Trash2, Power, Calendar, CheckCircle2, AlertCircle, Play } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { CalendarClock, Pause, Pencil, Play, Plus, Trash2 } from 'lucide-react'
 import { api } from '../../api/client'
+import { t } from '../../locale'
 import type { Schedule, Workflow } from '../../types'
-import { SimpleSelect } from '../ui/select'
 
 interface Props {
   schedules: Schedule[]
@@ -10,317 +10,375 @@ interface Props {
   onRefresh: () => Promise<void>
   onNotify: (msg: string, level?: 'info' | 'success' | 'warn' | 'error') => void
 }
-
-const CRON_PRESETS = [
-  { label: '每 5 分钟', expr: '*/5 * * * *' },
-  { label: '每小时整点', expr: '0 * * * *' },
-  { label: '每天 09:00', expr: '0 9 * * *' },
-  { label: '工作日 09:30', expr: '30 9 * * 1-5' },
-  { label: '工作日 18:00', expr: '0 18 * * 1-5' },
-  { label: '每周一 08:30', expr: '30 8 * * 1' },
+const presets = [
+  ['0 9 * * 1-5', t('工作日 09:00', 'Weekdays 09:00')],
+  ['0 9 * * *', t('每天 09:00', 'Daily 09:00')],
+  ['30 8 * * 1', t('周一 08:30', 'Mondays 08:30')],
+  ['0 18 * * 1-5', t('工作日 18:00', 'Weekdays 18:00')],
+  ['0 * * * *', t('每小时', 'Hourly')],
+  ['*/5 * * * *', t('每 5 分钟', 'Every 5 minutes')],
 ]
+const modes = {
+  cron: t('周期计划', 'Recurring'),
+  interval: t('固定间隔', 'Interval'),
+  once: t('单次执行', 'Once'),
+}
+const filters = {
+  all: t('全部', 'All'),
+  active: t('已启用', 'Active'),
+  paused: t('已暂停', 'Paused'),
+  inactive: t('无下次运行', 'No upcoming run'),
+}
+function status(s: Schedule) {
+  return !s.enabled ? 'paused' : s.next_run_at ? 'active' : 'inactive'
+}
+function rule(s: Schedule) {
+  if (s.trigger_type === 'interval') return t('每 ', 'Every ') + s.interval_seconds + ' s'
+  if (s.trigger_type === 'once') return s.run_at?.replace('T', ' ')
+  return presets.find(([v]) => v === s.cron_expr)?.[1] || s.cron_expr
+}
 
-export const SchedulerView: React.FC<Props> = ({ schedules, workflows, onRefresh, onNotify }) => {
-  const [name, setName] = useState('')
-  const [workflowId, setWorkflowId] = useState(workflows[0]?.id || '')
-  const [triggerType, setTriggerType] = useState<'cron' | 'interval' | 'once'>('cron')
-  const [cronExpr, setCronExpr] = useState('0 9 * * 1-5')
-  const [intervalSec, setIntervalSec] = useState(300)
-  const [runAt, setRunAt] = useState('')
-  const [varsJson, setVarsJson] = useState('{}')
-  const [showAdvancedVars, setShowAdvancedVars] = useState(false)
-  const [preventOverlap, setPreventOverlap] = useState(true)
-  const [preview, setPreview] = useState<{ valid: boolean; next_times: string[]; error?: string }>({ valid: true, next_times: [] })
-
-  useEffect(() => {
-    if (!workflowId && workflows[0]) setWorkflowId(workflows[0].id)
-  }, [workflows])
-
-  useEffect(() => {
-    if (triggerType !== 'cron') return
-    const timer = setTimeout(async () => {
-      try {
-        const res = await api.cronPreview(cronExpr, 5)
-        setPreview(res)
-      } catch {
-        setPreview({ valid: false, next_times: [], error: '无法校验' })
-      }
-    }, 250)
-    return () => clearTimeout(timer)
-  }, [cronExpr, triggerType])
-
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!workflowId) {
-      onNotify('请先选择要调度的工作流', 'warn')
-      return
-    }
-    let vars = {}
+export function SchedulerView({ schedules, workflows, onRefresh, onNotify }: Props) {
+  const [filter, setFilter] = useState('all')
+  const [query, setQuery] = useState('')
+  const [editing, setEditing] = useState<Schedule | null | undefined>()
+  const [busy, setBusy] = useState(false)
+  const rows = [...schedules].sort((a, b) =>
+    a.next_run_at && b.next_run_at
+      ? a.next_run_at.localeCompare(b.next_run_at)
+      : Number(!!b.next_run_at) - Number(!!a.next_run_at),
+  )
+  const visible = rows.filter(
+    (s) =>
+      (filter === 'all' || status(s) === filter) &&
+      [s.name, s.workflow_name, s.cron_expr].join(' ').toLowerCase().includes(query.trim().toLowerCase()),
+  )
+  async function act(fn: () => Promise<unknown>, message: string) {
+    if (busy) return
+    setBusy(true)
     try {
-      vars = JSON.parse(varsJson || '{}')
-    } catch {
-      onNotify('自定义变量 JSON 格式错误', 'error')
-      return
-    }
-    try {
-      await api.createSchedule({
-        workflow_id: workflowId,
-        name: name.trim() || `定时任务 - ${workflows.find((w) => w.id === workflowId)?.name || ''}`,
-        enabled: true,
-        trigger_type: triggerType,
-        cron_expr: triggerType === 'cron' ? cronExpr : null,
-        interval_seconds: triggerType === 'interval' ? intervalSec : null,
-        run_at: triggerType === 'once' ? runAt : null,
-        variables: vars,
-        prevent_overlap: preventOverlap,
-      })
-      setName('')
+      await fn()
       await onRefresh()
-      onNotify('定时任务创建成功并已激活！', 'success')
-    } catch (err: any) {
-      onNotify(err.message, 'error')
-    }
-  }
-
-  const toggleEnabled = async (sch: Schedule) => {
-    try {
-      await api.updateSchedule(sch.id, { enabled: !sch.enabled })
-      await onRefresh()
-      onNotify(sch.enabled ? `已暂停定时任务「${sch.name}」` : `已启用定时任务「${sch.name}」`, 'info')
+      onNotify(message, 'success')
+      return true
     } catch (e: any) {
       onNotify(e.message, 'error')
+    } finally {
+      setBusy(false)
     }
   }
-
-  const removeSchedule = async (sch: Schedule) => {
-    if (!confirm(`确定删除定时任务「${sch.name}」？`)) return
-    try {
-      await api.deleteSchedule(sch.id)
-      await onRefresh()
-      onNotify('已删除定时任务', 'info')
-    } catch (e: any) {
-      onNotify(e.message, 'error')
-    }
-  }
-
   return (
-    <div className="h-full overflow-y-auto p-6">
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Create New Schedule Card */}
-        <form onSubmit={handleCreate} className="lg:col-span-5 af-card p-5 space-y-4 h-fit">
-          <div className="flex items-center gap-2 text-base font-semibold text-white">
-            <Clock className="w-5 h-5 text-cyan-400" /> 新建定时任务
-          </div>
-
+    <div className="ops">
+      <div className="wrap">
+        <div className="bar">
           <div>
-            <label className="af-label">计划名称</label>
-            <input className="af-input" value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：每日早报自动抓取与发送" />
+            <h2>{t('定时任务', 'Schedules')}</h2>
+            <p>
+              {t(
+                '按工作台电脑的本地时间执行。运行时请保持电脑开机。',
+                'Schedules use the host PC’s local time. Keep it awake for scheduled runs.',
+              )}
+            </p>
           </div>
-
-          <div>
-            <label className="af-label">触发目标工作流 / 脚本</label>
-            <SimpleSelect
-              value={workflowId}
-              onValueChange={setWorkflowId}
-              placeholder="请选择要定时执行的流程..."
-              options={workflows.map((w) => ({
-                value: w.id,
-                label: `${w.name} (${w.mode === 'script' ? 'Python脚本' : `${w.steps.length}步`})`,
-              }))}
-            />
-          </div>
-
-          <div>
-            <label className="af-label">触发方式</label>
-            <div className="af-segmented w-full grid grid-cols-3">
-              {[
-                { id: 'cron', label: 'Cron 表达式' },
-                { id: 'interval', label: '固定间隔' },
-                { id: 'once', label: '单次定时' },
-              ].map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setTriggerType(t.id as any)}
-                  className={`af-segmented-item justify-center ${triggerType === t.id ? 'af-segmented-item-active' : ''}`}
-                >
-                  {t.label}
-                </button>
+          <button className="primary" disabled={busy || editing !== undefined} onClick={() => setEditing(null)}>
+            <Plus />
+            {t('新建计划', 'New schedule')}
+          </button>
+        </div>
+        {editing !== undefined ? (
+          <ScheduleForm
+            key={editing?.id || 'new'}
+            value={editing}
+            workflows={workflows}
+            busy={busy}
+            close={() => setEditing(undefined)}
+            save={async (data) => {
+              const ok = await act(
+                () => (editing ? api.updateSchedule(editing.id, data) : api.createSchedule(data)),
+                t('计划已保存', 'Schedule saved'),
+              )
+              if (ok) {
+                setEditing(undefined)
+                setFilter('all')
+                setQuery('')
+              }
+            }}
+          />
+        ) : (
+          <>
+            <div className="stats">
+              {(['active', 'paused', 'inactive'] as const).map((key) => (
+                <div key={key}>
+                  <small>{filters[key]}</small>
+                  <strong>{rows.filter((s) => status(s) === key).length}</strong>
+                </div>
               ))}
             </div>
-          </div>
-
-          {triggerType === 'cron' && (
-            <div className="space-y-2.5">
-              <div>
-                <label className="af-label">5 位 Cron 表达式（分 时 日 月 星期）</label>
-                <input className="af-input font-mono" value={cronExpr} onChange={(e) => setCronExpr(e.target.value)} />
+            <div className="card stack">
+              <div className="tools">
+                <input
+                  type="search"
+                  className="grow"
+                  placeholder={t('搜索计划、流程或 Cron 表达式', 'Search schedule, workflow or cron')}
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+                <select
+                  aria-label={t('计划状态', 'Schedule status')}
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value)}
+                >
+                  {Object.entries(filters).map(([k, v]) => (
+                    <option key={k} value={k}>
+                      {v}
+                    </option>
+                  ))}
+                </select>
               </div>
-              <div className="flex flex-wrap gap-1.5">
-                {CRON_PRESETS.map((p) => (
-                  <button
-                    key={p.label}
-                    type="button"
-                    onClick={() => setCronExpr(p.expr)}
-                    className={`px-3 py-1 text-xs rounded-full border transition ${
-                      cronExpr === p.expr
-                        ? 'bg-[#e8f0fe] border-[#1a73e8] text-[#1967d2] font-medium'
-                        : 'bg-[#f8fafd] border-slate-200 text-[#3c4043] hover:bg-[#f1f3f4]'
-                    }`}
-                  >
-                    {p.label}
-                  </button>
-                ))}
-              </div>
-              <div className="p-3 rounded-xl bg-[#f8fafd] border border-slate-200 text-xs">
-                {preview.valid ? (
-                  <>
-                    <div className="flex items-center gap-1.5 text-emerald-400 font-medium mb-1.5">
-                      <CheckCircle2 className="w-3.5 h-3.5" /> 接下来 5 次触发时间预览：
-                    </div>
-                    <div className="space-y-0.5 font-mono text-[11px] text-slate-300">
-                      {preview.next_times.map((t, i) => (
-                        <div key={i}>• {t}</div>
-                      ))}
-                    </div>
-                  </>
-                ) : (
-                  <div className="flex items-center gap-1.5 text-rose-400">
-                    <AlertCircle className="w-3.5 h-3.5" /> Cron 语法有误: {preview.error}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {triggerType === 'interval' && (
-            <div>
-              <label className="af-label">每隔多少秒自动执行一次（最低 5 秒）</label>
-              <input type="number" min={5} className="af-input font-mono" value={intervalSec} onChange={(e) => setIntervalSec(Number(e.target.value))} />
-              <div className="flex gap-1.5 mt-2">
-                {[
-                  { l: '每 30 秒', v: 30 },
-                  { l: '每 5 分钟', v: 300 },
-                  { l: '每 30 分钟', v: 1800 },
-                  { l: '每 2 小时', v: 7200 },
-                ].map((q) => (
-                  <button
-                    key={q.l}
-                    type="button"
-                    onClick={() => setIntervalSec(q.v)}
-                    className={`px-3 py-1 text-xs rounded-full border transition ${
-                      intervalSec === q.v
-                        ? 'bg-[#e8f0fe] border-[#1a73e8] text-[#1967d2] font-medium'
-                        : 'bg-[#f8fafd] border-slate-200 text-[#3c4043] hover:bg-[#f1f3f4]'
-                    }`}
-                  >
-                    {q.l}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {triggerType === 'once' && (
-            <div>
-              <label className="af-label">指定单次执行时间</label>
-              <input type="datetime-local" className="af-input font-mono" value={runAt} onChange={(e) => setRunAt(e.target.value)} required />
-            </div>
-          )}
-
-          <div>
-            <button
-              type="button"
-              onClick={() => setShowAdvancedVars(!showAdvancedVars)}
-              className="text-xs text-[#5f6368] hover:text-[#1a73e8] transition"
-            >
-              {showAdvancedVars ? '▾ 收起高级自定义参数' : '▸ 高级：附带自定义变量 (选填)'}
-            </button>
-            {showAdvancedVars && (
-              <textarea
-                rows={2}
-                className="af-input font-mono text-xs mt-2"
-                value={varsJson}
-                onChange={(e) => setVarsJson(e.target.value)}
-                placeholder='{"env": "prod"}'
-              />
-            )}
-          </div>
-
-          <label className="flex items-center gap-2 text-xs text-slate-300">
-            <input type="checkbox" checked={preventOverlap} onChange={(e) => setPreventOverlap(e.target.checked)} />
-            防重入锁：如果上次任务还没跑完，自动跳过本次触发
-          </label>
-
-          <button type="submit" className="af-btn-primary w-full py-2">
-            <Plus className="w-4 h-4" /> 创建并激活定时任务
-          </button>
-        </form>
-
-        {/* Active Schedule List */}
-        <div className="lg:col-span-7 space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-base font-semibold text-white flex items-center gap-2">
-              <Calendar className="w-5 h-5 text-indigo-400" /> 已配置定时任务 ({schedules.length})
-            </h2>
-          </div>
-
-          {schedules.length === 0 ? (
-            <div className="af-card p-10 text-center text-slate-500 text-sm">
-              暂无定时任务
-            </div>
-          ) : (
-            schedules.map((sch) => (
-              <div key={sch.id} className={`af-card p-4 flex flex-wrap items-center justify-between gap-4 transition ${!sch.enabled ? 'opacity-55' : ''}`}>
-                <div className="min-w-0 space-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className={`w-2 h-2 rounded-full ${sch.enabled ? 'bg-emerald-400 shadow-sm shadow-emerald-400' : 'bg-slate-600'}`} />
-                    <span className="font-semibold text-white truncate">{sch.name}</span>
-                    <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
-                      {sch.trigger_type === 'cron'
-                        ? `CRON ${sch.cron_expr}`
-                        : sch.trigger_type === 'interval'
-                        ? `每 ${sch.interval_seconds}s`
-                        : `单次 ${sch.run_at}`}
-                    </span>
-                  </div>
-                  <div className="text-xs text-slate-400">绑定流程：{sch.workflow_name}</div>
-                  <div className="flex items-center gap-4 text-[11px] font-mono text-slate-500">
-                    <span className="text-cyan-400">下次运行：{sch.next_run_at || (sch.enabled ? '计算中' : '已暂停')}</span>
-                    {sch.last_run_at && <span>上次运行：{sch.last_run_at}</span>}
-                  </div>
+              {!visible.length && (
+                <div className="empty">
+                  <CalendarClock />
+                  <strong>
+                    {rows.length ? t('没有匹配的计划', 'No matches') : t('还没有定时任务', 'No schedules yet')}
+                  </strong>
+                  {!rows.length && t('新建计划，让已保存的流程按时运行。', 'Add a schedule for a saved workflow.')}
                 </div>
-
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    onClick={async () => {
-                      try {
-                        await api.runWorkflow(sch.workflow_id, { variables: sch.variables || {} })
-                        onNotify(`已立即试跑定时任务「${sch.name}」`, 'info')
-                      } catch (e: any) {
-                        onNotify(e.message, 'error')
+              )}
+              {visible.map((s) => (
+                <article key={s.id} className="record line">
+                  <div>
+                    <div className="tools">
+                      <strong>{s.name}</strong>
+                      <span className={'badge ' + (status(s) === 'active' ? 'ok' : s.enabled ? 'warn' : '')}>
+                        {filters[status(s)]}
+                      </span>
+                    </div>
+                    <p>
+                      {s.workflow_name} · {rule(s)}
+                    </p>
+                    <small>{s.prevent_overlap && t('防止重叠运行', 'Skip overlapping runs')}</small>
+                  </div>
+                  <div>
+                    <small>{t('下次执行', 'Next run')}</small>
+                    <div className="font-medium tabular-nums">{s.next_run_at || '—'}</div>
+                    {s.last_run_at && (
+                      <small>
+                        {t('上次 ', 'Last ')}
+                        {s.last_run_at}
+                      </small>
+                    )}
+                  </div>
+                  <div className="tools">
+                    <button disabled={busy} onClick={() => setEditing(s)}>
+                      <Pencil />
+                      {t('编辑', 'Edit')}
+                    </button>
+                    <button
+                      disabled={busy}
+                      onClick={() =>
+                        act(
+                          () => api.updateSchedule(s.id, { enabled: !s.enabled }),
+                          s.enabled ? t('计划已暂停', 'Paused') : t('计划已启用', 'Enabled'),
+                        )
                       }
-                    }}
-                    className="af-btn-secondary text-xs py-1.5 px-2.5"
-                    title="立即试跑此计划绑定的流程"
-                  >
-                    <Play className="w-3 h-3 text-sky-400 fill-current" /> 试跑
-                  </button>
-                  <button
-                    onClick={() => toggleEnabled(sch)}
-                    className={`af-btn-secondary text-xs py-1.5 px-3 ${sch.enabled ? 'text-emerald-300 border-emerald-500/35' : 'text-slate-400'}`}
-                  >
-                    <Power className="w-3.5 h-3.5" /> {sch.enabled ? '运行中' : '已暂停'}
-                  </button>
-                  <button onClick={() => removeSchedule(sch)} className="af-btn-ghost p-2 hover:text-rose-400">
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            ))
-          )}
-        </div>
+                    >
+                      {s.enabled ? <Pause /> : <Play />}
+                      {s.enabled ? t('暂停', 'Pause') : t('启用', 'Enable')}
+                    </button>
+                    <button
+                      disabled={busy}
+                      onClick={() => {
+                        if (confirm(t('立即执行此流程？', 'Run this workflow now?')))
+                          void act(
+                            () => api.runWorkflow(s.workflow_id, { variables: s.variables }),
+                            t('已提交执行', 'Run requested'),
+                          )
+                      }}
+                    >
+                      {t('立即运行', 'Run now')}
+                    </button>
+                    <button
+                      className="danger"
+                      aria-label={t('删除计划', 'Delete schedule')}
+                      disabled={busy}
+                      onClick={() => {
+                        if (confirm(t('删除计划？ ', 'Delete schedule? ') + s.name))
+                          void act(() => api.deleteSchedule(s.id), t('已删除', 'Deleted'))
+                      }}
+                    >
+                      <Trash2 />
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          </>
+        )}
       </div>
     </div>
+  )
+}
+
+function ScheduleForm({
+  value,
+  workflows,
+  save,
+  busy,
+  close,
+}: {
+  value: Schedule | null
+  workflows: Workflow[]
+  save: (data: Partial<Schedule>) => Promise<void>
+  busy: boolean
+  close: () => void
+}) {
+  const [workflow, setWorkflow] = useState(value?.workflow_id || '')
+  const [name, setName] = useState(value?.name || '')
+  const [mode, setMode] = useState<Schedule['trigger_type']>(value?.trigger_type || 'cron')
+  const [cron, setCron] = useState(value?.cron_expr || presets[0][0])
+  const [seconds, setSeconds] = useState(value?.interval_seconds || 300)
+  const [once, setOnce] = useState(value?.run_at?.replace(' ', 'T') || '')
+  const [overlap, setOverlap] = useState(value?.prevent_overlap ?? true)
+  const [vars, setVars] = useState(JSON.stringify(value?.variables || {}, null, 2))
+  const [error, setError] = useState('')
+  const [preview, setPreview] = useState<{ expr: string; next_times: string[]; valid: boolean }>()
+  const id = workflow || workflows[0]?.id
+  useEffect(() => {
+    if (mode !== 'cron') return
+    let valid = true
+    setPreview(undefined)
+    const timer = setTimeout(async () => {
+      try {
+        const data = await api.cronPreview(cron, 5)
+        if (valid) setPreview({ ...data, expr: cron })
+      } catch {
+        if (valid) setPreview({ expr: cron, valid: false, next_times: [] })
+      }
+    }, 220)
+    return () => {
+      valid = false
+      clearTimeout(timer)
+    }
+  }, [cron, mode])
+  const ready = mode !== 'cron' || (preview?.valid && preview.expr === cron)
+  return (
+    <form
+      className="card stack"
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (!id || busy || !ready) return
+        let variables
+        try {
+          variables = JSON.parse(vars || '{}')
+          if (!variables || Array.isArray(variables) || typeof variables !== 'object') throw Error()
+        } catch {
+          setError(t('变量必须是 JSON 对象', 'Enter a JSON object for variables'))
+          return
+        }
+        setError('')
+        void save({
+          ...(value ? {} : { workflow_id: id }),
+          name: name.trim() || workflows.find((w) => w.id === id)?.name || 'Schedule',
+          enabled: value?.enabled ?? true,
+          trigger_type: mode,
+          variables,
+          prevent_overlap: overlap,
+          cron_expr: mode === 'cron' ? cron.trim() : null,
+          interval_seconds: mode === 'interval' ? seconds : null,
+          run_at: mode === 'once' ? once : null,
+        })
+      }}
+    >
+      <h3>{value ? t('编辑计划', 'Edit schedule') : t('新建计划', 'New schedule')}</h3>
+      <div className="two">
+        <label className="field">
+          {t('执行流程', 'Workflow')}
+          <select required disabled={!!value} value={id || ''} onChange={(e) => setWorkflow(e.target.value)}>
+            {!workflows.length && <option value="">{t('请先创建流程', 'Create a workflow first')}</option>}
+            {workflows.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="field">
+          {t('计划名称', 'Schedule name')}
+          <input
+            value={name}
+            placeholder={t('默认使用流程名称', 'Defaults to workflow name')}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </label>
+      </div>
+      <div className="tools">
+        {(Object.keys(modes) as Array<keyof typeof modes>).map((k) => (
+          <button key={k} type="button" aria-pressed={k === mode} onClick={() => setMode(k)}>
+            {modes[k]}
+          </button>
+        ))}
+      </div>
+      {mode === 'cron' ? (
+        <>
+          <div className="tools">
+            {presets.map(([v, l]) => (
+              <button type="button" key={v} aria-pressed={cron === v} onClick={() => setCron(v)}>
+                {l}
+              </button>
+            ))}
+          </div>
+          <label className="field">
+            {t(
+              'Cron 表达式 · 分 时 日 月 周（可在开头加秒）',
+              'Cron · minute hour day month weekday (optional seconds first)',
+            )}
+            <input required value={cron} onChange={(e) => setCron(e.target.value)} />
+          </label>
+          <div className={'note ' + (preview && !ready ? 'bad' : 'info')}>
+            <strong>{t('未来 5 次执行', 'Next 5 runs')}</strong>
+            <div className="tools">
+              {!preview
+                ? '…'
+                : ready
+                  ? preview.next_times.map((time) => <span key={time}>{time}</span>)
+                  : t('无法生成执行时间，请检查规则', 'Unable to preview this rule')}
+            </div>
+          </div>
+        </>
+      ) : mode === 'once' ? (
+        <label className="field">
+          {t('执行时间', 'Run at')}
+          <input type="datetime-local" required step="1" value={once} onChange={(e) => setOnce(e.target.value)} />
+        </label>
+      ) : (
+        <label className="field">
+          {t('间隔秒数（至少 5 秒）', 'Interval in seconds (minimum 5)')}
+          <input
+            type="number"
+            min={5}
+            required
+            value={seconds || ''}
+            onChange={(e) => setSeconds(Number(e.target.value))}
+          />
+        </label>
+      )}
+      <label className="tools">
+        <input type="checkbox" checked={overlap} onChange={(e) => setOverlap(e.target.checked)} />
+        {t('流程仍在运行时跳过本次执行', 'Skip if the workflow is already running')}
+      </label>
+      <details>
+        <summary>{t('运行变量', 'Run variables')} · JSON</summary>
+        <textarea className="wide font-mono" rows={5} value={vars} onChange={(e) => setVars(e.target.value)} />
+      </details>
+      {error && <p role="alert">{error}</p>}
+      <div className="tools">
+        <button className="primary" disabled={!id || busy || !ready}>
+          {t('保存计划', 'Save schedule')}
+        </button>
+        <button type="button" disabled={busy} onClick={close}>
+          {t('取消', 'Cancel')}
+        </button>
+      </div>
+    </form>
   )
 }

@@ -9,21 +9,20 @@ import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip'
 import { RunfoldIcon } from './ui/BrandIcons'
 
 export const destinations = {
-  dashboard: {label:t('首页','Home'), icon:LayoutDashboard, desc:'AI 助手、快速录制与我的流程'},
-  editor: {label:t('流程工坊','Workflow editor'), icon:Workflow, desc:'设计、录制和调试流程'},
-  scheduler: {label:t('定时任务','Schedules'), icon:CalendarClock, desc:'管理自动运行计划'},
-  runs: {label:t('运行记录','Run history'), icon:History, desc:'执行历史、队列与日志'},
-  approvals: {label:t('人工协助','Approvals'), icon:Inbox, desc:'审批、截图反馈与手机协助'},
-  blueprints: {label:t('模板中心','Templates'), icon:BookOpenCheck, desc:'从模板和案例创建流程'},
-  pools: {label:t('数据池','Data pools'), icon:Database, desc:'导入与维护批量数据'},
-  lab: {label:t('拾取工具','Inspector'), icon:ScanEye, desc:'屏幕取点、控件定位和浏览器调试'},
+  dashboard: {label:t('首页','Home'), icon:LayoutDashboard, desc:t('AI 助手、快速录制与我的流程','Chat, record or open a workflow')},
+  editor: {label:t('流程工坊','Workflow editor'), icon:Workflow, desc:t('设计、录制和调试流程','Design and debug workflows')},
+  scheduler: {label:t('定时任务','Schedules'), icon:CalendarClock, desc:t('管理自动运行计划','Manage scheduled workflows')},
+  runs: {label:t('运行记录','Run history'), icon:History, desc:t('执行历史、队列与日志','Inspect the queue, errors and logs')},
+  approvals: {label:t('人工协助','Approvals'), icon:Inbox, desc:t('审批、截图反馈与手机协助','Review and respond to requests')},
+  blueprints: {label:t('模板中心','Templates'), icon:BookOpenCheck, desc:t('从模板和案例创建流程','Start from a template')},
+  pools: {label:t('数据池','Data pools'), icon:Database, desc:t('导入与维护批量数据','Manage workflow inputs')},
+  lab: {label:t('拾取工具','Inspector'), icon:ScanEye, desc:t('屏幕取点、控件定位和浏览器调试','Inspect controls, images, OCR and the browser')},
 } satisfies Record<string, {label:string; icon:LucideIcon; desc:string}>
 export type StudioTab = keyof typeof destinations
 
 export const groups: {label:string; items:StudioTab[]}[] = [
-  {label:t('工作区','Workspace'),items:['dashboard','editor']},
-  {label:t('运行管理','Operations'),items:['scheduler','runs','approvals']},
-  {label:t('资源与工具','Resources'),items:['blueprints','pools','lab']},
+  {label:t('工作区','Workspace'),items:['dashboard','editor','blueprints','pools']},
+  {label:t('运行管理','Operations'),items:['approvals','runs','scheduler']},
 ]
 
 function useMatch(query:string) {
@@ -99,9 +98,9 @@ export function StudioNavigation({layout,active,onSelect,onSettings,pending,runn
       <div className="studio-brand">
         <RunfoldIcon className="size-8 shrink-0"/>
         <span className="studio-label text-[16px] tracking-tight font-semibold">Runfold</span>
-        {overlay && <Dialog.Close aria-label="收起导航" className="ml-auto p-1"><X size={17}/></Dialog.Close>}
+        {overlay && <Dialog.Close aria-label={t('收起导航','Close navigation')} className="ml-auto p-1"><X size={17}/></Dialog.Close>}
       </div>
-      <nav aria-label="主导航" className="flex-1 overflow-y-auto overflow-x-hidden px-3 pt-4 pb-2">
+      <nav aria-label={t('主导航','Main navigation')} className="flex-1 overflow-y-auto overflow-x-hidden px-3 pt-4 pb-2">
         {groups.map(group => <section key={group.label} aria-label={group.label}>
           <div className="studio-group"><span className="studio-label">{group.label}</span></div>
           {group.items.map(row)}
@@ -117,7 +116,7 @@ export function StudioNavigation({layout,active,onSelect,onSettings,pending,runn
         <Dialog.Overlay className="fixed inset-0 z-[65] bg-slate-950/30"/>
         <Dialog.Content aria-describedby={undefined} className="studio-drawer fixed inset-y-0 left-0 z-[66] shadow-2xl"
           onCloseAutoFocus={e => {e.preventDefault(); document.querySelector<HTMLElement>('[data-nav-toggle]')?.focus()}}>
-          <Dialog.Title className="sr-only">工作区导航</Dialog.Title>
+          <Dialog.Title className="sr-only">{t('工作区导航','Workspace navigation')}</Dialog.Title>
           {contents(false,true)}
         </Dialog.Content>
       </Dialog.Portal>

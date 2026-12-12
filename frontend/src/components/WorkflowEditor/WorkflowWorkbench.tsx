@@ -1,3 +1,4 @@
+import { ScanEye } from 'lucide-react'
 import { t as tr } from '../../locale'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -95,6 +96,7 @@ interface Props {
   recorderTick: number
   onSelect: (id: string) => void
   onRefresh: () => Promise<void>
+  onInspect: () => void
   onOpenBlueprints?: () => void
   onRunStarted: (runId: string) => void
   onNotify: (msg: string, level?: 'info' | 'success' | 'warn' | 'error') => void
@@ -143,7 +145,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   recorderTick,
   onSelect,
   onRefresh,
-  onOpenBlueprints,
+  onInspect, onOpenBlueprints,
   onRunStarted,
   onNotify,
 }) => {
@@ -1865,6 +1867,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
           <Button variant="brand" onClick={() => handleCreateWorkflow(false)}>
             <Plus className="w-4 h-4" /> {tr('新建自动化流程', 'Create workflow')}
           </Button>
+          <Button variant="outline" onClick={onInspect}><ScanEye size={14}/>{tr("拾取工具","Inspector")}</Button>
           <Button className="lg:hidden" variant="outline" onClick={() => fileInputRef.current?.click()}>{tr('导入流程', 'Import')}</Button>
         </div>
       ) : (
@@ -2155,6 +2158,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 </>
               )}
 
+              {!recording && <Button variant="outline" size="sm" onClick={onInspect}><ScanEye size={14}/>{tr("拾取工具","Inspector")}</Button>}
               {!recording && draft.steps.length > 0 && (
                 <Button
                   variant="tonalBlue"

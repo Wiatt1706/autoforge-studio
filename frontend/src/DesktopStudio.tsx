@@ -1,3 +1,5 @@
+import * as Dialog from '@radix-ui/react-dialog'
+import './operations.css'
 import { switchLanguage, t } from './locale'
 import './studio.css'
 import { StudioNavigation, destinations, groups, useNavigation, type StudioTab } from './components/StudioNavigation'
@@ -68,6 +70,7 @@ interface ToastItem {
 export type { StudioTab } from './components/StudioNavigation'
 
 export default function DesktopStudioApp() {
+  const [inspecting, setInspecting] = useState(false)
   const [activeTab, setActiveTab] = useState<StudioTab>('dashboard')
   const navigation = useNavigation()
   const [workflows, setWorkflows] = useState<Workflow[]>([])
@@ -427,20 +430,25 @@ export default function DesktopStudioApp() {
         action: () => setActiveTab(id),
       }))),
       {
+        id: 'lab', group: destinations.editor.label, title: destinations.lab.label,
+        sub: destinations.lab.desc, icon: destinations.lab.icon, keywords: '拾取工具 inspector OCR UIA CDP',
+        action: () => setInspecting(true),
+      },
+      {
         id: 'act_settings',
         keywords: SECTIONS[0].keywords,
-        group: '系统设置',
-        title: '打开系统设置 (Ctrl+,)',
-        sub: '环境自检 · 开机自启 · 手机远程 · 变量密码库 · AI 引擎 · 软件更新',
+        group: t('系统设置','Settings'),
+        title: t('打开系统设置 (Ctrl+,)','Open settings (Ctrl+,)'),
+        sub: t('环境自检 · 开机自启 · 手机远程 · 变量密码库 · AI 引擎 · 软件更新','General, phone access, vault, AI and updates'),
         icon: Settings,
         action: () => openSettings('general'),
       },
       {
         id: 'act_updates',
         keywords: '版本 关于 升级 下载',
-        group: '系统设置',
-        title: updateInfo?.has_update ? `发现新版本 v${updateInfo.latest_version} — 检查与安装更新` : '检查软件更新与关于',
-        sub: '查看当前版本与一键增量升级',
+        group: t('系统设置','Settings'),
+        title: updateInfo?.has_update ? `发现新版本 v${updateInfo.latest_version} — 检查与安装更新` : t('检查软件更新与关于','Check for updates'),
+        sub: t('查看当前版本与一键增量升级','View version and install updates'),
         icon: Download,
         action: () => {
           openSettings('updates')
@@ -449,17 +457,17 @@ export default function DesktopStudioApp() {
       },
       {
         id: 'act_mobile',
-        group: '快捷工具',
-        title: '手机客户端扫码连接 / 4G 公网穿透',
-        sub: '随时在手机端回复截图反馈与补充数据池',
+        group: t('快捷工具','Tools'),
+        title: t('手机客户端扫码连接 / 4G 公网穿透','Pair phone'),
+        sub: t('随时在手机端回复截图反馈与补充数据池','Handle approvals and add data from your phone'),
         icon: Smartphone,
         action: () => openMobileModal(),
       },
       {
         id: 'act_cdp',
-        group: '快捷工具',
-        title: '一键启动可接管 Chrome (CDP 9222)',
-        sub: '保留登录态接管真实浏览器进行网页自动化',
+        group: t('快捷工具','Tools'),
+        title: t('一键启动可接管 Chrome (CDP 9222)','Launch Chrome (CDP 9222)'),
+        sub: t('保留登录态接管真实浏览器进行网页自动化','Open a dedicated browser for web automation'),
         icon: Chrome,
         action: async () => {
           try {
@@ -472,18 +480,18 @@ export default function DesktopStudioApp() {
       },
       ...SECTIONS.filter(s => s.id !== 'general' && s.id !== 'updates').map(s => ({
         id: 'settings_' + s.id,
-        group: '系统设置',
+        group: t('系统设置','Settings'),
         title: s.label,
         icon: s.icon,
-        sub: '打开系统设置 · ' + s.label,
+        sub: t('打开系统设置 · ','Settings · ') + s.label,
         keywords: s.keywords,
         action: () => openSettings(s.id),
       })),
       ...workflows.map((w) => ({
         id: `wf_${w.id}`,
-        group: '我的流程',
+        group: t('我的流程','Workflows'),
         title: w.name,
-        sub: `${w.steps.length} 步骤 · ${w.description || w.category}`,
+        sub: `${w.steps.length} ${t("步骤","steps")} · ${w.description || w.category}`,
         icon: WorkflowIcon,
         action: () => {
           setSelectedWorkflowId(w.id)
@@ -492,8 +500,8 @@ export default function DesktopStudioApp() {
       })),
       ...blueprints.map((bp) => ({
         id: `bp_${bp.id}`,
-        group: '一键导入标准案例',
-        title: `导入：${bp.name}`,
+        group: t('一键导入标准案例','Templates'),
+        title: `${t('导入：','Import ')}${bp.name}`,
         sub: `${bp.category} · ${bp.capabilities.join(' / ')}`,
         icon: Sparkles,
         action: () => handleInstallBlueprint(bp, true),
@@ -502,7 +510,7 @@ export default function DesktopStudioApp() {
     const q = cmdQuery.trim().toLowerCase()
     if (!q) return list.slice(0, 14)
     return list
-      .filter((x) => x.title.toLowerCase().includes(q) || x.sub.toLowerCase().includes(q) || x.group.toLowerCase().includes(q) || x.keywords?.includes(q))
+      .filter((x) => x.title.toLowerCase().includes(q) || x.sub.toLowerCase().includes(q) || x.group.toLowerCase().includes(q) || x.keywords?.toLowerCase().includes(q))
       .slice(0, 16)
   }, [cmdQuery, workflows, blueprints, updateInfo, openSettings, checkDesktopUpdate])
 
@@ -705,6 +713,7 @@ export default function DesktopStudioApp() {
                 recorderTick={recorderTick}
                 onSelect={setSelectedWorkflowId}
                 onRefresh={refreshAll}
+                onInspect={() => setInspecting(true)}
                 onOpenBlueprints={() => setActiveTab('blueprints')}
                 onRunStarted={(rid) => {
                   setSelectedRunId(rid)
@@ -750,13 +759,28 @@ export default function DesktopStudioApp() {
             {activeTab === 'scheduler' && (
               <SchedulerView schedules={schedules} workflows={workflows} onRefresh={refreshAll} onNotify={notify} />
             )}
-            {activeTab === 'lab' && <ScreenToolsView onNotify={notify} />}
+            <Dialog.Root open={inspecting} onOpenChange={setInspecting}>
+              <Dialog.Portal>
+                <Dialog.Overlay className="fixed inset-0 z-[65] bg-slate-950/25 backdrop-blur-sm"/>
+                <Dialog.Content aria-describedby={undefined} className="inspection-dialog af-light-theme">
+                  <div className="flex items-center justify-between px-5 pt-4">
+                    <Dialog.Title className="font-semibold">{destinations.lab.label}</Dialog.Title>
+                    <Dialog.Close aria-label={t('关闭','Close')}><X size={18}/></Dialog.Close>
+                  </div>
+                  <React.Suspense fallback={<LoadingView/>}><ScreenToolsView onNotify={notify}/></React.Suspense>
+                </Dialog.Content>
+              </Dialog.Portal>
+            </Dialog.Root>
             {activeTab === 'runs' && (
               <RunsView
+                onEdit={id => {
+                  if (!workflows.some(w => w.id === id)) return notify(t('此流程已不存在','Workflow no longer exists'), 'warn')
+                  setSelectedWorkflowId(id)
+                  setActiveTab('editor')
+                }}
                 runs={runs}
                 queue={stats?.queue}
                 selectedRunId={selectedRunId}
-                liveLogs={liveLogs}
                 onSelectRun={setSelectedRunId}
                 onRefresh={refreshAll}
                 onNotify={notify}
@@ -892,7 +916,7 @@ export default function DesktopStudioApp() {
             <div className="flex items-center gap-3 px-4 py-3 border-b border-[#e4e4e7]">
               <Command className="w-4 h-4 text-[#365ce5] shrink-0" />
               <input
-                ref={cmdInputRef}
+                autoFocus ref={cmdInputRef}
                 value={cmdQuery}
                 onChange={(e) => {
                   setCmdQuery(e.target.value)
@@ -911,14 +935,14 @@ export default function DesktopStudioApp() {
                     executeCmd(cmdIndex)
                   }
                 }}
-                placeholder="搜索页面、流程、设置或指令"
+                placeholder={t('搜索页面、流程、设置或指令','Search pages, workflows, settings or commands')}
                 className="flex-1 min-w-0 bg-transparent text-sm text-[#18181b] placeholder-[#a1a1aa] focus:outline-none"
               />
               <kbd className="af-kbd">ESC</kbd>
             </div>
             <div className="max-h-[55vh] overflow-y-auto p-2 space-y-0.5">
               {cmdItems.length === 0 ? (
-                <div className="py-10 text-center text-xs text-[#71717a]">没有匹配的页面、流程或指令</div>
+                <div className="py-10 text-center text-xs text-[#71717a]">{t('没有匹配的页面、流程或指令','No results')}</div>
               ) : (
                 cmdItems.map((it, idx) => {
                   const Icon = it.icon
@@ -954,7 +978,7 @@ export default function DesktopStudioApp() {
               )}
             </div>
             <div className="px-4 py-2 border-t border-[#e4e4e7] bg-[#fafafa] flex items-center justify-between text-[11px] text-[#71717a]">
-              <span>↑↓ 选择 · Enter 执行</span>
+              <span>{t('↑↓ 选择 · Enter 执行','↑↓ Select · Enter to open')}</span>
               <span>Runfold Search Everywhere</span>
             </div>
           </div>

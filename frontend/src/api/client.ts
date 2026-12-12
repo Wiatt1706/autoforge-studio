@@ -193,6 +193,8 @@ export const api = {
   createDemoApproval: () => req<ApprovalItem>('/api/approvals/test-demo', { method: 'POST' }),
 
   // Consumable & Cycle Data Pools
+  previewImport: (text: string, csv_file: boolean) =>
+    req<unknown[]>('/api/pools/preview', {method: 'POST', body: JSON.stringify({text,csv_file})}),
   listPools: () => req<DataPool[]>('/api/pools'),
   getPool: (id: string) => req<DataPool>(`/api/pools/${encodeURIComponent(id)}`),
   createPool: (data: { name: string; description?: string; mode?: string; initial_items?: any[] }) =>

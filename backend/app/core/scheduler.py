@@ -12,10 +12,46 @@ from app.database import db
 from app.models import Schedule
 
 
+def cron_trigger(expr: str) -> CronTrigger:
+    """Use standard Sunday=0/7 numbering, with optional leading seconds."""
+    parts = expr.strip().split()
+    if len(parts) not in (5, 6):
+        raise ValueError("Expected five cron fields or six with seconds first")
+    minute, hour, day, month, weekday = parts[-5:]
+    days, nth = croniter.expand("0 0 * * " + weekday)
+    if nth:
+        raise ValueError("Unsupported weekday qualifier")
+    labels = ("sun", "mon", "tue", "wed", "thu", "fri", "sat")
+    dow = ",".join("*" if n == "*" else labels[n] for n in days[4])
+    return CronTrigger(second=parts[0] if len(parts) == 6 else 0, minute=minute,
+                       hour=hour, day=day, month=month, day_of_week=dow)
+
+
 def preview_cron_times(cron_expr: str, count: int = 5) -> list[str]:
-    base = datetime.now()
-    it = croniter(cron_expr.strip(), base)
-    return [it.get_next(datetime).strftime("%Y-%m-%d %H:%M:%S") for _ in range(count)]
+    trigger = cron_trigger(cron_expr)
+    now = datetime.now(trigger.timezone)
+    previous = None
+    times = []
+    for _ in range(count):
+        previous = trigger.get_next_fire_time(previous, previous or now)
+        if previous is None:
+            break
+        times.append(previous.strftime("%Y-%m-%d %H:%M:%S"))
+    if not times:
+        raise ValueError("No future occurrence")
+    return times
+
+
+def validate_schedule(sch):
+    if sch.trigger_type == "cron":
+        preview_cron_times(sch.cron_expr or "", 1)
+    elif sch.trigger_type == "interval":
+        if not sch.interval_seconds or sch.interval_seconds < 5:
+            raise ValueError("Minimum interval is 5 seconds")
+    else:
+        dt = datetime.fromisoformat((sch.run_at or "").replace("Z", "+00:00"))
+        if sch.enabled and dt <= datetime.now(dt.tzinfo):
+            raise ValueError("Select a future time on the host PC")
 
 
 class ScheduleManager:
@@ -67,13 +103,7 @@ class ScheduleManager:
         trigger: Any = None
         try:
             if sch.trigger_type == "cron" and sch.cron_expr:
-                parts = sch.cron_expr.strip().split()
-                if len(parts) == 5:
-                    minute, hour, day, month, dow = parts
-                    trigger = CronTrigger(minute=minute, hour=hour, day=day, month=month, day_of_week=dow)
-                elif len(parts) == 6:
-                    sec, minute, hour, day, month, dow = parts
-                    trigger = CronTrigger(second=sec, minute=minute, hour=hour, day=day, month=month, day_of_week=dow)
+                trigger = cron_trigger(sch.cron_expr)
             elif sch.trigger_type == "interval" and sch.interval_seconds:
                 trigger = IntervalTrigger(seconds=max(5, int(sch.interval_seconds)))
             elif sch.trigger_type == "once" and sch.run_at:

@@ -1,5 +1,8 @@
 from __future__ import annotations
+import csv
+import io
 import json
+from fastapi import Body
 from typing import Any
 from fastapi import APIRouter, HTTPException
 
@@ -51,6 +54,28 @@ def _parse_bulk_text(bulk_text: str, parse_json_lines: bool = True) -> list[Any]
                 pass
         items.append(ln)
     return items
+
+
+@router.post("/preview")
+def preview_import(text: str = Body(embed=True), csv_file: bool = Body(False, embed=True)):
+    text = text.lstrip("\ufeff")
+    if not csv_file:
+        return _parse_bulk_text(text)
+    try:
+        rows = csv.reader(io.StringIO(text, newline=""), strict=True)
+        fields = [h.strip() for h in next(rows, [])]
+        if not fields or not all(fields) or len(set(fields)) != len(fields):
+            raise HTTPException(422, "CSV 需要唯一且非空的列名 / Missing or duplicate CSV headers")
+        items = []
+        for row in rows:
+            if not row:
+                continue
+            if len(row) != len(fields):
+                raise HTTPException(422, f"CSV 列数不匹配 / Column mismatch at line {rows.line_num}")
+            items.append(dict(zip(fields, row)))
+        return items
+    except csv.Error as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @router.get("")

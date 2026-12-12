@@ -161,22 +161,30 @@ class ApprovalManager:
                     stop_checker()
                 if slot.event.wait(timeout=0.18):
                     return slot.payload or {"approved": False, "status": "cancelled", "text": ""}
-            # Timed out
-            db.resolve_approval_record(aid, status="timeout", response_text="")
-            self._emit("approval_resolved", {"id": aid, "status": "timeout"})
+            with self._lock:
+                if slot.event.is_set():
+                    return slot.payload
+                db.resolve_approval_record(aid, status="timeout", response_text="")
+                self._emit("approval_resolved", {"id": aid, "status": "timeout"})
             raise TimeoutError(f"人工审批「{title}」等待超过 {timeout_sec} 秒未响应")
         except Exception as e:
-            if not slot.event.is_set():
-                cur = db.get_approval(aid)
-                if cur and cur["status"] == "pending":
-                    db.resolve_approval_record(aid, status="cancelled", response_text=str(e))
-                    self._emit("approval_resolved", {"id": aid, "status": "cancelled"})
+            with self._lock:
+                if not slot.event.is_set():
+                    cur = db.get_approval(aid)
+                    if cur and cur["status"] == "pending":
+                        db.resolve_approval_record(aid, status="cancelled", response_text=str(e))
+                        self._emit("approval_resolved", {"id": aid, "status": "cancelled"})
             raise
         finally:
             with self._lock:
                 self._slots.pop(aid, None)
 
     def resolve_approval(self, approval_id: str, req: ApprovalResolveRequest) -> dict[str, Any]:
+        # The desktop, paired phone and timeout must agree on one final answer.
+        with self._lock:
+            return self._resolve_locked(approval_id, req)
+
+    def _resolve_locked(self, approval_id: str, req: ApprovalResolveRequest) -> dict[str, Any]:
         rec = db.get_approval(approval_id)
         if not rec:
             raise KeyError("审批任务不存在")
@@ -211,20 +219,18 @@ class ApprovalManager:
         text_val = req.text if req.text else (req.choice or "")
         updated = db.resolve_approval_record(approval_id, status=status, response_text=text_val, response_data=resp_data)
 
-        with self._lock:
-            slot = self._slots.get(approval_id)
-            if slot:
-                slot.payload = {
-                    "id": approval_id,
-                    "status": status,
-                    "approved": bool(req.approved),
-                    "text": text_val,
-                    "choice": req.choice,
-                    "point": resp_data.get("point"),
-                    "extra_vars": req.extra_vars or {},
-                }
-                slot.event.set()
-
+        slot = self._slots.get(approval_id)
+        if slot:
+            slot.payload = {
+                "id": approval_id,
+                "status": status,
+                "approved": bool(req.approved),
+                "text": text_val,
+                "choice": req.choice,
+                "point": resp_data.get("point"),
+                "extra_vars": req.extra_vars or {},
+            }
+            slot.event.set()
         self._emit("approval_resolved", updated or {"id": approval_id, "status": status})
         return updated or {"id": approval_id, "status": status}
 
