@@ -1,3 +1,4 @@
+import { switchLanguage, t } from './locale'
 import './studio.css'
 import { StudioNavigation, destinations, groups, useNavigation, type StudioTab } from './components/StudioNavigation'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -239,11 +240,14 @@ export default function DesktopStudioApp() {
   }, [cmdOpen])
 
   const openMobileModal = async () => {
-    setShowMobileModal(true)
+    setCopiedUrl(false)
     try {
-      setMobileInfo(await api.mobileInfo())
+      const info = await api.mobileInfo()
+      if (!info.mobile_url) throw new Error('Missing pairing URL')
+      setMobileInfo(info)
+      setShowMobileModal(true)
     } catch {
-      // ignore
+      notify(t('无法获取配对地址，请检查电脑连接后重试。','Pairing link unavailable. Check your connection and retry.'), 'error')
     }
   }
 
@@ -359,7 +363,10 @@ export default function DesktopStudioApp() {
     connect()
     return () => {
       clearTimeout(reconnectTimer)
-      ws?.close()
+      if (ws) {
+        ws.onopen = ws.onclose = ws.onerror = ws.onmessage = null
+        ws.close()
+      }
     }
   }, [notify, refreshAll])
 
@@ -368,17 +375,21 @@ export default function DesktopStudioApp() {
 
   const quickStartRecording = async () => {
     try {
+      const existing = await api.recorderStatus()
+      if (existing.recording || existing.save_failed) {
+        notify(t('请先完成或保存当前录制。','Finish or save the current recording first.'), 'warn')
+        return
+      }
       const now = new Date()
       const hh = String(now.getHours()).padStart(2, '0')
       const mm = String(now.getMinutes()).padStart(2, '0')
       const wf = await api.createWorkflow({
-        name: `录制流程 ${hh}:${mm}`,
-        description: '通过桌面录制生成',
+        name: `${t('录制流程','Recording')} ${hh}:${mm}`,
+        description: t('通过桌面录制生成','Created by recording'),
         steps: [],
       })
       await refreshAll()
       setSelectedWorkflowId(wf.id)
-      setActiveTab('editor')
       await api.recorderStart({
         record_delays: true,
         min_delay_ms: 400,
@@ -389,7 +400,8 @@ export default function DesktopStudioApp() {
         target_workflow_id: wf.id,
         show_pill: true,
       })
-      notify('已开启录制。点「步骤」查看最近动作，按 Esc 完成', 'success')
+      setActiveTab('editor')
+      notify(t('已开启录制。点「步骤」查看最近动作，按 Esc 完成','Recording. Select Steps to review, Esc to finish.'), 'success')
     } catch (e: any) {
       notify(e.message || '启动录制失败', 'error')
     }
@@ -523,7 +535,7 @@ export default function DesktopStudioApp() {
 
   return (
     <TooltipProvider delayDuration={250}>
-    <div className="h-dvh w-full flex bg-[#f4f7f5] text-[#18181b] overflow-hidden select-none">
+    <div className="studio-frame h-dvh w-full flex bg-[#f4f6fb] text-[#18181b] overflow-hidden select-none">
       <StudioNavigation layout={navigation} active={activeTab} onSelect={setActiveTab}
         onSettings={() => openSettings()} pending={pendingApprovals} running={activeRuns.length}
         update={!!updateInfo?.has_update} />
@@ -537,7 +549,7 @@ export default function DesktopStudioApp() {
             {activeRuns.length > 0 ? (
               <div className="flex items-center gap-2 min-w-0">
                 <div className="flex min-w-0 items-center gap-2 px-3 py-1.5 rounded-full bg-[#e8f0fe] border border-[#c2e7ff] text-xs">
-                  <span className={`w-2 h-2 rounded-full ${activeRuns[0].paused ? 'bg-[#f9ab00]' : 'bg-[#087664] animate-pulse'}`} />
+                  <span className={`w-2 h-2 rounded-full ${activeRuns[0].paused ? 'bg-[#f9ab00]' : 'bg-[#365ce5] animate-pulse'}`} />
                   <span className="text-[#174ea6] font-medium truncate min-w-0 max-w-xs">
                     {activeRuns[0].paused ? '已暂停 · ' : '执行中 · '}
                     {activeRuns[0].workflow_name}
@@ -573,6 +585,7 @@ export default function DesktopStudioApp() {
 
           {/* Center-Right: JetBrains Search Everywhere Trigger + Essential Utilities */}
           <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+            <button className="text-xs font-semibold px-2" title={t('切换至英文 · 刷新界面','Switch to Chinese · Reload')} onClick={switchLanguage}>{t('EN','中文')}</button>
             <button
               onClick={() => {
                 setCmdOpen(true)
@@ -584,7 +597,7 @@ export default function DesktopStudioApp() {
               title="按 Ctrl+K 快速搜索流程、标准案例与工具"
             >
               <Search className="w-3.5 h-3.5 text-[#5f6368] shrink-0" />
-              <span className="hidden md:inline truncate">搜索流程、页面和指令</span>
+              <span className="hidden md:inline truncate">{t('搜索流程、页面和指令','Search workflows')}</span>
               <span className="ml-auto hidden md:inline"><kbd className="af-kbd">Ctrl K</kbd></span>
             </button>
 
@@ -595,13 +608,13 @@ export default function DesktopStudioApp() {
                   <Button
                     variant="ghost"
                     size="icon"
-                    aria-label="连接手机" onClick={openMobileModal}
+                    aria-label={t('连接手机','Pair phone')} onClick={openMobileModal}
                     className="relative h-8 w-8 rounded-lg text-[#52525b] hover:text-[#18181b] hover:bg-[#f4f4f5]"
                   >
                     <Smartphone className="w-4 h-4" />
                   </Button>
                 </TooltipTrigger>
-                <TooltipContent>连接手机</TooltipContent>
+                <TooltipContent>{t('连接手机','Pair phone')}</TooltipContent>
               </Tooltip>
 
               <Tooltip>
@@ -614,7 +627,7 @@ export default function DesktopStudioApp() {
                   >
                     <Terminal className="w-4 h-4" />
                     {liveLogs.length > 0 && !consoleOpen && (
-                      <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-[#087664]" />
+                      <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-[#365ce5]" />
                     )}
                   </Button>
                 </TooltipTrigger>
@@ -654,7 +667,7 @@ export default function DesktopStudioApp() {
         {/* Active View */}
         <main className="flex-1 min-h-0 overflow-hidden select-text">
           <React.Suspense fallback={<LoadingView />}>
-            {activeTab === 'dashboard' && (
+            <div className="h-full" hidden={activeTab !== 'dashboard'}>
               <DashboardView
                 onRefresh={refreshAll}
                 stats={stats}
@@ -666,7 +679,9 @@ export default function DesktopStudioApp() {
                 }}
                 onQuickRecord={quickStartRecording}
                 onNavigate={(tab) => {
-                  if (tab === 'vault') {
+                  if (tab === 'ai') {
+                    openSettings('ai')
+                  } else if (tab === 'vault') {
                     openSettings('general')
                   } else {
                     setActiveTab(tab as StudioTab)
@@ -678,7 +693,7 @@ export default function DesktopStudioApp() {
                 }}
                 onNotify={notify}
               />
-            )}
+            </div>
             {activeTab === 'editor' && (
               <WorkflowWorkbench
                 workflows={workflows}
@@ -762,11 +777,11 @@ export default function DesktopStudioApp() {
               title="上下拖拽调整日志高度"
               className="group/resizer absolute top-0 inset-x-0 h-1.5 cursor-row-resize hover:bg-[#3b82f6]/40 transition-colors flex items-center justify-center z-10"
             >
-              <span className="w-9 h-[3px] rounded-full bg-transparent group-hover/resizer:bg-[#087664] transition-colors" />
+              <span className="w-9 h-[3px] rounded-full bg-transparent group-hover/resizer:bg-[#365ce5] transition-colors" />
             </div>
             <div className="px-4 py-1.5 border-b border-slate-100 bg-[#f8fafd] flex items-center justify-between text-xs">
               <span className="font-medium text-[#202124] flex items-center gap-1.5">
-                <Terminal className="w-3.5 h-3.5 text-[#087664]" /> 实时运行日志
+                <Terminal className="w-3.5 h-3.5 text-[#365ce5]" /> 实时运行日志
                 <span className="font-mono text-[10px] text-[#5f6368]">({liveLogs.length})</span>
               </span>
               <div className="flex items-center gap-2">
@@ -810,7 +825,7 @@ export default function DesktopStudioApp() {
           <div className="flex items-center gap-4 min-w-0">
             <span className={`flex items-center gap-1.5 ${wsConnected ? 'text-[#15803d]' : 'text-[#dc2626]'}`}>
               <span className={`w-1.5 h-1.5 rounded-full ${wsConnected ? 'bg-[#16a34a]' : 'bg-[#dc2626]'}`} />
-              {wsConnected ? '引擎在线' : '引擎离线'}
+              {wsConnected ? t('引擎在线','Connected') : t('引擎离线','Offline')}
               {envInfo?.mode === 'dev' && <span className="font-mono text-amber-700">DEV {envInfo.port}</span>}
             </span>
             {isAdmin !== null && (
@@ -822,7 +837,7 @@ export default function DesktopStudioApp() {
                     : '当前为标准用户权限；如需自动化向日葵等管理员软件，请右键「启动_AutoForge.bat」以管理员身份运行'
                 }
               >
-                {isAdmin ? '管理员' : '标准权限'}
+                {isAdmin ? t('管理员','Admin') : t('标准权限','Standard')}
               </span>
             )}
             <button
@@ -830,29 +845,29 @@ export default function DesktopStudioApp() {
               className="hidden md:inline text-[#52525b] hover:text-[#18181b] transition tabular-nums"
               title="查看并发槽位与防撞车队列"
             >
-              桌面锁: {stats?.queue?.desktop_busy ? '占用' : '空闲'} · 后台: {stats?.queue?.background_running ?? 0}/
+              {t('桌面锁:','Desktop:')} {stats?.queue?.desktop_busy ? t('占用','Busy') : t('空闲','Idle')} · {t('后台:','Workers:')} {stats?.queue?.background_running ?? 0}/
               {stats?.queue?.max_background_workers ?? 4}
               {(stats?.queue?.queued_count || 0) > 0 ? ` · 排队 ${stats?.queue?.queued_count}` : ''}
             </button>
           </div>
           <div className="flex items-center gap-3 shrink-0">
             {deviceId && (
-              <button onClick={openMobileModal} className="hidden xl:inline text-[#52525b] hover:text-[#087664] transition" title="点击打开手机配对二维码与云中继设置">
-                设备码: {deviceId}
+              <button onClick={openMobileModal} className="hidden xl:inline text-[#52525b] hover:text-[#365ce5] transition" title="点击打开手机配对二维码与云中继设置">
+                {t('设备码:','Device:')} {deviceId}
               </button>
             )}
             <button
               onClick={() => openSettings('updates')}
-              className={`inline-flex items-center gap-1.5 hover:text-[#087664] transition ${
-                updateInfo?.has_update ? 'text-[#075f54] font-semibold' : 'text-[#71717a]'
+              className={`inline-flex items-center gap-1.5 hover:text-[#365ce5] transition ${
+                updateInfo?.has_update ? 'text-[#2542be] font-semibold' : 'text-[#71717a]'
               }`}
               title={updateInfo?.has_update ? `发现新版本 v${updateInfo.latest_version}，点击打开设置升级` : '点击查看软件版本与更新'}
             >
-              {updateInfo?.has_update && <span className="w-1.5 h-1.5 rounded-full bg-[#087664] animate-pulse" />}
+              {updateInfo?.has_update && <span className="w-1.5 h-1.5 rounded-full bg-[#365ce5] animate-pulse" />}
               v{updateInfo?.current_version || APP_VERSION}
               {updateInfo?.has_update ? ` → v${updateInfo.latest_version}` : ''}
             </button>
-            <span className="hidden lg:inline text-[#a1a1aa]">F12 急停</span>
+            <span className="hidden lg:inline text-[#a1a1aa]">{t('F12 急停','F12 Stop all')}</span>
           </div>
         </footer>
       </div>
@@ -875,7 +890,7 @@ export default function DesktopStudioApp() {
         >
           <div className="w-full max-w-xl bg-white rounded-2xl border border-[#e4e4e7] shadow-2xl overflow-hidden" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center gap-3 px-4 py-3 border-b border-[#e4e4e7]">
-              <Command className="w-4 h-4 text-[#087664] shrink-0" />
+              <Command className="w-4 h-4 text-[#365ce5] shrink-0" />
               <input
                 ref={cmdInputRef}
                 value={cmdQuery}
@@ -915,12 +930,12 @@ export default function DesktopStudioApp() {
                       onMouseMove={() => setCmdIndex(idx)}
                       onClick={() => executeCmd(idx)}
                       className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition ${
-                        selected ? 'bg-[#e8f6f1] text-[#075f54]' : 'text-[#27272a] hover:bg-[#f4f4f5]'
+                        selected ? 'bg-[#ebf1ff] text-[#2542be]' : 'text-[#27272a] hover:bg-[#f4f4f5]'
                       }`}
                     >
                       <div
                         className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
-                          selected ? 'bg-[#d7f0e6] text-[#075f54]' : 'bg-[#f4f4f5] text-[#52525b]'
+                          selected ? 'bg-[#deeaff] text-[#2542be]' : 'bg-[#f4f4f5] text-[#52525b]'
                         }`}
                       >
                         <Icon className="w-3.5 h-3.5" />
@@ -932,7 +947,7 @@ export default function DesktopStudioApp() {
                       <span className="text-[10px] px-2 py-0.5 rounded-md bg-[#f4f4f5] border border-[#e4e4e7] text-[#52525b] shrink-0">
                         {it.group}
                       </span>
-                      {selected && <ArrowRight className="w-3.5 h-3.5 text-[#087664] shrink-0" />}
+                      {selected && <ArrowRight className="w-3.5 h-3.5 text-[#365ce5] shrink-0" />}
                     </button>
                   )
                 })
@@ -940,7 +955,7 @@ export default function DesktopStudioApp() {
             </div>
             <div className="px-4 py-2 border-t border-[#e4e4e7] bg-[#fafafa] flex items-center justify-between text-[11px] text-[#71717a]">
               <span>↑↓ 选择 · Enter 执行</span>
-              <span>Orlume Search Everywhere</span>
+              <span>Runfold Search Everywhere</span>
             </div>
           </div>
         </div>
@@ -959,8 +974,8 @@ export default function DesktopStudioApp() {
                   <Smartphone className="w-4 h-4 text-[#7c3aed]" />
                 </div>
                 <div>
-                  <div className="text-sm font-semibold text-[#18181b]">连接手机伴侣客户端</div>
-                  <div className="text-[11px] text-[#71717a]">支持局域网直连与 4G/5G 公网加密穿透</div>
+                  <div className="text-sm font-semibold text-[#18181b]">{t('连接手机伴侣客户端','Pair your phone')}</div>
+                  <div className="text-[11px] text-[#71717a]">{t('支持局域网直连与 4G/5G 公网加密穿透','Connect over Wi-Fi or an HTTPS tunnel')}</div>
                 </div>
               </div>
               <button onClick={() => setShowMobileModal(false)} className="af-btn-ghost p-1.5">
@@ -979,17 +994,17 @@ export default function DesktopStudioApp() {
                 <div className="min-w-0">
                   <div className="text-xs font-semibold text-[#18181b]">
                     {mobileInfo?.access_mode === 'cloud_relay'
-                      ? `云端多用户中继已在线（设备 ${mobileInfo.device_id}）`
+                      ? `${t('云中继已连接','Cloud relay connected')} · ${mobileInfo.device_id}`
                       : mobileInfo?.access_mode === 'tunnel'
-                      ? '公网 4G/5G HTTPS 穿透已开启'
+                      ? t('公网 4G/5G HTTPS 穿透已开启','HTTPS tunnel active')
                       : mobileInfo?.access_mode === 'custom_public'
-                      ? '已绑定固定公网域名'
-                      : '当前仅限同一 Wi-Fi 局域网访问'}
+                      ? t('已绑定固定公网域名','Custom domain connected')
+                      : t('当前仅限同一 Wi-Fi 局域网访问','Same Wi-Fi network only')}
                   </div>
                   <div className="text-[11px] text-[#52525b] mt-0.5">
                     {mobileInfo?.access_mode === 'cloud_relay' || mobileInfo?.access_mode === 'tunnel'
-                      ? `已启用 6 位口令 PIN (${mobileInfo.mobile_pin}) · 已持久化，关机重启电脑后自动恢复`
-                      : '点击开启 4G/5G 穿透（已内置免安装组件，开启后关机重启自动恢复）；配置固定 Token 可永久固定域名'}
+                      ? `PIN · ${mobileInfo.mobile_pin}`
+                      : t('点击开启 4G/5G 穿透（已内置免安装组件，开启后关机重启自动恢复）；配置固定 Token 可永久固定域名','Enable the tunnel for remote access. It restarts automatically with your PC.')}
                   </div>
                 </div>
                 {mobileInfo?.tunnel?.running ? (
@@ -1002,7 +1017,7 @@ export default function DesktopStudioApp() {
                       try {
                         const res = await api.tunnelStop()
                         setMobileInfo(res.mobile_info)
-                        notify('已关闭公网穿透', 'info')
+                        notify(t('已关闭公网穿透','Tunnel disabled'), 'info')
                       } catch (e: any) {
                         notify(e.message, 'error')
                       } finally {
@@ -1011,7 +1026,7 @@ export default function DesktopStudioApp() {
                     }}
                     className="shrink-0"
                   >
-                    关闭穿透
+                    {t('关闭穿透','Disable tunnel')}
                   </Button>
                 ) : (
                   <Button
@@ -1033,7 +1048,7 @@ export default function DesktopStudioApp() {
                     }}
                     className="shrink-0"
                   >
-                    {tunnelBusy ? '连接中...' : '开启 4G/5G 穿透'}
+                    {tunnelBusy ? t('连接中...','Connecting…') : t('开启 4G/5G 穿透','Enable tunnel')}
                   </Button>
                 )}
               </div>
@@ -1052,28 +1067,33 @@ export default function DesktopStudioApp() {
             <div className="space-y-2.5">
               <Button
                 variant="brand"
-                onClick={() => {
+                onClick={async () => {
                   const link = buildUniversalPairingLink(mobileInfo?.mobile_url || `${window.location.origin}/mobile`, mobileInfo?.device_name)
-                  navigator.clipboard.writeText(link)
+                  try {
+                    await navigator.clipboard.writeText(link)
+                  } catch {
+                    notify(t('无法访问剪贴板，请手动复制下方链接。','Clipboard unavailable. Copy the link below manually.'), 'warn')
+                    return
+                  }
                   setCopiedUrl(true)
-                  notify('已复制配对口令，手机端一键粘贴即可秒连！', 'success')
+                  notify(t('已复制配对口令，手机端一键粘贴即可秒连！','Pairing link copied.'), 'success')
                   setTimeout(() => setCopiedUrl(false), 2200)
                 }}
                 className="w-full h-10 text-xs font-semibold"
               >
                 {copiedUrl ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                {copiedUrl ? '已复制配对链接（发到手机直接粘贴即可）' : '一键复制配对链接（含安全口令 · 手机粘贴即连）'}
+                {copiedUrl ? t('已复制配对链接（发到手机直接粘贴即可）','Pairing link copied') : t('一键复制配对链接（含安全口令 · 手机粘贴即连）','Copy pairing link with PIN')}
               </Button>
               <input
                 readOnly
-                className="af-input font-mono text-[11px] text-[#075f54]"
+                className="af-input font-mono text-[11px] text-[#2542be]"
                 value={buildUniversalPairingLink(mobileInfo?.mobile_url || `${window.location.origin}/mobile`, mobileInfo?.device_name)}
               />
               {mobileInfo?.lan_url && mobileInfo.access_mode !== 'lan' && (
-                <div className="text-[11px] text-[#71717a] font-mono">局域网直连：{mobileInfo.lan_url}</div>
+                <div className="text-[11px] text-[#71717a] font-mono">{t('局域网直连：','Local network · ')}{mobileInfo.lan_url}</div>
               )}
               <div className="text-[11px] text-[#52525b] leading-relaxed">
-                在手机打开 <strong className="text-[#18181b]">Orlume 伴侣 App</strong>，点「扫一扫」扫上方二维码，或点「一键粘贴连接」即可自动绑定，无需手动填写参数。
+                {t('用 Runfold 手机伴侣扫码或粘贴链接。配对链接包含访问口令，请勿转发。','Scan the code or paste the link in Runfold Companion. The link contains your PIN. Keep it private.')}
               </div>
             </div>
 
@@ -1084,13 +1104,13 @@ export default function DesktopStudioApp() {
                 onClick={async () => {
                   await api.createDemoApproval()
                   await refreshAll()
-                  notify('已推送一条模拟截图协助到手机端', 'success')
+                  notify(t('已推送一条模拟截图协助到手机端','Test request sent'), 'success')
                 }}
               >
-                <BellRing className="w-3.5 h-3.5 text-[#7c3aed]" /> 发送模拟协助测试
+                <BellRing className="w-3.5 h-3.5 text-[#7c3aed]" /> {t('发送模拟协助测试','Test request')}
               </Button>
               <a href="/mobile" target="_blank" rel="noreferrer" className="af-btn-primary text-xs">
-                <ExternalLink className="w-3.5 h-3.5" /> 本机预览手机端
+                <ExternalLink className="w-3.5 h-3.5" /> {t('本机预览手机端','Preview on PC')}
               </a>
             </div>
           </div>
@@ -1120,7 +1140,7 @@ export default function DesktopStudioApp() {
                   ? 'bg-[#d93025]'
                   : t.level === 'warn'
                   ? 'bg-[#f9ab00]'
-                  : 'bg-[#087664]'
+                  : 'bg-[#365ce5]'
               }`}
             />
             <span className="font-medium">{t.message}</span>

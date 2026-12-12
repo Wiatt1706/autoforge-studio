@@ -1,3 +1,4 @@
+import { t as tr } from '../../locale'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowUpRight,
@@ -973,7 +974,7 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
                     setActiveMatchIdx((prev) => (prev + dir + matchCount) % matchCount)
                   }
                 }}
-                placeholder="筛选步骤 / 变量..."
+                placeholder={tr('筛选步骤 / 变量...', 'Find step or variable…')}
                 title="Enter 下一个命中 · Shift+Enter 上一个 · Esc 退出搜索"
                 className="w-full h-7 pl-8 pr-6 rounded-lg bg-[#f4f5f8] border border-transparent focus:border-[#2563eb]/45 focus:bg-white text-[11.5px] text-[#18181b] placeholder:text-[#94a3b8] focus:outline-none focus:ring-2 focus:ring-[#2563eb]/12 transition"
               />
@@ -1136,9 +1137,9 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
                   </svg>
                 </div>
                 <div className="flex items-center gap-2 text-[11px] text-[#64748b] min-w-0">
-                  <span className="font-semibold text-[#18181b] shrink-0">流程起点</span>
+                  <span className="font-semibold text-[#18181b] shrink-0">{tr('流程起点', 'Start')}</span>
                   <span className="text-[10.5px] text-[#94a3b8] truncate">
-                    {isSplitView ? '点击行号设置断点' : '点击行号设置断点 · 双击名称改名 · 拖动步骤排序'}
+                    {isSplitView ? tr('点击行号设置断点', 'Click a number to add a breakpoint') : tr('点击行号设置断点 · 双击名称改名 · 拖动步骤排序', 'Click a number for a breakpoint · Double-click to rename · Drag to reorder')}
                   </span>
                 </div>
               </div>
@@ -1360,7 +1361,7 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
 
                 <div className="flex-1 flex items-center gap-1.5 flex-wrap" data-drop-body>
                   <ActionPickerPopover
-                    title="在流程末尾追加新步骤"
+                    title={tr('在流程末尾追加新步骤', 'Append a step')}
                     onSelect={(t) => callbacks.onInsertAt(null, null, t)}
                     align="start"
                     trigger={
@@ -1368,7 +1369,7 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
                         type="button"
                         className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-xl border border-dashed border-[#cbd5e1] hover:border-[#2563eb] bg-white hover:bg-[#f4f8ff] text-xs font-medium text-[#475569] hover:text-[#1d4ed8] transition"
                       >
-                        <Plus className="w-3.5 h-3.5" /> 追加新步骤
+                        <Plus className="w-3.5 h-3.5" /> {tr('追加新步骤', 'Add a step')}
                       </button>
                     }
                   />

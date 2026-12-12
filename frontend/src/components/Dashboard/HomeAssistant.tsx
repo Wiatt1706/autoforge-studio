@@ -1,86 +1,113 @@
-import { useEffect, useRef, useState } from 'react'
-import { ArrowUp, Loader2, Plus, Sparkles, Play } from 'lucide-react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { ArrowUp, ArrowUpRight, Loader2, Plus, Square, Settings2, ListFilter, Globe, Timer } from 'lucide-react'
 import { api, type WorkflowPlan } from '../../api/client'
 import type { Workflow, WorkflowStep } from '../../types'
-import { Button } from '../ui/button'
+import { t } from '../../locale'
 
 type Props = {
+  children: ReactNode
   workflows: Workflow[]
+  configure: () => void
   refresh: () => Promise<void>
   open: (id: string) => void
   run: (workflow: Workflow) => Promise<boolean>
 }
+type Turn = { user: string; assistant: string }
+const labels: Record<string,string> = {
+  web_goto:'Open page', web_click:'Click element', web_input:'Fill field', web_wait:'Wait for element',
+  web_extract:'Read text', window_activate:'Focus window', uia_click:'Click control', uia_set_text:'Set text',
+  uia_get_text:'Read control', text_input:'Type', log_message:'Log', set_var:'Set variable',
+  wait:'Wait', loop:'Repeat', condition_if:'If',
+}
 
 function Preview({ steps }: { steps: WorkflowStep[] }) {
-  return <ol className="space-y-1 border-l border-blue-100 pl-3">
+  return <ol>
     {steps.map(step => <li key={step.id}>
-      <span className="font-medium">{step.name} </span>
-      <span className="text-zinc-500 break-all">{step.type === 'wait' ? step.params.ms + ' 毫秒' :
+      <strong>{t(step.name, labels[step.type] || step.name)}</strong>
+      <span>{step.type === 'wait' ? step.params.ms + ' ms' :
         Object.entries(step.params).filter(([key]) => !['window_state','on_item_error','loop_mode','cond_type'].includes(key))
           .map(([,value]) => String(value)).join(' · ')}</span>
       {!!step.children.length && <Preview steps={step.children} />}
-      {!!step.else_children.length && <><span>否则</span><Preview steps={step.else_children} /></>}
+      {!!step.else_children.length && <>{t('否则','Otherwise')}<Preview steps={step.else_children} /></>}
     </li>)}
   </ol>
 }
 
-export function HomeAssistant({ workflows, refresh, open, run }: Props) {
+export function HomeAssistant({ children, workflows, refresh, open, run, configure }: Props) {
   const [input, setInput] = useState('')
-  const [messages, setMessages] = useState<string[]>([])
-  const [context, setContext] = useState('')
+  const [turns, setTurns] = useState<Turn[]>([])
   const [plan, setPlan] = useState<WorkflowPlan>()
-  const [matches, setMatches] = useState<Workflow[]>([])
+  const [matches, setMatches] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
+  const [pending, setPending] = useState('')
   const [error, setError] = useState('')
+  const [needsModel, setNeedsModel] = useState(false)
+  const composer = useRef<HTMLTextAreaElement>(null)
   const log = useRef<HTMLDivElement>(null)
   const request = useRef<AbortController>()
+  const started = !!(turns.length || pending || error)
   useEffect(() => () => request.current?.abort(), [])
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight
-  }, [messages, matches, busy])
+  }, [turns, busy, error])
+  useEffect(() => {
+    const box = composer.current
+    if (box) {
+      box.style.height = 'auto'
+      box.style.height = Math.min(140,box.scrollHeight) + 'px'
+    }
+  }, [input, started])
 
   function reset() {
-    setMessages([])
+    setTurns([])
     setPlan(undefined)
     setMatches([])
     setInput('')
-    setContext('')
     setError('')
+    setNeedsModel(false)
+    composer.current?.focus()
   }
-
-  async function send() {
-    const text = input.trim()
+  function append(user: string, assistant: string) {
+    setTurns(old => [...old, { user, assistant }])
+  }
+  async function send(text = input.trim()) {
     if (!text || busy) return
     setError('')
-    setMatches([])
+    setNeedsModel(false)
     setInput('')
-    const answer = (reply: string) => setMessages(old => [...old, text, reply])
+    setPending(text)
     setBusy(true)
-    request.current = new AbortController()
-    const prompt = context + text
+    const controller = new AbortController()
+    request.current = controller
     try {
-      const result = await api.planHome(prompt, plan?.draft, request.current.signal)
-      if ('run_name' in result) {
+      const result = await api.planHome(text, plan?.draft, controller.signal,
+        turns.slice(-4).map(({user,assistant}) => ({user:user.slice(0,500), assistant:assistant.slice(0,500)})))
+      if (controller.signal.aborted) { setInput(text); return }
+      setMatches([])
+      if ('reply' in result) append(text, result.reply)
+      else if ('question' in result) append(text, result.question)
+      else if ('run_name' in result) {
         const term = result.run_name.toLowerCase()
         const exact = workflows.filter(w => w.name.toLowerCase() === term)
         const found = exact.length ? exact : workflows.filter(w => w.name.toLowerCase().includes(term))
-        setContext('')
-        setPlan(undefined)
-        setMatches(found)
-        answer(found.length ? '请选择要运行的流程' : '没有找到匹配流程，输入「运行流程」查看全部。')
-      } else if ('question' in result) {
-        setContext((prompt + '\n' + result.question + '\n').slice(-1200))
-        answer(result.question)
+        setMatches(found.map(w => w.id))
+        append(text, found.length ? t('选择要打开或运行的流程。','Choose a workflow to open or run.') :
+          t('没有匹配的流程，试试「运行流程」。','No matches. Try “List workflows”.'))
       } else {
-        setContext('')
-        const name = plan?.name || result.name
-        setPlan({...result, name})
-        answer((result.source === 'local' ? '本地生成' : 'AI 生成') + ' · ' + name)
+        setPlan({...result, name:plan?.name || result.name})
+        append(text, plan ? t('已更新步骤，可以继续调整。','I updated the steps. Review them or ask for another change.') :
+          t('流程草稿已生成。你可以继续修改，或保存到编辑器。','Here’s a draft. Refine it here or save it to the editor.'))
       }
     } catch (e: any) {
       setInput(text)
-      setError(e.message)
-    } finally { setBusy(false) }
+      setNeedsModel(e.status === 409 || e.status === 502)
+      if (!controller.signal.aborted) setError(e.status === 409 ? t(e.message,'Connect an AI model for this request, or try a local example.') :
+        e.status === 502 ? t(e.message,'The model did not respond. Check your settings and try again.') : e.message)
+    } finally {
+      setPending('')
+      setBusy(false)
+      requestAnimationFrame(() => composer.current?.focus())
+    }
   }
 
   async function save() {
@@ -90,9 +117,10 @@ export function HomeAssistant({ workflows, refresh, open, run }: Props) {
     try {
       const w = await api.createWorkflow({ name: plan.name.trim(), steps: plan.steps, mode: 'steps' })
       setPlan(undefined)
-      setMatches([w])
-      setMessages(old => [...old, '创建流程', '已保存，可编辑或运行'])
+      setMatches([w.id])
+      append(t('保存并编辑','Save and edit'), t('流程已保存。','Workflow saved.'))
       await refresh()
+      open(w.id)
     } catch (e: any) { setError(e.message) }
     finally { setBusy(false) }
   }
@@ -102,48 +130,56 @@ export function HomeAssistant({ workflows, refresh, open, run }: Props) {
     try {
       if (await run(w)) {
         setMatches([])
-        setMessages(old => [...old, '运行「' + w.name + '」', '已启动，按 F12 可停止'])
+        append(t('运行 ','Run ') + w.name, t('已启动，按 F12 停止。','Started. Press F12 to stop.'))
       }
     } finally { setBusy(false) }
   }
 
-  return <section className="orlume-landscape rounded-3xl border border-blue-100 p-5 sm:p-7 shadow-sm">
-    <div className="flex items-center justify-between gap-2 mb-4">
-      <h1 className="flex items-center gap-3 text-lg font-semibold tracking-tight text-zinc-900">
-        <span className="grid place-items-center size-9 bg-blue-600 text-white rounded-xl"><Sparkles size={19} /></span>
-        AI 流程助手
-      </h1>
-      <Button variant="ghost" className="bg-white/85" size="sm" onClick={reset} disabled={busy}><Plus size={14} />新对话</Button>
-    </div>
-    <div ref={log} role="log" className="max-h-72 overflow-y-auto text-[13px] text-zinc-700 space-y-3">
-      {messages.map((m,i) => <p key={i} className={i%2 ? 'break-words' : 'ml-auto w-fit max-w-[85%] break-words rounded-2xl rounded-br-sm px-4 py-2 bg-blue-600 text-white'}>{m}</p>)}
-      {plan && !context && <div className="rounded-xl p-3 bg-white border border-zinc-200 space-y-3">
-        <Preview steps={plan.steps} />
-        <div className="flex gap-2">
-          <input aria-label="流程名称" className="af-input min-w-0" maxLength={48} value={plan.name} onChange={e => setPlan({...plan, name:e.target.value})}/>
-          <Button variant="brand" size="sm" disabled={busy || !plan.name.trim()} onClick={save}>创建流程</Button>
-        </div>
+  return <section className="chat" data-started={started}>
+    {started ? <div className="chat-top"><strong>Runfold</strong>
+      <button onClick={reset} disabled={busy}><Plus/>{t('新对话','New chat')}</button></div> :
+      <div className="welcome">
+        <img src="./icon.svg" alt=""/>
+        <h1>{t('今天想自动化什么？','What would you like to automate?')}</h1>
+        <p>{t('描述你的工作，我会把它拆成可编辑的步骤。','Describe a task and I’ll turn it into editable steps.')}</p>
       </div>}
-      {matches.map(w => <div key={w.id} className="flex items-center gap-2 rounded-xl border border-blue-100 bg-white px-3 py-2">
-        <button className="text-left flex-1 truncate hover:text-blue-600" onClick={() => open(w.id)}>{w.name} · {w.mode === 'script' ? '脚本' : w.steps.length + ' 步'}{matches.length > 1 && ' · ' + w.id.slice(0,6)}</button>
-        <Button size="sm" variant="outline" onClick={() => open(w.id)}>编辑</Button>
-        <Button size="sm" variant="brand" disabled={busy} onClick={() => launch(w)}><Play size={13}/>确认运行</Button>
+    {started && <div className="thread" ref={log} role="log">
+      {turns.map(({user,assistant},i) => <div key={i}>
+        <p className="bubble">{user}</p><div className="reply"><img src="./icon.svg" alt="Runfold"/><p>{assistant}</p></div>
       </div>)}
-      {busy && <Loader2 className="animate-spin text-blue-600" size={16}/>}
-      {error && <p role="alert" className="text-red-600">{error}</p>}
-    </div>
-    <div className="mt-3 flex items-end gap-2 rounded-2xl border border-zinc-200 bg-white p-3 shadow-sm focus-within:border-blue-400 focus-within:ring-2 ring-blue-100">
-      <textarea aria-label="描述流程" rows={2} value={input} disabled={busy} maxLength={Math.max(0,1600-context.length)}
-        placeholder={context ? '补充信息…' : plan ? '继续调整，例如把等待改成 3 秒' : '想自动完成什么？描述步骤，或输入「运行 + 流程名」'}
-        className="flex-1 min-w-0 resize-none bg-transparent p-1 text-sm outline-none"
+      {plan && <div className="plan glass">
+        <small>{plan.source === 'ai' ? t('AI 草稿','AI draft') : t('本地草稿','Local draft')}</small>
+        <input aria-label={t('流程名称','Workflow name')} maxLength={48} value={plan.name} onChange={e => setPlan({...plan, name:e.target.value})}/>
+        <Preview steps={plan.steps} />
+        <button className="primary" disabled={busy || !plan.name.trim()} onClick={save}>{t('保存并进入编辑器','Save and open editor')}<ArrowUpRight/></button>
+      </div>}
+      {workflows.filter(w => matches.includes(w.id)).map(w => <div key={w.id} className="match glass">
+        <button onClick={() => open(w.id)}>{w.name}<ArrowUpRight/></button>
+        <button className="primary" disabled={busy} onClick={() => launch(w)}>{t('确认运行','Confirm run')}</button>
+      </div>)}
+      {pending && <p className="bubble">{pending}</p>}
+      {busy && <div role="status" className="reply"><Loader2 className="animate-spin"/>{pending ? t('正在分析任务…','Working on your request…') : t('处理中…','Working…')}</div>}
+      {error && <div role="alert">{error} {needsModel && <button onClick={configure}>{t('配置 AI 模型','Configure AI')}</button>}</div>}
+    </div>}
+    <div className="composer glass">
+      <textarea ref={composer} aria-label={t('描述流程','Describe a task')} rows={1} value={input} disabled={busy} maxLength={1600}
+        placeholder={plan?.draft.some(row => Array.isArray(row) && row[0] === 'wait') ? t('调整步骤，例如把等待改成 3 秒','Try “Change the wait to 3 seconds”') : t('描述要做的事，或查找已有流程…','Describe a task or find an existing workflow…')}
         onChange={e => setInput(e.target.value)} onKeyDown={e => {
           if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send() }
         }}/>
-      <button aria-label="发送" onClick={send} disabled={busy || !input.trim()} className="grid place-items-center size-9 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:bg-zinc-200 text-white"><ArrowUp size={19}/></button>
+      <div>
+        <button onClick={configure}><Settings2/>{t('模型设置','Model settings')}</button>
+        {pending ? <button className="send" aria-label={t('取消','Cancel')} onClick={() => request.current?.abort()}><Square fill="currentColor"/></button> :
+          <button className="send" aria-label={t('发送','Send')} onClick={() => send()} disabled={busy || !input.trim()}><ArrowUp/></button>}
+      </div>
     </div>
-    {!messages.length && <div className="mt-3 flex flex-wrap gap-2">
-      {['全屏打开 https://example.com', '等待 2 秒，然后输出日志：完成', '运行流程'].map(t =>
-        <button key={t} disabled={busy} className="rounded-full border border-zinc-200 bg-white/80 px-3 py-1.5 text-xs text-zinc-600 hover:border-blue-300 hover:text-blue-600" onClick={() => setInput(t)}>{t}</button>)}
-    </div>}
+    {!started && <>
+      <div className="examples">
+        <button onClick={() => send(t('打开 https://example.com 并记录第一个标题','Open https://example.com and log the first heading'))}><Globe/>{t('提取网页标题','Extract a heading')}</button>
+        <button onClick={() => send(t('等待 2 秒，然后输出日志：完成','Wait 2 seconds, then log: Done'))}><Timer/>{t('等待并记录结果','Wait and log')}</button>
+        <button onClick={() => send(t('运行流程','List workflows'))}><ListFilter/>{t('查找流程','Find a workflow')}</button>
+      </div>
+      {children}
+    </>}
   </section>
 }

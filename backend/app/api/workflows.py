@@ -1,7 +1,7 @@
 from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
-from app.core.ai_bridge import AIBridge
+from app.core.ai_bridge import AIBridge, MissingModelConfig
 from app.core.editor_commands import EditorContext, plan_edits
 from app.core.workflow_planner import plan_workflow
 from app.core.code_sync import python_to_steps, steps_to_python
@@ -71,7 +71,13 @@ def update_workflow(workflow_id: str, data: WorkflowUpdate):
     return wf
 
 
+class HomeTurn(BaseModel):
+    user: str = Field(max_length=500)
+    assistant: str = Field(max_length=500)
+
+
 class PlanRequest(BaseModel):
+    history: list[HomeTurn] = Field(default_factory=list, max_length=4)
     home: bool = False
     editor: EditorContext | None = None
     prompt: str = Field(min_length=1, max_length=1600)
@@ -92,7 +98,10 @@ def generate_draft(req: PlanRequest):
             if req.draft:
                 raise ValueError("编辑操作和生成草稿不能混用")
             return plan_edits(req.prompt.strip(), req.editor, ask)
-        return plan_workflow(req.prompt.strip(), req.draft, ask, home=req.home)
+        return plan_workflow(req.prompt.strip(), req.draft, ask, home=req.home,
+                             history=[turn.model_dump() for turn in req.history])
+    except MissingModelConfig as exc:
+        raise HTTPException(409, "请先在系统设置中配置 AI 模型，或尝试本地指令。") from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     except Exception as exc:

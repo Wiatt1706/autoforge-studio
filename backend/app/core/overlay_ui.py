@@ -1,5 +1,5 @@
 """
-Orlume Studio — Modern Anti-Aliased Canvas Floating UI (Zero Retro Win32 Widgets)
+Runfold Studio — Modern Anti-Aliased Canvas Floating UI (Zero Retro Win32 Widgets)
 ====================================================================================
 - 2x-Supersampled Pillow (LANCZOS) anti-aliased pill buttons, custom geometric vector
   icons, shadcn-style toggle switches, segmented pill controls, and rounded input boxes.
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import locale
 import re
 import sys
 import threading
@@ -32,19 +33,19 @@ from PIL import Image, ImageDraw, ImageTk
 from app.core.input_engine import ensure_dpi_aware
 
 # ---- shadcn Daylight + Google Workspace Palette ----
-C_BG = "#FFFFFF"
-C_SUB = "#FAFAFA"
-C_MUTED_BG = "#F4F4F5"
-C_HOVER = "#E4E4E7"
-C_BORDER = "#E4E4E7"
+C_BG = "#F5F8FF"
+C_SUB = "#EAF1FF"
+C_MUTED_BG = "#E6EEFF"
+C_HOVER = "#D8E3F8"
+C_BORDER = "#D8E3F8"
 C_BORDER_STRONG = "#D4D4D8"
 
-C_INK = "#18181B"
-C_SEC = "#52525B"
-C_MUTED = "#71717A"
+C_INK = "#152144"
+C_SEC = "#38496C"
+C_MUTED = "#526383"
 
-C_BLUE = "#1A73E8"
-C_BLUE_HOVER = "#1557B0"
+C_BLUE = "#365CE5"
+C_BLUE_HOVER = "#2542BE"
 C_BLUE_TINT = "#EFF6FF"
 C_BLUE_BORDER = "#BFDBFE"
 C_BLUE_INK = "#1D4ED8"
@@ -75,7 +76,16 @@ WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_TOPMOST = 0x00000008
 WS_EX_NOACTIVATE = 0x08000000
 
-UI_FONT = "Microsoft YaHei UI"
+def _system_english() -> bool:
+    try:
+        lang = ctypes.windll.kernel32.GetUserDefaultUILanguage()
+        return (lang & 0x3ff) != 4
+    except (AttributeError, OSError):
+        return not (locale.getlocale()[0] or "en").lower().startswith(("zh", "chinese"))
+
+
+ENGLISH = _system_english()
+UI_FONT = "Segoe UI" if ENGLISH else "Microsoft YaHei UI"
 MONO_FONT = "Consolas"
 
 
@@ -679,7 +689,7 @@ def _open_inline_cropper(root: Any, on_done: Callable[[dict[str, Any]], None], s
     dimmed = ImageEnhance.Brightness(img).enhance(0.45)
 
     win = tk.Toplevel(root)
-    win.title("Orlume 区域框选")
+    win.title("Runfold 区域框选")
     win.overrideredirect(True)
     win.attributes("-topmost", True)
     win.geometry(f"{vw}x{vh}+{vx}+{vy}")
@@ -692,7 +702,7 @@ def _open_inline_cropper(root: Any, on_done: Callable[[dict[str, Any]], None], s
 
     banner_w = 500
     bx = (vw - banner_w) // 2
-    canvas.create_rectangle(bx, 18, bx + banner_w, 54, fill="#18181B", outline="#3B82F6", width=1)
+    canvas.create_rectangle(bx, 18, bx + banner_w, 54, fill="#152144", outline="#3B82F6", width=1)
     canvas.create_text(
         bx + banner_w // 2,
         36,
@@ -831,7 +841,7 @@ def _open_inline_point_picker(root: Any, on_done: Callable[[dict[str, Any]], Non
     dimmed = ImageEnhance.Brightness(img).enhance(0.82)
 
     win = tk.Toplevel(root)
-    win.title("Orlume 屏幕拾取")
+    win.title("Runfold 屏幕拾取")
     win.overrideredirect(True)
     win.attributes("-topmost", True)
     win.geometry(f"{vw}x{vh}+{vx}+{vy}")
@@ -844,7 +854,7 @@ def _open_inline_point_picker(root: Any, on_done: Callable[[dict[str, Any]], Non
 
     banner_w = 540
     bx = (vw - banner_w) // 2
-    canvas.create_rectangle(bx, 18, bx + banner_w, 54, fill="#18181B", outline="#10B981", width=1)
+    canvas.create_rectangle(bx, 18, bx + banner_w, 54, fill="#152144", outline="#10B981", width=1)
     canvas.create_text(bx + banner_w // 2, 36, text=hint, fill="#FFFFFF", font=(UI_FONT, 10, "bold"))
 
     h_line = canvas.create_line(0, -10, vw, -10, fill="#10B981", width=1, dash=(4, 4))
@@ -975,7 +985,7 @@ def main_hud_light(workflow_name: str, api_base: str, run_id: str) -> None:
     import tkinter as tk
 
     root = tk.Tk()
-    root.title("Orlume 运行中")
+    root.title("Runfold 运行中")
     root.overrideredirect(True)
     root.attributes("-topmost", True)
     root.configure(bg=C_BG)
@@ -1233,8 +1243,16 @@ def main_recorder_pill_light(api_base: str) -> None:
     ensure_dpi_aware()
     import tkinter as tk
 
+    def tr(zh, en):
+        return en if ENGLISH else zh
+
+    def status_text(paused, count):
+        if ENGLISH:
+            return f"{'Paused' if paused else 'Recording'} · {count} {'step' if count == 1 else 'steps'}"
+        return f"{'已暂停' if paused else '录制中'} · {count} 步"
+
     root = tk.Tk()
-    root.title("Orlume 录制悬浮条")
+    root.title("Runfold 录制悬浮条")
     root.overrideredirect(True)
     root.attributes("-topmost", True)
     root.configure(bg=C_BG)
@@ -1247,10 +1265,10 @@ def main_recorder_pill_light(api_base: str) -> None:
     outer = tk.Frame(root, bg=C_BG, highlightbackground=C_BORDER, highlightthickness=1)
     outer.pack(fill="both", expand=True)
 
-    bar = tk.Frame(outer, bg=C_BG, padx=9, pady=6)
+    bar = tk.Frame(outer, bg=C_BG, padx=13, pady=10)
     bar.pack(fill="x")
     tk.Frame(outer, height=1, bg=C_BORDER).pack(fill="x", padx=10)
-    tools = tk.Frame(outer, bg=C_BG, padx=6, pady=4)
+    tools = tk.Frame(outer, bg=C_BG, padx=9, pady=7)
     tools.pack(fill="x")
 
     # Magnetic edge-snapping drag handle (glides attached docked tab drawer smoothly along with toolbar!)
@@ -1301,6 +1319,12 @@ def main_recorder_pill_light(api_base: str) -> None:
     def end_drag(_e):
         outer.config(highlightbackground=C_BORDER)
 
+    brand = tk.Label(bar, text="Runfold", font=(UI_FONT, 11, "bold"), fg=C_BLUE_INK, bg=C_BG, cursor="fleur")
+    brand.pack(side="left", padx=(2, 12))
+    for event, handler in [("<Button-1>", start_drag), ("<B1-Motion>", do_drag), ("<ButtonRelease-1>", end_drag)]:
+        brand.bind(event, handler)
+    tk.Frame(bar, bg=C_BORDER, width=1, height=18).pack(side="left", padx=(0, 9))
+
     # Left status cluster: recording dot + step counter + live step preview
     left_box = tk.Frame(bar, bg=C_BG, cursor="fleur")
     left_box.pack(side="left")
@@ -1329,13 +1353,13 @@ def main_recorder_pill_light(api_base: str) -> None:
     }
     dot_canvas.create_image(0, 0, anchor="nw", image=dot_imgs["rec_on"])
 
-    count_lbl = tk.Label(left_box, text="录制中 · 0 步", fg=C_INK, bg=C_BG, font=(UI_FONT, 9, "bold"), cursor="fleur")
+    count_lbl = tk.Label(left_box, text=status_text(False, 0), fg=C_INK, bg=C_BG, font=(UI_FONT, 9, "bold"), cursor="fleur")
     count_lbl.pack(side="left", padx=(0, 6))
     count_lbl.bind("<Button-1>", start_drag)
     count_lbl.bind("<B1-Motion>", do_drag)
     count_lbl.bind("<ButtonRelease-1>", end_drag)
 
-    step_lbl = tk.Label(left_box, text="请操作目标窗口", fg=C_MUTED, bg=C_BG, font=(UI_FONT, 8), width=20, anchor="w", cursor="fleur")
+    step_lbl = tk.Label(left_box, text=tr("请操作目标窗口", "Switch to target app"), fg=C_MUTED, bg=C_BG, font=(UI_FONT, 8), width=23, anchor="w", cursor="fleur")
     step_lbl.pack(side="left")
     step_lbl.bind("<Button-1>", start_drag)
     step_lbl.bind("<B1-Motion>", do_drag)
@@ -1535,7 +1559,7 @@ def main_recorder_pill_light(api_base: str) -> None:
         close_active_drawer(resume=False)
 
         dlg = tk.Toplevel(root)
-        dlg.title(f"Orlume 调试面板 · {title}")
+        dlg.title(f"Runfold 调试面板 · {title}")
         dlg.overrideredirect(True)
         dlg.attributes("-topmost", True)
         dlg.configure(bg=C_BG)
@@ -3730,37 +3754,37 @@ def main_recorder_pill_light(api_base: str) -> None:
             return
         post_bg("/api/tools/recorder/undo")
 
-    CanvasPillButton(bar, text="完成", icon="check", command=finish_recording, radius=9,
+    CanvasPillButton(bar, text=tr("完成", "Finish"), icon="check", command=finish_recording, radius=15,
                      bg=C_BLUE, hover_bg=C_BLUE_HOVER, fg="#FFFFFF", bold=True).pack(side="right")
-    pause_btn = CanvasPillButton(bar, text="暂停", icon="pause", command=toggle_pause,
-                                 fg=C_SEC, radius=8, padx=9)
+    pause_btn = CanvasPillButton(bar, text=tr("暂停", "Pause"), icon="pause", command=toggle_pause,
+                                 fg=C_SEC, radius=15, padx=12)
     pause_btn.pack(side="right", padx=3)
-    CanvasPillButton(bar, text="撤销", icon="undo", command=undo, radius=8,
+    CanvasPillButton(bar, text=tr("撤销", "Undo"), icon="undo", command=undo, radius=8,
                      fg=C_SEC, padx=9).pack(side="right")
 
     def tool(kind, text, icon, command):
         style = dict(bg=C_BG, hover_bg=C_MUTED_BG, fg=C_SEC, border=C_BG, bold=False)
         btn = CanvasPillButton(tools, text=text, icon=icon, command=lambda: open_tool(command),
-                               icon_color=C_BLUE_INK, radius=8, padx=10, **style)
+                               icon_color=C_BLUE_INK, radius=11, padx=9, **style)
         btn.pack(side="left", expand=True)
         tab_buttons[kind] = (btn, style)
         return btn
 
-    tool("steps", "步骤", "spark", open_steps)
+    tool("steps", tr("步骤", "Steps"), "spark", open_steps)
     tk.Frame(tools, height=17, width=1, bg=C_BORDER).pack(side="left", padx=4)
-    tool("extract", "提取", "extract", open_extract_popover)
-    vars_btn = tool("vars", "变量", "pool", lambda: open_data_var_popover(bool(state["live_vars"])))
-    tool("crop", "找图点击", "crop", quick_image_click)
-    tool("loop_list", "循环", "loop", open_loop_list_popover)
-    tool("vision", "条件", "eye", open_vision_popover)
-    tool("mobile", "手机协助", "phone", open_mobile_popover)
+    tool("extract", tr("提取", "Extract"), "extract", open_extract_popover)
+    vars_btn = tool("vars", tr("变量", "Variables"), "pool", lambda: open_data_var_popover(bool(state["live_vars"])))
+    tool("crop", tr("找图点击", "Image click"), "crop", quick_image_click)
+    tool("loop_list", tr("循环", "Loop"), "loop", open_loop_list_popover)
+    tool("vision", tr("条件", "Condition"), "eye", open_vision_popover)
+    tool("mobile", tr("手机协助", "Phone"), "phone", open_mobile_popover)
 
     # Apply Win11 rounded shadow + true WS_EX_NOACTIVATE (never closes target popups!)
     root.update_idletasks()
     pill_h = outer.winfo_reqheight()
     w0 = outer.winfo_reqwidth()
     root.geometry(f"{w0}x{pill_h}+{max(12, (sw - w0) // 2)}+12")
-    _apply_google_light_glass(root, alpha=0.98, no_activate=True)
+    _apply_google_light_glass(root, alpha=0.96, no_activate=True)
 
     # Keep only one status request in flight.
     def poll_status():
@@ -3782,14 +3806,14 @@ def main_recorder_pill_light(api_base: str) -> None:
                             return
                         if st.get("save_failed"):
                             count_lbl.config(text=f"待保存 · {st['step_count']} 步")
-                            notice("保存失败，点完成重试")
+                            notice(tr("保存失败，点完成重试", "Save failed. Retry Finish."))
                             state["save_failed"] = True
                             return
                         p = bool(st.get("paused"))
                         state["paused"] = p
                         state["blink"] = not state["blink"]
                         cnt = int(st.get("step_count", 0))
-                        last = str(st.get("last_step", "") or "请操作目标窗口")
+                        last = str(st.get("last_step", "") or tr("请操作目标窗口", "Switch to target app"))
                         scope = st.get("active_scope")
                         sstack = st.get("scope_stack") or ([] if not scope else [scope])
                         lvars = st.get("live_vars") or {}
@@ -3797,9 +3821,9 @@ def main_recorder_pill_light(api_base: str) -> None:
                         state["scope_stack"] = sstack
                         state["live_vars"] = lvars
 
-                        count_lbl.config(text=f"{'已暂停' if p else '录制中'} · {cnt} 步")
+                        count_lbl.config(text=status_text(p, cnt))
                         if not state["modal_open"] and time.monotonic() >= state.get("notice_until", 0):
-                            step_lbl.config(text=last[:14], fg=C_AMBER_INK if p else C_MUTED)
+                            step_lbl.config(text=last[:21 if ENGLISH else 14], fg=C_AMBER_INK if p else C_MUTED)
 
                         dot_canvas.delete("all")
                         if p:
@@ -3810,7 +3834,7 @@ def main_recorder_pill_light(api_base: str) -> None:
                         want_icon = "play" if p else "pause"
                         if state["last_pause_icon"] != want_icon:
                             state["last_pause_icon"] = want_icon
-                            pause_btn.configure_style(icon=want_icon, text="继续" if p else "暂停")
+                            pause_btn.configure_style(icon=want_icon, text=tr("继续", "Resume") if p else tr("暂停", "Pause"))
 
                         # Dynamic nested scope breadcrumb + exit-1-layer pill (redraw ONLY when changed!)
                         sdepth = len(sstack)
@@ -3865,7 +3889,7 @@ def main_recorder_pill_light(api_base: str) -> None:
                         vcnt = len(lvars)
                         if vcnt != state["last_var_cnt"]:
                             state["last_var_cnt"] = vcnt
-                            vars_btn.configure_style(text=f"变量 {vcnt}" if vcnt else "变量")
+                            vars_btn.configure_style(text=tr("变量", "Variables") + (f" {vcnt}" if vcnt else ""))
 
                         root.update_idletasks()
                         nw = outer.winfo_reqwidth()
@@ -3903,7 +3927,7 @@ def main_toolbox_light(api_base: str, initial_workflow_id: str = "") -> None:
     import tkinter as tk
 
     root = tk.Tk()
-    root.title("Orlume 悬浮工具")
+    root.title("Runfold 悬浮工具")
     root.overrideredirect(True)
     root.attributes("-topmost", True)
     root.configure(bg=C_BG)
@@ -3922,7 +3946,7 @@ def main_toolbox_light(api_base: str, initial_workflow_id: str = "") -> None:
     hdr.bind("<Button-1>", lambda e: drag.update(x=e.x, y=e.y))
     hdr.bind("<B1-Motion>", lambda e: root.geometry(f"+{root.winfo_x() + e.x - drag['x']}+{root.winfo_y() + e.y - drag['y']}"))
 
-    tk.Label(hdr, text="Orlume 悬浮调试", fg=C_INK, bg=C_SUB, font=(UI_FONT, 9, "bold"), cursor="fleur").pack(side="left")
+    tk.Label(hdr, text="Runfold 悬浮调试", fg=C_INK, bg=C_SUB, font=(UI_FONT, 9, "bold"), cursor="fleur").pack(side="left")
     CanvasPillButton(hdr, "", root.quit, icon="close", bg=C_SUB, hover_bg=C_HOVER, fg=C_SEC, parent_bg=C_SUB, height=22, radius=11, padx=4, min_width=22).pack(side="right")
 
     tk.Frame(outer, bg=C_BORDER, height=1).pack(fill="x")

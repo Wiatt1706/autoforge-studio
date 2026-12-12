@@ -93,7 +93,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="Orlume Studio — 桌面与网页自动化数字员工引擎",
+    title="Runfold Studio — 桌面与网页自动化数字员工引擎",
     version=APP_VERSION,
     lifespan=lifespan,
 )
@@ -160,7 +160,7 @@ def health():
     win_count = len(list_windows())
     return {
         "status": "ok",
-        "engine": "Orlume Studio",
+        "engine": "Runfold Studio",
         "version": APP_VERSION,
         "env_mode": ENV_MODE,
         "port": SERVER_PORT,

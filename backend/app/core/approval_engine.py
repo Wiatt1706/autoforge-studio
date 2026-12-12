@@ -39,7 +39,7 @@ class ApprovalManager:
         wtype = cfg.notify_webhook_type or "generic"
         from app.core.tunnel_engine import tunnel_manager
         mobile_link, _ = tunnel_manager.get_best_mobile_url()
-        title = f"Orlume 待审批：{approval['title']}"
+        title = f"Runfold 待审批：{approval['title']}"
         body = f"流程「{approval['workflow_name']}」需要你的处理：{approval.get('prompt') or approval['title']}\n客户端地址：{mobile_link}"
 
         def _send():

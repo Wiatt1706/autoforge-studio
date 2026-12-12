@@ -440,7 +440,7 @@ def steps_to_python(steps: list[WorkflowStep], indent: int = 0, *, _numbers: dic
     pad = " " * indent
     lines: list[str] = []
     if indent == 0:
-        lines.append("# Orlume Studio · 步骤流与代码双向同体视图")
+        lines.append("# Runfold Studio · 步骤流与代码双向同体视图")
         lines.append("# 修改下方代码后，切回「步骤流」或保存/运行时将自动同步为可视化步骤")
         lines.append("")
 
@@ -1031,7 +1031,7 @@ def _extract_comment_meta(lines: list[str], start_lineno: int, prev_end_lineno: 
         if not s.startswith("#"):
             break
         # Skip global file banner comments
-        if "AutoForge Studio" in s or "Orlume Studio" in s or "修改下方代码" in s:
+        if "Orlume Studio" in s or "AutoForge Studio" in s or "Runfold Studio" in s or "修改下方代码" in s:
             break
         m = _STEP_HEADER_RE.match(raw)
         if m:

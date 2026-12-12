@@ -1025,7 +1025,7 @@ class WorkflowRunner:
         emit_log(f"开始{mode_desc}「{workflow.name}」")
 
         is_desktop_lane = self._run_lanes.get(run_id, "exclusive_desktop") == "exclusive_desktop"
-        # Check if first step intentionally targets a browser tab inside the Orlume Studio window
+        # Check if first step intentionally targets a browser tab inside the Runfold Studio window
         first_enabled = next((s for s in (workflow.steps or []) if s.enabled), None)
         first_uses_studio_host = bool(
             first_enabled and (first_enabled.params or {}).get("allow_studio_host")

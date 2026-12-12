@@ -47,6 +47,10 @@ def _line(ref: str, ctx: EditorContext) -> int:
 
 
 def _local(part: str, ctx: EditorContext):
+    part = {
+        "go to step 1": "定位第1行", "collapse all": "全部折叠", "list breakpoints": "列出所有断点",
+        "add breakpoint": "当前步骤设置断点", "insert a 2 second wait": "当前步骤后插入等待2秒",
+    }.get(part.lower(), part)
     part = re.sub(r"^(?:(?:请|帮我|麻烦|再|然后|并且|并)\s*)+", "", part.strip().rstrip("。"))
     part = re.sub(r"^(?:把|将|在|给|对|为)\s*", "", part)
     global_op = {"撤销": "undo", "重做": "redo", "全部折叠": "collapseAll", "折叠全部": "collapseAll",

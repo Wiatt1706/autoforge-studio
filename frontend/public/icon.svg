@@ -1,1 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#073F39"/><polygon fill="#F5FFF9" points="8,46 27,15 34,26 21,46"/><polygon fill="#74E4BF" points="25,46 39,25 56,46"/><circle cx="42.5" cy="16.5" r="4.5" fill="#FFD994"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="a" x1="10" y1="8" x2="50" y2="35" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#88edff"/><stop offset=".45" stop-color="#4989ff"/><stop offset="1" stop-color="#3026c7"/>
+    </linearGradient>
+    <linearGradient id="b" x1="15" y1="55" x2="49" y2="24" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#3427ce"/><stop offset=".46" stop-color="#6c69ff"/><stop offset="1" stop-color="#a6eaff"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#a)" d="M9 43V13Q9 1 20 7L52 25Q61 30 53 37L44 43 25 31 25 35Z"/>
+  <path fill="url(#b)" d="M9 43 40 25Q48 20 55 27Q62 35 52 40L21 58Q9 64 9 52Z"/>
+  <path fill="#241cab" opacity=".55" d="M9 43 25 33.7V47L9 55Z"/>
+  <path stroke="#fff" stroke-opacity=".67" d="M10 43 40 25Q48 20 55 27"/>
+</svg>

@@ -1,3 +1,4 @@
+import { t as tr } from '../../locale'
 import React, { useEffect, useRef, useState } from 'react'
 import Editor from '@monaco-editor/react'
 import {
@@ -1323,7 +1324,7 @@ export const StepInspector: React.FC<Props> = ({
               <StepIconComp className="w-4 h-4" />
             </div>
             <div className="min-w-0 flex-1">
-              <div className="text-[14px] font-semibold text-[#18181b] truncate">{def?.label || step.type}</div>
+              <div className="text-[14px] font-semibold text-[#18181b] truncate">{tr(def?.label || step.type,step.type.replace(/_/g,' '))}</div>
             </div>
           </div>
           <div className="flex items-center gap-1 shrink-0">
@@ -1335,7 +1336,7 @@ export const StepInspector: React.FC<Props> = ({
                 title="在分屏/代码视图中定位此步骤对应的 Python 代码"
               >
                 <Code2 className="w-3 h-3 text-[#2563eb]" />
-                代码
+                {tr('代码', 'Code')}
               </Button>
             )}
             <Button
@@ -1343,13 +1344,13 @@ export const StepInspector: React.FC<Props> = ({
               size="xs"
               onClick={handleTestStep}
               disabled={!!busyTool}
-              title="单独执行当前步骤"
+              title={tr('单独执行当前步骤', 'Test this step')}
             >
               {busyTool === 'test' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Play className="w-3 h-3 text-[#16a34a]" />}
-              试跑
+              {tr('试跑', 'Test')}
             </Button>
             {onClose && (
-              <Button variant="ghost" size="iconSm" onClick={onClose} title="收起属性面板">
+              <Button variant="ghost" size="iconSm" onClick={onClose} title={tr('收起属性面板', 'Hide properties')}>
                 <X className="w-4 h-4" />
               </Button>
             )}
@@ -1358,7 +1359,7 @@ export const StepInspector: React.FC<Props> = ({
 
         {/* Context-Aware Debug Actions */}
         <details className="text-xs text-slate-600">
-          <summary className="cursor-pointer hover:text-blue-700">调试与接录</summary>
+          <summary className="cursor-pointer hover:text-blue-700">{tr('调试与接录', 'Debug and record')}</summary>
           <div className="grid grid-cols-3 gap-1.5 mt-2">
           <button
             onClick={() => onRunToHere(step.id)}
@@ -1389,7 +1390,7 @@ export const StepInspector: React.FC<Props> = ({
       <div key={step.id} className="flex-1 overflow-y-auto p-4 space-y-4">
         {links.map(link => <button key={link.label} type="button" onClick={() => onLink(link.apply(), link.focus)}
           className="flex items-center gap-2 w-full p-2.5 rounded-xl text-left bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs">
-          <Zap size={14}/>{link.label}
+          <Zap size={14}/>{tr(link.label,link.label.replace('合入下一步 · 执行前等待 ', 'Merge into next step · Wait '))}
         </button>)}
         {/* Live Step Error / Status Banner */}
         {stepState?.error && (
@@ -2178,8 +2179,8 @@ export const StepInspector: React.FC<Props> = ({
             {/* 方式二选一：一眼选定，不需要读说明 */}
             <div className="grid grid-cols-2 gap-2">
               {[
-                { smart: true, icon: <Zap className="w-3.5 h-3.5" />, title: '智能等待', sub: '就绪后继续' },
-                { smart: false, icon: <Clock className="w-3.5 h-3.5" />, title: '固定等待', sub: '按指定时长继续' },
+                { smart: true, icon: <Zap className="w-3.5 h-3.5" />, title: tr('智能等待', 'Smart wait'), sub: tr('就绪后继续', 'Until ready') },
+                { smart: false, icon: <Clock className="w-3.5 h-3.5" />, title: tr('固定等待', 'Fixed wait'), sub: tr('按指定时长继续', 'Set duration') },
               ].map((m) => {
                 const active = !!p.smart_wait === m.smart
                 return (
@@ -2242,10 +2243,10 @@ export const StepInspector: React.FC<Props> = ({
               <div className="space-y-2.5">
                 <div className="flex flex-wrap gap-1.5">
                   {[
-                    { label: '0.5 秒', ms: 500 },
-                    { label: '1 秒', ms: 1000 },
-                    { label: '2 秒', ms: 2000 },
-                    { label: '5 秒', ms: 5000 },
+                    { label: tr('0.5 秒','0.5 s'), ms: 500 },
+                    { label: tr('1 秒','1 s'), ms: 1000 },
+                    { label: tr('2 秒','2 s'), ms: 2000 },
+                    { label: tr('5 秒','5 s'), ms: 5000 },
                   ].map((chip) => (
                     <button
                       key={chip.ms}
@@ -2262,7 +2263,7 @@ export const StepInspector: React.FC<Props> = ({
                     </button>
                   ))}
                 </div>
-                <div><label className="af-label">自定义时长（毫秒）</label><input type="number" className="af-input font-mono" value={p.ms ?? 1000} onChange={(e) => updateParam('ms', Number(e.target.value))} /></div>
+                <div><label className="af-label">{tr('自定义时长（毫秒）', 'Duration (ms)')}</label><input type="number" className="af-input font-mono" value={p.ms ?? 1000} onChange={(e) => updateParam('ms', Number(e.target.value))} /></div>
               </div>
             )}
 
@@ -3387,7 +3388,7 @@ export const StepInspector: React.FC<Props> = ({
 
         {step.type === 'log_message' && (
           <div className="space-y-2">
-            <div><label className="af-label">日志内容</label><input className="af-input" value={p.message ?? ''} onChange={(e) => updateParam('message', e.target.value)} /></div>
+            <div><label className="af-label">{tr('日志内容', 'Log message')}</label><input className="af-input" value={p.message ?? ''} onChange={(e) => updateParam('message', e.target.value)} /></div>
             <div>
               <label className="af-label">级别</label>
               <SimpleSelect
@@ -3429,16 +3430,16 @@ export const StepInspector: React.FC<Props> = ({
         )}
 
         <details className="af-fold">
-          <summary>名称与备注{step.comment && ' · 已备注'}</summary>
+          <summary>{tr('名称与备注', 'Name and notes')}{step.comment && ' · 已备注'}</summary>
           <input aria-label="步骤名称" className="af-input mb-2" value={step.name} onChange={e => onChange({...step, name:e.target.value})} />
           <textarea aria-label="备注" rows={2} className="af-input text-xs" placeholder="备注（选填）" value={step.comment || ''} onChange={e => onChange({...step, comment:e.target.value})}/>
         </details>
-        {def?.desc && <details className="af-fold"><summary>如何使用</summary><p className="text-xs leading-relaxed">{def.desc}</p></details>}
+        {def?.desc && <details className="af-fold"><summary>{tr('如何使用', 'How it works')}</summary><p className="text-xs leading-relaxed">{def.desc}</p></details>}
 
         {/* Advanced Delay / Retry / Error Handling */}
         <div className="pt-3 border-t border-[#f0f1f4]">
           <button type="button" onClick={() => setShowAdvanced(!showAdvanced)} className="text-xs text-[#71717a] hover:text-[#1d4ed8] flex items-center gap-1.5 transition">
-            <Sliders className="w-3.5 h-3.5" /> {showAdvanced ? '收起执行设置' : '停顿、重试与容错'}{!showAdvanced && step.delay_before_ms > 0 && ' · 等待 ' + step.delay_before_ms + ' ms'}
+            <Sliders className="w-3.5 h-3.5" /> {showAdvanced ? tr('收起执行设置', 'Hide advanced settings') : tr('停顿、重试与容错', 'Delays, retries and errors')}{!showAdvanced && step.delay_before_ms > 0 && ' · 等待 ' + step.delay_before_ms + ' ms'}
           </button>
           {showAdvanced && (
             <div className="mt-3 space-y-2.5 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">

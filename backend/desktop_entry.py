@@ -1,5 +1,5 @@
 """
-Orlume Studio — Production Windows Desktop Launcher (Frozen .exe & Source Safe)
+Runfold Studio — Production Windows Desktop Launcher (Frozen .exe & Source Safe)
 ================================================================================
 1. Fast-path CLI dispatcher: `--overlay <mode> [args...]` runs Tk DPI overlays
    (Recording Bar, Point Picker, Region Cropper, HUD, Toolbox) without booting FastAPI!
@@ -70,7 +70,7 @@ if "--self-test" in sys.argv:
         r_health = client.get("/api/health")
         assert r_health.status_code == 200 and r_health.json().get("version") == APP_VERSION, r_health.text
         r_spa = client.get("/")
-        assert r_spa.status_code == 200 and "Orlume" in r_spa.text, f"SPA failed: {r_spa.status_code}"
+        assert r_spa.status_code == 200 and "Runfold" in r_spa.text, f"SPA failed: {r_spa.status_code}"
         r_upd = client.get("/api/updates/info")
         assert r_upd.status_code == 200, r_upd.text
         msg = f"AUTOFORGE_EXE_SELF_TEST_PASSED v{APP_VERSION} frozen={IS_FROZEN} data={DATA_DIR}"
@@ -269,7 +269,7 @@ def main() -> None:
                 webbrowser.open(url)
             elif lparam == WM_RBUTTONUP:
                 menu = user32.CreatePopupMenu()
-                user32.AppendMenuW(menu, MF_STRING, ID_OPEN_STUDIO, f"打开 Orlume 工作台 (v{APP_VERSION})")
+                user32.AppendMenuW(menu, MF_STRING, ID_OPEN_STUDIO, f"打开 Runfold 工作台 (v{APP_VERSION})")
                 user32.AppendMenuW(menu, MF_STRING, ID_OPEN_TOOLBOX, "弹出桌面悬浮调试小工具")
                 user32.AppendMenuW(menu, MF_STRING, ID_OPEN_MOBILE, "预览手机伴侣端")
                 user32.AppendMenuW(menu, MF_STRING, ID_OPEN_DATA, "打开用户数据目录 (流程与日志)")
@@ -279,7 +279,7 @@ def main() -> None:
                     user32.AppendMenuW(menu, MF_STRING, ID_RELAUNCH_ADMIN, "以管理员身份重启（支持向日葵/远程控制）")
                 user32.AppendMenuW(menu, MF_STRING, ID_STOP_ALL, "紧急停止全部任务 (F12)")
                 user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
-                user32.AppendMenuW(menu, MF_STRING, ID_EXIT, "退出 Orlume 后台服务")
+                user32.AppendMenuW(menu, MF_STRING, ID_EXIT, "退出 Runfold 后台服务")
                 pt = wintypes.POINT()
                 user32.GetCursorPos(ctypes.byref(pt))
                 user32.SetForegroundWindow(hwnd)
@@ -327,7 +327,7 @@ def main() -> None:
     wc.lpszClassName = cls_name
     user32.RegisterClassW(ctypes.byref(wc))
 
-    hwnd = user32.CreateWindowExW(0, cls_name, "Orlume Studio", 0, 0, 0, 0, 0, None, None, hinst, None)
+    hwnd = user32.CreateWindowExW(0, cls_name, "Runfold Studio", 0, 0, 0, 0, 0, None, None, hinst, None)
     tray_hwnd_holder["hwnd"] = int(hwnd)
 
     nid = NOTIFYICONDATAW()
@@ -337,7 +337,7 @@ def main() -> None:
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
     nid.uCallbackMessage = WM_TRAYICON
     nid.hIcon = _load_tray_icon()
-    nid.szTip = f"Orlume Studio{env_tag} v{APP_VERSION}{admin_badge} (:{SERVER_PORT})"
+    nid.szTip = f"Runfold Studio{env_tag} v{APP_VERSION}{admin_badge} (:{SERVER_PORT})"
     shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid))
 
     msg = wintypes.MSG()

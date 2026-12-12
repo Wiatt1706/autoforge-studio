@@ -1,5 +1,5 @@
 """
-Orlume Studio — Self-Contained Environment Diagnostics & Windows Boot Autostart Manager
+Runfold Studio — Self-Contained Environment Diagnostics & Windows Boot Autostart Manager
 Verifies that a fresh Windows PC has every required runtime component ready (VC++ DLLs, Chrome/Edge,
 offline RapidOCR, bundled cloudflared tunnel, LAN/public network persistence, and autostart registry).
 """
@@ -174,7 +174,7 @@ def add_lan_firewall_rule() -> dict[str, Any]:
         "firewall",
         "add",
         "rule",
-        f"name=Orlume Studio LAN ({SERVER_PORT})",
+        f"name=Runfold Studio LAN ({SERVER_PORT})",
         "dir=in",
         "action=allow",
         "protocol=TCP",

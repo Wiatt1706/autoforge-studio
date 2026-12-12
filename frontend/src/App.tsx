@@ -1,3 +1,4 @@
+import { t } from './locale'
 import { lazy, Suspense } from 'react'
 import { clientRoute } from './runtime'
 import { setActiveHost, setStoredPin } from './api/connection'
@@ -8,7 +9,7 @@ const Client = clientRoute.mobile
 
 // Resolve pairing before the first API request, even under StrictMode.
 if (clientRoute.mobile) {
-  document.title = 'AutoForge · 手机伴侣'
+  document.title = t('Runfold · 手机伴侣','Runfold Companion')
   const manifest = document.createElement('link')
   manifest.rel = 'manifest'
   manifest.href = 'manifest.json'
@@ -25,7 +26,7 @@ if (clientRoute.mobile) {
 
 export default function App() {
   return (
-    <Suspense fallback={<div role="status" className="p-6 text-sm text-slate-500">正在载入…</div>}>
+    <Suspense fallback={<div role="status" className="p-6 text-sm text-slate-500">{t('正在载入…','Loading…')}</div>}>
       <Client />
     </Suspense>
   )

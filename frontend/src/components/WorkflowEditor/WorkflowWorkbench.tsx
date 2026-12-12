@@ -1,3 +1,4 @@
+import { t as tr } from '../../locale'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
@@ -1489,7 +1490,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 'p-1 rounded hover:bg-white',
                 folderPickerWfId === w.id ? 'text-[#2563eb] bg-white' : 'text-[#64748b] hover:text-[#2563eb]'
               )}
-              title="移动到分组"
+              title={tr('移动到分组', 'Move to folder')}
             >
               <Folder className="w-3 h-3" />
             </button>
@@ -1499,7 +1500,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 handleDuplicate(w.id)
               }}
               className="p-1 rounded hover:bg-white text-[#64748b] hover:text-[#18181b]"
-              title="复制"
+              title={tr('复制', 'Duplicate')}
             >
               <Copy className="w-3 h-3" />
             </button>
@@ -1509,14 +1510,14 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 handleDelete(w.id)
               }}
               className="p-1 rounded hover:bg-[#fef2f2] text-[#64748b] hover:text-[#dc2626]"
-              title="删除"
+              title={tr('删除', 'Delete')}
             >
               <Trash2 className="w-3 h-3" />
             </button>
           </div>
         </div>
         <div className="flex items-center justify-between mt-1 pl-5 text-[10.5px] text-[#94a3b8] gap-1">
-          <span className="font-mono tabular-nums">{sc > 0 ? `${sc} 步` : w.script_code?.trim() ? '代码流程' : '0 步'}</span>
+          <span className="font-mono tabular-nums">{sc > 0 ? `${sc} ${tr('步','steps')}` : w.script_code?.trim() ? tr('代码流程', 'Script') : tr('0 步', '0 steps')}</span>
           <div className="flex items-center gap-1">
             {refCnt > 0 && (
               <span className="px-1.5 py-0 rounded bg-[#eef2ff] text-[#4338ca] font-mono text-[9.5px]" title={`被 ${refCnt} 个步骤嵌套引用`}>
@@ -1575,7 +1576,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                     <PanelLeftOpen className="w-4 h-4" />
                   </button>
                 </TooltipTrigger>
-                <TooltipContent side="right">展开流程列表</TooltipContent>
+                <TooltipContent side="right">{tr('展开流程列表', 'Show workflows')}</TooltipContent>
               </Tooltip>
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -1586,7 +1587,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                     <Plus className="w-4 h-4" />
                   </button>
                 </TooltipTrigger>
-                <TooltipContent side="right">新建流程</TooltipContent>
+                <TooltipContent side="right">{tr('新建流程', 'New workflow')}</TooltipContent>
               </Tooltip>
               {onOpenBlueprints && (
                 <Tooltip>
@@ -1645,7 +1646,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
             <>
               <div className="px-3.5 pt-3.5 pb-3 border-b border-[#f0f1f5] space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-semibold tracking-wider text-[#64748b]">我的流程 ({workflows.length})</span>
+                  <span className="text-[11px] font-semibold tracking-wider text-[#64748b]">{tr('我的流程','Workflows')} ({workflows.length})</span>
                   <div className="flex items-center gap-0.5">
                     <Tooltip>
                       <TooltipTrigger asChild>
@@ -1656,7 +1657,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                           <FolderPlus className="w-3.5 h-3.5" />
                         </button>
                       </TooltipTrigger>
-                      <TooltipContent>新建分组</TooltipContent>
+                      <TooltipContent>{tr('新建分组', 'New group')}</TooltipContent>
                     </Tooltip>
                     {onOpenBlueprints && (
                       <Tooltip>
@@ -1690,7 +1691,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                   <Search className="w-3.5 h-3.5 text-[#94a3b8] absolute left-2.5 top-1/2 -translate-y-1/2" />
                   <input
                     className="w-full h-8 pl-8 pr-2.5 rounded-xl bg-[#f4f5f8] border border-transparent focus:border-[#2563eb]/40 focus:bg-white text-xs text-[#18181b] placeholder:text-[#94a3b8] focus:outline-none focus:ring-2 focus:ring-[#2563eb]/12 transition"
-                    placeholder="搜索流程..."
+                    placeholder={tr('搜索流程...', 'Find workflow…')}
                     value={wfSearch}
                     onChange={(e) => setWfSearch(e.target.value)}
                   />
@@ -1705,7 +1706,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                     }}
                     className="w-full rounded-xl"
                   >
-                    <Plus className="w-3.5 h-3.5" /> 新建流程
+                    <Plus className="w-3.5 h-3.5" /> {tr('新建流程', 'New workflow')}
                   </Button>
                   {createMenuOpen && (
                     <div
@@ -1860,11 +1861,11 @@ export const WorkflowWorkbench: React.FC<Props> = ({
       {!draft ? (
         <div className="flex-1 flex flex-col items-center justify-center text-[#64748b] gap-3 p-6 af-flow-canvas-bg">
           <Layers className="w-10 h-10 text-[#cbd5e1]" />
-          <div className="text-sm font-medium text-[#18181b]">选择一个流程，或立即新建开始录制</div>
+          <div className="text-sm font-medium text-[#18181b]">{tr('选择一个流程，或立即新建开始录制', 'Choose a workflow or create one to record')}</div>
           <Button variant="brand" onClick={() => handleCreateWorkflow(false)}>
-            <Plus className="w-4 h-4" /> 新建自动化流程
+            <Plus className="w-4 h-4" /> {tr('新建自动化流程', 'Create workflow')}
           </Button>
-          <Button className="lg:hidden" variant="outline" onClick={() => fileInputRef.current?.click()}>导入流程</Button>
+          <Button className="lg:hidden" variant="outline" onClick={() => fileInputRef.current?.click()}>{tr('导入流程', 'Import')}</Button>
         </div>
       ) : (
         <div className="flex-1 flex flex-col min-w-0 min-h-0">
@@ -1882,7 +1883,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                     <PanelLeft className="w-4 h-4" />
                   </Button>
                 </TooltipTrigger>
-                <TooltipContent>{showLeftList ? '收起流程列表' : '展开流程列表'}</TooltipContent>
+                <TooltipContent>{showLeftList ? tr('收起流程列表', 'Hide workflows') : tr('展开流程列表', 'Show workflows')}</TooltipContent>
               </Tooltip>
 
               <div className="lg:hidden w-32 sm:w-40">
@@ -1927,9 +1928,9 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 title="步骤流、分屏联动与 Python 代码实时同体同步"
               >
                 {[
-                  { id: 'steps' as const, label: '步骤流', icon: Layers },
-                  { id: 'split' as const, label: '分屏联动', icon: Columns2 },
-                  { id: 'code' as const, label: '代码', icon: Code2 },
+                  { id: 'steps' as const, label: tr('步骤流', 'Steps'), icon: Layers },
+                  { id: 'split' as const, label: tr('分屏联动','Split'), icon: Columns2 },
+                  { id: 'code' as const, label: tr('代码', 'Code'), icon: Code2 },
                 ].map((m) => {
                   const MIcon = m.icon
                   const active = viewMode === m.id
@@ -1968,9 +1969,9 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 </PopoverTrigger>
                 <PopoverContent align="start" className="w-44 grid gap-1">
                   {[
-                    {label:'新建流程', action:() => handleCreateWorkflow(false)},
-                    {label:'新建组件', action:() => handleCreateWorkflow(true)},
-                    {label:'导入流程', action:() => fileInputRef.current?.click()},
+                    {label:tr('新建流程', 'New workflow'), action:() => handleCreateWorkflow(false)},
+                    {label:tr('新建组件', 'New component'), action:() => handleCreateWorkflow(true)},
+                    {label:tr('导入流程', 'Import'), action:() => fileInputRef.current?.click()},
                     {label:'导出流程', action:handleExportJson},
                     {label:'流程设置', action:() => setShowSettings(true)},
                     {label:'流程体检', action:runDiagnosis},
@@ -1985,14 +1986,14 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                     <Download className="w-3.5 h-3.5" />
                   </Button>
                 </TooltipTrigger>
-                <TooltipContent>导出流程 JSON</TooltipContent>
+                <TooltipContent>{tr('导出流程 JSON', 'Export JSON')}</TooltipContent>
               </Tooltip>
               <Button variant="ghost" size="sm" onClick={() => setShowSettings(true)}>
-                <Settings2 className="w-3.5 h-3.5" /> 设置
+                <Settings2 className="w-3.5 h-3.5" /> {tr('设置', 'Settings')}
               </Button>
               <Button variant="ghost" size="sm" onClick={runDiagnosis} disabled={diagBusy}>
                 {diagBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldAlert className="w-3.5 h-3.5 text-[#16a34a]" />}
-                体检
+                {tr('体检', 'Check')}
                 {diag && (diag.summary.errors > 0 || diag.summary.warnings > 0) && (
                   <Badge variant={diag.summary.errors > 0 ? 'rose' : 'amber'} className="ml-0.5 font-mono">
                     {diag.summary.errors + diag.summary.warnings}
@@ -2002,7 +2003,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
 
               </div>
               <Button variant="secondary" size="sm" onClick={() => handleSave()} disabled={saving} className="ml-0.5">
-                {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} 保存
+                {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} {tr('保存','Save')}
               </Button>
               <Button
                 variant="outline"
@@ -2010,10 +2011,10 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 onClick={() => launchRun({ debug_mode: true, pause_on_error: true })}
                 title="调试运行：自动收起主窗变成悬浮调试条，人工动键鼠即刻断点，支持接管续录"
               >
-                <Bug className="w-3.5 h-3.5 text-[#b45309]" /> 调试
+                <Bug className="w-3.5 h-3.5 text-[#b45309]" /> {tr('调试', 'Debug')}
               </Button>
               <Button variant="brand" size="sm" onClick={() => launchRun({})}>
-                <Play className="w-3.5 h-3.5 fill-current" /> 运行
+                <Play className="w-3.5 h-3.5 fill-current" /> {tr('运行', 'Run')}
               </Button>
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -2096,14 +2097,14 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                   </>
                 ) : (
                   <Button variant="outline" size="xs" onClick={() => api.pauseRun(activeRun.run_id)}>
-                    <Pause className="w-3 h-3" /> 暂停
+                    <Pause className="w-3 h-3" /> {tr('暂停', 'Pause')}
                   </Button>
                 )}
                 <Button variant="outline" size="xs" onClick={() => setShowLiveVars(!showLiveVars)}>
                   变量 ({Object.keys(liveVars).length})
                 </Button>
                 <Button variant="destructive" size="xs" onClick={() => api.stopRun(activeRun.run_id)}>
-                  <Square className="w-3 h-3 fill-current" /> 停止
+                  <Square className="w-3 h-3 fill-current" /> {tr('停止', 'Stop')}
                 </Button>
               </div>
             </div>
@@ -2126,7 +2127,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
           )}
 
           {/* Unified Recording & Flow Action Bar */}
-          <div className="px-4 py-2 bg-[#fafbfd] border-b border-[#e5e7ef] space-y-2">
+          <div className="record-strip px-4 py-2 bg-[#fafbfd] border-b border-[#e5e7ef] space-y-2">
             <div className="flex items-center gap-2 flex-wrap">
               <Button
                 variant={recording ? 'record' : 'recordSoft'}
@@ -2134,7 +2135,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 onClick={() => toggleRecording(false)}
               >
                 {recording ? <Square className="w-3.5 h-3.5 fill-current" /> : <CircleDot className="w-3.5 h-3.5" />}
-                {recording ? (recSaveFailed ? '重试保存' : '完成并保存') : '开始录制'}
+                {recording ? (recSaveFailed ? tr('重试保存', 'Retry save') : tr('完成并保存', 'Finish and save')) : tr('开始录制', 'Record')}
               </Button>
 
               {recording && (
@@ -2146,10 +2147,10 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                     onClick={() => (recPaused ? api.recorderResume() : api.recorderPause()).catch(e => onNotify(e.message, 'error'))}
                   >
                     {recPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-                    {recPaused ? '继续录' : '暂停'}
+                    {recPaused ? tr('继续录', 'Resume') : tr('暂停', 'Pause')}
                   </Button>
                   <Button variant="ghost" size="sm" onClick={() => toggleRecording(true)}>
-                    放弃
+                    {tr('放弃', 'Discard')}
                   </Button>
                 </>
               )}
@@ -2167,7 +2168,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                   title="自动把前置步骤跑完后，原地无缝接着录后续步骤"
                 >
                   <Play className="w-3 h-3 fill-current" />
-                  <span>跑完接录</span>
+                  <span>{tr('跑完接录', 'Run & record')}</span>
                 </Button>
               )}
 
@@ -2222,7 +2223,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 onSelect={(t) => flowCallbacks.onInsertAt(null, null, t)}
                 trigger={
                   <Button variant="outline" size="sm">
-                    <Plus className="w-3.5 h-3.5 text-[#2563eb]" /> 插入步骤
+                    <Plus className="w-3.5 h-3.5 text-[#2563eb]" /> {tr('插入步骤', 'Add step')}
                   </Button>
                 }
               />
@@ -2244,7 +2245,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                   title="多选平铺步骤，一键打包进循环/条件容器或批量操作"
                 >
                   <Repeat className="w-3.5 h-3.5 text-[#059669]" />
-                  {packMode ? '退出多选' : '多选编排'}
+                  {packMode ? tr('退出多选', 'Exit selection') : tr('多选编排', 'Select')}
                 </Button>
               )}
 
@@ -2274,7 +2275,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                     onNotify('已将长停顿升级为智能加速等待（发呆秒过、慢加载自动等待）', 'success')
                   }}
                 >
-                  <Zap className="w-3.5 h-3.5 text-[#d97706]" /> 智能浓缩停顿
+                  <Zap className="w-3.5 h-3.5 text-[#d97706]" /> {tr('智能浓缩停顿', 'Optimize waits')}
                 </Button>
               )}
 
@@ -2282,14 +2283,14 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 <PopoverTrigger asChild>
                   <Button variant="ghost" size="sm" className="ml-auto">
                     <SlidersHorizontal className="w-3.5 h-3.5" />
-                    <span className="hidden md:inline">录制偏好</span>
+                    <span className="hidden md:inline">{tr('录制偏好', 'Recorder')}</span>
                   </Button>
                 </PopoverTrigger>
                 <PopoverContent align="end" className="w-72 p-3.5 space-y-3">
-                  <div className="text-xs font-semibold text-[#18181b]">录制偏好</div>
+                  <div className="text-xs font-semibold text-[#18181b]">{tr('录制偏好', 'Recorder')}</div>
                   <div className="space-y-2.5 text-xs">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[#3f3f46]">保留停顿</span>
+                      <span className="text-[#3f3f46]">{tr('保留停顿', 'Keep pauses')}</span>
                       <Switch
                         checked={recOpts.record_delays}
                         onCheckedChange={(v) => setRecOpts({ ...recOpts, record_delays: v })}
@@ -2297,33 +2298,33 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                     </div>
                     {recOpts.record_delays && (
                       <label className="flex items-center justify-between gap-2 text-zinc-600">
-                        停顿方式
+                        {tr('停顿方式', 'Pause mode')}
                         <select className="rounded-md border border-zinc-200 bg-white px-2 py-1"
                           value={recOpts.delay_mode}
                           onChange={e => setRecOpts({ ...recOpts, delay_mode: e.target.value === 'inline' ? 'inline' : 'wait_step' })}>
-                          <option value="wait_step">独立等待步骤</option>
-                          <option value="inline">合入下一步</option>
+                          <option value="wait_step">{tr('独立等待步骤', 'Separate wait')}</option>
+                          <option value="inline">{tr('合入下一步', 'Before next step')}</option>
                         </select>
                       </label>
                     )}
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[#3f3f46]">记录窗口切换</span>
+                      <span className="text-[#3f3f46]">{tr('记录窗口切换', 'Track windows')}</span>
                       <Switch
                         checked={recOpts.auto_window_activate}
                         onCheckedChange={(v) => setRecOpts({ ...recOpts, auto_window_activate: v })}
                       />
                     </div>
                     <details className="af-fold">
-                      <summary>截图与定位</summary>
+                      <summary>{tr('截图与定位', 'Screenshots and positioning')}</summary>
                     <div className="flex items-center justify-between gap-2 mt-3 mb-3">
-                      <span className="text-[#3f3f46]">保存点击截图</span>
+                      <span className="text-[#3f3f46]">{tr('保存点击截图', 'Capture clicks')}</span>
                       <Switch
                         checked={recOpts.capture_thumbnails}
                         onCheckedChange={(v) => setRecOpts({ ...recOpts, capture_thumbnails: v })}
                       />
                     </div>
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[#3f3f46]">相对窗口定位</span>
+                      <span className="text-[#3f3f46]">{tr('相对窗口定位', 'Relative to window')}</span>
                       <Switch
                         checked={recOpts.use_relative_coords}
                         onCheckedChange={(v) => setRecOpts({ ...recOpts, use_relative_coords: v })}
@@ -2335,7 +2336,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
               </Popover>
 
               <span className="text-[11px] font-mono text-[#94a3b8] tabular-nums hidden sm:inline">
-                共 {totalStepCount} 步
+                {totalStepCount} {tr('步','steps')}
               </span>
             </div>
 
@@ -2410,7 +2411,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                     disabled={packIds.length === 0}
                     onClick={handleBatchDelete}
                   >
-                    <Trash2 className="w-3 h-3" /> 删除
+                    <Trash2 className="w-3 h-3" /> {tr('删除', 'Delete')}
                   </Button>
                   <Button
                     variant="ghost"
@@ -2431,7 +2432,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
               <div className="flex items-center gap-3 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs text-zinc-600 flex-wrap">
                 <div className="flex items-center gap-2 shrink-0 font-medium text-zinc-900" role="status">
                   <span className={cn('size-2 rounded-full ring-4', recPaused ? 'bg-amber-500 ring-amber-50' : 'bg-red-500 ring-red-50')} />
-                  {recSaveFailed ? '保存失败，请重试' : recPaused ? '已暂停' : '录制中'} · {recCount} 步
+                  {recSaveFailed ? tr('保存失败，请重试', 'Retry save') : recPaused ? tr('已暂停', 'Paused') : tr('录制中', 'Recording')} · {recCount} {tr('步','steps')}
                 </div>
                 {!recSaveFailed && recScope.branch !== 'main' && (
                   <button type="button" className="rounded-md bg-blue-50 px-2 py-1 text-blue-700 hover:bg-blue-100"
@@ -2440,14 +2441,14 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                   </button>
                 )}
                 <span className="flex-1 truncate min-w-24" title={recLastStep}>
-                  {recLastStep || '请在目标窗口操作'}
+                  {recLastStep || tr('请在目标窗口操作', 'Interact with the target window')}
                 </span>
                 {!!Object.keys(recLiveVars).length && <span>{Object.keys(recLiveVars).length} 个变量</span>}
                 <button type="button" disabled={!recCount || recSaveFailed} onClick={() => api.recorderUndo().catch(e => onNotify(e.message, 'error'))}
                   className="inline-flex items-center gap-1 rounded-md px-2 py-1 hover:bg-zinc-100 disabled:opacity-40">
-                  <RotateCcw className="size-3" /> 撤销录制
+                  <RotateCcw className="size-3" /> {tr('撤销录制', 'Undo')}
                 </button>
-                {!recPaused && <span className="text-zinc-400">Esc 完成</span>}
+                {!recPaused && <span className="text-zinc-400">{tr('Esc 完成', 'Esc to finish')}</span>}
               </div>
             )}
           </div>
@@ -2695,7 +2696,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                     />
                   </label>
                   <label className="flex items-center justify-between gap-2 p-2 rounded-lg bg-white border border-[#e4e4e7]">
-                    <span>智能浓缩停顿</span>
+                    <span>{tr('智能浓缩停顿', 'Optimize waits')}</span>
                     <Switch
                       checked={draft.settings.smart_pacing !== false}
                       onCheckedChange={(v) => patchDraft({ settings: { ...draft.settings, smart_pacing: v } })}

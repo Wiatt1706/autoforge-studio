@@ -1,3 +1,4 @@
+import { t as tr } from '../../locale'
 import React, { useMemo, useState } from 'react'
 import {
   AlertTriangle,
@@ -621,7 +622,7 @@ export const StepNodeCard = React.memo(function StepNodeCard({
           !step.enabled && 'line-through text-[#94a3b8]'
         )}
       >
-        {step.name}
+        {tr(step.name, ({'输出日志':'Log','等待':'Wait','打开网页':'Open webpage','全屏打开网页':'Open in full screen'} as Record<string,string>)[step.name] || step.name)}
       </span>
     )
 

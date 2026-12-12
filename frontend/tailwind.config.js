@@ -5,9 +5,9 @@ export default {
     extend: {
       colors: {
         blue: {
-          50: '#edf8f4', 100: '#d6f1e8', 200: '#b1e4d6', 300: '#80cfbe',
-          400: '#48b29f', 500: '#15947f', 600: '#087664', 700: '#075f54',
-          800: '#094d45', 900: '#0b3e3a', 950: '#042c28',
+          50: '#f0f6ff', 100: '#e1ebff', 200: '#bbd3ff', 300: '#94baff',
+          400: '#649aff', 500: '#4879ff', 600: '#365ce5', 700: '#2542be',
+          800: '#203c98', 900: '#19296c', 950: '#121c42',
         },
         // Mapped cleanly to Google Material 3 Light neutral surfaces
         obsidian: {

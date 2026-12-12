@@ -1,3 +1,4 @@
+import { t as tr } from '../../locale'
 import { useEffect, useRef, useState } from 'react'
 import { Loader2, Sparkles, X } from 'lucide-react'
 import { api, type WorkflowPlan } from '../../api/client'
@@ -180,15 +181,15 @@ export function WorkflowAssistant({ target, mobile, editor, onApply }: Props) {
     <Popover open={open} onOpenChange={changeOpen}>
       <PopoverTrigger asChild>
         <Button size="sm" variant="tonalBlue" className={mobile ? 'w-full h-11' : ''}>
-          <Sparkles size={14} />{mobile ? '让工作站生成流程' : 'AI 编排'}
+          <Sparkles size={14} />{mobile ? tr('让工作站生成流程', 'Create with AI') : tr('AI 编排', 'AI assistant')}
         </Button>
       </PopoverTrigger>
       <PopoverContent align={mobile ? 'center' : 'start'}
         className="w-[380px] max-w-[94vw] max-h-[min(78dvh,var(--radix-popover-content-available-height))] overflow-auto p-4 text-xs space-y-3">
         <div className="flex items-center gap-2">
-          <strong className="text-sm">流程助手</strong>
+          <strong className="text-sm">{tr('流程助手', 'Workflow assistant')}</strong>
           <button className="ml-auto text-slate-500" disabled={busy === 'saving'} onClick={reset}>
-            {busy === 'planning' ? '取消生成' : '清空'}
+            {busy === 'planning' ? tr('取消生成','Cancel') : tr('清空','Clear')}
           </button>
           <button aria-label="关闭" disabled={busy === 'saving'} onClick={() => changeOpen(false)}><X size={16} /></button>
         </div>
@@ -198,17 +199,17 @@ export function WorkflowAssistant({ target, mobile, editor, onApply }: Props) {
               <button key={String(mode)} aria-pressed={mode === inEditor} disabled={!!busy}
                 onClick={() => { if (mode !== editing) { reset(); setEditing(mode) } }}
                 className={`flex-1 py-1.5 rounded-md ${mode === inEditor ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600'}`}>
-                {mode ? '编辑当前流程' : '生成草稿'}
+                {mode ? tr('编辑当前流程','Edit current') : tr('生成草稿','Draft workflow')}
               </button>
             ))}
           </div>
         )}
         {inEditor ? (
           <div className="space-y-2">
-            <p className="text-slate-600 truncate">{target ? '当前选中 · ' + target : '未选中步骤，可直接指定行号'}</p>
-            <p className="text-slate-500 leading-5">常用操作在工作站本地解析。复杂请求会将指令、步骤类型与选中行号发送至已配置的模型。</p>
+            <p className="text-slate-600 truncate">{target ? tr('当前选中 · ', 'Selected ·') + target : tr('未选中步骤，可直接指定行号', 'Specify a step number to edit it')}</p>
+            <p className="text-slate-500 leading-5">{tr('常用操作在工作站本地解析。复杂请求会将指令、步骤类型与选中行号发送至已配置的模型。', 'Complex requests send your instruction, step types and selection to the configured model.')}</p>
             {!request && <div className="flex gap-1.5 flex-wrap">
-              {['定位第1行', '全部折叠', '列出所有断点', '当前步骤设置断点', '当前步骤后插入等待2秒'].map(example => (
+              {[tr('定位第1行','Go to step 1'),tr('全部折叠','Collapse all'),tr('列出所有断点','List breakpoints'),tr('当前步骤设置断点','Add breakpoint'),tr('当前步骤后插入等待2秒','Insert a 2 second wait')].map(example => (
                 <button key={example} onClick={() => { setInput(example); inputRef.current?.focus() }} className="rounded-md border px-2 py-1 text-slate-600 hover:bg-blue-50">{example}</button>
               ))}
             </div>}
@@ -219,7 +220,7 @@ export function WorkflowAssistant({ target, mobile, editor, onApply }: Props) {
               {request && <p className="ml-6 bg-blue-50 text-blue-900 p-2 rounded-lg whitespace-pre-wrap">{request}</p>}
               {reply && <p className="text-emerald-700">{reply}</p>}
               {pending && <>
-                <p className="text-slate-500">{source === 'local' ? '本地解析' : 'AI 建议'} · 按修改前行号预览</p>
+                <p className="text-slate-500">{source === 'local' ? tr('本地解析', 'Local') : 'AI 建议'} · 按修改前行号预览</p>
                 <ol className="space-y-1.5 text-slate-800">
                   {pending.summary.map((item, i) => <li key={i}>{item}</li>)}
                 </ol>
@@ -227,26 +228,26 @@ export function WorkflowAssistant({ target, mobile, editor, onApply }: Props) {
             </div>
             {pending && <div className="flex gap-2">
               <Button size="sm" variant={pending.destructive ? 'destructive' : 'brand'}
-                onClick={confirmEdit}>{pending.destructive ? '确认删除并应用' : '应用修改'}</Button>
+                onClick={confirmEdit}>{pending.destructive ? tr('确认删除并应用', 'Delete and apply') : tr('应用修改', 'Apply changes')}</Button>
               <Button size="sm" onClick={() => {
                 setInput(request); setRequest(''); setPending(undefined); setError('')
-              }}>返回修改</Button>
+              }}>{tr('返回修改', 'Revise')}</Button>
             </div>}
           </div>
         ) : <p className="text-slate-500 leading-5">
-          {mobile ? '工作站 · ' + target : target ? '插入到「' + target + '」之后' : '追加到流程末尾'}
-          <br />复杂需求会将描述和本次草稿发送至已配置的模型。请勿输入敏感信息。
+          {mobile ? tr('工作站 · ', 'Workspace ·') + target : target ? tr('插入到「', 'Insert after “') + target + tr('」之后', '”') : tr('追加到流程末尾', 'Append to workflow')}
+          <br />{tr('复杂需求会将描述和本次草稿发送至已配置的模型。请勿输入敏感信息。', 'Complex requests send your prompt and draft to the configured model. Avoid sensitive data.')}
         </p>}
         {!inEditor && request && <p className="ml-6 bg-blue-50 text-blue-900 p-2 rounded-lg break-words whitespace-pre-wrap">{request}</p>}
         {plan && <div className="space-y-2">
-          <div className="text-slate-500">{plan.source === 'local' ? '本地解析' : 'AI 草稿'} · {plan.name}</div>
+          <div className="text-slate-500">{plan.source === 'local' ? tr('本地解析', 'Local') : tr('AI 草稿', 'AI draft')} · {plan.name}</div>
           <Preview steps={plan.steps} />
           {!question && !input.trim() && <div className="flex gap-2">
             <Button size="sm" variant="brand" disabled={!!busy} onClick={() => apply(false)}>
-              {mobile ? '保存到工作站' : '插入草稿'}
+              {mobile ? tr('保存到工作站', 'Save workflow') : tr('插入草稿', 'Insert draft')}
             </Button>
             {!mobile && target && <Button size="sm" variant="outline" disabled={!!busy}
-              onClick={() => apply(true)}>替换选中步骤及子步骤</Button>}
+              onClick={() => apply(true)}>{tr('替换选中步骤及子步骤', 'Replace selection and children')}</Button>}
           </div>}
         </div>}
         {question && <p className="text-slate-700">{question}</p>}
@@ -260,12 +261,12 @@ export function WorkflowAssistant({ target, mobile, editor, onApply }: Props) {
               }
             }} className="af-input w-full resize-y min-h-20 text-sm"
             value={input} disabled={!!busy} maxLength={1600}
-            placeholder={question ? '补充信息…' : inEditor ? '如：第2行改名为检查结果；禁用第3行' : plan ? '继续修改，如把等待改成 3 秒' : '例如：等待 2 秒，然后输出日志：完成'}
+            placeholder={question ? tr('补充信息…', 'Add details…') : inEditor ? tr('如：第2行改名为检查结果；禁用第3行', 'Rename step 2 or disable step 3') : plan ? tr('继续修改，如把等待改成 3 秒', 'Change the wait to 3 seconds') : tr('例如：等待 2 秒，然后输出日志：完成', 'Wait 2 seconds, then log: Done')}
             onChange={e => setInput(e.target.value)} />
           <div className="flex items-center justify-between">
-            <span className="text-slate-500">{inEditor ? '修改前会预览 · 不会运行' : '仅生成草稿，需手动运行'}</span>
+            <span className="text-slate-500">{inEditor ? tr('修改前会预览 · 不会运行','Preview changes before applying') : tr('仅生成草稿，需手动运行','Draft only · Run manually')}</span>
             <Button type="submit" variant="default" size="sm" disabled={!!busy || !input.trim()}>
-              {busy && <Loader2 size={14} className="animate-spin" />}{inEditor ? '发送' : plan ? '调整草稿' : '生成草稿'}
+              {busy && <Loader2 size={14} className="animate-spin" />}{inEditor ? tr('发送','Send') : plan ? tr('调整草稿','Refine draft') : tr('生成草稿','Draft workflow')}
             </Button>
           </div>
         </form>}

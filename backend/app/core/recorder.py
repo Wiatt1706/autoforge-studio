@@ -61,16 +61,16 @@ MODIFIER_KEYS = {
 }
 
 IGNORED_WINDOW_MARKERS = (
-    "Orlume Studio",
-    "Orlume 悬浮工具",
-    "Orlume 悬浮调试",
-    "Orlume 录制悬浮条",
-    "Orlume 录制控制条",
-    "Orlume 运行中",
-    "Orlume 调试",
-    "Orlume 插入",
-    "Orlume 区域框选",
-    "Orlume 屏幕拾取",
+    "Runfold Studio",
+    "Runfold 悬浮工具",
+    "Runfold 悬浮调试",
+    "Runfold 录制悬浮条",
+    "Runfold 录制控制条",
+    "Runfold 运行中",
+    "Runfold 调试",
+    "Runfold 插入",
+    "Runfold 区域框选",
+    "Runfold 屏幕拾取",
 )
 
 BROWSER_PROCESSES = {
@@ -1139,10 +1139,10 @@ class ActionRecorder:
         except Exception:
             pass
         title = win.get("title") or ""
-        return any(m in title for m in IGNORED_WINDOW_MARKERS if m != "Orlume Studio")
+        return any(m in title for m in IGNORED_WINDOW_MARKERS if m != "Runfold Studio")
 
     def _is_browser_tab_strip_click(self, win: Optional[dict[str, Any]], x: int, y: int) -> bool:
-        """Detect clicks on Chrome/Edge top tab strip even when the active tab is Orlume Studio!"""
+        """Detect clicks on Chrome/Edge top tab strip even when the active tab is Runfold Studio!"""
         if not win:
             return False
         proc = (win.get("process") or "").lower()
@@ -1164,8 +1164,8 @@ class ActionRecorder:
         if not self._ignore_studio:
             return False
         title = win.get("title") or ""
-        if "Orlume Studio" in title:
-            # Allow clicking another tab in the SAME browser window that hosts Orlume Studio!
+        if "Runfold Studio" in title:
+            # Allow clicking another tab in the SAME browser window that hosts Runfold Studio!
             if x is not None and y is not None and self._is_browser_tab_strip_click(win, x, y):
                 return False
             return True
@@ -1354,7 +1354,7 @@ class ActionRecorder:
 
             win = down_win or get_window_at_point(x, y)
             is_tab_click = self._is_browser_tab_strip_click(win, sx, sy)
-            is_studio_host = bool(win and "Orlume Studio" in (win.get("title") or ""))
+            is_studio_host = bool(win and "Runfold Studio" in (win.get("title") or ""))
             tab_name = ""
             if is_tab_click and sbtn == "left":
                 try:
@@ -1362,17 +1362,17 @@ class ActionRecorder:
                     u = UIAEngine().control_from_point(sx, sy)
                     cname = (u.get("name") or "").strip()
                     ctype = (u.get("control_type") or "")
-                    if cname and ("Tab" in ctype or not cname.startswith("关闭")) and "Orlume Studio" not in cname:
+                    if cname and ("Tab" in ctype or not cname.startswith("关闭")) and "Runfold Studio" not in cname:
                         tab_name = cname[:80]
                 except Exception:
                     tab_name = ""
-                # If the user clicked the Orlume Studio tab itself, ignore!
+                # If the user clicked the Runfold Studio tab itself, ignore!
                 if is_studio_host and not tab_name:
-                    # Wait briefly to see if clicking switched away from Orlume Studio
+                    # Wait briefly to see if clicking switched away from Runfold Studio
                     time.sleep(0.06)
                     after_win = get_window_at_point(x, y)
                     after_title = (after_win.get("title") or "") if after_win else ""
-                    if "Orlume Studio" in after_title:
+                    if "Runfold Studio" in after_title:
                         return
                     elif after_title:
                         tab_name = after_title.split(" - ")[0].strip()[:60]

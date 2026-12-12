@@ -466,7 +466,7 @@ export const ScreenToolsView: React.FC<Props> = ({ onNotify }) => {
                     <Chrome className="w-5 h-5 text-cyan-400" /> 本机真实浏览器中心
                   </h3>
                   <p className="text-xs text-slate-400 mt-1">
-                    以调试端口启动 Chrome/Edge 后，你在里面登录的任何网站（微信网页版、企业后台、电商/社媒、CRM 等）都能被 Orlume 直接复用登录态无缝操控！
+                    以调试端口启动 Chrome/Edge 后，你在里面登录的任何网站（微信网页版、企业后台、电商/社媒、CRM 等）都能被 Runfold 直接复用登录态无缝操控！
                   </p>
                 </div>
                 <span

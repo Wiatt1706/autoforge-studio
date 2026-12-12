@@ -1,6 +1,6 @@
 {
-  "name": "序岚 Orlume 伴侣",
-  "short_name": "序岚",
+  "name": "Runfold Companion",
+  "short_name": "Runfold",
   "description": "随时随地处理验证码审批、配置用完即消数据池与远程指挥你的数字员工",
   "start_url": "./mobile",
   "scope": "./",

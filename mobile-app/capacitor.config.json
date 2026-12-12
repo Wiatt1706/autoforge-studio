@@ -1,6 +1,6 @@
 {
   "appId": "studio.autoforge.companion",
-  "appName": "序岚 Orlume",
+  "appName": "Runfold",
   "webDir": "../frontend/dist",
   "server": {
     "androidScheme": "http",

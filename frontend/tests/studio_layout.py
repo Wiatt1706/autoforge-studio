@@ -24,6 +24,8 @@ def check():
             if url.path == "/api/vault/config" and request.method == "PUT":
                 config.update(request.post_data_json)
             fixtures = {
+                "/api/tools/mobile-info": {"mobile_url": "http://pc.invalid/mobile", "access_mode": "lan"},
+                "/api/workflows/plan": {"reply": "Welcome to Runfold"},
                 "/api/vault/config": config,
                 "/api/tools/env-check": {"checks": []},
                 "/api/runs": [run], "/api/runs/test": run,
@@ -37,7 +39,7 @@ def check():
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="chrome", headless=True)
-        page = browser.new_page(viewport={"width": 1280, "height": 800}, reduced_motion="reduce")
+        page = browser.new_page(locale="zh-CN", viewport={"width": 1280, "height": 800}, reduced_motion="reduce")
         page.set_default_timeout(4000)
         page.route("**/*", route)
         page.on("pageerror", lambda e: errors.append(str(e)))
@@ -83,6 +85,17 @@ def check():
             assert page.locator(".settings-pane").evaluate("el => el.scrollWidth <= el.clientWidth + 1"), section
         page.keyboard.press("Escape")
         page.get_by_role("dialog").wait_for(state="hidden")
+        page.set_viewport_size({"width": 1280, "height": 800})
+        page.goto("http://studio.invalid/?lang=en")
+        page.get_by_placeholder("Describe a task or find an existing workflow…").fill("Hello")
+        click("Send")
+        page.get_by_text("Welcome to Runfold").wait_for()
+        click("Schedules")
+        click("Home")
+        page.get_by_text("Welcome to Runfold").wait_for()
+        click("Pair phone")
+        page.get_by_text("Pair your phone").wait_for()
+        assert "pc.invalid" in page.locator("input[readonly]").last.input_value()
         assert not errors, errors
         browser.close()
 

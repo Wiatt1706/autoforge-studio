@@ -124,7 +124,7 @@ PICKER_JS = r"""
 
   const badge = document.createElement('div');
   badge.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483647;background:#0f172a;color:#67e8f9;font:12px/1.4 monospace;padding:4px 8px;border-radius:4px;border:1px solid #06b6d4;box-shadow:0 4px 12px rgba(0,0,0,0.4);max-width:460px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
-  badge.textContent = 'Orlume 网页拾取模式：点击选择元素，按 Esc 取消';
+  badge.textContent = 'Runfold 网页拾取模式：点击选择元素，按 Esc 取消';
   badge.style.left = '12px';
   badge.style.top = '12px';
   document.documentElement.appendChild(badge);

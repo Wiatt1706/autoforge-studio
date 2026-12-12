@@ -1,3 +1,5 @@
+import { switchLanguage } from '../../locale'
+import { t as tr } from '../../locale'
 import { WorkflowAssistant } from '../WorkflowEditor/WorkflowAssistant'
 import React, { useCallback, useEffect, useState } from 'react'
 import {
@@ -53,7 +55,7 @@ import {
 } from '../../utils/appUpdater'
 import { parsePairingString } from '../../utils/pairing'
 import { QrScannerModal } from './QrScannerModal'
-import { OrlumeIcon } from '../ui/BrandIcons'
+import { RunfoldIcon } from '../ui/BrandIcons'
 import type { ApprovalItem, DashboardStats, DataPool, RunLogEntry, Workflow } from '../../types'
 
 export const MobileApp: React.FC = () => {
@@ -181,7 +183,7 @@ export const MobileApp: React.FC = () => {
       ws = createEventSocket((evt) => {
         if (evt.type === 'approval_created') {
           triggerUrgentNotification(
-            `Orlume 远程协助：${evt.data.title}`,
+            `Runfold 远程协助：${evt.data.title}`,
             evt.data.prompt || 'PC 端流程正在等待你查看截图并反馈'
           )
           showToast(`新远程协助：${evt.data.title}`, true)
@@ -203,14 +205,17 @@ export const MobileApp: React.FC = () => {
     connect()
     return () => {
       clearTimeout(timer)
-      ws?.close()
+      if (ws) {
+        ws.onopen = ws.onclose = ws.onerror = ws.onmessage = null
+        ws.close()
+      }
     }
   }, [refreshAll, showToast, needsInitialHost])
 
   const handleVerifyPin = async () => {
     const clean = pinInput.trim()
     if (!clean) {
-      setPinError('请输入电脑端显示的访问口令，或直接选择下方重新连接 / 切换主机')
+      setPinError(tr('请输入电脑端显示的访问口令，或直接选择下方重新连接 / 切换主机','Enter the PIN shown on the PC or switch computers.'))
       return
     }
     setPinSubmitting(true)
@@ -220,10 +225,10 @@ export const MobileApp: React.FC = () => {
       setHosts(listSavedHosts())
       const ok = await refreshAll()
       if (!ok) {
-        setPinError('口令验证未通过，请核对电脑端最新口令，或直接扫码重新连接。')
+        setPinError(tr('口令验证未通过，请核对电脑端最新口令，或直接扫码重新连接。','Could not verify the PIN. Check the code or scan again.'))
       } else {
         setPinInput('')
-        showToast('口令验证通过，已恢复连接', true)
+        showToast(tr('口令验证通过，已恢复连接','Connected'), true)
       }
     } finally {
       setPinSubmitting(false)
@@ -334,11 +339,11 @@ export const MobileApp: React.FC = () => {
           return
         }
         const h = await resp.json().catch(() => ({}))
-        setHostTestMsg({ ok: true, text: `连接成功！已识别 ${h.engine || 'Orlume'} v${h.version || ''}` })
+        setHostTestMsg({ ok: true, text: `连接成功！已识别 ${h.engine || 'Runfold'} v${h.version || ''}` })
       } catch {
         setHostTestMsg({
           ok: false,
-          text: '暂未连上电脑：请确认电脑端 Orlume 已启动，且手机与电脑在同一 Wi-Fi（或已开启电脑端 4G/5G 穿透）',
+          text: '暂未连上电脑：请确认电脑端 Runfold 已启动，且手机与电脑在同一 Wi-Fi（或已开启电脑端 4G/5G 穿透）',
         })
         setTestingHost(false)
         return
@@ -405,13 +410,13 @@ export const MobileApp: React.FC = () => {
   // First-Run Onboarding Screen for freshly installed Android APK (1-Step QR Scan or 1-Tap Paste!)
   if (needsInitialHost) {
     return (
-      <div className="pair-screen h-[100dvh] overflow-y-auto w-screen bg-[#f4f7f5] text-[#18181b] flex flex-col p-5">
+      <div className="pair-screen h-[100dvh] overflow-y-auto w-screen bg-[#f4f6fb] text-[#18181b] flex flex-col p-5">
         <div className="w-full max-w-md m-auto rounded-[28px] bg-white shadow-[0_16px_48px_-12px_rgba(15,23,42,0.1)] p-7 space-y-6">
           <div className="flex items-center gap-3.5">
-            <OrlumeIcon className="w-12 h-12 shrink-0 drop-shadow-sm" />
+            <RunfoldIcon className="w-12 h-12 shrink-0 drop-shadow-sm" />
             <div>
-              <h1 className="text-[17px] font-semibold text-[#18181b] tracking-tight">序岚 · 连接电脑</h1>
-              <p className="text-xs text-[#71717a] mt-0.5">在电脑工作台打开「手机伴侣」</p>
+              <h1 className="text-[17px] font-semibold text-[#18181b] tracking-tight">{tr('Runfold · 连接电脑', 'Connect a PC')}</h1>
+              <p className="text-xs text-[#71717a] mt-0.5">{tr('在电脑工作台打开「手机伴侣」', 'Open the phone menu in Runfold.')}</p>
             </div>
           </div>
 
@@ -423,14 +428,14 @@ export const MobileApp: React.FC = () => {
               setHostTestMsg(null)
               setShowQrScanner(true)
             }}
-            className="w-full py-3.5 px-4 rounded-2xl bg-[#087664] hover:bg-[#075f54] text-white af-on-color text-sm font-semibold shadow-[0_8px_24px_-6px_rgba(7,118,100,0.45)] flex items-center justify-center gap-2 transition active:scale-[0.985]"
+            className="w-full py-3.5 px-4 rounded-2xl bg-[#365ce5] hover:bg-[#2542be] text-white af-on-color text-sm font-semibold shadow-[0_8px_24px_-6px_rgba(54,92,229,0.45)] flex items-center justify-center gap-2 transition active:scale-[0.985]"
           >
-            <QrCode className="w-5 h-5" /> 扫码连接电脑
+            <QrCode className="w-5 h-5" /> {tr('扫码连接电脑', 'Scan QR code')}
           </button>
 
           <div className="flex items-center gap-3 text-[11px] text-[#a1a1aa]">
             <span className="h-px flex-1 bg-[#f1f3f5]" />
-            <span>或粘贴一串配对链接</span>
+            <span>{tr('或粘贴一串配对链接', 'or use a pairing link')}</span>
             <span className="h-px flex-1 bg-[#f1f3f5]" />
           </div>
 
@@ -438,7 +443,7 @@ export const MobileApp: React.FC = () => {
           <div className="space-y-2.5">
             <input
               className="af-input font-mono text-xs py-2.5"
-              placeholder="粘贴电脑端配对链接"
+              placeholder={tr('粘贴电脑端配对链接', 'Paste your pairing link')}
               value={hostUrl}
               onChange={(e) => {
                 setHostUrl(e.target.value)
@@ -453,15 +458,15 @@ export const MobileApp: React.FC = () => {
             >
               {testingHost ? (
                 <>
-                  <Wifi className="w-4 h-4 animate-pulse text-sky-400" /> 正在连接电脑...
+                  <Wifi className="w-4 h-4 animate-pulse text-sky-400" /> {tr('正在连接电脑...', 'Connecting…')}
                 </>
               ) : hostUrl.trim() ? (
                 <>
-                  <Wifi className="w-4 h-4 text-sky-400" /> 立即验证并连接
+                  <Wifi className="w-4 h-4 text-sky-400" /> {tr('立即验证并连接', 'Connect')}
                 </>
               ) : (
                 <>
-                  <ClipboardPaste className="w-4 h-4 text-sky-400" /> 粘贴并连接
+                  <ClipboardPaste className="w-4 h-4 text-sky-400" /> {tr('粘贴并连接', 'Paste and connect')}
                 </>
               )}
             </button>
@@ -495,7 +500,7 @@ export const MobileApp: React.FC = () => {
               onClick={() => setShowAdvancedPair((v) => !v)}
               className="w-full flex items-center justify-center gap-1 text-[11px] text-[#71717a] hover:text-[#18181b] transition py-1"
             >
-              <span>高级：手动填写云中继或备注名</span>
+              <span>{tr('高级：手动填写云中继或备注名', 'More connection options')}</span>
               <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showAdvancedPair ? 'rotate-180' : ''}`} />
             </button>
             {showAdvancedPair && (
@@ -545,13 +550,13 @@ export const MobileApp: React.FC = () => {
           </div>
 
           <div className="pt-3 border-t border-white/[0.07] flex items-center justify-between text-[11px] text-slate-500">
-            <span>v{APP_VERSION} · 序岚 Orlume</span>
+            <button onClick={switchLanguage}>v{APP_VERSION} · {tr('English','中文')}</button>
             <button
               onClick={() => runMobileUpdateCheck(true)}
               disabled={checkingUpdate}
               className="text-sky-400 hover:underline shrink-0"
             >
-              {checkingUpdate ? '检查中...' : '检查更新'}
+              {checkingUpdate ? tr('检查中...','Checking…') : tr('检查更新', 'Check for updates')}
             </button>
           </div>
         </div>
@@ -588,14 +593,14 @@ export const MobileApp: React.FC = () => {
   }
 
   return (
-    <div className="companion h-[100dvh] w-screen bg-[#f4f7f5] text-[#18181b] flex flex-col overflow-hidden">
+    <div className="companion h-[100dvh] w-screen bg-[#f4f6fb] text-[#18181b] flex flex-col overflow-hidden">
       {/* Mobile Top App Bar — Airy iOS / Google Luxury Glass */}
       <header className="shrink-0 px-4 pt-3.5 pb-3 bg-white/85 backdrop-blur-xl shadow-[0_1px_0_rgba(15,23,42,0.04)] flex items-center justify-between gap-2">
         <button onClick={() => setShowHostDrawer(true)} className="flex items-center gap-3 text-left min-w-0">
-          <OrlumeIcon className="w-9 h-9 shrink-0 drop-shadow-sm" />
+          <RunfoldIcon className="w-9 h-9 shrink-0 drop-shadow-sm" />
           <div className="min-w-0">
             <div className="text-[14px] font-semibold text-[#18181b] leading-none truncate">
-              {currentHostObj ? currentHostObj.name : isCapacitorNative() ? '点击绑定 PC 主机' : '序岚 Orlume'}
+              {currentHostObj ? currentHostObj.name : isCapacitorNative() ? tr('点击绑定 PC 主机', 'Connect a PC') : 'Runfold'}
             </div>
             <div className="text-[11px] font-mono mt-1.5 flex items-center gap-1.5 text-[#71717a]">
               <span
@@ -603,7 +608,7 @@ export const MobileApp: React.FC = () => {
                   pinLocked ? 'bg-[#d97706]' : wsOnline ? 'bg-[#16a34a]' : 'bg-[#dc2626]'
                 }`}
               />
-              {pinLocked ? '待验证 PIN · 切换主机' : wsOnline ? '已连 PC · 切换主机' : '重连中 · 切换主机'}
+              {pinLocked ? tr('待验证 PIN · 切换主机', 'PIN required') : wsOnline ? tr('已连 PC · 切换主机', 'PC connected') : tr('重连中 · 切换主机', 'Reconnecting…')}
             </div>
           </div>
         </button>
@@ -616,7 +621,7 @@ export const MobileApp: React.FC = () => {
             <Volume2 className="w-4 h-4" />
           </button>
           <button onClick={() => setShowHostDrawer(true)} className="w-9 h-9 rounded-xl bg-[#f4f5f7] hover:bg-[#e5e7eb] flex items-center justify-center transition" title="管理与切换多台电脑主机">
-            <Server className="w-4 h-4 text-[#087664]" />
+            <Server className="w-4 h-4 text-[#365ce5]" />
           </button>
           {activeRuns.length > 0 && (
             <button
@@ -627,10 +632,11 @@ export const MobileApp: React.FC = () => {
               }}
               className="h-9 px-3 rounded-xl bg-[#fef2f2] text-[#dc2626] text-xs font-medium inline-flex items-center gap-1"
             >
-              <OctagonX className="w-3.5 h-3.5" /> 急停
+              <OctagonX className="w-3.5 h-3.5" /> {tr('急停', 'Stop')}
             </button>
           )}
-          <button aria-label="刷新" onClick={refreshAll} className="w-9 h-9 rounded-xl bg-[#f4f5f7] hover:bg-[#e5e7eb] flex items-center justify-center transition">
+          <button onClick={switchLanguage} className="text-xs px-1 font-semibold">{tr('EN','中文')}</button>
+          <button aria-label={tr('刷新','Refresh')} onClick={refreshAll} className="w-9 h-9 rounded-xl bg-[#f4f5f7] hover:bg-[#e5e7eb] flex items-center justify-center transition">
             <RefreshCw className="w-4 h-4 text-[#52525b]" />
           </button>
         </div>
@@ -656,22 +662,20 @@ export const MobileApp: React.FC = () => {
                   </div>
                   <div className="min-w-0">
                     <div className="text-[15px] font-semibold text-[#18181b] truncate">
-                      {currentHostObj ? currentHostObj.name : '当前电脑主机'}
+                      {currentHostObj ? currentHostObj.name : tr('当前电脑主机','Current PC')}
                     </div>
                     <div className="text-[11px] font-mono text-[#71717a] truncate mt-0.5">
-                      {currentHostObj?.baseUrl || '当前连接会话'}
+                      {currentHostObj?.baseUrl || tr('当前连接会话','Current session')}
                     </div>
                   </div>
                 </div>
                 <span className="shrink-0 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[#fffbeb] text-[#b45309] border border-[#fde68a]">
-                  仅此主机待验证
+                  {tr('仅此主机待验证','PIN required')}
                 </span>
               </div>
 
               <p className="text-xs text-[#52525b] leading-relaxed">
-                这台电脑已启用或更新了访问口令。你可以输入新 PIN 解锁它，也可以
-                <span className="font-medium text-[#18181b]">不输入口令</span>
-                ，直接扫码重新配对或切换到其他电脑，不会影响整个 App 使用。
+                {tr('请输入此电脑的新口令，或重新扫码配对。你也可以切换到另一台电脑。','Enter the current PIN for this PC, scan a pairing code again, or switch to another computer.')}
               </p>
 
               <div className="space-y-2.5">
@@ -679,7 +683,7 @@ export const MobileApp: React.FC = () => {
                   type="password"
                   inputMode="numeric"
                   className="af-input text-center text-base tracking-[0.25em] font-mono py-2.5"
-                  placeholder="输入 6 位访问口令"
+                  placeholder={tr('输入 6 位访问口令', 'Enter the 6-digit PIN')}
                   value={pinInput}
                   onChange={(e) => {
                     setPinInput(e.target.value)
@@ -700,12 +704,12 @@ export const MobileApp: React.FC = () => {
                   onClick={handleVerifyPin}
                   className="af-btn-primary w-full py-2.5 text-sm justify-center"
                 >
-                  {pinSubmitting ? '正在验证口令...' : '验证并解锁此主机'}
+                  {pinSubmitting ? tr('正在验证口令...','Checking PIN…') : tr('验证并解锁此主机','Unlock this PC')}
                 </button>
               </div>
 
               <div className="pt-3 border-t border-[#f1f3f5] space-y-2">
-                <div className="text-[11px] text-[#71717a]">不想输口令？可随时绕过此主机：</div>
+                <div className="text-[11px] text-[#71717a]">{tr('不想输口令？可随时绕过此主机：','Other ways to connect')}</div>
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
@@ -715,14 +719,14 @@ export const MobileApp: React.FC = () => {
                     }}
                     className="af-btn-secondary py-2.5 text-xs justify-center"
                   >
-                    <QrCode className="w-3.5 h-3.5 text-[#087664]" /> 扫一扫重连
+                    <QrCode className="w-3.5 h-3.5 text-[#365ce5]" /> {tr('扫一扫重连','Scan again')}
                   </button>
                   <button
                     type="button"
                     onClick={() => setShowHostDrawer(true)}
                     className="af-btn-secondary py-2.5 text-xs justify-center"
                   >
-                    <Server className="w-3.5 h-3.5 text-[#087664]" /> 切换 / 添加主机
+                    <Server className="w-3.5 h-3.5 text-[#365ce5]" /> {tr('切换 / 添加主机','Switch or add a PC')}
                   </button>
                 </div>
                 {currentHostObj && (
@@ -731,7 +735,7 @@ export const MobileApp: React.FC = () => {
                     onClick={() => removeHostById(currentHostObj.id)}
                     className="w-full py-2 rounded-xl text-[11.5px] text-[#dc2626] hover:bg-[#fef2f2] transition inline-flex items-center justify-center gap-1.5"
                   >
-                    <Trash2 className="w-3.5 h-3.5" /> 断开并移除「{currentHostObj.name}」
+                    <Trash2 className="w-3.5 h-3.5" /> {tr('断开并移除','Disconnect and remove')} {currentHostObj.name}
                   </button>
                 )}
               </div>
@@ -739,7 +743,7 @@ export const MobileApp: React.FC = () => {
 
             {hosts.filter((h) => h.id !== activeHostId).length > 0 && (
               <div className="rounded-[20px] bg-white border border-[#e4e4e7] p-4 space-y-2.5 shadow-sm">
-                <div className="text-xs font-semibold text-[#18181b]">一键切换到其他已保存的电脑</div>
+                <div className="text-xs font-semibold text-[#18181b]">{tr('一键切换到其他已保存的电脑','Saved computers')}</div>
                 <div className="space-y-2">
                   {hosts
                     .filter((h) => h.id !== activeHostId)
@@ -748,13 +752,13 @@ export const MobileApp: React.FC = () => {
                         key={h.id}
                         type="button"
                         onClick={() => switchToHost(h.id)}
-                        className="w-full p-2.5 rounded-xl bg-[#fafafa] hover:bg-[#e8f6f1] border border-[#e4e4e7] hover:border-[#b8e4d7] flex items-center justify-between gap-2 text-left transition"
+                        className="w-full p-2.5 rounded-xl bg-[#fafafa] hover:bg-[#ebf1ff] border border-[#e4e4e7] hover:border-[#c2d3ff] flex items-center justify-between gap-2 text-left transition"
                       >
                         <div className="min-w-0">
                           <div className="text-xs font-semibold text-[#18181b] truncate">{h.name}</div>
                           <div className="text-[10.5px] font-mono text-[#71717a] truncate">{h.baseUrl}</div>
                         </div>
-                        <span className="shrink-0 text-[11px] font-medium text-[#087664]">切换</span>
+                        <span className="shrink-0 text-[11px] font-medium text-[#365ce5]">{tr('切换', 'Switch')}</span>
                       </button>
                     ))}
                 </div>
@@ -764,17 +768,17 @@ export const MobileApp: React.FC = () => {
         ) : (
         <>
         {tab === 'approvals' && (
-          <section className="orlume-landscape overview">
-            <span>ORLUME  /  随行工作台</span>
-            <h1>{!wsOnline ? '正在连接电脑' : pendingApprovals.length ? '有新的协助请求' : activeRuns.length ? '流程运行中' : '工作台已就绪'}</h1>
+          <section className="glass overview">
+            <span>{tr('RUNFOLD  /  随行工作台', 'RUNFOLD  /  COMPANION')}</span>
+            <h1>{!wsOnline ? tr('正在连接电脑', 'Connecting to PC') : pendingApprovals.length ? tr('有新的协助请求', 'Review needed') : activeRuns.length ? tr('流程运行中', 'Work in progress') : tr('工作台已就绪', 'Ready to work')}</h1>
             <div className="grid grid-cols-3">
-              <button onClick={() => setTab('monitor')}>今日执行<strong>{stats?.today_runs ?? '—'}</strong></button>
-              <button onClick={() => setTab('workers')}>运行中<strong>{stats ? activeRuns.length : '—'}</strong></button>
-              <button onClick={() => setTab('pools')}>数据池<strong>{stats ? pools.length : '—'}</strong></button>
+              <button onClick={() => setTab('monitor')}>{tr('今日执行', 'Runs today')}<strong>{stats?.today_runs ?? '—'}</strong></button>
+              <button onClick={() => setTab('workers')}>{tr('运行中', 'Active')}<strong>{stats ? activeRuns.length : '—'}</strong></button>
+              <button onClick={() => setTab('pools')}>{tr('数据池', 'Data pools')}<strong>{stats ? pools.length : '—'}</strong></button>
             </div>
           </section>
         )}
-        <h2 className="text-base font-semibold">{({approvals:'待我协助',workers:'流程工作站',pools:'数据池',monitor:'运行监控'})[tab]}</h2>
+        <h2 className="text-base font-semibold">{({approvals:tr('待我协助', 'Inbox'),workers:tr('流程工作站', 'Workflows'),pools:tr('数据池', 'Data pools'),monitor:tr('运行监控', 'Activity')})[tab]}</h2>
         {tab === 'approvals' && (
           <>
             {pendingApprovals.length === 0 ? (
@@ -782,10 +786,10 @@ export const MobileApp: React.FC = () => {
                 <div className="w-12 h-12 rounded-2xl bg-[#f0fdf4] mx-auto flex items-center justify-center">
                   <CheckCircle2 className="w-6 h-6 text-[#16a34a]" />
                 </div>
-                <div className="text-[15px] font-semibold text-[#18181b]">{wsOnline ? '暂无待办' : '等待同步'}</div>
-                <p className="text-xs text-[#71717a] leading-relaxed text-balance">需要核对画面或填写内容时，电脑会发来截图。</p>
+                <div className="text-[15px] font-semibold text-[#18181b]">{wsOnline ? tr('暂无待办', 'All caught up') : tr('等待同步', 'Waiting for sync')}</div>
+                <p className="text-xs text-[#71717a] leading-relaxed text-balance">{tr('需要核对画面或填写内容时，电脑会发来截图。', 'When a workflow needs your input, you’ll see it here.')}</p>
                 <button className="rounded-full bg-blue-50 text-blue-700 text-sm font-semibold px-5 py-3" onClick={() => wsOnline ? setTab('workers') : setShowHostDrawer(true)}>
-                  {wsOnline ? '查看流程' : '管理连接'}
+                  {wsOnline ? tr('查看流程', 'View workflows') : tr('管理连接', 'Manage connection')}
                 </button>
               </div>
             ) : (
@@ -795,20 +799,20 @@ export const MobileApp: React.FC = () => {
                   <div key={apr.id} className="rounded-2xl bg-white border border-[#ddd6fe] shadow-sm p-4 space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5">
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#dc2626] text-white af-on-color animate-pulse">待反馈</span>
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#dc2626] text-white af-on-color animate-pulse">{tr('待反馈', 'Pending')}</span>
                         <span className="px-2 py-0.5 rounded-full text-[10px] bg-[#f5f3ff] text-[#6d28d9] border border-[#ddd6fe]">
                           {apr.approval_type === 'text_input'
-                            ? '回复后自动反写目标框'
+                            ? tr('回复后自动反写目标框', 'Text request')
                             : apr.approval_type === 'click_point'
-                            ? '点击截图位置回传'
-                            : '人工确认'}
+                            ? tr('点击截图位置回传', 'Pick a point')
+                            : tr('人工确认', 'Approval')}
                         </span>
                       </div>
                       <span className="text-[11px] font-mono text-[#71717a]">{apr.created_at.slice(11)}</span>
                     </div>
                     <div>
                       <div className="text-base font-bold text-[#18181b]">{apr.title}</div>
-                      <div className="text-xs text-[#075f54] mt-0.5">流程：{apr.workflow_name}</div>
+                      <div className="text-xs text-[#2542be] mt-0.5">{tr('流程：', 'Workflow · ')}{apr.workflow_name}</div>
                       {apr.prompt && <div className="text-xs text-[#52525b] mt-1">{apr.prompt}</div>}
                     </div>
 
@@ -844,7 +848,7 @@ export const MobileApp: React.FC = () => {
                     {apr.approval_type === 'text_input' && (
                       <input
                         className="af-input py-3 text-base font-mono tracking-wider"
-                        placeholder="输入反馈内容 / 验证码 / 核对结果..."
+                        placeholder={tr('输入反馈内容 / 验证码 / 核对结果...','Enter a response or code')}
                         value={codeInputs[apr.id] || ''}
                         onChange={(e) => setCodeInputs((p) => ({ ...p, [apr.id]: e.target.value }))}
                         onKeyDown={(e) => e.key === 'Enter' && submitApproval(apr, true)}
@@ -862,10 +866,10 @@ export const MobileApp: React.FC = () => {
                     ) : (
                       <div className="grid grid-cols-3 gap-2">
                         <button onClick={() => submitApproval(apr, false)} className="af-btn-danger py-3 text-xs">
-                          <XCircle className="w-4 h-4" /> 拒绝
+                          <XCircle className="w-4 h-4" /> {tr('拒绝', 'Reject')}
                         </button>
                         <button onClick={() => submitApproval(apr, true)} className="af-btn-primary col-span-2 py-3 text-sm font-semibold">
-                          <Send className="w-4 h-4" /> {apr.approval_type === 'click_point' ? '提交标定点击位置' : '提交并让 PC 继续'}
+                          <Send className="w-4 h-4" /> {apr.approval_type === 'click_point' ? tr('提交标定点击位置', 'Send location') : tr('提交并让 PC 继续', 'Approve and resume')}
                         </button>
                       </div>
                     )}
@@ -897,7 +901,7 @@ export const MobileApp: React.FC = () => {
             {activePool ? (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <button onClick={() => setActivePool(null)} className="text-xs text-cyan-400 font-medium">← 返回全部数据池</button>
+                  <button onClick={() => setActivePool(null)} className="text-xs text-cyan-400 font-medium">{tr('← 返回全部数据池', '← All pools')}</button>
                   <button
                     onClick={async () => {
                       const reset = await api.resetPool(activePool.id)
@@ -907,7 +911,7 @@ export const MobileApp: React.FC = () => {
                     }}
                     className="af-btn-secondary text-xs py-1 px-2.5"
                   >
-                    <RotateCcw className="w-3.5 h-3.5" /> 复原已用
+                    <RotateCcw className="w-3.5 h-3.5" /> {tr('复原已用', 'Reset used items')}
                   </button>
                 </div>
 
@@ -946,12 +950,12 @@ export const MobileApp: React.FC = () => {
               </div>
             ) : (
               <div className="space-y-3">
-                <div className="text-xs text-[#71717a]">点击任意数据池，随时在手机上补充新的账号、兑换码或待处理任务</div>
+                <div className="text-xs text-[#71717a]">{tr('点击任意数据池，随时在手机上补充新的账号、兑换码或待处理任务', 'Select a pool to add more items.')}</div>
                 {pools.map((pl) => (
                   <div key={pl.id} onClick={() => openPool(pl.id)} className="rounded-2xl bg-white shadow-[0_2px_16px_rgba(15,23,42,0.045)] p-4 active:scale-[0.99] transition cursor-pointer space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="text-sm font-bold text-[#18181b]">{pl.name}</span>
-                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#e8f6f1] text-[#075f54] border border-[#b8e4d7]">
+                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#ebf1ff] text-[#2542be] border border-[#c2d3ff]">
                         {pl.mode === 'consume_once' ? '用完即消' : pl.mode === 'cycle' ? '循环' : '随机'}
                       </span>
                     </div>
@@ -961,7 +965,7 @@ export const MobileApp: React.FC = () => {
                     </div>
                     <div className="w-full h-1.5 bg-[#f4f4f5] rounded-full overflow-hidden">
                       <div
-                        className="h-full bg-[#087664] rounded-full"
+                        className="h-full bg-[#365ce5] rounded-full"
                         style={{ width: `${pl.total_count ? (pl.available_count / pl.total_count) * 100 : 0}%` }}
                       />
                     </div>
@@ -975,7 +979,7 @@ export const MobileApp: React.FC = () => {
         {/* TAB 3: REMOTE DIGITAL EMPLOYEES */}
         {tab === 'workers' && (
           <div className="space-y-3">
-            <WorkflowAssistant mobile key={activeHostId} target={getActiveHost()?.name || '当前电脑'}
+            <WorkflowAssistant mobile key={activeHostId} target={getActiveHost()?.name || tr('当前电脑', 'Current PC')}
               onApply={async (plan) => {
                 const created = await api.createWorkflow({ name: plan.name, steps: plan.steps })
                 setWorkflows(prev => [created, ...prev.filter(w => w.id !== created.id)])
@@ -999,7 +1003,7 @@ export const MobileApp: React.FC = () => {
                   }}
                   className="af-btn-primary py-2 px-3.5 text-xs shrink-0"
                 >
-                  <Play className="w-3.5 h-3.5 fill-current" /> 启动
+                  <Play className="w-3.5 h-3.5 fill-current" /> {tr('启动', 'Run')}
                 </button>
               </div>
             ))}
@@ -1011,19 +1015,19 @@ export const MobileApp: React.FC = () => {
           <div className="space-y-3">
             <div className="grid grid-cols-2 gap-3">
               <div className="rounded-3xl bg-white p-4 shadow-[0_2px_16px_rgba(15,23,42,0.045)]">
-                <div className="text-[11px] text-[#71717a]">今日执行</div>
-                <div className="text-xl font-bold font-mono text-[#18181b] mt-0.5">{stats?.today_runs ?? 0} 次</div>
+                <div className="text-[11px] text-[#71717a]">{tr('今日执行', 'Runs today')}</div>
+                <div className="text-xl font-bold font-mono text-[#18181b] mt-0.5">{stats?.today_runs ?? 0}</div>
               </div>
               <div className="rounded-3xl bg-white p-4 shadow-[0_2px_16px_rgba(15,23,42,0.045)]">
-                <div className="text-[11px] text-[#71717a]">累计成功率</div>
+                <div className="text-[11px] text-[#71717a]">{tr('累计成功率', 'Success rate')}</div>
                 <div className="text-xl font-bold font-mono text-[#15803d] mt-0.5">{stats ? stats.success_rate + "%" : "—"}</div>
               </div>
             </div>
             <div className="rounded-3xl bg-white p-4 shadow-[0_2px_16px_rgba(15,23,42,0.045)]">
-              <div className="text-xs font-semibold text-[#075f54] mb-2">实时运行日志流</div>
+              <div className="text-xs font-semibold text-[#2542be] mb-2">{tr('实时运行日志流', 'Live log')}</div>
               <div className="space-y-1 font-mono text-[11px] max-h-96 overflow-y-auto">
                 {logs.length === 0 ? (
-                  <div className="text-[#a1a1aa] py-6 text-center">等待 PC 端任务输出实时日志...</div>
+                  <div className="text-[#a1a1aa] py-6 text-center">{tr('等待 PC 端任务输出实时日志...', 'Waiting for activity…')}</div>
                 ) : (
                   logs.map((l, i) => (
                     <div key={i} className="leading-relaxed break-all">
@@ -1048,7 +1052,7 @@ export const MobileApp: React.FC = () => {
           <div className="af-modal w-full max-w-md p-5 space-y-4 max-h-[85vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between">
               <div className="text-sm font-semibold text-[#18181b] flex items-center gap-2">
-                <Server className="w-4 h-4 text-[#087664]" /> 电脑主机管理与切换
+                <Server className="w-4 h-4 text-[#365ce5]" /> {tr('电脑主机管理与切换','Manage computers')}
               </div>
               <button onClick={() => setShowHostDrawer(false)} className="af-btn-ghost p-1">
                 <X className="w-4 h-4" />
@@ -1060,11 +1064,11 @@ export const MobileApp: React.FC = () => {
                 <button
                   onClick={() => switchToHost(null)}
                   className={`w-full p-3 rounded-xl border text-left text-xs flex items-center justify-between ${
-                    !activeHostId ? 'bg-[#e8f6f1] border-[#b8e4d7] text-[#075f54] font-medium' : 'bg-[#fafafa] border-[#e4e4e7] text-[#3f3f46]'
+                    !activeHostId ? 'bg-[#ebf1ff] border-[#c2d3ff] text-[#2542be] font-medium' : 'bg-[#fafafa] border-[#e4e4e7] text-[#3f3f46]'
                   }`}
                 >
-                  <span>当前扫码接入的主机（默认）</span>
-                  {!activeHostId && <span className="text-[#075f54] font-semibold">使用中</span>}
+                  <span>{tr('当前扫码接入的主机（默认）','Current browser connection')}</span>
+                  {!activeHostId && <span className="text-[#2542be] font-semibold">{tr('使用中','Active')}</span>}
                 </button>
               )}
 
@@ -1073,7 +1077,7 @@ export const MobileApp: React.FC = () => {
                   key={h.id}
                   onClick={() => switchToHost(h.id)}
                   className={`p-3 rounded-xl border flex items-center justify-between gap-2 cursor-pointer ${
-                    activeHostId === h.id ? 'bg-[#e8f6f1] border-[#b8e4d7]' : 'bg-[#fafafa] border-[#e4e4e7]'
+                    activeHostId === h.id ? 'bg-[#ebf1ff] border-[#c2d3ff]' : 'bg-[#fafafa] border-[#e4e4e7]'
                   }`}
                 >
                   <div className="min-w-0">
@@ -1081,7 +1085,7 @@ export const MobileApp: React.FC = () => {
                       <span className="truncate">{h.name}</span>
                       {activeHostId === h.id && pinLocked && (
                         <span className="shrink-0 px-1.5 py-0.5 rounded bg-[#fffbeb] text-[#b45309] border border-[#fde68a] text-[9.5px] font-medium">
-                          待验证 PIN
+                          {tr('待验证 PIN','PIN required')}
                         </span>
                       )}
                     </div>
@@ -1101,7 +1105,7 @@ export const MobileApp: React.FC = () => {
             </div>
 
             <div className="af-subcard p-3.5 space-y-2.5">
-              <div className="text-xs font-medium text-[#075f54]">添加新电脑（1 步扫码或粘贴即连）</div>
+              <div className="text-xs font-medium text-[#2542be]">{tr('添加新电脑（1 步扫码或粘贴即连）', 'Add a computer')}</div>
               <button
                 type="button"
                 disabled={testingHost}
@@ -1111,11 +1115,11 @@ export const MobileApp: React.FC = () => {
                 }}
                 className="af-btn-primary w-full py-2.5 text-xs justify-center font-semibold"
               >
-                <QrCode className="w-4 h-4" /> 扫一扫电脑二维码
+                <QrCode className="w-4 h-4" /> {tr('扫一扫电脑二维码','Scan pairing code')}
               </button>
               <input
                 className="af-input font-mono text-xs"
-                placeholder="粘贴配对链接"
+                placeholder={tr('粘贴配对链接', 'Paste pairing link')}
                 value={hostUrl}
                 onChange={(e) => {
                   setHostUrl(e.target.value)
@@ -1140,13 +1144,13 @@ export const MobileApp: React.FC = () => {
                 className="af-btn-secondary w-full py-2 text-xs justify-center"
               >
                 <ClipboardPaste className="w-3.5 h-3.5 text-sky-400" />
-                {testingHost ? '正在探测连通性...' : hostUrl.trim() ? '验证并添加电脑' : '粘贴并添加'}
+                {testingHost ? tr('正在探测连通性...','Connecting…') : hostUrl.trim() ? tr('验证并添加电脑', 'Verify and add') : tr('粘贴并添加', 'Paste and add')}
               </button>
             </div>
 
             <div className="pt-2 border-t border-[#e4e4e7] flex items-center justify-between text-xs">
               <span className="font-mono text-[#71717a]">
-                伴侣版本 v{APP_VERSION}
+                {tr('伴侣版本','Companion')} v{APP_VERSION}
                 {mobileUpdate?.hasUpdate ? ` → 新版 v${mobileUpdate.latestVersion}` : ''}
               </span>
               <button
@@ -1154,7 +1158,7 @@ export const MobileApp: React.FC = () => {
                 onClick={() => runMobileUpdateCheck(true)}
                 className="af-btn-secondary py-1 px-2.5 text-[11px]"
               >
-                <Download className="w-3 h-3 text-[#087664]" /> {checkingUpdate ? '检查中...' : '检查 App 更新'}
+                <Download className="w-3 h-3 text-[#365ce5]" /> {checkingUpdate ? tr('检查中...','Checking…') : '检查 App 更新'}
               </button>
             </div>
           </div>
@@ -1185,12 +1189,12 @@ export const MobileApp: React.FC = () => {
           >
             <div className="px-5 py-4 border-b border-[#e4e4e7] flex items-center justify-between">
               <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-xl bg-[#e8f6f1] border border-[#b8e4d7] flex items-center justify-center">
-                  <Download className="w-4 h-4 text-[#075f54]" />
+                <div className="w-8 h-8 rounded-xl bg-[#ebf1ff] border border-[#c2d3ff] flex items-center justify-center">
+                  <Download className="w-4 h-4 text-[#2542be]" />
                 </div>
                 <div>
                   <div className="text-sm font-semibold text-[#18181b]">发现新版伴侣 App</div>
-                  <div className="text-[11px] font-mono text-[#075f54]">
+                  <div className="text-[11px] font-mono text-[#2542be]">
                     v{mobileUpdate.currentVersion} → v{mobileUpdate.latestVersion}
                     {mobileUpdate.apkSizeBytes > 0 ? ` · ${(mobileUpdate.apkSizeBytes / (1024 * 1024)).toFixed(1)}MB` : ''}
                   </div>
@@ -1238,10 +1242,10 @@ export const MobileApp: React.FC = () => {
       {/* Bottom Native App Navigation Bar — Airy iOS Frosted Glass */}
       <nav className="shrink-0 bg-white/90 backdrop-blur-2xl shadow-[0_-4px_24px_rgba(15,23,42,0.06)] grid grid-cols-4 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
         {[
-          { id: 'approvals', label: '协助', icon: BellRing, badge: pendingApprovals.length },
-          { id: 'pools', label: '数据池', icon: Database, badge: 0 },
-          { id: 'workers', label: '工作站', icon: Cpu, badge: activeRuns.length },
-          { id: 'monitor', label: '监控', icon: Terminal, badge: 0 },
+          { id: 'approvals', label: tr('协助', 'Inbox'), icon: BellRing, badge: pendingApprovals.length },
+          { id: 'pools', label: tr('数据池', 'Data pools'), icon: Database, badge: 0 },
+          { id: 'workers', label: tr('工作站', 'Workflows'), icon: Cpu, badge: activeRuns.length },
+          { id: 'monitor', label: tr('监控', 'Activity'), icon: Terminal, badge: 0 },
         ].map((item) => {
           const Icon = item.icon
           const active = tab === item.id
@@ -1250,9 +1254,9 @@ export const MobileApp: React.FC = () => {
               key={item.id}
               aria-current={active ? "page" : undefined}
               onClick={() => setTab(item.id as any)}
-              className={`py-1.5 flex flex-col items-center justify-center gap-1 relative transition ${active ? 'text-[#087664]' : 'text-[#71717a]'}`}
+              className={`py-1.5 flex flex-col items-center justify-center gap-1 relative transition ${active ? 'text-[#365ce5]' : 'text-[#71717a]'}`}
             >
-              <div className={`relative px-4 py-1 rounded-full transition ${active ? 'bg-[#e8f6f1]' : ''}`}>
+              <div className={`relative px-4 py-1 rounded-full transition ${active ? 'bg-[#ebf1ff]' : ''}`}>
                 <Icon className="w-5 h-5" />
                 {item.badge > 0 && (
                   <span className="absolute -top-1 right-0.5 px-1 min-w-[16px] h-4 rounded-full bg-[#dc2626] text-white af-on-color text-[10px] font-bold flex items-center justify-center tabular-nums">

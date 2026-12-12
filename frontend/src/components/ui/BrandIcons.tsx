@@ -28,7 +28,7 @@ import {
   Blocks,
 } from 'lucide-react'
 
-export const OrlumeIcon: React.FC<{ className?: string }> = ({ className = 'w-9 h-9' }) => (
+export const RunfoldIcon: React.FC<{ className?: string }> = ({ className = 'w-9 h-9' }) => (
   <img alt="" src="./icon.svg" className={className} />
 )
 

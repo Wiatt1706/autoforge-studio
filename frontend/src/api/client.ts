@@ -48,12 +48,15 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     let msg = `请求失败 (${res.status})`
     let pinRequired = false
+    const body = await res.text()
     try {
-      const data = await res.json()
-      msg = data.detail || data.error || msg
+      const data = JSON.parse(body)
+      msg = Array.isArray(data.detail)
+        ? data.detail.map((item: { msg: string }) => item.msg).join(' · ')
+        : data.detail || data.error || msg
       pinRequired = !!data.pin_required
     } catch {
-      msg = (await res.text()) || msg
+      if (!body.trim().startsWith('<')) msg = body.slice(0, 240) || msg
     }
     const err: any = new Error(msg)
     err.status = res.status
@@ -93,9 +96,9 @@ export const api = {
     req<{ commands: EditorCommand[]; source: 'local' | 'ai' } | { question: string }>('/api/workflows/plan', {
       method: 'POST', body: JSON.stringify({ prompt, editor }), signal,
     }),
-  planHome: (prompt: string, draft: unknown[] | undefined, signal: AbortSignal) =>
-    req<WorkflowPlan | { question: string } | { run_name: string }>('/api/workflows/plan', {
-      method: 'POST', body: JSON.stringify({ prompt, draft, home: true }), signal,
+  planHome: (prompt: string, draft: unknown[] | undefined, signal: AbortSignal, history: { user: string; assistant: string }[]) =>
+    req<WorkflowPlan | { reply: string } | { question: string } | { run_name: string }>('/api/workflows/plan', {
+      method: 'POST', body: JSON.stringify({ prompt, draft, home: true, history }), signal,
     }),
   planWorkflow: (prompt: string, draft?: unknown[], signal?: AbortSignal) =>
     req<WorkflowPlan | { question: string }>('/api/workflows/plan', {

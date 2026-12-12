@@ -5,7 +5,7 @@
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: #f6f9f7;
+  background: #f6f8fd;
   color: #182335;
   border-right: 1px solid #e4e8ef;
   overflow: hidden;
@@ -45,8 +45,8 @@
 }
 .studio-link svg, .settings-item svg { flex: none; }
 .studio-link:hover, .settings-item:hover { background: #edf0f5; color: #14213a; }
-.studio-link[aria-current], .settings-item[aria-current] { color: #075f54; background: #dcefe8; font-weight: 600; }
-.studio-count { margin-left:auto; font-size:11px; padding:1px 6px; background:#cbece0; color:#075f54; border-radius:6px; }
+.studio-link[aria-current], .settings-item[aria-current] { color: #2542be; background: #e0eaff; font-weight: 600; }
+.studio-count { margin-left:auto; font-size:11px; padding:1px 6px; background:#cddfff; color:#2542be; border-radius:6px; }
 .studio-count[data-alert=true] { background:#ffe5e5; color:#ad2334; }
 [data-small=true] .studio-count { position:absolute; top:4px; right:4px; width:7px; height:7px; background:#2768e6; padding:0; overflow:hidden; font-size:0; }
 [data-small=true] .studio-count[data-alert=true] { background:#e34555; }

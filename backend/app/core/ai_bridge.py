@@ -28,6 +28,10 @@ def _extract_json(text: str) -> Any:
     return raw
 
 
+class MissingModelConfig(RuntimeError):
+    pass
+
+
 class AIBridge:
     """OpenAI-compatible LLM & Vision bridge for Digital Employee reasoning and visual locating."""
 
@@ -55,7 +59,7 @@ class AIBridge:
         max_tokens: Optional[int] = None,
     ) -> Any:
         if not self.api_key and "localhost" not in self.base_url and "127.0.0.1" not in self.base_url:
-            raise RuntimeError("尚未配置 AI API Key，请前往「数字员工配置」中填写大模型 Base URL 与 API Key。")
+            raise MissingModelConfig("尚未配置 AI API Key，请前往「数字员工配置」中填写大模型 Base URL 与 API Key。")
 
         messages = []
         if system:
@@ -91,7 +95,7 @@ class AIBridge:
     ) -> dict[str, Any]:
         """Capture current screen/window and ask a Vision LLM to analyze or return target [x, y] coordinates."""
         if not self.api_key and "localhost" not in self.base_url and "127.0.0.1" not in self.base_url:
-            raise RuntimeError("尚未配置 AI API Key，请前往「数字员工配置」中填写视觉大模型接口。")
+            raise MissingModelConfig("尚未配置 AI API Key，请前往「数字员工配置」中填写视觉大模型接口。")
 
         snap = capture_to_base64_jpeg(region=region, window_title=window_title, max_width=1600, quality=85)
         img_w = int(snap["orig_width"] * snap["scale"])

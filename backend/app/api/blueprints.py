@@ -474,7 +474,7 @@ STANDARD_BLUEPRINTS: list[dict[str, Any]] = [
             "tags": ["标准案例", "桌面UIA", "开箱即跑"],
             "mode": "steps",
             "variables": {
-                "author": "序岚 Orlume",
+                "author": "Runfold",
                 "department": "运营自动化组",
             },
             "settings": {
@@ -527,7 +527,7 @@ STANDARD_BLUEPRINTS: list[dict[str, Any]] = [
                     "type": "text_input",
                     "comment": "使用 Win32 KEYEVENTF_UNICODE 引擎，无论当前中英文输入法都 100% 精准",
                     "params": {
-                        "text": "【Orlume 数字员工自动日报】\n生成时间：{{today_str}}\n执行角色：{{author}} ({{department}})\n\n1. 今日自动巡检与数据核对全部完成。\n2. 零输入法乱码测试通过，支持随时扩展至 ERP / CRM / 办公软件。\n",
+                        "text": "【Runfold 数字员工自动日报】\n生成时间：{{today_str}}\n执行角色：{{author}} ({{department}})\n\n1. 今日自动巡检与数据核对全部完成。\n2. 零输入法乱码测试通过，支持随时扩展至 ERP / CRM / 办公软件。\n",
                         "mode": "human_unicode",
                         "click_first": False,
                         "x": 0,
@@ -595,7 +595,7 @@ STANDARD_BLUEPRINTS: list[dict[str, Any]] = [
                 "headless": True,
             },
             "steps": [],
-            "script_code": '''# Orlume Studio 标准动态 Python 数字员工脚本
+            "script_code": '''# Runfold Studio 标准动态 Python 数字员工脚本
 # 可用核心 SDK: ctx.web / ctx.pool / ctx.approval / ctx.mouse / ctx.input / ctx.ocr / ctx.ai / ctx.http
 
 import datetime

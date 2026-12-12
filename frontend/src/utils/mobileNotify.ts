@@ -14,7 +14,7 @@ export { isCapacitorNative }
 export async function registerCompanionSW(): Promise<void> {
   if ('serviceWorker' in navigator && !isCapacitorNative() && !clientRoute.relay) {
     try {
-      await navigator.serviceWorker.register('/sw.js')
+      await navigator.serviceWorker.register('./sw.js')
     } catch {
       // ignore if served over non-https LAN without SW privilege
     }
@@ -108,11 +108,11 @@ export async function triggerUrgentNotification(title: string, body: string): Pr
       if (reg && reg.showNotification) {
         await reg.showNotification(title, {
           body,
-          icon: '/icon.svg',
+          icon: new URL('./icon.svg', location.href).href,
           requireInteraction: true,
         })
       } else {
-        new Notification(title, { body, icon: '/icon.svg' })
+        new Notification(title, { body, icon: new URL('./icon.svg', location.href).href })
       }
     } catch {}
   }

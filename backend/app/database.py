@@ -258,7 +258,7 @@ class Database:
                 category="桌面办公",
                 tags=["入门", "桌面操控", "智能输入"],
                 mode="steps",
-                variables={"user_name": "数字员工一号", "greeting": "你好！这是由 Orlume Studio 自动输入的中文内容，完全不受输入法中英文切换影响。"},
+                variables={"user_name": "数字员工一号", "greeting": "你好！这是由 Runfold Studio 自动输入的中文内容，完全不受输入法中英文切换影响。"},
                 steps=[
                     WorkflowStep(
                         id=new_id("step"),
@@ -370,7 +370,7 @@ class Database:
                 mode="script",
                 variables={"target_text": "确定"},
                 script_code=(
-                    "# Orlume Studio 动态数字员工脚本\n"
+                    "# Runfold Studio 动态数字员工脚本\n"
                     "# 内置 ctx 对象提供全套能力：\n"
                     "#   ctx.mouse / ctx.keyboard / ctx.input  - 拟真键鼠与防输入法乱码输入\n"
                     "#   ctx.window / ctx.uia                  - 窗口控制与 Windows UIA 控件树\n"

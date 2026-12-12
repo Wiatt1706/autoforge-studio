@@ -1,3 +1,4 @@
+import { t as tr } from '../locale'
 import * as Dialog from '@radix-ui/react-dialog'
 import React, { useEffect, useMemo, useState } from 'react'
 import {
@@ -51,16 +52,16 @@ interface Props {
 const AI_PRESETS = [
   { label: 'OpenAI (GPT-4o)', base: 'https://api.openai.com/v1', model: 'gpt-4o', vision: 'gpt-4o' },
   { label: 'DeepSeek', base: 'https://api.deepseek.com/v1', model: 'deepseek-chat', vision: 'deepseek-chat' },
-  { label: 'Gemini 兼容', base: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash', vision: 'gemini-2.5-flash' },
-  { label: '本地 Ollama', base: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:14b', vision: 'qwen2.5vl:7b' },
+  { label: tr('Gemini 兼容', 'Gemini compatible'), base: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash', vision: 'gemini-2.5-flash' },
+  { label: tr('本地 Ollama', 'Local Ollama'), base: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:14b', vision: 'qwen2.5vl:7b' },
 ]
 
 export const SECTIONS: { id: SettingsSection; label: string; keywords: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { id: 'general', label: '常规与执行', keywords: '环境 自检 开机自启 防火墙 热键 浏览器 cdp 并发', icon: Sliders },
-  { id: 'ai', label: 'AI 模型', keywords: 'ai 大模型 openai deepseek gemini ollama 视觉 api key', icon: Sparkles },
-  { id: 'vault', label: '变量与凭据', keywords: '变量 密钥 secret 密码 加密 fernet', icon: KeyRound },
-  { id: 'network', label: '远程与通知', keywords: '手机 pin 4g 5g 穿透 tunnel token 域名 中继 bark 飞书 钉钉 推送 webhook', icon: Smartphone },
-  { id: 'updates', label: '版本与更新', keywords: '更新 升级 版本 下载 关于', icon: Download },
+  { id: 'general', label: tr('常规与执行', 'General'), keywords: '环境 自检 开机自启 防火墙 热键 浏览器 cdp 并发', icon: Sliders },
+  { id: 'ai', label: tr('AI 模型', 'AI models'), keywords: 'ai 大模型 openai deepseek gemini ollama 视觉 api key', icon: Sparkles },
+  { id: 'vault', label: tr('变量与凭据', 'Variables and credentials'), keywords: '变量 密钥 secret 密码 加密 fernet', icon: KeyRound },
+  { id: 'network', label: tr('远程与通知', 'Remote and notifications'), keywords: '手机 pin 4g 5g 穿透 tunnel token 域名 中继 bark 飞书 钉钉 推送 webhook', icon: Smartphone },
+  { id: 'updates', label: tr('版本与更新', 'Updates'), keywords: '更新 升级 版本 下载 关于', icon: Download },
 ]
 
 function fmtSize(bytes?: number): string {
@@ -206,7 +207,7 @@ export const SettingsModal: React.FC<Props> = ({
       const saved = await api.saveConfig(cfg)
       setCfg(current => current === cfg ? saved : current)
       setBaseline(saved)
-      onNotify('系统设置已保存生效', 'success')
+      onNotify(tr('系统设置已保存生效', 'Settings saved'), 'success')
       return true
     } catch (e: any) {
       onNotify(e.message, 'error')
@@ -281,11 +282,11 @@ export const SettingsModal: React.FC<Props> = ({
           }}>
           <aside className="settings-sidebar">
             <Dialog.Title className="flex items-center gap-2 px-2 py-1 font-semibold text-[16px] text-slate-900">
-              <Sliders size={17} className="text-blue-600"/>系统设置
+              <Sliders size={17} className="text-blue-600"/>{tr('系统设置', 'Settings')}
             </Dialog.Title>
             <div className="relative mx-1 mt-4 mb-5">
               <Search size={14} className="absolute left-2.5 top-2.5 text-slate-400"/>
-              <input aria-label="搜索设置" placeholder="搜索设置" type="search" value={query}
+              <input aria-label={tr('搜索设置', 'Search settings')} placeholder={tr('搜索设置', 'Search settings')} type="search" value={query}
                 onChange={e => setQuery(e.target.value)}
                 onKeyDown={e => {if(e.key==='Enter' && visibleSections[0]) selectSection(visibleSections[0].id)}}
                 className="w-full border border-slate-200 rounded-lg pl-8 pr-2 h-[34px] bg-white text-xs focus:outline-blue-500"/>
@@ -303,11 +304,11 @@ export const SettingsModal: React.FC<Props> = ({
           <div className="min-h-0 min-w-0 flex flex-1 flex-col">
             <header className="flex justify-between items-center gap-2 px-4 sm:px-6 py-4 border-b border-slate-100">
               <h2 className="hidden md:block text-[17px] font-semibold tracking-tight">{activeSecMeta.label}</h2>
-              <select className="md:hidden bg-slate-50 rounded-lg p-2 font-semibold text-sm" aria-label="设置分区"
+              <select className="md:hidden bg-slate-50 rounded-lg p-2 font-semibold text-sm" aria-label={tr('设置分区', 'Settings section')}
                 value={section} onChange={e => selectSection(e.target.value as SettingsSection)}>
                 {SECTIONS.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
               </select>
-              <button type="button" aria-label="关闭设置" disabled={upgrading || saving} onClick={requestClose}
+              <button type="button" aria-label={tr('关闭设置', 'Close settings')} disabled={upgrading || saving} onClick={requestClose}
                 className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100"><X size={17}/></button>
             </header>
             <div key={section} className="settings-pane flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-5 space-y-5">
@@ -620,10 +621,10 @@ export const SettingsModal: React.FC<Props> = ({
               {section === 'ai' && cfg && (
                 <div className="space-y-4">
                   <div className="flex items-center justify-between">
-                    <p className="text-xs text-[#52525b]">选择服务商以填入默认参数</p>
+                    <p className="text-xs text-[#52525b]">{tr('选择服务商以填入默认参数', 'Choose a provider to fill in defaults')}</p>
                     <Button variant="outline" size="xs" onClick={testAI} disabled={testingAI || saving}>
                       {testingAI ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5 text-[#16a34a]" />}
-                      保存并测试
+                      {tr('保存并测试', 'Save and test')}
                     </Button>
                   </div>
 
@@ -650,7 +651,7 @@ export const SettingsModal: React.FC<Props> = ({
                       />
                     </div>
                     <div>
-                      <label className="af-label">API Key（本地加密存储）</label>
+                      <label className="af-label">{tr('API Key（本地加密存储）', 'API key (encrypted locally)')}</label>
                       <input
                         type="password"
                         className="af-input font-mono text-xs"
@@ -661,7 +662,7 @@ export const SettingsModal: React.FC<Props> = ({
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
-                        <label className="af-label">文本推理模型</label>
+                        <label className="af-label">{tr('文本推理模型', 'Text model')}</label>
                         <input
                           className="af-input font-mono text-xs"
                           value={cfg.ai_model}
@@ -669,7 +670,7 @@ export const SettingsModal: React.FC<Props> = ({
                         />
                       </div>
                       <div>
-                        <label className="af-label">多模态视觉模型</label>
+                        <label className="af-label">{tr('多模态视觉模型', 'Vision model')}</label>
                         <input
                           className="af-input font-mono text-xs"
                           value={cfg.ai_vision_model}
@@ -687,7 +688,7 @@ export const SettingsModal: React.FC<Props> = ({
                   <div className="p-4 rounded-xl bg-[#fafafa] border border-[#e4e4e7] flex items-center justify-between gap-3">
                     <div className="space-y-1">
                       <div className="flex items-center gap-2">
-                        <span className="text-sm font-semibold text-[#18181b]">Orlume Studio</span>
+                        <span className="text-sm font-semibold text-[#18181b]">Runfold Studio</span>
                         <Badge variant="blue" className="font-mono">v{updateInfo?.current_version || APP_VERSION}</Badge>
                         {updateInfo?.has_update ? (
                           <Badge variant="emerald">发现新版 v{updateInfo.latest_version}</Badge>
@@ -787,16 +788,16 @@ export const SettingsModal: React.FC<Props> = ({
             <footer className="flex items-center flex-wrap justify-end gap-2 border-t border-slate-200 px-4 sm:px-6 py-3">
               {discard ? <>
                 <span role="alert" className="mr-auto text-xs text-amber-700">放弃未保存的内容？</span>
-                <Button variant="outline" size="sm" onClick={() => setDiscard(false)}>继续编辑</Button>
-                <Button variant="outline" size="sm" className="text-red-600" onClick={onClose}>放弃更改</Button>
+                <Button variant="outline" size="sm" onClick={() => setDiscard(false)}>{tr('继续编辑', 'Keep editing')}</Button>
+                <Button variant="outline" size="sm" className="text-red-600" onClick={onClose}>{tr('放弃更改', 'Discard changes')}</Button>
               </> : <>
                 <span role="status" className="mr-auto text-xs text-slate-500">
-                  {dirty ? '更改尚未保存' : unfinished ? '变量尚未添加' : section === 'vault' ? '变量操作即时生效' : ''}
+                  {dirty ? tr('更改尚未保存', 'Unsaved changes') : unfinished ? '变量尚未添加' : section === 'vault' ? '变量操作即时生效' : ''}
                 </span>
-                <Button variant="outline" size="sm" disabled={upgrading || saving} onClick={requestClose}>关闭</Button>
+                <Button variant="outline" size="sm" disabled={upgrading || saving} onClick={requestClose}>{tr('关闭', 'Close')}</Button>
                 {(dirty || !['updates','vault'].includes(section)) &&
                   <Button variant="brand" size="sm" disabled={saving || !dirty || upgrading} onClick={() => saveGlobalCfg()}>
-                    {saving ? <Loader2 size={14} className="animate-spin"/> : <Save size={14}/>}保存更改
+                    {saving ? <Loader2 size={14} className="animate-spin"/> : <Save size={14}/>}{tr('保存更改','Save changes')}
                   </Button>}
               </>}
             </footer>

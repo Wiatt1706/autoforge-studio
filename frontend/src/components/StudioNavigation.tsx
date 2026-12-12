@@ -1,3 +1,4 @@
+import { t } from '../locale'
 import { useEffect, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import {
@@ -5,24 +6,24 @@ import {
   Database, Inbox, Settings, X, PanelLeftClose, PanelLeftOpen, Menu, type LucideIcon,
 } from 'lucide-react'
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip'
-import { OrlumeIcon } from './ui/BrandIcons'
+import { RunfoldIcon } from './ui/BrandIcons'
 
 export const destinations = {
-  dashboard: {label:'首页', icon:LayoutDashboard, desc:'AI 助手、快速录制与我的流程'},
-  editor: {label:'流程工坊', icon:Workflow, desc:'设计、录制和调试流程'},
-  scheduler: {label:'定时任务', icon:CalendarClock, desc:'管理自动运行计划'},
-  runs: {label:'运行记录', icon:History, desc:'执行历史、队列与日志'},
-  approvals: {label:'人工协助', icon:Inbox, desc:'审批、截图反馈与手机协助'},
-  blueprints: {label:'模板中心', icon:BookOpenCheck, desc:'从模板和案例创建流程'},
-  pools: {label:'数据池', icon:Database, desc:'导入与维护批量数据'},
-  lab: {label:'拾取工具', icon:ScanEye, desc:'屏幕取点、控件定位和浏览器调试'},
+  dashboard: {label:t('首页','Home'), icon:LayoutDashboard, desc:'AI 助手、快速录制与我的流程'},
+  editor: {label:t('流程工坊','Workflow editor'), icon:Workflow, desc:'设计、录制和调试流程'},
+  scheduler: {label:t('定时任务','Schedules'), icon:CalendarClock, desc:'管理自动运行计划'},
+  runs: {label:t('运行记录','Run history'), icon:History, desc:'执行历史、队列与日志'},
+  approvals: {label:t('人工协助','Approvals'), icon:Inbox, desc:'审批、截图反馈与手机协助'},
+  blueprints: {label:t('模板中心','Templates'), icon:BookOpenCheck, desc:'从模板和案例创建流程'},
+  pools: {label:t('数据池','Data pools'), icon:Database, desc:'导入与维护批量数据'},
+  lab: {label:t('拾取工具','Inspector'), icon:ScanEye, desc:'屏幕取点、控件定位和浏览器调试'},
 } satisfies Record<string, {label:string; icon:LucideIcon; desc:string}>
 export type StudioTab = keyof typeof destinations
 
 export const groups: {label:string; items:StudioTab[]}[] = [
-  {label:'工作区',items:['dashboard','editor']},
-  {label:'运行管理',items:['scheduler','runs','approvals']},
-  {label:'资源与工具',items:['blueprints','pools','lab']},
+  {label:t('工作区','Workspace'),items:['dashboard','editor']},
+  {label:t('运行管理','Operations'),items:['scheduler','runs','approvals']},
+  {label:t('资源与工具','Resources'),items:['blueprints','pools','lab']},
 ]
 
 function useMatch(query:string) {
@@ -53,7 +54,7 @@ export function useNavigation() {
     try { localStorage.setItem('af.nav.layout',next) } catch { /* use session state */ }
   }
   const ToggleIcon = mobile ? Menu : collapsed ? PanelLeftOpen : PanelLeftClose
-  const label = compact || collapsed ? '展开导航' : '收起导航'
+  const label = compact || collapsed ? t('展开导航','Expand navigation') : t('收起导航','Collapse navigation')
   const trigger = <button type="button" data-nav-toggle aria-label={label} title={label}
     aria-expanded={drawer || !collapsed} onClick={toggle}
     className="grid size-8 shrink-0 place-items-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900">
@@ -77,9 +78,9 @@ export function StudioNavigation({layout,active,onSelect,onSettings,pending,runn
   const close = () => layout.setDrawer(false)
   function contents(small:boolean,overlay=false) {
     function row(id:StudioTab|'settings') {
-      const {label,icon:Icon} = id==='settings' ? {label:'系统设置',icon:Settings} : destinations[id]
+      const {label,icon:Icon} = id==='settings' ? {label:t('系统设置','Settings'),icon:Settings} : destinations[id]
       const count = id==='settings' ? 0 : counts[id] || 0
-      const tag = id==='settings' && update ? '新版' : count ? String(count) : ''
+      const tag = id==='settings' && update ? t('新版','Update') : count ? String(count) : ''
       const name = label + (tag ? ' · ' + tag : '')
       return <Tooltip key={id}>
         <TooltipTrigger asChild>
@@ -96,8 +97,8 @@ export function StudioNavigation({layout,active,onSelect,onSettings,pending,runn
     }
     return <div className="studio-nav" data-small={small}>
       <div className="studio-brand">
-        <OrlumeIcon className="size-8 shrink-0"/>
-        <span className="studio-label text-[16px] tracking-tight font-semibold">序岚 <span className="font-normal text-slate-500">Orlume</span></span>
+        <RunfoldIcon className="size-8 shrink-0"/>
+        <span className="studio-label text-[16px] tracking-tight font-semibold">Runfold</span>
         {overlay && <Dialog.Close aria-label="收起导航" className="ml-auto p-1"><X size={17}/></Dialog.Close>}
       </div>
       <nav aria-label="主导航" className="flex-1 overflow-y-auto overflow-x-hidden px-3 pt-4 pb-2">

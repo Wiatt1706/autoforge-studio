@@ -58,7 +58,7 @@
 
   input[type='checkbox'],
   input[type='radio'] {
-    accent-color: #087664;
+    accent-color: #365ce5;
     border-radius: 4px;
   }
 }
@@ -82,7 +82,7 @@
 }
 
 .af-card-interactive {
-  @apply af-card hover:bg-white hover:border-[#cbd5e1] hover:shadow-[0_10px_28px_-8px_rgba(7,118,100,0.14)];
+  @apply af-card hover:bg-white hover:border-[#cbd5e1] hover:shadow-[0_10px_28px_-8px_rgba(54,92,229,0.14)];
 }
 
 /* Quiet tonal sub-surface with whisper-light grouping hairline */
@@ -97,12 +97,12 @@
 
 /* Crisp Tonal Input (light hairline + crisp white glow on focus) */
 .af-input {
-  @apply w-full bg-[#f4f5f7]/80 hover:bg-[#eff1f5] focus:bg-white border border-[#e4e4e7]/85 hover:border-[#d4d4d8] focus:border-[#087664]/50 rounded-xl px-3.5 py-2 text-[13px] text-[#18181b] placeholder-[#a1a1aa] focus:outline-none focus:ring-2 focus:ring-[#087664]/15 transition duration-150;
+  @apply w-full bg-[#f4f5f7]/80 hover:bg-[#eff1f5] focus:bg-white border border-[#e4e4e7]/85 hover:border-[#d4d4d8] focus:border-[#365ce5]/50 rounded-xl px-3.5 py-2 text-[13px] text-[#18181b] placeholder-[#a1a1aa] focus:outline-none focus:ring-2 focus:ring-[#365ce5]/15 transition duration-150;
 }
 
 /* Signature Brand Blue Primary CTA */
 .af-btn-primary {
-  @apply inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-[13px] font-medium bg-[#087664] hover:bg-[#075f54] text-white shadow-[0_2px_8px_rgba(7,118,100,0.28)] transition duration-150 active:scale-[0.98] disabled:opacity-45 disabled:pointer-events-none;
+  @apply inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-[13px] font-medium bg-[#365ce5] hover:bg-[#2542be] text-white shadow-[0_2px_8px_rgba(54,92,229,0.28)] transition duration-150 active:scale-[0.98] disabled:opacity-45 disabled:pointer-events-none;
 }
 
 /* Airy Tonal Secondary Action */
@@ -135,7 +135,7 @@
   color: #718096;
   user-select: none;
 }
-.af-line.is-selected { color: #075f54; font-weight: 600; }
+.af-line.is-selected { color: #2542be; font-weight: 600; }
 .af-line::before {
   content: '';
   position: absolute;
@@ -172,7 +172,7 @@
   background: rgba(37, 99, 235, 0.075);
 }
 .af-code-gutter-selected {
-  background: #087664;
+  background: #365ce5;
   width: 3px !important;
   margin-left: 3px;
   border-radius: 2px;
@@ -194,7 +194,7 @@
   background: rgba(37, 99, 235, 0.13);
 }
 .af-code-gutter-running {
-  background: #075f54;
+  background: #2542be;
   width: 3.5px !important;
   margin-left: 2px;
   border-radius: 2px;
@@ -245,9 +245,9 @@
 
 /* =========================================================================
    Cohesive shadcn Daylight + Google Light-Mode Token Harmonizer
-   SAFE: Never overrides solid colored CTAs (.af-on-color / .af-btn-primary / bg-[#087664] / bg-[#18181b])!
+   SAFE: Never overrides solid colored CTAs (.af-on-color / .af-btn-primary / bg-[#365ce5] / bg-[#18181b])!
    ========================================================================= */
-.af-light-theme .text-white:where(:not(.af-btn-primary):not(.af-on-color):not([class*="from-"]):not([class*="bg-[#087664]"]):not([class*="bg-[#18181b]"]):not([class*="bg-[#dc2626]"]):not([class*="bg-[#d93025]"]):not([class*="bg-[#ea4335]"]):not([class*="bg-blue-600"]):not([class*="bg-rose-500"]):not([class*="bg-rose-600"]):not([class*="bg-emerald-600"]):not([class*="bg-sky-500"]):not([class*="bg-cyan-500"])) {
+.af-light-theme .text-white:where(:not(.af-btn-primary):not(.af-on-color):not([class*="from-"]):not([class*="bg-[#365ce5]"]):not([class*="bg-[#18181b]"]):not([class*="bg-[#dc2626]"]):not([class*="bg-[#d93025]"]):not([class*="bg-[#ea4335]"]):not([class*="bg-blue-600"]):not([class*="bg-rose-500"]):not([class*="bg-rose-600"]):not([class*="bg-emerald-600"]):not([class*="bg-sky-500"]):not([class*="bg-cyan-500"])) {
   color: #18181b;
 }
 .af-light-theme .af-btn-primary,
@@ -278,7 +278,7 @@
 .af-light-theme .text-cyan-200:not(.af-on-color),
 .af-light-theme .text-cyan-300:not(.af-on-color),
 .af-light-theme .text-cyan-400:not(.af-on-color) {
-  color: #075f54;
+  color: #2542be;
 }
 .af-light-theme .text-emerald-100:not(.af-on-color),
 .af-light-theme .text-emerald-200:not(.af-on-color),
@@ -330,7 +330,7 @@
 .af-light-theme .bg-sky-500\/10,
 .af-light-theme .bg-cyan-500\/15,
 .af-light-theme .bg-cyan-500\/10 {
-  background-color: #e8f6f1;
+  background-color: #ebf1ff;
 }
 .af-light-theme .bg-emerald-500\/15,
 .af-light-theme .bg-emerald-500\/10 {
@@ -372,7 +372,7 @@
 .af-inspector .af-input:focus {
   background-color: white;
   border-color: #6095f6;
-  box-shadow: 0 0 0 3px #e8f6f1;
+  box-shadow: 0 0 0 3px #ebf1ff;
 }
 .af-inspector .af-label { color: #475569; font-size: 12px; }
 
@@ -385,19 +385,16 @@
 }
 .af-fold > summary { cursor: pointer; font-weight: 500; }
 .af-fold > summary::marker { color: #94a3b8; }
-.af-fold > summary:hover { color: #075f54; }
+.af-fold > summary:hover { color: #2542be; }
 .af-fold[open] > summary { margin-bottom: 12px; }
 
-.orlume-landscape {
-  background: #ecf8f2 url('../public/ridges.svg') right top / auto 100% no-repeat;
-}
 .companion, .pair-screen {
   padding-top: env(safe-area-inset-top);
   padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
   overflow-wrap: anywhere;
 }
 .pair-screen {
-  background: #eff8f4 url('../public/ridges.svg') right bottom / auto 46% no-repeat;
+
   padding: max(24px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
 }
 .companion > header, .companion > main, .companion > nav {
@@ -411,16 +408,14 @@
 .overview {
   padding: 22px 20px 12px;
   border-radius: 24px;
-  color: #073f39;
-  background-size: 100% 100%, auto 100%;
-  background-image: linear-gradient(100deg,#ecf8f2 5%,#ecf8f2df 32%,transparent 70%),url('../public/ridges.svg');
+  color: #172349;
 }
 .overview > span { font: 600 10px system-ui; letter-spacing: .14em; }
 .overview h1 { margin: 5px 0 24px; font-weight: 650; font-size: clamp(20px,5vw,26px); }
 .overview > div { background: #ffffffea; padding: 12px 0; margin-inline: -8px; border-radius: 15px; }
-.overview button { color: #47645e; font-size: 12px; }
-.overview button + button { border-left: 1px solid #dbe9e4; }
-.overview strong { display: block; font-size: 21px; font-variant-numeric: tabular-nums; color: #073f39; }
+.overview button { color: #4b5c79; font-size: 12px; }
+.overview button + button { border-left: 1px solid #dbe2ef; }
+.overview strong { display: block; font-size: 21px; font-variant-numeric: tabular-nums; color: #172349; }
 @media (max-width: 480px) {
   .companion input, .companion textarea, .pair-screen input { font-size: 16px; }
   .companion > header { padding-inline: 12px; }
@@ -428,5 +423,5 @@
   .companion > header button:first-child > div > div { overflow: hidden; white-space: nowrap; }
   .companion > header button[title*="管理与切换"] { display: none; }
   .pair-screen > div:first-child { padding: 20px; }
-  section.orlume-landscape:not(.overview) { background-size: auto 100px; }
+
 }

@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 960" preserveAspectRatio="xMidYMid slice">
+ <defs>
+  <linearGradient id="sky" x2=".35" y2="1">
+   <stop stop-color="#edf3fb"/><stop offset=".42" stop-color="#c3dcff"/><stop offset="1" stop-color="#f3f5fc"/>
+  </linearGradient>
+  <linearGradient id="edge" x2=".1" y2="1">
+   <stop stop-color="#fff"/><stop offset=".015" stop-color="#e5faff"/><stop offset=".14" stop-color="#9dd9ff"/><stop offset=".42" stop-color="#759aff"/><stop offset=".72" stop-color="#afaafc"/><stop offset="1" stop-color="#fff" stop-opacity="0"/>
+  </linearGradient>
+  <linearGradient id="lens" x1="0" x2=".8" y2=".45">
+   <stop stop-color="#fff" stop-opacity=".96"/><stop offset=".53" stop-color="#defbff" stop-opacity=".1"/><stop offset=".82" stop-color="#c3d8ff" stop-opacity=".6"/><stop offset="1" stop-color="#fff"/>
+  </linearGradient>
+  <filter id="soft" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="72"/></filter>
+  <path id="arc" d="M-100 95C390 96 326 809 844 823S1318 315 1670 416L1510 991H-100Z"/>
+ </defs>
+ <path fill="url(#sky)" d="M0 0h1440v960H0z"/>
+ <g filter="url(#soft)">
+  <ellipse cx="320" cy="342" rx="490" ry="232" fill="#fbfdff"/>
+  <ellipse cx="1210" cy="610" rx="390" ry="334" fill="#8dafff"/>
+  <ellipse cx="830" cy="285" rx="360" ry="120" fill="#f1f7ff"/>
+ </g>
+ <g stroke="#fff" stroke-width="2" stroke-opacity=".8">
+  <use href="#arc" fill="url(#edge)" opacity=".63" transform="translate(1440 -180) scale(-1 1)"/>
+  <use href="#arc" fill="url(#lens)" transform="translate(1480 -157) scale(-1 1)"/>
+  <use href="#arc" fill="url(#edge)" opacity=".48" transform="translate(1510 -119) scale(-1 1)"/>
+  <use href="#arc" fill="url(#lens)" transform="translate(1545 -96) scale(-1 1)"/>
+  <use href="#arc" fill="url(#lens)" transform="translate(-120 10)"/>
+  <use href="#arc" fill="url(#lens)" transform="translate(-170 18)"/>
+ </g>
+</svg>

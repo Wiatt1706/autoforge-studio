@@ -7,7 +7,7 @@
     [switch]$FrontendOnly
 )
 
-# Orlume Studio — 开发模式一键启动
+# Runfold Studio — 开发模式一键启动
 #   前端: Vite Dev Server (热更新, 默认 http://127.0.0.1:5173)
 #   后端: uvicorn --reload (改 Python 代码自动重载, 默认 http://127.0.0.1:18766)
 # 用法:
@@ -21,7 +21,7 @@ $BackendDir = Join-Path $Root "backend"
 $FrontendDir = Join-Path $Root "frontend"
 $VenvPython = Join-Path $BackendDir ".venv\Scripts\python.exe"
 
-function Write-Step([string]$msg) { Write-Host "[Orlume] $msg" -ForegroundColor Cyan }
+function Write-Step([string]$msg) { Write-Host "[Runfold] $msg" -ForegroundColor Cyan }
 
 function Assert-FreePort([int]$port) {
     if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) {
@@ -130,7 +130,7 @@ function Start-Frontend {
 }
 
 Write-Host "=====================================================" -ForegroundColor Cyan
-Write-Host "  Orlume Studio · 开发模式" -ForegroundColor Cyan
+Write-Host "  Runfold Studio · 开发模式" -ForegroundColor Cyan
 if (-not $BackendOnly) { Write-Host "  工作台入口     : http://127.0.0.1:$FrontendPort" -ForegroundColor Green }
 Write-Host "  API 端口       : $BackendPort" -ForegroundColor Gray
 Write-Host "=====================================================" -ForegroundColor Cyan

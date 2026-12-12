@@ -17,6 +17,38 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(first["steps"][0].params, {"ms": 2000, "smart_wait": False})
         ask.assert_not_called()
 
+    def test_home_assistant_without_model(self):
+        ask = Mock()
+        for prompt in ("Hello!", "你好", "如何录制一个流程？"):
+            self.assertIn("reply", plan_workflow(prompt, [], ask, home=True))
+        for prompt, name in [("List workflows", ""), ("Run workflow Daily report", "Daily report")]:
+            self.assertEqual(plan_workflow(prompt, [], ask, home=True), {"run_name": name})
+        plan = plan_workflow("Wait 2 seconds, then log: Done", [], ask, home=True)
+        self.assertEqual(plan["draft"], [["wait", 2000], ["log", "Done"]])
+        ask.assert_not_called()
+
+    def test_bilingual_heading_and_refinement(self):
+        ask = Mock()
+        for prompt in ("Open https://example.com and log the first heading", "打开 https://example.com 并记录第一个标题"):
+            result = plan_workflow(prompt, [], ask, home=True)
+            self.assertEqual([row[0] for row in result["draft"]], ["open", "ready", "read", "log"])
+        revised = plan_workflow("Change the wait to 3 seconds", [["wait", 2000], ["log", "Done"]], ask, home=True)
+        self.assertEqual(revised["draft"], [["wait", 3000], ["log", "Done"]])
+        ask.assert_not_called()
+
+    def test_home_history(self):
+        import json
+        ask = Mock(return_value={"reply": "Yes"})
+        turns = [{"user": str(n), "assistant": "Answer"} for n in range(7)]
+        plan_workflow("Follow up", [], ask, home=True, history=turns)
+        self.assertEqual(json.loads(ask.call_args.args[0])["history"], turns[-4:])
+
+    def test_chat_reply_is_not_an_action(self):
+        ask = Mock(return_value={"reply": "Try recording first.", "run_name": "example"})
+        self.assertEqual(plan_workflow("Where to start?", [], ask, home=True), {"reply": "Try recording first."})
+        with self.assertRaises(ValueError):
+            plan_workflow("Where to start?", [], ask)
+
     def test_model_round_trip(self):
         rows = [["read", "h1", "title"], ["if", "title", "contains", "示例",
                 [["repeat", 2, [["log", "{{title}}"]]]], [["wait", 200]]], ["log", "完成"]]
