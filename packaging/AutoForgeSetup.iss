@@ -1,9 +1,9 @@
-﻿﻿; Orlume Studio — Commercial Inno Setup 6 Windows Installer Script
+﻿; Orlume Studio — Commercial Inno Setup 6 Windows Installer Script
 ; Safe shortcut filenames (zero path-separator slashes!), custom brand wizard graphics,
 ; full PE version metadata, and %APPDATA%\AutoForgeStudio\data isolation across upgrades.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "2.7.0"
+  #define MyAppVersion "2.7.1"
 #endif
 
 #define MyAppName "Orlume Studio"

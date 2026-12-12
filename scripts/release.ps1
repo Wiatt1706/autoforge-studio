@@ -26,7 +26,9 @@ Write-Host "=== Preparing Orlume Studio Release v$Ver ===" -ForegroundColor Cyan
 function Replace-InFile($Path, $Pattern, $Replacement) {
     $raw = Get-Content $Path -Raw -Encoding UTF8
     $next = [regex]::Replace($raw, $Pattern, $Replacement)
-    Set-Content -Path $Path -Value $next -Encoding UTF8 -NoNewline
+    # Inno Setup needs one UTF-8 BOM. JSON and TS sources use plain UTF-8.
+    $encoding = [System.Text.UTF8Encoding]::new($Path.EndsWith(".iss"))
+    [System.IO.File]::WriteAllText((Resolve-Path $Path).Path, $next.TrimStart([char]0xFEFF), $encoding)
     Write-Host "  Updated version in $Path" -ForegroundColor DarkGray
 }
 
