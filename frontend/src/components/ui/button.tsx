@@ -4,19 +4,19 @@ import { cva, type VariantProps } from 'class-variance-authority'
 import { cn } from '../../lib/utils'
 
 const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg text-[13px] font-medium leading-none transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1a73e8]/30 focus-visible:ring-offset-1 disabled:pointer-events-none disabled:opacity-45 active:scale-[0.985] select-none',
+  'inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg text-[13px] font-medium leading-none transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087664]/30 focus-visible:ring-offset-1 disabled:pointer-events-none disabled:opacity-45 active:scale-[0.985] select-none',
   {
     variants: {
       variant: {
         default: 'bg-[#18181b] text-white af-on-color shadow-sm hover:bg-[#27272a]',
-        brand: 'bg-[#1a73e8] text-white af-on-color shadow-[0_1px_3px_rgba(26,115,232,0.28)] hover:bg-[#1557b0]',
+        brand: 'bg-[#087664] text-white af-on-color shadow-[0_1px_3px_rgba(7,118,100,0.28)] hover:bg-[#075f54]',
         record: 'bg-[#dc2626] text-white af-on-color shadow-[0_1px_3px_rgba(220,38,38,0.3)] hover:bg-[#b91c1c]',
         recordSoft: 'bg-[#fef2f2] text-[#dc2626] border border-[#fecaca] hover:bg-[#fee2e2]',
         secondary: 'bg-[#f4f4f5] text-[#18181b] hover:bg-[#e4e4e7]',
         outline: 'bg-white text-[#27272a] border border-[#e4e4e7] shadow-[0_1px_2px_rgba(0,0,0,0.03)] hover:bg-[#fafafa] hover:border-[#d4d4d8]',
         ghost: 'text-[#52525b] hover:bg-[#f4f4f5] hover:text-[#18181b]',
         destructive: 'bg-[#fef2f2] text-[#dc2626] border border-[#fecaca] hover:bg-[#fee2e2]',
-        tonalBlue: 'bg-[#eff6ff] text-[#1d4ed8] border border-[#bfdbfe] hover:bg-[#dbeafe]',
+        tonalBlue: 'bg-[#e8f6f1] text-[#075f54] border border-[#b8e4d7] hover:bg-[#d7f0e6]',
       },
       size: {
         default: 'h-9 px-4 py-2',

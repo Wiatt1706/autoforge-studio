@@ -1,6 +1,6 @@
 {
   "appId": "studio.autoforge.companion",
-  "appName": "AutoForge 伴侣",
+  "appName": "序岚 Orlume",
   "webDir": "../frontend/dist",
   "server": {
     "androidScheme": "http",

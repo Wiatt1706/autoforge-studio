@@ -1,9 +1,9 @@
+import { HomeAssistant } from './HomeAssistant'
 import React, { useState } from 'react'
 import {
   Play,
   CircleDot,
   Sparkles,
-  Smartphone,
   ArrowRight,
   Clock,
   CheckCircle2,
@@ -18,25 +18,25 @@ import { Button } from '../ui/button'
 import { Badge } from '../ui/badge'
 
 interface Props {
+  onRefresh: () => Promise<void>
   stats: DashboardStats | null
   workflows: Workflow[]
   runs: RunRecord[]
   onOpenWorkflow: (id: string) => void
   onQuickRecord: () => Promise<void>
   onNavigate: (tab: string) => void
-  onOpenMobileModal: () => void
   onRunStarted: (runId: string) => void
   onNotify: (msg: string, level?: 'info' | 'success' | 'warn' | 'error') => void
 }
 
 export const DashboardView: React.FC<Props> = ({
+  onRefresh,
   stats,
   workflows,
   runs,
   onOpenWorkflow,
   onQuickRecord,
   onNavigate,
-  onOpenMobileModal,
   onRunStarted,
   onNotify,
 }) => {
@@ -47,8 +47,10 @@ export const DashboardView: React.FC<Props> = ({
       const res = await api.runWorkflow(wf.id, {})
       onRunStarted(res.run_id)
       onNotify(`已启动「${wf.name}」（运行期间自动收起主窗为顶部浮条，按 F12 可随时急停）`, 'info')
+      return true
     } catch (e: any) {
       onNotify(e.message, 'error')
+      return false
     }
   }
 
@@ -68,17 +70,13 @@ export const DashboardView: React.FC<Props> = ({
   }
 
   return (
-    <div className="h-full overflow-y-auto px-6 sm:px-10 py-10 bg-[#f5f6f8]">
-      <div className="max-w-5xl mx-auto space-y-10">
-        {/* Clean Editorial Studio Hero Header */}
-        <div className="flex flex-wrap items-end justify-between gap-5">
-          <div className="space-y-1.5">
-            <h1 className="text-[24px] font-semibold text-[#18181b] tracking-tight leading-snug">
-              今天想让数字员工帮你做什么？
-            </h1>
-            <p className="text-[13.5px] text-[#71717a]">
-              操作一遍即可录制自动化，运行中随时人工接管续录，免写复杂代码。
-            </p>
+    <div className="h-full overflow-y-auto px-3 sm:px-8 py-4 sm:py-6 bg-[#f4f7f5]">
+      <div className="max-w-5xl mx-auto space-y-6">
+        <HomeAssistant workflows={workflows} refresh={onRefresh} open={onOpenWorkflow} run={quickRun} />
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="outline" disabled={recStarting} onClick={startRec}><CircleDot className="size-4 text-red-500"/>{recStarting ? '启动中…' : '开始录制'}</Button>
+            <Button size="sm" variant="outline" onClick={() => onNavigate('blueprints')}><Sparkles className="size-4 text-blue-600"/>模板中心</Button>
           </div>
           <div className="flex items-center gap-2.5 text-xs">
             <div className="inline-flex items-center gap-2 h-8 px-3.5 rounded-full bg-white border border-[#e4e4e7] text-[#52525b] shadow-sm">
@@ -90,7 +88,7 @@ export const DashboardView: React.FC<Props> = ({
               onClick={() => onNavigate('scheduler')}
               className="inline-flex items-center gap-2 h-8 px-3.5 rounded-full bg-white hover:bg-[#f4f4f5] border border-[#e4e4e7] text-[#52525b] shadow-sm transition"
             >
-              <Clock className="w-3.5 h-3.5 text-[#1a73e8]" />
+              <Clock className="w-3.5 h-3.5 text-[#087664]" />
               <span>定时计划</span>
               <strong className="text-[#18181b] font-mono tabular-nums">{stats?.active_schedules ?? 0}</strong>
             </button>
@@ -114,111 +112,39 @@ export const DashboardView: React.FC<Props> = ({
           </div>
         )}
 
-        {/* 3 Elevated Primary Action Cards — Airy Borderless Apple/Google Whitespace */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-          <button
-            onClick={startRec}
-            disabled={recStarting}
-            className="group text-left p-6 rounded-3xl bg-white shadow-[0_2px_14px_rgba(15,23,42,0.045)] hover:shadow-[0_14px_34px_-10px_rgba(37,99,235,0.2)] hover:-translate-y-0.5 transition-all duration-200 flex flex-col justify-between gap-5"
-          >
-            <div className="w-11 h-11 rounded-2xl bg-[#fef2f2] flex items-center justify-center group-hover:scale-105 transition-transform">
-              <CircleDot className="w-5 h-5 text-[#dc2626]" />
-            </div>
-            <div className="space-y-1.5">
-              <div className="text-[15px] font-semibold text-[#18181b] flex items-center justify-between">
-                <span>{recStarting ? '正在启动录制条...' : '一键开始录制'}</span>
-                <ArrowRight className="w-4 h-4 text-[#a1a1aa] group-hover:text-[#2563eb] group-hover:translate-x-0.5 transition" />
-              </div>
-              <p className="text-[12.5px] text-[#71717a] leading-relaxed">
-                直接操作桌面或浏览器自动生成流程，悬浮条支持随时取结果、找图点与视觉巡检。
-              </p>
-            </div>
-          </button>
-
-          <button
-            onClick={() => onNavigate('blueprints')}
-            className="group text-left p-6 rounded-3xl bg-white shadow-[0_2px_14px_rgba(15,23,42,0.045)] hover:shadow-[0_14px_34px_-10px_rgba(37,99,235,0.18)] hover:-translate-y-0.5 transition-all duration-200 flex flex-col justify-between gap-5"
-          >
-            <div className="w-11 h-11 rounded-2xl bg-[#eff6ff] flex items-center justify-center group-hover:scale-105 transition-transform">
-              <Sparkles className="w-5 h-5 text-[#2563eb]" />
-            </div>
-            <div className="space-y-1.5">
-              <div className="text-[15px] font-semibold text-[#18181b] flex items-center justify-between">
-                <span>从模板中心创建</span>
-                <ArrowRight className="w-4 h-4 text-[#a1a1aa] group-hover:text-[#2563eb] group-hover:translate-x-0.5 transition" />
-              </div>
-              <p className="text-[12.5px] text-[#71717a] leading-relaxed">
-                6 套行业成熟模板（自动登录、批量录单、视觉巡检、AI 提取），1 秒导入即用。
-              </p>
-            </div>
-          </button>
-
-          <button
-            onClick={onOpenMobileModal}
-            className="group text-left p-6 rounded-3xl bg-white shadow-[0_2px_14px_rgba(15,23,42,0.045)] hover:shadow-[0_14px_34px_-10px_rgba(37,99,235,0.18)] hover:-translate-y-0.5 transition-all duration-200 flex flex-col justify-between gap-5"
-          >
-            <div className="w-11 h-11 rounded-2xl bg-[#f0fdf4] flex items-center justify-center group-hover:scale-105 transition-transform">
-              <Smartphone className="w-5 h-5 text-[#16a34a]" />
-            </div>
-            <div className="space-y-1.5">
-              <div className="text-[15px] font-semibold text-[#18181b] flex items-center justify-between">
-                <span>手机扫码联动</span>
-                <ArrowRight className="w-4 h-4 text-[#a1a1aa] group-hover:text-[#2563eb] group-hover:translate-x-0.5 transition" />
-              </div>
-              <p className="text-[12.5px] text-[#71717a] leading-relaxed">
-                扫一扫或一键粘贴配对电脑，外出用手机实时接收异常截图、验证码回填与远程急停。
-              </p>
-            </div>
-          </button>
-        </div>
-
         {/* My Workflows — Spacious Commercial Studio List */}
         <div className="space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="text-[15px] font-semibold text-[#18181b] flex items-center gap-2">
-              <Layers className="w-4 h-4 text-[#1a73e8]" /> 我的流程
+              <Layers className="w-4 h-4 text-[#087664]" /> 我的流程
               <Badge variant="outline" className="font-mono text-[11px] font-normal text-[#71717a]">
                 {workflows.length}
               </Badge>
             </h2>
-            <Button variant="ghost" size="sm" onClick={() => onNavigate('editor')} className="text-[#1a73e8] hover:text-[#1557b0]">
+            <Button variant="ghost" size="sm" onClick={() => onNavigate('editor')} className="text-[#087664] hover:text-[#075f54]">
               打开流程工坊 <ArrowRight className="w-3.5 h-3.5" />
             </Button>
           </div>
 
           {workflows.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-[#d4d4d8] bg-white p-12 text-center space-y-4">
-              <div className="w-12 h-12 rounded-2xl bg-[#eff6ff] border border-[#bfdbfe] text-[#1a73e8] mx-auto flex items-center justify-center">
-                <CircleDot className="w-5 h-5" />
-              </div>
-              <div className="space-y-1">
-                <div className="text-[15px] font-semibold text-[#18181b]">还没有创建任何自动化流程</div>
-                <div className="text-xs text-[#71717a]">点上方「一键开始录制」示范一遍，或者去「模板中心」导入现成方案</div>
-              </div>
-              <div className="pt-1 flex justify-center gap-3">
-                <Button variant="brand" onClick={startRec}>
-                  <CircleDot className="w-4 h-4" /> 立即录制第一个流程
-                </Button>
-                <Button variant="outline" onClick={() => onNavigate('blueprints')}>
-                  去模板中心看看
-                </Button>
-              </div>
+            <div className="rounded-2xl border border-dashed border-zinc-300 bg-white/70 p-8 text-center text-sm text-zinc-500">
+              在上方描述任务或开始录制，保存的流程会显示在这里。
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               {workflows.map((w) => {
                 const last = lastRunByWf.get(w.id)
                 return (
                   <div
                     key={w.id}
-                    className="group rounded-2xl bg-white shadow-[0_2px_12px_rgba(15,23,42,0.04)] hover:shadow-[0_10px_26px_-10px_rgba(15,23,42,0.12)] transition-all p-5 flex items-center justify-between gap-4"
+                    className="group rounded-2xl bg-white shadow-[0_2px_12px_rgba(15,23,42,0.04)] hover:shadow-[0_10px_26px_-10px_rgba(15,23,42,0.12)] transition-all p-3 sm:p-5 flex items-center justify-between gap-2"
                   >
                     <div className="min-w-0 flex-1 cursor-pointer space-y-1.5" onClick={() => onOpenWorkflow(w.id)}>
                       <div className="flex items-center gap-2">
-                        <span className="w-7 h-7 rounded-lg bg-[#f4f4f5] border border-[#e4e4e7] flex items-center justify-center shrink-0 text-[#52525b] group-hover:bg-[#eff6ff] group-hover:border-[#bfdbfe] group-hover:text-[#1a73e8] transition-colors">
+                        <span className="w-7 h-7 rounded-lg bg-[#f4f4f5] border border-[#e4e4e7] flex items-center justify-center shrink-0 text-[#52525b] group-hover:bg-[#e8f6f1] group-hover:border-[#b8e4d7] group-hover:text-[#087664] transition-colors">
                           {w.mode === 'script' ? <Code2 className="w-3.5 h-3.5" /> : <Layers className="w-3.5 h-3.5" />}
                         </span>
-                        <span className="text-[14.5px] font-semibold text-[#18181b] truncate group-hover:text-[#1a73e8] transition-colors">
+                        <span className="text-[14.5px] font-semibold text-[#18181b] truncate group-hover:text-[#087664] transition-colors">
                           {w.name}
                         </span>
                         {last && (

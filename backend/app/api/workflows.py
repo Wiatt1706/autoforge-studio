@@ -1,6 +1,9 @@
 from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
+from app.core.ai_bridge import AIBridge
+from app.core.editor_commands import EditorContext, plan_edits
+from app.core.workflow_planner import plan_workflow
 from app.core.code_sync import python_to_steps, steps_to_python
 from app.core.diagnostics import diagnose_workflow
 from app.core.hotkey_manager import hotkey_manager
@@ -66,6 +69,34 @@ def update_workflow(workflow_id: str, data: WorkflowUpdate):
     if data.hotkey is not None:
         hotkey_manager.reload()
     return wf
+
+
+class PlanRequest(BaseModel):
+    home: bool = False
+    editor: EditorContext | None = None
+    prompt: str = Field(min_length=1, max_length=1600)
+    draft: list = Field(default_factory=list, max_length=40)
+
+
+@router.post("/plan")
+def generate_draft(req: PlanRequest):
+    """Preview only. The existing workflow save/run endpoints remain separate."""
+    if not req.prompt.strip():
+        raise HTTPException(422, "请描述要完成的任务")
+
+    def ask(prompt: str, **options):
+        return AIBridge().ask(prompt, **options)
+
+    try:
+        if req.editor is not None:
+            if req.draft:
+                raise ValueError("编辑操作和生成草稿不能混用")
+            return plan_edits(req.prompt.strip(), req.editor, ask)
+        return plan_workflow(req.prompt.strip(), req.draft, ask, home=req.home)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(502, "无法生成草稿，请检查电脑端 AI 配置、模型兼容性和网络") from exc
 
 
 @router.post("/render-code")

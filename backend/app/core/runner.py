@@ -119,6 +119,8 @@ _TEMPLATE_RE = re.compile(r"\{\{\s*([^\{\}]+?)\s*\}\}")
 
 def render_template(value: Any, variables: dict[str, Any], secrets_map: dict[str, str]) -> Any:
     if isinstance(value, str):
+        if "{{" not in value:
+            return value
         m_full = _TEMPLATE_RE.fullmatch(value.strip())
         if m_full:
             resolved = _lookup_path(m_full.group(1), variables, secrets_map)
@@ -1023,7 +1025,7 @@ class WorkflowRunner:
         emit_log(f"开始{mode_desc}「{workflow.name}」")
 
         is_desktop_lane = self._run_lanes.get(run_id, "exclusive_desktop") == "exclusive_desktop"
-        # Check if first step intentionally targets a browser tab inside the AutoForge Studio window
+        # Check if first step intentionally targets a browser tab inside the Orlume Studio window
         first_enabled = next((s for s in (workflow.steps or []) if s.enabled), None)
         first_uses_studio_host = bool(
             first_enabled and (first_enabled.params or {}).get("allow_studio_host")
@@ -1134,6 +1136,7 @@ class WorkflowRunner:
                     call_stack=cur_stack + [sub_wf.id],
                     global_vars=getattr(parent_ctx, "globals", None),
                 )
+                sub_ctx.pool = parent_ctx.pool
                 child_holder.append(sub_ctx)
 
                 result_vars: dict[str, Any] = {}
@@ -1465,7 +1468,10 @@ class WorkflowRunner:
                             live_step.id,
                             live_step.name,
                         )
-                        next_enabled = next((s for s in steps[idx:] if s.enabled), None)
+                        # Only smart waits inspect their successor. Never copy the remaining list.
+                        next_enabled = None
+                        if live_step.type == "wait":
+                            next_enabled = next((steps[j] for j in range(idx, len(steps)) if steps[j].enabled), None)
                         res = self._execute_step_core(
                             live_step,
                             ctx,
@@ -1950,6 +1956,7 @@ class WorkflowRunner:
         # ---- 5. Web Automation ----
         if t == "web_connect":
             res = ctx.web.connect(
+                window_state=p.get("window_state", "keep"),
                 mode=str(p.get("mode", settings.browser_mode)),
                 cdp_url=str(p.get("cdp_url", settings.cdp_url)),
                 channel=str(p.get("channel", settings.browser_channel)),
@@ -1970,6 +1977,7 @@ class WorkflowRunner:
 
         if t == "web_goto":
             return ctx.web.goto(
+                window_state=p.get("window_state", "keep"),
                 url=str(p.get("url", "")),
                 wait_until=str(p.get("wait_until", "domcontentloaded")),
                 timeout_ms=int(p.get("timeout_ms", 30000)),
@@ -2180,7 +2188,7 @@ class WorkflowRunner:
 
         if t == "pool_pop":
             pool_name = str(p.get("pool_name", "")).strip()
-            item = db.pop_pool_item(pool_name, run_id=ctx.run_id)
+            item = ctx.pool.read_item(pool_name, fresh=p.get("fresh") is True)
             save_var = str(p.get("save_to") or "pool_item")
             if item is None:
                 ctx.vars[save_var] = None
@@ -2195,6 +2203,9 @@ class WorkflowRunner:
             ctx.vars[save_var] = val
             ctx.vars[f"{save_var}_empty"] = False
             ctx.vars[f"{save_var}_remaining"] = item["remaining"]
+            if item.get("reused"):
+                log_fn(f"复用数据池「{pool_name}」本轮数据", "info", step.id, step.name)
+                return item
             log_fn(f"📦 从数据池「{pool_name}」取出条目 (剩余 {item['remaining']} 条): {str(item['raw_text'])[:60]}", "info", step.id, step.name)
             return item
 
@@ -2215,8 +2226,8 @@ class WorkflowRunner:
             raw_ms = int(p.get("ms", 1000))
             min_ms = p.get("min_ms")
             max_ms = p.get("max_ms")
-            # Auto-engage smart pacing for long recorded waits (>=1500ms) when smart_pacing is enabled & not an explicit random range
-            if not use_smart and getattr(settings, "smart_pacing", True) and raw_ms >= 1500 and min_ms in (None, "") and max_ms in (None, ""):
+            # Auto-engage smart pacing for legacy waits without an explicit mode (>=1500ms) when smart_pacing is enabled & not an explicit random range
+            if "smart_wait" not in p and getattr(settings, "smart_pacing", True) and raw_ms >= 1500 and min_ms in (None, "") and max_ms in (None, ""):
                 use_smart = True
 
             if use_smart:
@@ -2436,7 +2447,7 @@ class WorkflowRunner:
         iterations = 0
         failed_items = 0
 
-        def _run_one_iteration(idx_num: int, label_str: str) -> str:
+        def _run_one_iteration(idx_num: int, label_str: str, pool_row: Optional[dict] = None) -> str:
             """Returns 'ok' | 'continue' | 'break'."""
             nonlocal failed_items
             ctx.vars["loop_index"] = idx_num
@@ -2444,7 +2455,8 @@ class WorkflowRunner:
             log_fn(f"▶ 循环第 {idx_num + 1} 轮{f'：{label_str}' if label_str else ''}", "info", step.id, step.name)
             try:
                 if step.children:
-                    self._run_steps_list(step.children, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
+                    with ctx.pool.iteration(str(p.get("pool_name") or ""), pool_row):
+                        self._run_steps_list(step.children, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
                 return "ok"
             except _LoopContinueSignal:
                 return "continue"
@@ -2475,7 +2487,7 @@ class WorkflowRunner:
                     val = _maybe_parse_json_container(item["value"])
                     ctx.vars[item_var] = val
                     ctx.vars[f"{item_var}_remaining"] = item["remaining"]
-                    sig = _run_one_iteration(idx, f"「{pool_name}」{str(item.get('raw_text', ''))[:32]} (余{item['remaining']})")
+                    sig = _run_one_iteration(idx, f"「{pool_name}」(余{item['remaining']})", item)
                     iterations += 1
                     if sig == "break":
                         break
@@ -2978,7 +2990,8 @@ class WorkflowRunner:
                     _pre_page = getattr(ctx.web, "_page", None)
                     _pre_win = getattr(ctx, "_last_window_title", "")
                     if step.children:
-                        self._run_steps_list(step.children, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
+                        with ctx.pool.iteration():
+                            self._run_steps_list(step.children, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
                     _restore_loop_scope_after_children(ctx, _pre_page, _pre_win)
                     if return_mode in ("close_new_tab", "browser_back"):
                         ctx.web.return_to_list_page(list_page, return_mode=return_mode)
@@ -3151,7 +3164,8 @@ class WorkflowRunner:
                     _pre_page = getattr(ctx.web, "_page", None)
                     _pre_win = getattr(ctx, "_last_window_title", "")
                     if step.children:
-                        self._run_steps_list(step.children, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
+                        with ctx.pool.iteration():
+                            self._run_steps_list(step.children, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
                     _restore_loop_scope_after_children(ctx, _pre_page, _pre_win)
                     processed += 1
                 except _LoopContinueSignal:
@@ -3308,7 +3322,8 @@ class WorkflowRunner:
                     _pre_page = getattr(ctx.web, "_page", None)
                     _pre_win = getattr(ctx, "_last_window_title", "")
                     if step.children:
-                        self._run_steps_list(step.children, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
+                        with ctx.pool.iteration():
+                            self._run_steps_list(step.children, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
                     _restore_loop_scope_after_children(ctx, _pre_page, _pre_win)
                     processed += 1
                 except _LoopContinueSignal:
@@ -3459,7 +3474,8 @@ class WorkflowRunner:
                 _pre_page = getattr(ctx.web, "_page", None)
                 _pre_win = getattr(ctx, "_last_window_title", "")
                 if step.children:
-                    self._run_steps_list(step.children, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
+                    with ctx.pool.iteration():
+                        self._run_steps_list(step.children, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
                 _restore_loop_scope_after_children(ctx, _pre_page, _pre_win)
                 processed += 1
             except _LoopContinueSignal:

@@ -683,7 +683,7 @@ export const ScriptModeEditor: React.FC<Props> = ({
         {showDocs && (
           <div className="w-72 border-l border-[#e5e7ef] bg-[#fafbfd] p-3 overflow-y-auto text-xs space-y-2 shrink-0">
             <div className="flex items-center justify-between">
-              <span className="font-semibold text-[#1d4ed8]">AutoForge SDK (ctx)</span>
+              <span className="font-semibold text-[#1d4ed8]">Orlume SDK (ctx)</span>
               <span className="text-[10px] text-[#94a3b8]">点击插入</span>
             </div>
             {CTX_COMPLETIONS.map((c) => (

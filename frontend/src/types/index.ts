@@ -18,6 +18,12 @@ export interface WorkflowSettings {
   smart_pacing?: boolean
 }
 
+export type EditorCommand =
+  | ['undo' | 'redo' | 'expandAll' | 'collapseAll' | 'unbreakAll' | 'listWaits' | 'listDisabled' | 'listBreaks']
+  | ['select' | 'expand' | 'collapse' | 'enable' | 'disable' | 'break' | 'unbreak' | 'delete' | 'duplicate', number]
+  | ['wait' | 'times' | 'retry' | 'insertWait' | 'before' | 'after', number, number]
+  | ['text' | 'log' | 'insertLog' | 'rename', number, string]
+
 export interface WorkflowStep {
   id: string
   name: string

@@ -1,0 +1,275 @@
+import { useEffect, useRef, useState } from 'react'
+import { Loader2, Sparkles, X } from 'lucide-react'
+import { api, type WorkflowPlan } from '../../api/client'
+import { editorContext, prepareEdit, resolveStepNames, type EditorChange } from './editorCommands'
+import type { WorkflowStep } from '../../types'
+import { Button } from '../ui/button'
+import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
+
+interface Editor {
+  steps: WorkflowStep[]
+  selectedId: string | null
+  apply: (change: EditorChange) => void
+}
+
+interface Props {
+  editor?: Editor
+  target?: string
+  mobile?: boolean
+  onApply: (plan: WorkflowPlan, replace: boolean) => void | Promise<void>
+}
+
+const operators: Record<string, string> = { equals: '等于', contains: '包含', gt: '大于', lt: '小于' }
+
+function describeStep({ type, params: p }: WorkflowStep) {
+  switch (type) {
+    case 'condition_if': return `${p.var_name} ${operators[p.op]} ${p.target}`
+    case 'loop': return `${p.times} 次`
+    case 'wait': return `${p.ms} 毫秒`
+    case 'set_var': return `${p.key} = ${p.value}`
+    case 'web_extract': return `${p.selector} → ${p.save_to}`
+    case 'web_input': return `${p.selector} ← ${p.text}`
+    case 'uia_click': return `${p.window_title} / ${p.control_name}`
+    case 'uia_set_text': return `${p.window_title} / ${p.control_name} ← ${p.text}`
+    case 'uia_get_text': return `${p.window_title} / ${p.control_name} → ${p.save_to}`
+    default: return Object.values(p).join(' · ')
+  }
+}
+
+function Preview({ steps }: { steps: WorkflowStep[] }) {
+  return (
+    <ol className="space-y-2 border-l border-slate-200 pl-3">
+      {steps.map(step => (
+        <li key={step.id} className="space-y-1">
+          <strong className="font-medium text-slate-800">{step.name}</strong>
+          <div className="break-all whitespace-pre-wrap text-slate-600">
+            {describeStep(step)}
+          </div>
+          {!!step.children.length && <Preview steps={step.children} />}
+          {!!step.else_children.length && <><div>否则</div><Preview steps={step.else_children} /></>}
+        </li>
+      ))}
+    </ol>
+  )
+}
+
+export function WorkflowAssistant({ target, mobile, editor, onApply }: Props) {
+  const [editing, setEditing] = useState(!!editor?.steps.length)
+  const [pending, setPending] = useState<EditorChange>()
+  const [reply, setReply] = useState('')
+  const [source, setSource] = useState<'local' | 'ai'>('local')
+  const [prior, setPrior] = useState<{ prompt: string; answer: string }[]>([])
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+  const transcript = useRef<HTMLDivElement>(null)
+  const inEditor = editing && !!editor
+  const [open, setOpen] = useState(false)
+  const [input, setInput] = useState('')
+  const [request, setRequest] = useState('')
+  const [question, setQuestion] = useState('')
+  const [error, setError] = useState('')
+  const [plan, setPlan] = useState<WorkflowPlan>()
+  const [busy, setBusy] = useState<'planning' | 'saving'>()
+  const controller = useRef<AbortController>()
+  useEffect(() => () => controller.current?.abort(), [])
+
+  useEffect(() => {
+    if (transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight
+  }, [pending, request, reply, question, open])
+
+  useEffect(() => {
+    if (open && !busy && !pending) inputRef.current?.focus()
+  }, [busy, pending, open, editing])
+
+  function changeOpen(value: boolean) {
+    if (busy === 'saving') return
+    if (!value && busy === 'planning') {
+      controller.current?.abort()
+      setBusy(undefined)
+    }
+    setOpen(value)
+  }
+
+  function reset() {
+    setPending(undefined)
+    setReply('')
+    setPrior([])
+    controller.current?.abort()
+    setPlan(undefined)
+    setRequest('')
+    setInput('')
+    setQuestion('')
+    setError('')
+    setBusy(undefined)
+  }
+
+  function commit(change: EditorChange) {
+    if (!editor || change.base !== editor.steps) throw new Error('流程已更新，请重新描述操作')
+    editor.apply(change)
+    setReply(change.summary.join('；'))
+    setPending(undefined)
+  }
+
+  function confirmEdit() {
+    if (!pending) return
+    try {
+      commit(pending)
+      setError('')
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+
+  async function generate() {
+    const prompt = question ? [request, question, input].join('\n') : input.trim()
+    if (prompt.length > 1600) {
+      setError('需求和补充内容超过 1600 字，请清空后精简描述')
+      return
+    }
+    const abort = new AbortController()
+    controller.current = abort
+    setBusy('planning')
+    setError('')
+    try {
+      if (inEditor) {
+        const normalized = resolveStepNames(prompt, editor.steps)
+        const result = await api.planEditorChange(normalized, editorContext(editor.steps, editor.selectedId), abort.signal)
+        if (abort.signal.aborted) return
+        const change = 'commands' in result ? prepareEdit(editor.steps, result.commands) : null
+        if (reply) setPrior(items => [...items.slice(-3), { prompt: request, answer: reply }])
+        setRequest(prompt)
+        setInput('')
+        setReply('')
+        setQuestion('question' in result ? result.question : '')
+        if (change && 'source' in result) {
+          setSource(result.source)
+          if (change.steps === change.base && !change.history) commit(change)
+          else setPending(change)
+        }
+        return
+      }
+      const result = await api.planWorkflow(prompt, plan?.draft, abort.signal)
+      if (abort.signal.aborted) return
+      setRequest(prompt)
+      setInput('')
+      if ('question' in result) setQuestion(result.question)
+      else {
+        setQuestion('')
+        setPlan(result)
+      }
+    } catch (e) {
+      if (!abort.signal.aborted) setError((e as Error).message)
+    } finally {
+      if (!abort.signal.aborted) setBusy(undefined)
+    }
+  }
+
+  async function apply(replace: boolean) {
+    if (!plan || busy) return
+    setBusy('saving')
+    try {
+      await onApply(plan, replace)
+      reset()
+      setOpen(false)
+    } catch (e) {
+      setError((e as Error).message)
+      setBusy(undefined)
+    }
+  }
+
+  return (
+    <Popover open={open} onOpenChange={changeOpen}>
+      <PopoverTrigger asChild>
+        <Button size="sm" variant="tonalBlue" className={mobile ? 'w-full h-11' : ''}>
+          <Sparkles size={14} />{mobile ? '让工作站生成流程' : 'AI 编排'}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align={mobile ? 'center' : 'start'}
+        className="w-[380px] max-w-[94vw] max-h-[min(78dvh,var(--radix-popover-content-available-height))] overflow-auto p-4 text-xs space-y-3">
+        <div className="flex items-center gap-2">
+          <strong className="text-sm">流程助手</strong>
+          <button className="ml-auto text-slate-500" disabled={busy === 'saving'} onClick={reset}>
+            {busy === 'planning' ? '取消生成' : '清空'}
+          </button>
+          <button aria-label="关闭" disabled={busy === 'saving'} onClick={() => changeOpen(false)}><X size={16} /></button>
+        </div>
+        {editor && (
+          <div className="flex bg-slate-100 p-1 rounded-lg">
+            {[true, false].map(mode => (
+              <button key={String(mode)} aria-pressed={mode === inEditor} disabled={!!busy}
+                onClick={() => { if (mode !== editing) { reset(); setEditing(mode) } }}
+                className={`flex-1 py-1.5 rounded-md ${mode === inEditor ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600'}`}>
+                {mode ? '编辑当前流程' : '生成草稿'}
+              </button>
+            ))}
+          </div>
+        )}
+        {inEditor ? (
+          <div className="space-y-2">
+            <p className="text-slate-600 truncate">{target ? '当前选中 · ' + target : '未选中步骤，可直接指定行号'}</p>
+            <p className="text-slate-500 leading-5">常用操作在工作站本地解析。复杂请求会将指令、步骤类型与选中行号发送至已配置的模型。</p>
+            {!request && <div className="flex gap-1.5 flex-wrap">
+              {['定位第1行', '全部折叠', '列出所有断点', '当前步骤设置断点', '当前步骤后插入等待2秒'].map(example => (
+                <button key={example} onClick={() => { setInput(example); inputRef.current?.focus() }} className="rounded-md border px-2 py-1 text-slate-600 hover:bg-blue-50">{example}</button>
+              ))}
+            </div>}
+            <div ref={transcript} aria-live="polite" className="max-h-[30vh] overflow-auto space-y-2 break-words">
+              {prior.map((item, i) => <div key={i} className="text-slate-500 leading-5">
+                <p className="text-right">{item.prompt}</p><p>{item.answer}</p>
+              </div>)}
+              {request && <p className="ml-6 bg-blue-50 text-blue-900 p-2 rounded-lg whitespace-pre-wrap">{request}</p>}
+              {reply && <p className="text-emerald-700">{reply}</p>}
+              {pending && <>
+                <p className="text-slate-500">{source === 'local' ? '本地解析' : 'AI 建议'} · 按修改前行号预览</p>
+                <ol className="space-y-1.5 text-slate-800">
+                  {pending.summary.map((item, i) => <li key={i}>{item}</li>)}
+                </ol>
+              </>}
+            </div>
+            {pending && <div className="flex gap-2">
+              <Button size="sm" variant={pending.destructive ? 'destructive' : 'brand'}
+                onClick={confirmEdit}>{pending.destructive ? '确认删除并应用' : '应用修改'}</Button>
+              <Button size="sm" onClick={() => {
+                setInput(request); setRequest(''); setPending(undefined); setError('')
+              }}>返回修改</Button>
+            </div>}
+          </div>
+        ) : <p className="text-slate-500 leading-5">
+          {mobile ? '工作站 · ' + target : target ? '插入到「' + target + '」之后' : '追加到流程末尾'}
+          <br />复杂需求会将描述和本次草稿发送至已配置的模型。请勿输入敏感信息。
+        </p>}
+        {!inEditor && request && <p className="ml-6 bg-blue-50 text-blue-900 p-2 rounded-lg break-words whitespace-pre-wrap">{request}</p>}
+        {plan && <div className="space-y-2">
+          <div className="text-slate-500">{plan.source === 'local' ? '本地解析' : 'AI 草稿'} · {plan.name}</div>
+          <Preview steps={plan.steps} />
+          {!question && !input.trim() && <div className="flex gap-2">
+            <Button size="sm" variant="brand" disabled={!!busy} onClick={() => apply(false)}>
+              {mobile ? '保存到工作站' : '插入草稿'}
+            </Button>
+            {!mobile && target && <Button size="sm" variant="outline" disabled={!!busy}
+              onClick={() => apply(true)}>替换选中步骤及子步骤</Button>}
+          </div>}
+        </div>}
+        {question && <p className="text-slate-700">{question}</p>}
+        {error && <p role="alert" className="text-rose-700">{error}</p>}
+        {!pending && <form className="space-y-2" onSubmit={e => { e.preventDefault(); if (!busy && input.trim()) generate() }}>
+          <textarea ref={inputRef} aria-label={inEditor ? '描述编辑操作' : '描述流程需求'}
+            onKeyDown={event => {
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                event.currentTarget.form?.requestSubmit()
+              }
+            }} className="af-input w-full resize-y min-h-20 text-sm"
+            value={input} disabled={!!busy} maxLength={1600}
+            placeholder={question ? '补充信息…' : inEditor ? '如：第2行改名为检查结果；禁用第3行' : plan ? '继续修改，如把等待改成 3 秒' : '例如：等待 2 秒，然后输出日志：完成'}
+            onChange={e => setInput(e.target.value)} />
+          <div className="flex items-center justify-between">
+            <span className="text-slate-500">{inEditor ? '修改前会预览 · 不会运行' : '仅生成草稿，需手动运行'}</span>
+            <Button type="submit" variant="default" size="sm" disabled={!!busy || !input.trim()}>
+              {busy && <Loader2 size={14} className="animate-spin" />}{inEditor ? '发送' : plan ? '调整草稿' : '生成草稿'}
+            </Button>
+          </div>
+        </form>}
+      </PopoverContent>
+    </Popover>
+  )
+}

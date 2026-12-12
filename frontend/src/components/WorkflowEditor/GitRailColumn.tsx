@@ -1,9 +1,10 @@
 import React from 'react'
+import { ChevronDown, ChevronRight } from 'lucide-react'
 import type { ActiveRail } from './stepTree'
 
-export const RAIL_BASE_X = 9
+export const RAIL_BASE_X = 6
 export const RAIL_PITCH = 16
-export const RAIL_ARM = 10
+export const RAIL_ARM = 12
 /** Width of the left line-number gutter (kept tight so deep numbers still fit) */
 export const FLOW_GUTTER_W = 46
 
@@ -23,138 +24,31 @@ export function getRailIndent(depth: number): number {
 interface StepRailProps {
   railWidth: number
   track: number
-  railColor: string
   activeRails: ActiveRail[]
-  isDashed?: boolean
-  dotColor?: string
-  isConnector?: boolean
-  isFirstRoot?: boolean
-  isLastRoot?: boolean
-  hasChildrenOpen?: boolean
-  breakpoint?: boolean
-  isActive?: boolean
-  onToggleBreakpoint?: () => void
+  expanded?: boolean
+  onToggle?: () => void
 }
 
-/**
- * Crisp Git-graph rail segment for a step row:
- * - Full-height vertical SVG renders continuous ancestor & current tracks without distortion.
- * - Fixed-height centered SVG renders a perfectly circular node dot & horizontal connector arm into the card!
- */
 export const StepRailCell: React.FC<StepRailProps> = ({
-  railWidth,
-  track,
-  railColor,
-  activeRails,
-  isDashed = false,
-  dotColor,
-  isConnector = false,
-  isFirstRoot = false,
-  isLastRoot = false,
-  breakpoint = false,
-  isActive = false,
-  onToggleBreakpoint,
-}) => {
-  const ownX = getRailX(track)
-  const resolvedDot = dotColor || (track === 0 ? '#94a3b8' : railColor)
-
-  return (
-    <div className="relative shrink-0 select-none pointer-events-none" style={{ width: railWidth }}>
-      {/* Continuous Vertical Rails (stretch cleanly to row height) */}
-      <svg className="absolute inset-0 w-full h-full overflow-visible" aria-hidden="true">
-        {activeRails.map((r) => {
-          const x = getRailX(r.track)
-          const isTrunk = r.track === 0
-          const y1 = isTrunk && isFirstRoot ? '50%' : '0%'
-          const y2 = isTrunk && isLastRoot ? '50%' : '100%'
-          return (
-            <line
-              key={r.track}
-              x1={x}
-              y1={y1}
-              x2={x}
-              y2={y2}
-              stroke={r.color}
-              strokeWidth={r.track === track ? 1.75 : 1.35}
-              strokeOpacity={r.track === track ? 0.9 : 0.55}
-              strokeDasharray={r.dashed ? '3 3' : undefined}
-            />
-          )
-        })}
-      </svg>
-
-      {/* Perfectly Circular Node Dot + Horizontal Arm into Card */}
-      <svg
-        width={railWidth}
-        height={20}
-        viewBox={`0 0 ${railWidth} 20`}
-        className="absolute left-0 top-1/2 -translate-y-1/2 overflow-visible"
-        aria-hidden="true"
-      >
-        {isConnector ? (
-          <>
-            <line
-              x1={ownX}
-              y1={10}
-              x2={railWidth - 1}
-              y2={10}
-              stroke={railColor}
-              strokeWidth={1.25}
-              strokeDasharray="2.5 2.5"
-              strokeOpacity={0.8}
-            />
-            <circle cx={ownX} cy={10} r={2.5} fill="#ffffff" stroke={resolvedDot} strokeWidth={1.5} />
-          </>
-        ) : (
-          <>
-            <line
-              x1={ownX + 3.5}
-              y1={10}
-              x2={railWidth}
-              y2={10}
-              stroke={track === 0 ? '#cbd5e1' : railColor}
-              strokeWidth={1.5}
-              strokeDasharray={isDashed ? '3 2.5' : undefined}
-              strokeOpacity={0.85}
-            />
-
-            {/* Rail node doubles as the breakpoint / execution state handle */}
-            <g
-              className={onToggleBreakpoint ? 'pointer-events-auto cursor-pointer' : undefined}
-              onClick={
-                onToggleBreakpoint
-                  ? (e) => {
-                      e.stopPropagation()
-                      onToggleBreakpoint()
-                    }
-                  : undefined
-              }
-              role={onToggleBreakpoint ? 'button' : undefined}
-            >
-              {onToggleBreakpoint && (
-                <circle cx={ownX} cy={10} r={7.5} className="fill-[#dbeafe] opacity-0 hover:opacity-100 transition-opacity" />
-              )}
-              {isActive && !breakpoint && (
-                <circle cx={ownX} cy={10} r={6.5} fill="#2563eb" fillOpacity={0.12} stroke="#93c5fd" strokeWidth={1} />
-              )}
-              {breakpoint && (
-                <circle cx={ownX} cy={10} r={5.8} fill="none" stroke="#fca5a5" strokeWidth={1.25} />
-              )}
-              <circle
-                cx={ownX}
-                cy={10}
-                r={3.5}
-                fill={breakpoint ? '#dc2626' : '#ffffff'}
-                stroke={breakpoint ? '#fecaca' : resolvedDot}
-                strokeWidth={breakpoint ? 2 : 1.85}
-              />
-            </g>
-          </>
-        )}
-      </svg>
-    </div>
-  )
-}
+  railWidth, track, activeRails, expanded, onToggle,
+}) => (
+  <div className="relative shrink-0 select-none" style={{ width: railWidth }}>
+    {activeRails.map((rail) => (
+      <span key={rail.track} aria-hidden className="absolute inset-y-0 border-l"
+        style={{ left: getRailX(rail.track), borderColor: rail.color,
+          borderStyle: rail.dashed ? 'dashed' : 'solid' }} />
+    ))}
+    {onToggle && (
+      <button type="button" aria-expanded={expanded}
+        title={expanded ? '折叠嵌套步骤' : '展开嵌套步骤'}
+        className="absolute top-1/2 -translate-y-1/2 grid place-items-center w-5 h-5 rounded-md bg-white text-slate-600 hover:bg-blue-50 hover:text-blue-700 focus-visible:ring-2"
+        style={{ left: getRailX(track) - 10 }}
+        onClick={(event) => { event.stopPropagation(); onToggle() }}>
+        {expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+      </button>
+    )}
+  </div>
+)
 
 interface BranchCurveProps {
   railWidth: number

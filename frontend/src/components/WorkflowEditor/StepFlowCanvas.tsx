@@ -1,24 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowUpRight,
-  Blocks,
   BookOpenCheck,
   ChevronsDownUp,
   ChevronsUpDown,
   CircleDot,
-  Clock,
   Code2,
-  GitBranch,
   GripVertical,
   Layers,
-  MousePointerClick,
-  Play,
   Plus,
   Redo2,
-  Repeat,
   RotateCw,
   Search,
-  Type,
   Undo2,
   X,
 } from 'lucide-react'
@@ -32,9 +25,9 @@ import {
   buildFlattenedFlowRows,
   collectAllStepIds,
   collectContainerIds,
-  collectFlowMetrics,
   findStepInTree,
   findStepLocation,
+  findStepBreadcrumb,
   flattenVisibleStepIds,
   isDescendantOf,
   stepMatchesQuery,
@@ -44,6 +37,8 @@ import {
 import { cn } from '../../lib/utils'
 
 interface StepFlowCanvasProps {
+  collapsedIds: Set<string>
+  setCollapsedIds: React.Dispatch<React.SetStateAction<Set<string>>>
   workflow: Workflow
   allWorkflows: Workflow[]
   selectedStepId: string | null
@@ -64,15 +59,6 @@ interface StepFlowCanvasProps {
   onSwitchToCode?: () => void
   callbacks: Omit<StepFlowCallbacks, 'onToggleCollapse' | 'onToggleExpandSubWorkflow'>
 }
-
-const QUICK_ADD_ACTIONS = [
-  { type: 'mouse_click', label: '点击', icon: MousePointerClick },
-  { type: 'text_input', label: '输入', icon: Type },
-  { type: 'condition_if', label: '条件 IF', icon: GitBranch },
-  { type: 'loop_list', label: '遍历卡片', icon: Repeat },
-  { type: 'call_workflow', label: '子流程', icon: Blocks },
-  { type: 'wait', label: '等待', icon: Clock },
-]
 
 // ---- 统一拖拽模型：把画布上每个可落点抽象成「内容坐标系」里的几何槽位 ----
 type DropEntryKind = 'row' | 'lane' | 'end'
@@ -129,6 +115,8 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
   hoveredCodeStepId,
   activeRunningStepId,
   scrollToStepTick = 0,
+  collapsedIds,
+  setCollapsedIds,
   stepStates,
   diagnostics = [],
   packMode,
@@ -145,17 +133,14 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
 }) => {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
-  // 默认紧凑密度 + 等待节点默认收紧为刻度，点击等待刻度时再展开成完整卡片
-  const hideWaits = true
   const compact = true
-  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set())
   const [expandedSubWfStepIds, setExpandedSubWfStepIds] = useState<Set<string>>(() => new Set())
-  const [hoveredSelfId, setHoveredSelfId] = useState<string | null>(null)
   // ---- 统一拖拽会话（单选 / 多选同一套）----
   const [dragging, setDragging] = useState(false)
   const [draggedStepIds, setDraggedStepIds] = useState<string[]>([])
   /** 需要置灰的步骤：被拖动步骤 + 其全部子孙（整棵子树一起淡出） */
   const [dimmedStepIds, setDimmedStepIds] = useState<string[]>([])
+  const dimmed = useMemo(() => new Set(dimmedStepIds), [dimmedStepIds])
   const [dropTarget, setDropTarget] = useState<DropIndicator | null>(null)
   const dragPendingRef = useRef<{ ids: string[]; x: number; y: number } | null>(null)
   const dragSessionRef = useRef<DragSession | null>(null)
@@ -190,7 +175,18 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
   const marqueeRafRef = useRef<number | null>(null)
   const marqueeAdditiveRef = useRef(false)
 
-  const metrics = useMemo(() => collectFlowMetrics(workflow.steps), [workflow.steps])
+  const breakpointIds = useMemo(() => {
+    const ids: string[] = []
+    const walk = (steps: WorkflowStep[]) => {
+      for (const step of steps) {
+        if (step.breakpoint) ids.push(step.id)
+        if (step.children?.length) walk(step.children)
+        if (step.else_children?.length) walk(step.else_children)
+      }
+    }
+    walk(workflow.steps)
+    return ids
+  }, [workflow.steps])
   const allContainerIds = useMemo(() => collectContainerIds(workflow.steps), [workflow.steps])
   const allCollapsed = allContainerIds.length > 0 && allContainerIds.every((id) => collapsedIds.has(id))
 
@@ -278,6 +274,21 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
   }, [selectedStepId, scrollToStepTick])
 
+  function revealAncestors(id: string) {
+    if (!collapsedIds.size) return
+    const path = findStepBreadcrumb(workflow.steps, id)
+    if (!path) return
+    setCollapsedIds(prev => {
+      const next = new Set(prev)
+      path.slice(0, -1).forEach(({ step }) => next.delete(step.id))
+      return next.size === prev.size ? prev : next
+    })
+  }
+
+  useEffect(() => {
+    if (activeRunningStepId) revealAncestors(activeRunningStepId)
+  }, [activeRunningStepId])
+
   // Auto-scroll active running step into view
   useEffect(() => {
     if (!activeRunningStepId) return
@@ -285,7 +296,7 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
     if (!container) return
     const el = container.querySelector<HTMLElement>(`[data-step-id="${CSS.escape(activeRunningStepId)}"]`)
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-  }, [activeRunningStepId])
+  }, [activeRunningStepId, collapsedIds])
 
   // 新增/选中的步骤若落在可视区外（窗口较小、或追加到末尾超出底部），自动滚动到可见位置
   useEffect(() => {
@@ -312,7 +323,7 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
           target.tagName === 'SELECT' ||
           target.isContentEditable ||
           target.closest('.monaco-editor'))
-      if (isEditable) return
+      if (isEditable || target?.closest('[role="dialog"]')) return
 
       // 搜索状态优先：Esc 只退出搜索，不触发步骤取消选中/退出多选
       if (e.key === 'Escape' && searchQuery.trim()) {
@@ -335,10 +346,20 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
         return
       }
 
+      if (e.key === 'F9') {
+        const focused = target?.closest('.af-line')?.closest<HTMLElement>('[data-step-id]')
+        const id = focused?.dataset.stepId || selectedStepId
+        if (id) {
+          e.preventDefault()
+          callbacks.onToggleBreakpoint(id)
+        }
+        return
+      }
+
       if (!selectedStepId) return
 
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        const visible = flattenVisibleStepIds(workflow.steps, effectiveCollapsedIds, hideWaits)
+        const visible = flattenVisibleStepIds(workflow.steps, effectiveCollapsedIds, false)
         const idx = visible.indexOf(selectedStepId)
         if (idx < 0) return
         const nextIdx = e.key === 'ArrowDown' ? idx + 1 : idx - 1
@@ -350,12 +371,6 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
           )
           el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
         }
-        return
-      }
-
-      if (e.key === 'F9') {
-        e.preventDefault()
-        callbacks.onToggleBreakpoint(selectedStepId)
         return
       }
 
@@ -372,7 +387,7 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [workflow.steps, selectedStepId, effectiveCollapsedIds, hideWaits, callbacks, onUndo, onRedo, packMode, searchQuery])
+  }, [workflow.steps, selectedStepId, effectiveCollapsedIds, callbacks, onUndo, onRedo, packMode, searchQuery])
 
   const handleToggleCollapse = (stepId: string) => {
     setCollapsedIds((prev) => {
@@ -398,21 +413,13 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
   }
 
   const jumpToNextBreakpoint = () => {
-    const bpIds: string[] = []
-    const walk = (list: WorkflowStep[]) => {
-      for (const s of list) {
-        if (s.breakpoint) bpIds.push(s.id)
-        if (s.children?.length) walk(s.children)
-        if (s.else_children?.length) walk(s.else_children)
-      }
-    }
-    walk(workflow.steps)
+    const bpIds = breakpointIds
     if (!bpIds.length) return
     const curIdx = selectedStepId ? bpIds.indexOf(selectedStepId) : -1
     const nextId = bpIds[(curIdx + 1) % bpIds.length]
+    revealAncestors(nextId)
     callbacks.onSelectStep(nextId)
-    const el = scrollContainerRef.current?.querySelector<HTMLElement>(`[data-step-id="${CSS.escape(nextId)}"]`)
-    el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    requestAnimationFrame(() => scrollToMatch(nextId))
   }
 
   const fullCallbacks: StepFlowCallbacks = useMemo(
@@ -942,7 +949,7 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
       {workflow.steps.length > 0 && (
         <div className="shrink-0 px-3.5 py-1.5 bg-white/90 backdrop-blur-md border-b border-[#e5e7ef] flex items-center justify-between gap-2 z-10">
           <div className="flex items-center gap-1.5 min-w-0 flex-1">
-            <div className={cn('relative min-w-[120px]', isSplitView ? 'flex-1 max-w-[190px]' : 'w-48 sm:w-52')}>
+            <div className={cn('relative min-w-[76px]', isSplitView ? 'flex-1 max-w-[190px]' : 'flex-1 max-w-[240px]')}>
               <Search className="w-3.5 h-3.5 text-[#94a3b8] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 value={searchQuery}
@@ -1042,18 +1049,7 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 text-[11px] text-[#64748b] select-none shrink-0">
-            {!isSplitView && (
-              <span className="hidden xl:inline-flex items-center gap-1 font-mono tabular-nums whitespace-nowrap">
-                <span className="text-[#18181b] font-semibold">{metrics.actions}</span> 动作
-                {metrics.containers > 0 && (
-                  <>
-                    <span className="text-[#cbd5e1] mx-0.5">·</span>
-                    <span className="text-[#6d28d9] font-semibold">{metrics.containers}</span> 逻辑
-                  </>
-                )}
-              </span>
-            )}
-            {metrics.breakpoints > 0 && (
+            {breakpointIds.length > 0 && (
               <Tooltip>
                 <TooltipTrigger asChild>
                   <button
@@ -1062,7 +1058,7 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#fef2f2] border border-[#fecaca] text-[#dc2626] font-mono text-[10.5px] font-semibold hover:bg-[#fee2e2] whitespace-nowrap transition"
                   >
                     <span className="w-1.5 h-1.5 rounded-full bg-[#dc2626]" />
-                    {metrics.breakpoints} 断点
+                    {breakpointIds.length} 断点
                   </button>
                 </TooltipTrigger>
                 <TooltipContent>定位到下一个断点</TooltipContent>
@@ -1077,7 +1073,7 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
         <div
           ref={scrollContainerRef}
           className={cn(
-            'relative flex-1 overflow-y-auto px-4 sm:px-6 py-5 af-flow-canvas-grid',
+            'relative flex-1 overflow-y-auto pr-3 py-2 bg-white',
             packMode && !dragging && 'cursor-crosshair',
             (marqueeActive || dragging) && 'select-none'
           )}
@@ -1090,21 +1086,21 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
             if (marqueeAnchorRef.current) syncMarqueeBox()
           }}
         >
-          <div className={cn('mx-auto transition-all', isSplitView ? 'max-w-full' : 'max-w-[980px]')}>
+          <div>
           {workflow.steps.length === 0 ? (
             <div className="mt-4 rounded-2xl border border-[#e4e6ed] bg-white p-10 text-center shadow-[0_6px_24px_-12px_rgba(15,23,42,0.06)] space-y-5">
               <div className="w-12 h-12 rounded-xl bg-[#eff6ff] border border-[#dbeafe] text-[#2563eb] mx-auto flex items-center justify-center">
                 <Layers className="w-6 h-6" />
               </div>
               <div className="space-y-1.5">
-                <h3 className="text-[15px] font-semibold text-[#18181b]">开始编排你的流程或组件积木</h3>
+                <h3 className="text-[15px] font-semibold text-[#18181b]">添加第一个步骤</h3>
                 <p className="text-xs text-[#64748b] max-w-md mx-auto leading-relaxed">
-                  支持高保真键鼠录制、像搭积木一样嵌套子流程组件，并与 Python 代码实时双向联动。
+                  可以录制操作、选择动作，或用上方的 AI 编排描述任务。
                 </p>
               </div>
               <div className="flex items-center justify-center gap-2 flex-wrap pt-1">
                 <Button variant="brand" onClick={onStartRecording}>
-                  <CircleDot className="w-4 h-4" /> 开始高保真录制
+                  <CircleDot className="w-4 h-4" /> 开始录制
                 </Button>
                 <ActionPickerPopover
                   title="选择第一步动作"
@@ -1142,7 +1138,7 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
                 <div className="flex items-center gap-2 text-[11px] text-[#64748b] min-w-0">
                   <span className="font-semibold text-[#18181b] shrink-0">流程起点</span>
                   <span className="text-[10.5px] text-[#94a3b8] truncate">
-                    {isSplitView ? '点左侧节点设断点 · 拖拽可跨分支' : '点击轨道节点设断点 · 双击改名 · 拖拽可跨分支排序'}
+                    {isSplitView ? '点击行号设置断点' : '点击行号设置断点 · 双击名称改名 · 拖动步骤排序'}
                   </span>
                 </div>
               </div>
@@ -1159,36 +1155,27 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
                       siblingCount={row.siblingCount}
                       depth={row.depth}
                       track={row.track}
-                      railColor={row.railColor}
                       activeRails={row.activeRails}
-                      hierarchicalNo={row.hierarchicalNo}
+                      lineNumber={row.lineNumber}
                       parentId={row.parentId}
                       branch={row.branch}
-                      isFirstRoot={false}
-                      isLastRoot={false}
                       hasChildrenOpen={row.hasChildrenOpen}
                       isReadOnlySubWf={row.isReadOnlySubWf}
                       subWorkflowId={row.subWorkflowId}
                       subWorkflowName={row.subWorkflowName}
-                      isDashed={row.isDashed}
-                      isCollapsed={effectiveCollapsedIds.has(row.step.id)}
-                      isSubWfExpanded={expandedSubWfStepIds.has(row.step.id)}
-                      selectedStepId={selectedStepId}
-                      hoveredSelfId={hoveredSelfId}
-                      hoveredCodeStepId={hoveredCodeStepId}
-                      activeRunningStepId={activeRunningStepId}
-                      stepStates={stepStates}
-                      diagnosticsByStep={diagnosticsByStep}
+                      isCollapsed={effectiveCollapsedIds.has(row.key)}
+                      selected={selectedStepId === row.step.id}
+                      codeHovered={hoveredCodeStepId === row.step.id}
+                      st={stepStates[row.step.id]}
+                      diagnostics={diagnosticsByStep[row.step.id]}
                       allWorkflows={allWorkflows}
-                      hideWaits={hideWaits}
                       compact={compact}
                       searchQuery={searchQuery}
-                      searchActiveStepId={activeMatchId}
+                      searchActive={activeMatchId === row.step.id}
                       packMode={packMode}
-                      packIds={packIds}
+                      packed={packIds.has(row.step.id)}
                       dragging={dragging}
-                      draggedStepIds={dimmedStepIds}
-                      setHoveredSelfId={setHoveredSelfId}
+                      dimmed={dimmed.has(row.step.id)}
                       callbacks={fullCallbacks}
                     />
                   )
@@ -1197,7 +1184,7 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
                 if (row.kind === 'branch_header') {
                   const laneKey = `${row.parentStep.id}:${row.branch}`
                   const isLaneDrop = !row.isDashed && dropTarget?.laneKey === laneKey
-                  const isDimmed = dimmedStepIds.includes(row.parentStep.id)
+                  const isDimmed = dimmed.has(row.parentStep.id)
                   return (
                     <div
                       key={row.key}
@@ -1266,7 +1253,7 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
                 if (row.kind === 'branch_empty') {
                   const laneKey = `${row.parentStep.id}:${row.branch}:empty`
                   const isLaneDrop = !row.isDashed && dropTarget?.laneKey === laneKey
-                  const isDimmed = dimmedStepIds.includes(row.parentStep.id)
+                  const isDimmed = dimmed.has(row.parentStep.id)
                   return (
                     <div
                       key={row.key}
@@ -1315,7 +1302,7 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
                     key={row.key}
                     className={cn(
                       'flex items-center h-7 select-none',
-                      dimmedStepIds.includes(row.parentStep.id) && 'opacity-40 saturate-50'
+                      dimmed.has(row.parentStep.id) && 'opacity-40 saturate-50'
                     )}
                   >
                     <div className="shrink-0" style={{ width: FLOW_GUTTER_W }} />
@@ -1323,8 +1310,8 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
                       railWidth={getRailIndent(row.depth)}
                       fromTrack={row.fromTrack}
                       toTrack={row.toTrack}
-                      railColor={row.railColor}
                       activeRails={row.activeRails}
+                      railColor={row.railColor}
                       isDashed={row.isDashed}
                       kind="merge"
                     />
@@ -1386,22 +1373,6 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
                     }
                   />
 
-                  <div className="hidden sm:flex items-center gap-1 pl-0.5 flex-wrap">
-                    {QUICK_ADD_ACTIONS.map((qa) => {
-                      const QIcon = qa.icon
-                      return (
-                        <button
-                          key={qa.type}
-                          type="button"
-                          onClick={() => callbacks.onInsertAt(null, null, qa.type)}
-                          className="inline-flex items-center gap-1 h-7 px-2 rounded-lg bg-white/85 hover:bg-white border border-[#e5e7ef] hover:border-[#cbd5e1] text-[11px] font-medium text-[#52525b] hover:text-[#18181b] transition"
-                        >
-                          <QIcon className="w-3 h-3 text-[#64748b]" />
-                          {qa.label}
-                        </button>
-                      )
-                    })}
-                  </div>
                 </div>
               </div>
             </div>

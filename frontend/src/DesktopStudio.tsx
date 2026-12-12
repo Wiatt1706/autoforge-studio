@@ -1,0 +1,1133 @@
+import './studio.css'
+import { StudioNavigation, destinations, groups, useNavigation, type StudioTab } from './components/StudioNavigation'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { QRCodeSVG } from 'qrcode.react'
+import {
+  Workflow as WorkflowIcon,
+  Terminal,
+  Settings,
+  OctagonX,
+  ChevronUp,
+  ChevronDown,
+  Pause,
+  Play,
+  Trash2,
+  Smartphone,
+  Copy,
+  Check,
+  X,
+  ExternalLink,
+  BellRing,
+  Search,
+  Sparkles,
+  Chrome,
+  ArrowRight,
+  Command,
+  Download,
+} from 'lucide-react'
+import { api, createEventSocket } from './api/client'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './components/ui/tooltip'
+import { Button } from './components/ui/button'
+import { cn } from './lib/utils'
+import type {
+  ApprovalItem,
+  BlueprintCase,
+  DashboardStats,
+  DataPool,
+  MobileInfo,
+  RunLogEntry,
+  RunRecord,
+  Schedule,
+  StepExecState,
+  UpdateCheckResult,
+  Workflow,
+} from './types'
+import { DashboardView } from './components/Dashboard/DashboardView'
+import { SettingsModal, SECTIONS, type SettingsSection } from './components/SettingsModal'
+import { APP_VERSION } from './constants/release'
+import { buildUniversalPairingLink } from './utils/pairing'
+
+const WorkflowWorkbench = React.lazy(() => import('./components/WorkflowEditor/WorkflowWorkbench').then(m => ({ default: m.WorkflowWorkbench })))
+const ScreenToolsView = React.lazy(() => import('./components/ScreenTools/ScreenToolsView').then(m => ({ default: m.ScreenToolsView })))
+const BlueprintsView = React.lazy(() => import('./components/Blueprints/BlueprintsView').then(m => ({ default: m.BlueprintsView })))
+const ApprovalsPoolsView = React.lazy(() => import('./components/ApprovalsPools/ApprovalsPoolsView').then(m => ({ default: m.ApprovalsPoolsView })))
+const SchedulerView = React.lazy(() => import('./components/Scheduler/SchedulerView').then(m => ({ default: m.SchedulerView })))
+const RunsView = React.lazy(() => import('./components/Runs/RunsView').then(m => ({ default: m.RunsView })))
+
+function LoadingView() {
+  return <div role="status" className="p-6 text-sm text-slate-500">正在载入…</div>
+}
+
+interface ToastItem {
+  id: number
+  message: string
+  level: 'info' | 'success' | 'warn' | 'error'
+}
+
+export type { StudioTab } from './components/StudioNavigation'
+
+export default function DesktopStudioApp() {
+  const [activeTab, setActiveTab] = useState<StudioTab>('dashboard')
+  const navigation = useNavigation()
+  const [workflows, setWorkflows] = useState<Workflow[]>([])
+  const [blueprints, setBlueprints] = useState<BlueprintCase[]>([])
+  const [schedules, setSchedules] = useState<Schedule[]>([])
+  const [runs, setRuns] = useState<RunRecord[]>([])
+  const [approvals, setApprovals] = useState<ApprovalItem[]>([])
+  const [pools, setPools] = useState<DataPool[]>([])
+  const [stats, setStats] = useState<DashboardStats | null>(null)
+  const [selectedWorkflowId, setSelectedWorkflowId] = useState<string | null>(null)
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(null)
+
+  // Real-time telemetry & debugger state
+  const [wsConnected, setWsConnected] = useState(false)
+  const [desktopInteractive, setDesktopInteractive] = useState(true)
+  const [isAdmin, setIsAdmin] = useState<boolean | null>(null)
+  const [envInfo, setEnvInfo] = useState<{ mode: string; port?: number } | null>(null)
+  const [deviceId, setDeviceId] = useState<string>('')
+  const [stepStates, setStepStates] = useState<Record<string, StepExecState>>({})
+  const [liveVars, setLiveVars] = useState<Record<string, any>>({})
+  const [recorderTick, setRecorderTick] = useState(0)
+  const [liveLogs, setLiveLogs] = useState<RunLogEntry[]>([])
+  const [consoleOpen, setConsoleOpen] = useState(false)
+  const [consoleHeight, setConsoleHeight] = useState(176)
+  const [toasts, setToasts] = useState<ToastItem[]>([])
+
+  // Mobile QR Pairing Modal
+  const [showMobileModal, setShowMobileModal] = useState(false)
+  const [mobileInfo, setMobileInfo] = useState<MobileInfo | null>(null)
+  const [tunnelBusy, setTunnelBusy] = useState(false)
+  const [copiedUrl, setCopiedUrl] = useState(false)
+
+  // Command palette & Ctrl+, Settings Modal
+  const [cmdOpen, setCmdOpen] = useState(false)
+  const [cmdQuery, setCmdQuery] = useState('')
+  const [cmdIndex, setCmdIndex] = useState(0)
+  const cmdInputRef = useRef<HTMLInputElement | null>(null)
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('general')
+
+  const openSettings = useCallback((sec: SettingsSection = 'general') => {
+    setSettingsSection(sec)
+    setSettingsOpen(true)
+  }, [])
+
+  const notify = useCallback((message: string, level: 'info' | 'success' | 'warn' | 'error' = 'info') => {
+    const id = Date.now() + Math.random()
+    setToasts((prev) => [...prev.slice(-3), { id, message, level }])
+    setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 4200)
+  }, [])
+
+  const checkDesktopUpdate = useCallback(
+    async (force = false, openSettingsOnResult = false) => {
+      try {
+        const res = await api.checkUpdate(force)
+        setUpdateInfo(res)
+        if (openSettingsOnResult) {
+          openSettings('updates')
+        } else if (force) {
+          notify(
+            res.has_update ? `发现新版本 v${res.latest_version}，可点击一键安装升级` : `当前 v${res.current_version} 已是最新版本`,
+            res.has_update ? 'success' : 'info'
+          )
+        }
+      } catch {
+        if (force || openSettingsOnResult) notify('检查更新失败，请检查网络连接', 'warn')
+      }
+    },
+    [notify, openSettings]
+  )
+
+  const refreshAll = useCallback(async () => {
+    try {
+      const [wfs, bps, schs, rns, st, aprs, pls] = await Promise.all([
+        api.listWorkflows(),
+        api.listBlueprints().catch(() => [] as BlueprintCase[]),
+        api.listSchedules(),
+        api.listRuns(60),
+        api.getStats(),
+        api.listApprovals(),
+        api.listPools(),
+      ])
+      setWorkflows(wfs)
+      if (bps.length) setBlueprints(bps)
+      setSchedules(schs)
+      setRuns(rns)
+      setStats(st)
+      setApprovals(aprs)
+      setPools(pls)
+      if (!selectedWorkflowId && wfs.length > 0) setSelectedWorkflowId(wfs[0].id)
+      const ar = st.active_runs?.[0]
+      if (ar?.step_states) setStepStates(ar.step_states)
+      if (ar?.variables) setLiveVars(ar.variables)
+    } catch {
+      // backend might be starting
+    }
+  }, [selectedWorkflowId])
+
+  useEffect(() => {
+    refreshAll()
+    api
+      .health()
+      .then((h: any) => {
+        setDesktopInteractive(h.desktop_interactive !== false)
+        setIsAdmin(typeof h.is_admin === 'boolean' ? h.is_admin : null)
+        if (h.env_mode) {
+          setEnvInfo({ mode: String(h.env_mode), port: typeof h.port === 'number' ? h.port : undefined })
+        }
+      })
+      .catch(() => {})
+    api
+      .mobileInfo()
+      .then((m) => {
+        if (m.device_id) setDeviceId(m.device_id)
+      })
+      .catch(() => {})
+    const wantsUpd = new URLSearchParams(window.location.search).get('check_update') === '1'
+    if (wantsUpd) {
+      window.history.replaceState({}, '', window.location.pathname)
+      checkDesktopUpdate(true, true)
+    }
+    const updTimer = setTimeout(() => {
+      if (!wantsUpd) checkDesktopUpdate(false, false)
+    }, 2200)
+    const poll = setInterval(() => {
+      api
+        .getStats()
+        .then((st) => {
+          setStats(st)
+          const ar = st.active_runs?.[0]
+          if (ar?.step_states) setStepStates(ar.step_states)
+          if (ar?.variables) setLiveVars(ar.variables)
+        })
+        .catch(() => {})
+    }, 2500)
+    return () => {
+      clearTimeout(updTimer)
+      clearInterval(poll)
+    }
+  }, [])
+
+  // Global shortcuts
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (showMobileModal && e.key === 'Escape') setShowMobileModal(false)
+      if (settingsOpen || navigation.drawer || showMobileModal) return
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setCmdOpen((prev) => !prev)
+        setCmdQuery('')
+        setCmdIndex(0)
+      } else if ((e.ctrlKey || e.metaKey) && e.key === ',') {
+        e.preventDefault()
+        setCmdOpen(false)
+        setSettingsSection('general')
+        setSettingsOpen((prev) => !prev)
+      } else if (e.key === 'Escape' && cmdOpen) {
+        setCmdOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [cmdOpen, settingsOpen, navigation.drawer, showMobileModal])
+
+  useEffect(() => {
+    if (cmdOpen) {
+      setTimeout(() => cmdInputRef.current?.focus(), 30)
+    }
+  }, [cmdOpen])
+
+  const openMobileModal = async () => {
+    setShowMobileModal(true)
+    try {
+      setMobileInfo(await api.mobileInfo())
+    } catch {
+      // ignore
+    }
+  }
+
+  const handleInstallBlueprint = async (bp: BlueprintCase, openAfter = true) => {
+    try {
+      const res = await api.installBlueprint(bp.id)
+      await refreshAll()
+      if (openAfter) {
+        setSelectedWorkflowId(res.workflow.id)
+        setActiveTab('editor')
+      }
+      notify(
+        `已导入「${res.workflow.name}」${res.pool_created ? `，并自动创建样本数据池「${res.pool_name}」` : ''}`,
+        'success'
+      )
+    } catch (e: any) {
+      notify(`导入失败: ${e.message}`, 'error')
+    }
+  }
+
+  // Live WebSocket telemetry stream
+  useEffect(() => {
+    let ws: WebSocket | null = null
+    let reconnectTimer: any = null
+
+    const connect = () => {
+      ws = createEventSocket((evt) => {
+        if (evt.type === 'run_started') {
+          setConsoleOpen(true)
+          setStepStates({})
+          setSelectedRunId(evt.data.run_id)
+          refreshAll()
+        } else if (evt.type === 'step_started') {
+          setStepStates((prev) => ({ ...prev, [evt.data.step_id]: { status: 'running' } }))
+          if (evt.data.variables) setLiveVars(evt.data.variables)
+        } else if (evt.type === 'step_finished') {
+          setStepStates((prev) => ({
+            ...prev,
+            [evt.data.step_id]: {
+              status: evt.data.status === 'ok' ? 'ok' : 'error',
+              duration_ms: evt.data.duration_ms,
+              error: evt.data.error,
+            },
+          }))
+          if (evt.data.variables) setLiveVars(evt.data.variables)
+        } else if (evt.type === 'debug_paused') {
+          setStepStates((prev) => ({
+            ...prev,
+            [evt.data.step_id]: {
+              status: evt.data.reason === 'error' ? 'error_paused' : 'paused',
+              reason: evt.data.reason,
+              error: evt.data.error,
+            },
+          }))
+          if (evt.data.variables) setLiveVars(evt.data.variables)
+          refreshAll()
+          notify(
+            evt.data.reason === 'error'
+              ? `步骤「${evt.data.step_name}」出错已冻结现场，可修改保存后原地重试`
+              : evt.data.reason === 'human_intervention'
+              ? `✋ 检测到人工操作，已停在「${evt.data.step_name}」，可继续或点「接管续录」`
+              : `断点暂停于「${evt.data.step_name}」`,
+            evt.data.reason === 'error' ? 'error' : 'warn'
+          )
+        } else if (evt.type === 'run_log') {
+          setLiveLogs((prev) => [...prev.slice(-300), evt.data])
+        } else if (evt.type === 'run_finished') {
+          if (evt.data.step_states) {
+            if (evt.data.status === 'stopped') {
+              // 手动停止：清掉耗时/进度，恢复画布原样；仅保留异常步骤标记，便于定位
+              setStepStates((prev) =>
+                Object.fromEntries(
+                  Object.entries(prev).filter(([, v]) => v.status === 'error' || v.status === 'error_paused')
+                )
+              )
+            } else {
+              setStepStates(evt.data.step_states)
+            }
+          }
+          refreshAll()
+          const st = evt.data.status
+          notify(
+            st === 'completed'
+              ? `任务执行完成 (${evt.data.duration_ms}ms)`
+              : st === 'stopped'
+              ? '任务已停止'
+              : `任务执行失败: ${evt.data.error_message || ''}`,
+            st === 'completed' ? 'success' : st === 'stopped' ? 'warn' : 'error'
+          )
+        } else if (evt.type === 'replay_ready_for_record') {
+          notify(`前置 ${evt.data.completed_steps} 步已复现，已自动开启衔接录制（按 ESC 结束）`, 'success')
+        } else if (evt.type === 'recorder_finished') {
+          if (evt.data.stitched) refreshAll().then(() => setRecorderTick((t) => t + 1))
+          if (evt.data.stitched && evt.data.step_count > 0) {
+            notify(`录制完成，已自动衔接保存 ${evt.data.step_count} 个步骤`, 'success')
+          }
+        } else if (evt.type === 'approval_created') {
+          refreshAll()
+          notify(`新远程协助请求：「${evt.data.title}」，已推送至手机客户端`, 'warn')
+        } else if (evt.type === 'approval_resolved' || evt.type === 'pool_updated' || evt.type === 'queue_updated') {
+          refreshAll()
+        } else if (evt.type === 'toast') {
+          notify(evt.data.message, evt.data.level || 'info')
+        }
+      })
+      ws.onopen = () => setWsConnected(true)
+      ws.onclose = () => {
+        setWsConnected(false)
+        reconnectTimer = setTimeout(connect, 2500)
+      }
+      ws.onerror = () => ws?.close()
+    }
+    connect()
+    return () => {
+      clearTimeout(reconnectTimer)
+      ws?.close()
+    }
+  }, [notify, refreshAll])
+
+  const activeRuns = stats?.active_runs || []
+  const pendingApprovals = stats?.pending_approvals || approvals.filter((a) => a.status === 'pending').length
+
+  const quickStartRecording = async () => {
+    try {
+      const now = new Date()
+      const hh = String(now.getHours()).padStart(2, '0')
+      const mm = String(now.getMinutes()).padStart(2, '0')
+      const wf = await api.createWorkflow({
+        name: `录制流程 ${hh}:${mm}`,
+        description: '通过桌面录制生成',
+        steps: [],
+      })
+      await refreshAll()
+      setSelectedWorkflowId(wf.id)
+      setActiveTab('editor')
+      await api.recorderStart({
+        record_delays: true,
+        min_delay_ms: 400,
+        delay_mode: 'inline',
+        auto_window_activate: true,
+        capture_thumbnails: true,
+        ignore_studio: true,
+        target_workflow_id: wf.id,
+        show_pill: true,
+      })
+      notify('已开启录制。点「步骤」查看最近动作，按 Esc 完成', 'success')
+    } catch (e: any) {
+      notify(e.message || '启动录制失败', 'error')
+    }
+  }
+
+  // Build Command Palette items
+  const cmdItems = useMemo(() => {
+    const list: {
+      id: string
+      group: string
+      title: string
+      sub: string
+      icon: any
+      keywords?: string
+      action: () => void
+    }[] = [
+      ...groups.flatMap(g => g.items.map(id => ({
+        id: 'nav_' + id,
+        group: g.label,
+        title: destinations[id].label,
+        sub: destinations[id].desc,
+        icon: destinations[id].icon,
+        action: () => setActiveTab(id),
+      }))),
+      {
+        id: 'act_settings',
+        keywords: SECTIONS[0].keywords,
+        group: '系统设置',
+        title: '打开系统设置 (Ctrl+,)',
+        sub: '环境自检 · 开机自启 · 手机远程 · 变量密码库 · AI 引擎 · 软件更新',
+        icon: Settings,
+        action: () => openSettings('general'),
+      },
+      {
+        id: 'act_updates',
+        keywords: '版本 关于 升级 下载',
+        group: '系统设置',
+        title: updateInfo?.has_update ? `发现新版本 v${updateInfo.latest_version} — 检查与安装更新` : '检查软件更新与关于',
+        sub: '查看当前版本与一键增量升级',
+        icon: Download,
+        action: () => {
+          openSettings('updates')
+          checkDesktopUpdate(true, false)
+        },
+      },
+      {
+        id: 'act_mobile',
+        group: '快捷工具',
+        title: '手机客户端扫码连接 / 4G 公网穿透',
+        sub: '随时在手机端回复截图反馈与补充数据池',
+        icon: Smartphone,
+        action: () => openMobileModal(),
+      },
+      {
+        id: 'act_cdp',
+        group: '快捷工具',
+        title: '一键启动可接管 Chrome (CDP 9222)',
+        sub: '保留登录态接管真实浏览器进行网页自动化',
+        icon: Chrome,
+        action: async () => {
+          try {
+            const st = await api.launchCDP({ channel: 'chrome', port: 9222, use_dedicated_profile: true })
+            notify(st.connected ? 'Chrome CDP 已就绪' : 'Chrome 已启动', st.connected ? 'success' : 'info')
+          } catch (e: any) {
+            notify(e.message, 'error')
+          }
+        },
+      },
+      ...SECTIONS.filter(s => s.id !== 'general' && s.id !== 'updates').map(s => ({
+        id: 'settings_' + s.id,
+        group: '系统设置',
+        title: s.label,
+        icon: s.icon,
+        sub: '打开系统设置 · ' + s.label,
+        keywords: s.keywords,
+        action: () => openSettings(s.id),
+      })),
+      ...workflows.map((w) => ({
+        id: `wf_${w.id}`,
+        group: '我的流程',
+        title: w.name,
+        sub: `${w.steps.length} 步骤 · ${w.description || w.category}`,
+        icon: WorkflowIcon,
+        action: () => {
+          setSelectedWorkflowId(w.id)
+          setActiveTab('editor')
+        },
+      })),
+      ...blueprints.map((bp) => ({
+        id: `bp_${bp.id}`,
+        group: '一键导入标准案例',
+        title: `导入：${bp.name}`,
+        sub: `${bp.category} · ${bp.capabilities.join(' / ')}`,
+        icon: Sparkles,
+        action: () => handleInstallBlueprint(bp, true),
+      })),
+    ]
+    const q = cmdQuery.trim().toLowerCase()
+    if (!q) return list.slice(0, 14)
+    return list
+      .filter((x) => x.title.toLowerCase().includes(q) || x.sub.toLowerCase().includes(q) || x.group.toLowerCase().includes(q) || x.keywords?.includes(q))
+      .slice(0, 16)
+  }, [cmdQuery, workflows, blueprints, updateInfo, openSettings, checkDesktopUpdate])
+
+  useEffect(() => {
+    if (cmdOpen) document.querySelector('[data-command-active="true"]')?.scrollIntoView({block:'nearest'})
+  }, [cmdOpen, cmdIndex, cmdQuery])
+
+  const executeCmd = (idx: number) => {
+    const item = cmdItems[idx]
+    if (!item) return
+    setCmdOpen(false)
+    item.action()
+  }
+
+  const startConsoleResize = (e: React.MouseEvent) => {
+    e.preventDefault()
+    const startY = e.clientY
+    const startH = consoleHeight
+    const maxH = typeof window !== 'undefined' ? Math.round(window.innerHeight * 0.7) : 600
+    const onMove = (ev: MouseEvent) => {
+      setConsoleHeight(Math.min(maxH, Math.max(100, startH - (ev.clientY - startY))))
+    }
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }
+
+  return (
+    <TooltipProvider delayDuration={250}>
+    <div className="h-dvh w-full flex bg-[#f4f7f5] text-[#18181b] overflow-hidden select-none">
+      <StudioNavigation layout={navigation} active={activeTab} onSelect={setActiveTab}
+        onSettings={() => openSettings()} pending={pendingApprovals} running={activeRuns.length}
+        update={!!updateInfo?.has_update} />
+
+      {/* Main Content Area */}
+      <div className="flex-1 flex flex-col min-w-0 min-h-0">
+        {/* Top Global Header Bar — Structured Architectural Divider + Minimalist Icon Utility Rail */}
+        <header className="h-14 shrink-0 px-2 sm:px-4 bg-white border-b border-slate-200 flex items-center justify-between gap-1 sm:gap-4">
+          <div className="flex items-center gap-1 sm:gap-3 min-w-0">
+            {navigation.trigger}
+            {activeRuns.length > 0 ? (
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="flex min-w-0 items-center gap-2 px-3 py-1.5 rounded-full bg-[#e8f0fe] border border-[#c2e7ff] text-xs">
+                  <span className={`w-2 h-2 rounded-full ${activeRuns[0].paused ? 'bg-[#f9ab00]' : 'bg-[#087664] animate-pulse'}`} />
+                  <span className="text-[#174ea6] font-medium truncate min-w-0 max-w-xs">
+                    {activeRuns[0].paused ? '已暂停 · ' : '执行中 · '}
+                    {activeRuns[0].workflow_name}
+                  </span>
+                  <button
+                    onClick={() => (activeRuns[0].paused ? api.resumeRun(activeRuns[0].run_id) : api.pauseRun(activeRuns[0].run_id))}
+                    className="p-0.5 rounded hover:bg-[#d2e3fc] text-[#1967d2]"
+                    title={activeRuns[0].paused ? '继续执行' : '暂停'}
+                  >
+                    {activeRuns[0].paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+                {(stats?.queue?.queued_count || 0) > 0 && (
+                  <button
+                    onClick={() => setActiveTab('runs')}
+                    className="hidden sm:block shrink-0 px-2.5 py-1 rounded-full bg-[#fef7e0] border border-[#fdd663] text-[11px] text-[#b06000] font-mono hover:bg-[#feefc3] transition"
+                    title="点击查看排队详情、插队或取消排队"
+                  >
+                    排队中 +{stats?.queue?.queued_count}
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="hidden sm:inline text-xs text-slate-500">{groups.find(g => g.items.includes(activeTab))?.label}</span>
+                  <span className="hidden sm:inline text-slate-300">/</span>
+                  <h1 className="text-sm font-semibold text-slate-900 truncate">{destinations[activeTab].label}</h1>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Center-Right: JetBrains Search Everywhere Trigger + Essential Utilities */}
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+            <button
+              onClick={() => {
+                setCmdOpen(true)
+                setCmdQuery('')
+                setCmdIndex(0)
+              }}
+              aria-label="全局搜索"
+              className="flex items-center justify-center gap-2 h-8 w-8 md:px-3 rounded-lg md:bg-slate-50 hover:bg-slate-100 md:border border-slate-200 text-xs text-slate-500 md:w-52 lg:w-64"
+              title="按 Ctrl+K 快速搜索流程、标准案例与工具"
+            >
+              <Search className="w-3.5 h-3.5 text-[#5f6368] shrink-0" />
+              <span className="hidden md:inline truncate">搜索流程、页面和指令</span>
+              <span className="ml-auto hidden md:inline"><kbd className="af-kbd">Ctrl K</kbd></span>
+            </button>
+
+            {/* Minimalist Icon-Only Global Utility Rail (Phone / Console / Emergency Stop) */}
+            <div className="flex items-center sm:gap-1.5 sm:ml-1">
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label="连接手机" onClick={openMobileModal}
+                    className="relative h-8 w-8 rounded-lg text-[#52525b] hover:text-[#18181b] hover:bg-[#f4f4f5]"
+                  >
+                    <Smartphone className="w-4 h-4" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>连接手机</TooltipContent>
+              </Tooltip>
+
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant={consoleOpen ? 'tonalBlue' : 'ghost'}
+                    size="icon"
+                    aria-label="实时日志" onClick={() => setConsoleOpen(!consoleOpen)}
+                    className="relative h-8 w-8 rounded-lg"
+                  >
+                    <Terminal className="w-4 h-4" />
+                    {liveLogs.length > 0 && !consoleOpen && (
+                      <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-[#087664]" />
+                    )}
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>{consoleOpen ? '收起实时日志终端' : `展开实时日志终端 (${liveLogs.length} 条)`}</TooltipContent>
+              </Tooltip>
+
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    onClick={async () => {
+                      const res = await api.stopAllRuns()
+                      notify(res.stopped > 0 ? `已紧急停止 ${res.stopped} 个运行中任务` : '当前没有运行中的任务', res.stopped > 0 ? 'warn' : 'info')
+                    }}
+                    aria-label="紧急停止" className="h-8 w-8 rounded-lg text-[#dc2626] hover:bg-[#fef2f2] hover:text-[#b91c1c]"
+                  >
+                    <OctagonX className="w-4 h-4" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>全局紧急停止全部任务 (F12)</TooltipContent>
+              </Tooltip>
+            </div>
+          </div>
+        </header>
+
+        {/* Non-interactive Windows Session Warning Banner */}
+        {!desktopInteractive && (
+          <div className="px-5 py-2 bg-[#fef7e0] border-b border-[#fdd663] text-xs text-[#b06000] flex items-center justify-between gap-3">
+            <span>
+              当前后端运行在隔离桌面会话中（无法捕获真实键鼠）。请在 Windows 桌面双击{' '}
+              <code className="px-1.5 py-0.5 rounded bg-white border border-[#fdd663] font-mono text-[#b06000]">启动_AutoForge.bat</code> 启动服务。
+            </span>
+          </div>
+        )}
+
+        {/* Active View */}
+        <main className="flex-1 min-h-0 overflow-hidden select-text">
+          <React.Suspense fallback={<LoadingView />}>
+            {activeTab === 'dashboard' && (
+              <DashboardView
+                onRefresh={refreshAll}
+                stats={stats}
+                workflows={workflows}
+                runs={runs}
+                onOpenWorkflow={(id) => {
+                  setSelectedWorkflowId(id)
+                  setActiveTab('editor')
+                }}
+                onQuickRecord={quickStartRecording}
+                onNavigate={(tab) => {
+                  if (tab === 'vault') {
+                    openSettings('general')
+                  } else {
+                    setActiveTab(tab as StudioTab)
+                  }
+                }}
+                onRunStarted={(rid) => {
+                  setSelectedRunId(rid)
+                  setConsoleOpen(true)
+                }}
+                onNotify={notify}
+              />
+            )}
+            {activeTab === 'editor' && (
+              <WorkflowWorkbench
+                workflows={workflows}
+                selectedId={selectedWorkflowId}
+                activeRun={activeRuns[0] || null}
+                stepStates={stepStates}
+                onClearRunStates={() => setStepStates({})}
+                liveVars={liveVars}
+                recorderTick={recorderTick}
+                onSelect={setSelectedWorkflowId}
+                onRefresh={refreshAll}
+                onOpenBlueprints={() => setActiveTab('blueprints')}
+                onRunStarted={(rid) => {
+                  setSelectedRunId(rid)
+                  setConsoleOpen(true)
+                }}
+                onNotify={notify}
+              />
+            )}
+            {activeTab === 'blueprints' && (
+              <BlueprintsView
+                blueprints={blueprints}
+                workflows={workflows}
+                onInstall={(bp) => handleInstallBlueprint(bp, true)}
+                onInstallAll={async () => {
+                  try {
+                    const res = await api.installAllBlueprints()
+                    await refreshAll()
+                    notify(
+                      res.count > 0
+                        ? `已成功导入 ${res.count} 套标准案例${res.skipped.length ? `（跳过已存在 ${res.skipped.length} 套）` : ''}`
+                        : '全部 6 套标准案例已在你的流程库中',
+                      res.count > 0 ? 'success' : 'info'
+                    )
+                  } catch (e: any) {
+                    notify(e.message, 'error')
+                  }
+                }}
+                onOpenWorkflow={(id) => {
+                  setSelectedWorkflowId(id)
+                  setActiveTab('editor')
+                }}
+              />
+            )}
+            {(activeTab === 'approvals' || activeTab === 'pools') && (
+              <ApprovalsPoolsView subTab={activeTab}
+                approvals={approvals}
+                pools={pools}
+                onRefresh={refreshAll}
+                onOpenMobileModal={openMobileModal}
+                onNotify={notify}
+              />
+            )}
+            {activeTab === 'scheduler' && (
+              <SchedulerView schedules={schedules} workflows={workflows} onRefresh={refreshAll} onNotify={notify} />
+            )}
+            {activeTab === 'lab' && <ScreenToolsView onNotify={notify} />}
+            {activeTab === 'runs' && (
+              <RunsView
+                runs={runs}
+                queue={stats?.queue}
+                selectedRunId={selectedRunId}
+                liveLogs={liveLogs}
+                onSelectRun={setSelectedRunId}
+                onRefresh={refreshAll}
+                onNotify={notify}
+              />
+            )}
+          </React.Suspense>
+        </main>
+
+        {/* Collapsible Live Log Terminal Drawer — Clean Google Console Drawer */}
+        {consoleOpen && (
+          <div
+            className="relative shrink-0 border-t border-slate-200 bg-white flex flex-col select-text"
+            style={{ height: consoleHeight }}
+          >
+            {/* Height drag handle — consistent look with the column resizers */}
+            <div
+              onMouseDown={startConsoleResize}
+              title="上下拖拽调整日志高度"
+              className="group/resizer absolute top-0 inset-x-0 h-1.5 cursor-row-resize hover:bg-[#3b82f6]/40 transition-colors flex items-center justify-center z-10"
+            >
+              <span className="w-9 h-[3px] rounded-full bg-transparent group-hover/resizer:bg-[#087664] transition-colors" />
+            </div>
+            <div className="px-4 py-1.5 border-b border-slate-100 bg-[#f8fafd] flex items-center justify-between text-xs">
+              <span className="font-medium text-[#202124] flex items-center gap-1.5">
+                <Terminal className="w-3.5 h-3.5 text-[#087664]" /> 实时运行日志
+                <span className="font-mono text-[10px] text-[#5f6368]">({liveLogs.length})</span>
+              </span>
+              <div className="flex items-center gap-2">
+                <button onClick={() => setLiveLogs([])} className="af-btn-ghost py-0.5 px-2 text-[11px]">
+                  <Trash2 className="w-3 h-3" /> 清空
+                </button>
+                <button onClick={() => setConsoleOpen(false)} className="af-btn-ghost p-1">
+                  <ChevronDown className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-y-auto px-4 py-2 font-mono text-[11.5px] space-y-0.5 bg-[#fcfdff]">
+              {liveLogs.length === 0 ? (
+                <div className="text-[#80868b]">等待任务执行输出...</div>
+              ) : (
+                liveLogs.map((l, i) => (
+                  <div key={i} className="flex items-start gap-2.5 leading-relaxed">
+                    <span className="text-[#80868b] shrink-0 tabular-nums">{l.timestamp}</span>
+                    <span
+                      className={
+                        l.level === 'error'
+                          ? 'text-[#c5221f]'
+                          : l.level === 'warn'
+                          ? 'text-[#b06000]'
+                          : l.level === 'success'
+                          ? 'text-[#137333]'
+                          : 'text-[#202124]'
+                      }
+                    >
+                      {l.message}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Structured Bottom Status Bar */}
+        <footer className="h-7 shrink-0 px-3 bg-white border-t border-slate-200 flex items-center justify-between gap-2 text-[11px] text-[#71717a] select-none">
+          <div className="flex items-center gap-4 min-w-0">
+            <span className={`flex items-center gap-1.5 ${wsConnected ? 'text-[#15803d]' : 'text-[#dc2626]'}`}>
+              <span className={`w-1.5 h-1.5 rounded-full ${wsConnected ? 'bg-[#16a34a]' : 'bg-[#dc2626]'}`} />
+              {wsConnected ? '引擎在线' : '引擎离线'}
+              {envInfo?.mode === 'dev' && <span className="font-mono text-amber-700">DEV {envInfo.port}</span>}
+            </span>
+            {isAdmin !== null && (
+              <span
+                className={`hidden sm:inline ${isAdmin ? 'text-[#15803d]' : 'text-[#b45309]'}`}
+                title={
+                  isAdmin
+                    ? '当前以管理员权限运行，可直接操控向日葵、ToDesk 等高权限窗口'
+                    : '当前为标准用户权限；如需自动化向日葵等管理员软件，请右键「启动_AutoForge.bat」以管理员身份运行'
+                }
+              >
+                {isAdmin ? '管理员' : '标准权限'}
+              </span>
+            )}
+            <button
+              onClick={() => setActiveTab('runs')}
+              className="hidden md:inline text-[#52525b] hover:text-[#18181b] transition tabular-nums"
+              title="查看并发槽位与防撞车队列"
+            >
+              桌面锁: {stats?.queue?.desktop_busy ? '占用' : '空闲'} · 后台: {stats?.queue?.background_running ?? 0}/
+              {stats?.queue?.max_background_workers ?? 4}
+              {(stats?.queue?.queued_count || 0) > 0 ? ` · 排队 ${stats?.queue?.queued_count}` : ''}
+            </button>
+          </div>
+          <div className="flex items-center gap-3 shrink-0">
+            {deviceId && (
+              <button onClick={openMobileModal} className="hidden xl:inline text-[#52525b] hover:text-[#087664] transition" title="点击打开手机配对二维码与云中继设置">
+                设备码: {deviceId}
+              </button>
+            )}
+            <button
+              onClick={() => openSettings('updates')}
+              className={`inline-flex items-center gap-1.5 hover:text-[#087664] transition ${
+                updateInfo?.has_update ? 'text-[#075f54] font-semibold' : 'text-[#71717a]'
+              }`}
+              title={updateInfo?.has_update ? `发现新版本 v${updateInfo.latest_version}，点击打开设置升级` : '点击查看软件版本与更新'}
+            >
+              {updateInfo?.has_update && <span className="w-1.5 h-1.5 rounded-full bg-[#087664] animate-pulse" />}
+              v{updateInfo?.current_version || APP_VERSION}
+              {updateInfo?.has_update ? ` → v${updateInfo.latest_version}` : ''}
+            </button>
+            <span className="hidden lg:inline text-[#a1a1aa]">F12 急停</span>
+          </div>
+        </footer>
+      </div>
+
+      {/* System settings */}
+      <SettingsModal
+        open={settingsOpen}
+        initialSection={settingsSection}
+        updateInfo={updateInfo}
+        onCheckUpdate={(force) => checkDesktopUpdate(Boolean(force), false)}
+        onClose={() => setSettingsOpen(false)}
+        onNotify={notify}
+      />
+
+      {/* Command palette */}
+      {cmdOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-start justify-center pt-[12vh] px-4"
+          onClick={() => setCmdOpen(false)}
+        >
+          <div className="w-full max-w-xl bg-white rounded-2xl border border-[#e4e4e7] shadow-2xl overflow-hidden" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center gap-3 px-4 py-3 border-b border-[#e4e4e7]">
+              <Command className="w-4 h-4 text-[#087664] shrink-0" />
+              <input
+                ref={cmdInputRef}
+                value={cmdQuery}
+                onChange={(e) => {
+                  setCmdQuery(e.target.value)
+                  setCmdIndex(0)
+                }}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault()
+                    setCmdIndex((i) => Math.max(0, Math.min(cmdItems.length - 1, i + 1)))
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault()
+                    setCmdIndex((i) => Math.max(0, i - 1))
+                  } else if (e.key === 'Enter') {
+                    e.preventDefault()
+                    executeCmd(cmdIndex)
+                  }
+                }}
+                placeholder="搜索页面、流程、设置或指令"
+                className="flex-1 min-w-0 bg-transparent text-sm text-[#18181b] placeholder-[#a1a1aa] focus:outline-none"
+              />
+              <kbd className="af-kbd">ESC</kbd>
+            </div>
+            <div className="max-h-[55vh] overflow-y-auto p-2 space-y-0.5">
+              {cmdItems.length === 0 ? (
+                <div className="py-10 text-center text-xs text-[#71717a]">没有匹配的页面、流程或指令</div>
+              ) : (
+                cmdItems.map((it, idx) => {
+                  const Icon = it.icon
+                  const selected = idx === cmdIndex
+                  return (
+                    <button
+                      key={it.id}
+                      data-command-active={selected}
+                      onMouseMove={() => setCmdIndex(idx)}
+                      onClick={() => executeCmd(idx)}
+                      className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition ${
+                        selected ? 'bg-[#e8f6f1] text-[#075f54]' : 'text-[#27272a] hover:bg-[#f4f4f5]'
+                      }`}
+                    >
+                      <div
+                        className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                          selected ? 'bg-[#d7f0e6] text-[#075f54]' : 'bg-[#f4f4f5] text-[#52525b]'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13px] font-medium truncate">{it.title}</div>
+                        <div className="text-[11px] text-[#71717a] truncate">{it.sub}</div>
+                      </div>
+                      <span className="text-[10px] px-2 py-0.5 rounded-md bg-[#f4f4f5] border border-[#e4e4e7] text-[#52525b] shrink-0">
+                        {it.group}
+                      </span>
+                      {selected && <ArrowRight className="w-3.5 h-3.5 text-[#087664] shrink-0" />}
+                    </button>
+                  )
+                })
+              )}
+            </div>
+            <div className="px-4 py-2 border-t border-[#e4e4e7] bg-[#fafafa] flex items-center justify-between text-[11px] text-[#71717a]">
+              <span>↑↓ 选择 · Enter 执行</span>
+              <span>Orlume Search Everywhere</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Companion App QR Pairing Modal */}
+      {showMobileModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setShowMobileModal(false)}
+        >
+          <div className="w-full max-w-lg max-h-[90dvh] overflow-y-auto bg-white rounded-2xl border border-[#e4e4e7] shadow-2xl p-4 sm:p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-[#f5f3ff] border border-[#ddd6fe] flex items-center justify-center">
+                  <Smartphone className="w-4 h-4 text-[#7c3aed]" />
+                </div>
+                <div>
+                  <div className="text-sm font-semibold text-[#18181b]">连接手机伴侣客户端</div>
+                  <div className="text-[11px] text-[#71717a]">支持局域网直连与 4G/5G 公网加密穿透</div>
+                </div>
+              </div>
+              <button onClick={() => setShowMobileModal(false)} className="af-btn-ghost p-1.5">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div
+              className={`p-3.5 rounded-xl border space-y-2 ${
+                mobileInfo?.access_mode === 'tunnel' || mobileInfo?.access_mode === 'custom_public'
+                  ? 'bg-[#f0fdf4] border-[#bbf7d0]'
+                  : 'bg-[#fafafa] border-[#e4e4e7]'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-[#18181b]">
+                    {mobileInfo?.access_mode === 'cloud_relay'
+                      ? `云端多用户中继已在线（设备 ${mobileInfo.device_id}）`
+                      : mobileInfo?.access_mode === 'tunnel'
+                      ? '公网 4G/5G HTTPS 穿透已开启'
+                      : mobileInfo?.access_mode === 'custom_public'
+                      ? '已绑定固定公网域名'
+                      : '当前仅限同一 Wi-Fi 局域网访问'}
+                  </div>
+                  <div className="text-[11px] text-[#52525b] mt-0.5">
+                    {mobileInfo?.access_mode === 'cloud_relay' || mobileInfo?.access_mode === 'tunnel'
+                      ? `已启用 6 位口令 PIN (${mobileInfo.mobile_pin}) · 已持久化，关机重启电脑后自动恢复`
+                      : '点击开启 4G/5G 穿透（已内置免安装组件，开启后关机重启自动恢复）；配置固定 Token 可永久固定域名'}
+                  </div>
+                </div>
+                {mobileInfo?.tunnel?.running ? (
+                  <Button
+                    variant="destructive"
+                    size="sm"
+                    disabled={tunnelBusy}
+                    onClick={async () => {
+                      setTunnelBusy(true)
+                      try {
+                        const res = await api.tunnelStop()
+                        setMobileInfo(res.mobile_info)
+                        notify('已关闭公网穿透', 'info')
+                      } catch (e: any) {
+                        notify(e.message, 'error')
+                      } finally {
+                        setTunnelBusy(false)
+                      }
+                    }}
+                    className="shrink-0"
+                  >
+                    关闭穿透
+                  </Button>
+                ) : (
+                  <Button
+                    variant="brand"
+                    size="sm"
+                    disabled={tunnelBusy}
+                    onClick={async () => {
+                      setTunnelBusy(true)
+                      notify('正在建立 Cloudflare 公网 HTTPS 隧道（约 3~5 秒）...', 'info')
+                      try {
+                        const res = await api.tunnelStart()
+                        setMobileInfo(res.mobile_info)
+                        notify('4G/5G 公网穿透已就绪，手机扫码直连', 'success')
+                      } catch (e: any) {
+                        notify(`开启穿透失败: ${e.message}`, 'error')
+                      } finally {
+                        setTunnelBusy(false)
+                      }
+                    }}
+                    className="shrink-0"
+                  >
+                    {tunnelBusy ? '连接中...' : '开启 4G/5G 穿透'}
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex justify-center py-1">
+              <div className="p-3.5 bg-white rounded-2xl border border-[#e4e4e7] shadow-sm">
+                <QRCodeSVG
+                  value={buildUniversalPairingLink(mobileInfo?.mobile_url || `${window.location.origin}/mobile`, mobileInfo?.device_name)}
+                  size={188}
+                  level="M"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              <Button
+                variant="brand"
+                onClick={() => {
+                  const link = buildUniversalPairingLink(mobileInfo?.mobile_url || `${window.location.origin}/mobile`, mobileInfo?.device_name)
+                  navigator.clipboard.writeText(link)
+                  setCopiedUrl(true)
+                  notify('已复制配对口令，手机端一键粘贴即可秒连！', 'success')
+                  setTimeout(() => setCopiedUrl(false), 2200)
+                }}
+                className="w-full h-10 text-xs font-semibold"
+              >
+                {copiedUrl ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                {copiedUrl ? '已复制配对链接（发到手机直接粘贴即可）' : '一键复制配对链接（含安全口令 · 手机粘贴即连）'}
+              </Button>
+              <input
+                readOnly
+                className="af-input font-mono text-[11px] text-[#075f54]"
+                value={buildUniversalPairingLink(mobileInfo?.mobile_url || `${window.location.origin}/mobile`, mobileInfo?.device_name)}
+              />
+              {mobileInfo?.lan_url && mobileInfo.access_mode !== 'lan' && (
+                <div className="text-[11px] text-[#71717a] font-mono">局域网直连：{mobileInfo.lan_url}</div>
+              )}
+              <div className="text-[11px] text-[#52525b] leading-relaxed">
+                在手机打开 <strong className="text-[#18181b]">Orlume 伴侣 App</strong>，点「扫一扫」扫上方二维码，或点「一键粘贴连接」即可自动绑定，无需手动填写参数。
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pt-3 border-t border-[#e4e4e7]">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={async () => {
+                  await api.createDemoApproval()
+                  await refreshAll()
+                  notify('已推送一条模拟截图协助到手机端', 'success')
+                }}
+              >
+                <BellRing className="w-3.5 h-3.5 text-[#7c3aed]" /> 发送模拟协助测试
+              </Button>
+              <a href="/mobile" target="_blank" rel="noreferrer" className="af-btn-primary text-xs">
+                <ExternalLink className="w-3.5 h-3.5" /> 本机预览手机端
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Google Material 3 Light Toast Stack */}
+      <div className="fixed bottom-5 right-5 z-[90] space-y-2 max-w-[min(384px,90vw)] pointer-events-none">
+        {toasts.map((t) => (
+          <div
+            key={t.id}
+            className={`px-4 py-2.5 rounded-2xl border text-xs shadow-[0_8px_24px_rgba(32,33,36,0.14)] bg-white pointer-events-auto flex items-center gap-2.5 ${
+              t.level === 'success'
+                ? 'border-[#a8dab5] text-[#137333]'
+                : t.level === 'error'
+                ? 'border-[#f6aea9] text-[#c5221f]'
+                : t.level === 'warn'
+                ? 'border-[#fdd663] text-[#b06000]'
+                : 'border-slate-200 text-[#202124]'
+            }`}
+          >
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                t.level === 'success'
+                  ? 'bg-[#1e8e3e]'
+                  : t.level === 'error'
+                  ? 'bg-[#d93025]'
+                  : t.level === 'warn'
+                  ? 'bg-[#f9ab00]'
+                  : 'bg-[#087664]'
+              }`}
+            />
+            <span className="font-medium">{t.message}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+    </TooltipProvider>
+  )
+}

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from functools import wraps
 import ctypes
 import math
 import queue
@@ -60,16 +61,16 @@ MODIFIER_KEYS = {
 }
 
 IGNORED_WINDOW_MARKERS = (
-    "AutoForge Studio",
-    "AutoForge 悬浮工具",
-    "AutoForge 悬浮调试",
-    "AutoForge 录制悬浮条",
-    "AutoForge 录制控制条",
-    "AutoForge 运行中",
-    "AutoForge 调试",
-    "AutoForge 插入",
-    "AutoForge 区域框选",
-    "AutoForge 屏幕拾取",
+    "Orlume Studio",
+    "Orlume 悬浮工具",
+    "Orlume 悬浮调试",
+    "Orlume 录制悬浮条",
+    "Orlume 录制控制条",
+    "Orlume 运行中",
+    "Orlume 调试",
+    "Orlume 插入",
+    "Orlume 区域框选",
+    "Orlume 屏幕拾取",
 )
 
 BROWSER_PROCESSES = {
@@ -359,6 +360,56 @@ def _capture_click_visuals(x: int, y: int) -> tuple[Optional[str], Optional[str]
         return None, None
 
 
+def stitch_recording(steps: list[WorkflowStep], recorded: list[WorkflowStep], after_id: Optional[str]):
+    """Copy only the path to the anchor, including nested else branches."""
+    def insert(nodes):
+        for index, node in enumerate(nodes):
+            if node.id == after_id:
+                return [*nodes[:index + 1], *recorded, *nodes[index + 1:]]
+            for key in ("children", "else_children"):
+                children = getattr(node, key)
+                if children:
+                    updated = insert(children)
+                    if updated is not None:
+                        result = list(nodes)
+                        result[index] = node.model_copy(update={key: updated})
+                        return result
+        return None
+
+    if after_id:
+        updated = insert(steps)
+        if updated is not None:
+            return updated
+    return [*steps, *recorded]
+
+
+def _serialized(method):
+    """Serialize lifecycle changes without blocking the native hook threads."""
+    @wraps(method)
+    def run(self, *args, **kwargs):
+        with self._controls:
+            return method(self, *args, **kwargs)
+    return run
+
+
+def _ordered_edit(method):
+    """Place an edit after previously admitted events and before subsequent input."""
+    @wraps(method)
+    @_serialized
+    def run(self, *args, **kwargs):
+        if not self._recording:
+            raise RuntimeError("录制已结束")
+        release = threading.Event()
+        try:
+            self._drain(release)
+            result = method(self, *args, **kwargs)
+            self._last_click = self._scroll_id = None
+            return result
+        finally:
+            release.set()
+    return run
+
+
 class ActionRecorder:
     """
     Director-grade non-blocking Windows desktop recorder:
@@ -370,6 +421,16 @@ class ActionRecorder:
     """
 
     def __init__(self) -> None:
+        self._controls = threading.RLock()
+        self._gate = threading.Lock()
+        self._accepting = False
+        self._scroll_id = None
+        self._gap_ids: set[str] = set()
+        self._step_count = 0
+        self._pending_save = None
+        self._save_failed = False
+        self._session_id = ""
+        self._text_gap_ms = 0
         self._lock = threading.RLock()
         self._recording = False
         self._paused = False
@@ -395,7 +456,7 @@ class ActionRecorder:
         self._post_click_focus: Optional[tuple[float, str, str]] = None  # (ts, control_id, text)
 
         self._down_pos: Optional[tuple[int, int, str, float, Optional[str], Optional[str], Optional[dict[str, Any]]]] = None
-        self._last_click: Optional[tuple[int, int, str, float]] = None
+        self._last_click: Optional[tuple[int, int, str, float, Optional[int]]] = None
         self._last_target_click_xy: Optional[tuple[int, int]] = None  # Exact pixel of last user click (for multi-segment inputs!)
         self._last_event_time: float = 0.0
         self._last_window_hwnd: Optional[int] = None
@@ -454,6 +515,20 @@ class ActionRecorder:
         self._prune_scope_stack()
         return self._scope_stack[-1] if self._scope_stack else None
 
+    def active_pool_bindings(self) -> dict[str, str]:
+        """Resolve the current data row even through nested conditions and shadowed names."""
+        with self._lock:
+            self._prune_scope_stack()
+            loops = [self._find_step_by_id(self._steps, f["step_id"])
+                     for f in self._scope_stack if f["branch"] == "loop"]
+            bindings = {}
+            for index, loop in enumerate(loops):
+                params = (loop or {}).get("params", {})
+                if params.get("loop_mode") == "data_pool" and params.get("pool_name"):
+                    var = params.get("item_var") or "row"
+                    bindings[params["pool_name"]] = var if index == len(loops) - 1 else f"loops.{index}.{var}"
+            return bindings
+
     def _active_card_scope(self) -> Optional[dict[str, Any]]:
         """Find nearest enclosing in-card loop_list scope (even across nested condition_if frames!)."""
         for frame in reversed(self._scope_stack):
@@ -474,6 +549,7 @@ class ActionRecorder:
                 return node[key]
         return self._steps
 
+    @_ordered_edit
     def set_scope(
         self,
         branch: str = "main",
@@ -552,7 +628,7 @@ class ActionRecorder:
                 return k
         return None
 
-    def status(self) -> dict[str, Any]:
+    def status(self, compact: bool = False) -> dict[str, Any]:
         with self._lock:
             target = self._target_list()
             last_name = target[-1]["name"] if target else (self._steps[-1]["name"] if self._steps else "")
@@ -562,17 +638,20 @@ class ActionRecorder:
             self._prune_scope_stack()
             top_scope = dict(self._scope_stack[-1]) if self._scope_stack else None
             return {
-                "recording": self._recording,
-                "paused": self._paused,
-                "step_count": self._count_steps(self._steps) + (1 if self._text_buffer else 0),
+                "recording": self._recording or self._pending_save is not None,
+                "paused": self._paused or self._pending_save is not None,
+                "save_failed": self._save_failed,
+                "session_id": self._session_id,
+                "step_count": self._step_count + (1 if self._text_buffer else 0),
                 "last_step": last_name,
                 "last_click_xy": list(self._last_target_click_xy) if self._last_target_click_xy else None,
                 "active_scope": top_scope,
                 "scope_stack": [dict(f) for f in self._scope_stack],
                 "scope_depth": len(self._scope_stack),
                 "live_vars": dict(self._live_vars),
+                "branch_count": len(target),
                 "recent_steps": [{"id": s["id"], "type": s["type"], "name": s["name"]} for s in target[-6:]],
-                "steps": list(self._steps),
+                **({} if compact else {"steps": list(self._steps)}),
                 "target_workflow_id": self._target_workflow_id,
                 "insert_after_step_id": self._insert_after_step_id,
                 "options": {
@@ -588,10 +667,11 @@ class ActionRecorder:
     def _notify_change(self) -> None:
         if self._on_change_cb:
             try:
-                self._on_change_cb(self.status())
+                self._on_change_cb(self.status(compact=True))
             except Exception:
                 pass
 
+    @_serialized
     def start(
         self,
         record_delays: bool = True,
@@ -607,6 +687,12 @@ class ActionRecorder:
         with self._lock:
             if self._recording:
                 return self.status()
+            if self._pending_save:
+                raise RuntimeError("上一段录制尚未保存，请先重试保存或放弃录制")
+            self._step_count = 0
+            self._session_id = new_id("rec")
+            self._gap_ids.clear()
+            self._scroll_id = None
             self._steps = []
             self._scope_stack = []
             self._live_vars = {}
@@ -647,32 +733,80 @@ class ActionRecorder:
             except Exception:
                 pass
 
-            self._mouse_listener = mouse.Listener(on_click=self._hook_click, on_scroll=self._hook_scroll)
-            self._key_listener = keyboard.Listener(on_press=self._hook_key_press, on_release=self._hook_key_release)
-            self._mouse_listener.start()
-            self._key_listener.start()
+            try:
+                self._mouse_listener = mouse.Listener(on_click=self._hook_click, on_scroll=self._hook_scroll)
+                self._key_listener = keyboard.Listener(on_press=self._hook_key_press, on_release=self._hook_key_release)
+                self._mouse_listener.start()
+                self._key_listener.start()
+            except Exception:
+                # No event can enter the queue before both listeners have started.
+                self.stop(discard=True)
+                raise
+            with self._gate:
+                self._accepting = True
             st = self.status()
         self._notify_change()
         return st
 
+    def _drain(self, release=None):
+        worker = self._worker_thread
+        if not worker or not worker.is_alive():
+            return
+        reached = threading.Event()
+        self._event_queue.put(("barrier", reached, release))
+        if not reached.wait(6):
+            raise TimeoutError("录制事件仍在处理中，请稍后重试")
+
+    @_serialized
     def pause(self) -> dict[str, Any]:
-        with self._lock:
-            if self._recording:
-                self._flush_text_buffer()
-                self._paused = True
-            st = self.status()
-        self._notify_change()
-        return st
+        was_paused = self._paused
+        if self._recording and not was_paused:
+            with self._gate:
+                self._accepting = False
+            try:
+                self._drain()
+                with self._lock:
+                    self._flush_text_buffer()
+                    self._pressed_mods.clear()
+                    self._win_alone_pending = False
+                    self._down_pos = self._last_click = self._scroll_id = None
+                    self._post_click_focus = None
+                    self._paused = True
+            except Exception:
+                with self._gate:
+                    self._accepting = True
+                raise
+            self._notify_change()
+        return {**self.status(), "was_paused": was_paused}
 
+    @_serialized
     def resume(self) -> dict[str, Any]:
         with self._lock:
-            if self._recording:
+            if self._recording and self._paused:
                 self._paused = False
                 self._last_event_time = time.time()
+                with self._gate:
+                    self._accepting = True
             st = self.status()
         self._notify_change()
         return st
 
+    @_serialized
+    def insert_with_preview(self, raw_steps, preview, **options):
+        """Run the preview with hooks gated. Only commit a successful action."""
+        if not self._recording:
+            raise RuntimeError("录制已结束")
+        steps = [WorkflowStep.model_validate(raw) for raw in raw_steps]
+        status = self.pause()
+        try:
+            preview(status)
+            self.insert_steps(steps, **options)
+        finally:
+            if not status["was_paused"]:
+                self.resume()
+        return self.status()
+
+    @_ordered_edit
     def insert_steps(
         self,
         raw_steps: list[dict[str, Any]],
@@ -681,9 +815,13 @@ class ActionRecorder:
         card_anchor: Optional[list[int]] = None,
         card_relative: bool = False,
         live_vars_update: Optional[dict[str, str]] = None,
+        expected_session: Optional[str] = None,
     ) -> dict[str, Any]:
         """Inject rich smart steps (Nested Loops, Conditions, Approvals, Data Pools, Loop Controls) mid-recording!"""
         with self._lock:
+            if expected_session and expected_session != self._session_id:
+                raise RuntimeError("录制会话已切换")
+            validated = [WorkflowStep.model_validate(raw) for raw in raw_steps]
             self._flush_text_buffer()
             if live_vars_update:
                 for k, v in live_vars_update.items():
@@ -696,10 +834,10 @@ class ActionRecorder:
             last_loop_id = ""
             last_loop_type = ""
             last_loop_name = ""
-            for raw in raw_steps:
-                s = WorkflowStep(**raw) if not isinstance(raw, WorkflowStep) else raw
+            for s in validated:
                 d = s.model_dump()
                 target.append(d)
+                self._step_count += self._count_steps([d])
                 if d.get("type") == "condition_if":
                     last_cond_id = str(d.get("id") or "")
                     last_cond_name = str(d.get("name") or "条件")
@@ -738,6 +876,7 @@ class ActionRecorder:
         self._notify_change()
         return st
 
+    @_ordered_edit
     def undo_last_step(self) -> dict[str, Any]:
         """Undo the most recently captured step right while recording (respecting nested scope stack)."""
         with self._lock:
@@ -750,9 +889,13 @@ class ActionRecorder:
                 self._ime_committed_text = None
                 self._ime_dirty = False
             elif target:
-                target.pop()
-                if target and target[-1]["type"] == "wait":
-                    target.pop()
+                removed = target.pop()
+                self._step_count -= self._count_steps([removed])
+                if removed["type"] == "mouse_click":
+                    self._last_target_click_xy = None
+                if target and target[-1]["id"] in self._gap_ids:
+                    self._gap_ids.discard(target.pop()["id"])
+                    self._step_count -= 1
             elif self._scope_stack:
                 # If current nested layer is empty, pop ONLY 1 level back to parent scope!
                 self._scope_stack.pop()
@@ -760,7 +903,28 @@ class ActionRecorder:
         self._notify_change()
         return st
 
+    def _finish(self, payload):
+        try:
+            if self._on_finish_cb:
+                self._on_finish_cb(payload)
+        except Exception:
+            self._save_failed = True
+            self._notify_change()
+            raise
+        with self._lock:
+            self._pending_save = None
+            self._save_failed = False
+        self._notify_change()
+        return payload
+
+    @_serialized
     def stop(self, discard: bool = False) -> dict[str, Any]:
+        if self._pending_save is not None:
+            if discard:
+                self._steps = []
+                self._step_count = 0
+                self._pending_save.update(discarded=True, steps=[], step_count=0)
+            return self._finish(self._pending_save)
         with self._lock:
             if not self._recording:
                 return {
@@ -771,8 +935,8 @@ class ActionRecorder:
                     "target_workflow_id": self._target_workflow_id,
                     "insert_after_step_id": self._insert_after_step_id,
                 }
-            self._recording = False
-            self._paused = False
+            with self._gate:
+                self._accepting = False
             if self._mouse_listener:
                 try:
                     self._mouse_listener.stop()
@@ -790,67 +954,70 @@ class ActionRecorder:
             self._worker_thread = None
 
         if worker and worker.is_alive() and worker is not threading.current_thread():
-            worker.join(timeout=1.5)
+            worker.join()
 
         with self._lock:
             self._flush_text_buffer()
-            final_steps = [] if discard else self._simplify_steps(list(self._steps))
+            final_steps = [] if discard else list(self._steps)
             self._steps = list(final_steps)
+            self._step_count = self._count_steps(final_steps)
+            self._recording = False
+            self._paused = False
             payload = {
                 "recording": False,
                 "discarded": discard,
                 "steps": final_steps,
-                "step_count": self._count_steps(final_steps),
+                "step_count": self._step_count,
                 "target_workflow_id": self._target_workflow_id,
                 "insert_after_step_id": self._insert_after_step_id,
             }
-        self._notify_change()
+            self._pending_save = payload
         try:
             from app.core.hotkey_manager import hotkey_manager
             hotkey_manager.reload()
         except Exception:
             pass
-        if self._on_finish_cb:
-            try:
-                self._on_finish_cb(payload)
-            except Exception:
-                pass
-        return payload
+        return self._finish(payload)
 
-    # ---- Hook callbacks (< 0.05ms) ----
-    def _hook_click(self, x: int, y: int, button: mouse.Button, pressed: bool) -> None:
-        if not self._recording:
-            return
-        self._event_queue.put(("click", time.time(), int(x), int(y), button, bool(pressed)))
+    def _enqueue(self, kind, *args):
+        with self._gate:
+            if self._accepting:
+                self._event_queue.put((kind, time.time(), *args))
 
-    def _hook_scroll(self, x: int, y: int, dx: int, dy: int) -> None:
-        if not self._recording:
-            return
-        self._event_queue.put(("scroll", time.time(), int(x), int(y), int(dx), int(dy)))
+    def _hook_click(self, x, y, button, pressed):
+        self._enqueue("click", int(x), int(y), button, bool(pressed))
 
-    def _hook_key_press(self, key: Any) -> None:
-        if not self._recording:
-            return
-        self._event_queue.put(("key_press", time.time(), key))
+    def _hook_scroll(self, x, y, dx, dy):
+        self._enqueue("scroll", int(x), int(y), int(dx), int(dy))
 
-    def _hook_key_release(self, key: Any) -> None:
-        if not self._recording:
-            return
-        self._event_queue.put(("key_release", time.time(), key))
+    def _hook_key_press(self, key):
+        self._enqueue("key_press", key)
 
-    # ---- Worker Thread with Live Chinese IME Idle Snapshot ----
+    def _hook_key_release(self, key):
+        self._enqueue("key_release", key)
+
+    def _request_stop(self):
+        with self._gate:
+            if not self._accepting:
+                return
+            self._accepting = False
+            session = self._event_queue
+
+        def finish():
+            with self._controls:
+                if self._recording and session is self._event_queue:
+                    try:
+                        self.stop()
+                    except Exception:
+                        # The toolbar exposes a retry while the payload is retained.
+                        return
+        threading.Thread(target=finish, daemon=True).start()
+
     def _process_loop(self) -> None:
-        user32 = ctypes.windll.user32
         while True:
-            # Backup ESC detection (only when NOT paused inside an insertion dialog!)
-            if self._recording and not self._paused and (user32.GetAsyncKeyState(0x1B) & 0x8000):
-                threading.Thread(target=self.stop, daemon=True).start()
-                break
             try:
                 ev = self._event_queue.get(timeout=0.06)
             except queue.Empty:
-                if not self._recording:
-                    break
                 # ★ Live Chinese IME Snapshot: 180ms after typing/Space/Digit while input STILL has focus!
                 # IMPORTANT: Read UIA OUTSIDE self._lock so status() polling never blocks/stutters!
                 should_snap = False
@@ -870,6 +1037,11 @@ class ActionRecorder:
                     self._snapshot_live_ime_text_unlocked(focus_id, before_uia, raw_buf, burst_id)
                 continue
             kind = ev[0]
+            if kind == "barrier":
+                ev[1].set()
+                if ev[2] is not None:
+                    ev[2].wait()
+                continue
             if kind == "__STOP__":
                 break
             try:
@@ -940,6 +1112,7 @@ class ActionRecorder:
 
     def _schedule_post_click_focus_probe(self) -> None:
         """After a left click settles (35ms), capture the clicked editable input's initial text before typing begins."""
+        click = self._last_click
         def _probe():
             time.sleep(0.035)
             if not self._recording or self._paused:
@@ -951,7 +1124,7 @@ class ActionRecorder:
             if res is not None:
                 cid, txt = res
                 with self._lock:
-                    if not self._text_buffer:
+                    if not self._text_buffer and self._last_click is click:
                         self._post_click_focus = (time.time(), cid, txt)
 
         threading.Thread(target=_probe, daemon=True).start()
@@ -966,10 +1139,10 @@ class ActionRecorder:
         except Exception:
             pass
         title = win.get("title") or ""
-        return any(m in title for m in IGNORED_WINDOW_MARKERS if m != "AutoForge Studio")
+        return any(m in title for m in IGNORED_WINDOW_MARKERS if m != "Orlume Studio")
 
     def _is_browser_tab_strip_click(self, win: Optional[dict[str, Any]], x: int, y: int) -> bool:
-        """Detect clicks on Chrome/Edge top tab strip even when the active tab is AutoForge Studio!"""
+        """Detect clicks on Chrome/Edge top tab strip even when the active tab is Orlume Studio!"""
         if not win:
             return False
         proc = (win.get("process") or "").lower()
@@ -991,8 +1164,8 @@ class ActionRecorder:
         if not self._ignore_studio:
             return False
         title = win.get("title") or ""
-        if "AutoForge Studio" in title:
-            # Allow clicking another tab in the SAME browser window that hosts AutoForge Studio!
+        if "Orlume Studio" in title:
+            # Allow clicking another tab in the SAME browser window that hosts Orlume Studio!
             if x is not None and y is not None and self._is_browser_tab_strip_click(win, x, y):
                 return False
             return True
@@ -1012,28 +1185,14 @@ class ActionRecorder:
             return 0
         if gap_ms < self._min_delay_ms:
             return 0
-        return min(gap_ms, 30000)
+        return gap_ms
 
     def _make_wait_step(self, gap_ms: int) -> dict[str, Any]:
         sec_lbl = f"{gap_ms / 1000.0:.1f}s" if gap_ms >= 1000 else f"{gap_ms}ms"
-        if gap_ms >= 900:
-            return WorkflowStep(
-                id=new_id("step"),
-                name=f"⚡ 智能等待（原录 {sec_lbl} · 就绪即走）",
-                type="wait",
-                comment="自动去除发呆冗余时长；若目标页面/窗口仍在加载则耐心等到就绪",
-                params={
-                    "ms": gap_ms,
-                    "smart_wait": True,
-                    "min_ms": 240,
-                    "idle_cap_ms": 1400,
-                    "max_wait_ms": max(gap_ms, 10000),
-                },
-            ).model_dump()
+        step_id = new_id("step")
+        self._gap_ids.add(step_id)
         return WorkflowStep(
-            id=new_id("step"),
-            name=f"停顿等待 {sec_lbl}",
-            type="wait",
+            id=step_id, name=f"停顿等待 {sec_lbl}", type="wait",
             params={"ms": gap_ms, "smart_wait": False},
         ).model_dump()
 
@@ -1041,64 +1200,12 @@ class ActionRecorder:
         target = self._target_list()
         if gap_ms >= self._min_delay_ms:
             if self._delay_mode == "inline":
-                step.delay_before_ms = min(gap_ms, 1500)
+                step.delay_before_ms = gap_ms
             else:
                 target.append(self._make_wait_step(gap_ms))
+                self._step_count += 1
         target.append(step.model_dump())
-
-    @classmethod
-    def _simplify_steps(cls, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """
-        Automatically clean & simplify recorded steps for higher accuracy and lower clutter:
-        1. Collapse consecutive duplicate `window_activate` targeting the same app/process.
-        2. Merge consecutive `wait` steps into one smart wait.
-        3. Drop trailing noise (`wait` or redundant `window_activate`) captured right before ESC/Done.
-        """
-        cleaned: list[dict[str, Any]] = []
-        for raw in steps:
-            s = dict(raw)
-            if isinstance(s.get("children"), list) and s["children"]:
-                s["children"] = cls._simplify_steps(s["children"])
-            if isinstance(s.get("else_children"), list) and s["else_children"]:
-                s["else_children"] = cls._simplify_steps(s["else_children"])
-
-            st = s.get("type")
-            # Merge back-to-back waits
-            if st == "wait" and cleaned and cleaned[-1].get("type") == "wait":
-                prev_p = dict(cleaned[-1].get("params") or {})
-                cur_p = dict(s.get("params") or {})
-                total_ms = min(30000, int(prev_p.get("ms", 0)) + int(cur_p.get("ms", 0)))
-                prev_p["ms"] = total_ms
-                if total_ms >= 900:
-                    prev_p["smart_wait"] = True
-                    prev_p.setdefault("min_ms", 240)
-                    prev_p.setdefault("idle_cap_ms", 1400)
-                    prev_p["max_wait_ms"] = max(total_ms, int(prev_p.get("max_wait_ms", 10000)))
-                    cleaned[-1]["name"] = f"智能等待（原 {total_ms / 1000.0:.1f}s · 就绪即走）"
-                else:
-                    cleaned[-1]["name"] = f"停顿等待 {total_ms}ms"
-                cleaned[-1]["params"] = prev_p
-                continue
-
-            # Deduplicate consecutive window_activate (even if separated only by a wait!)
-            if st == "window_activate":
-                if cleaned and cleaned[-1].get("type") == "window_activate":
-                    cleaned[-1] = s
-                    continue
-                if len(cleaned) >= 2 and cleaned[-1].get("type") == "wait" and cleaned[-2].get("type") == "window_activate":
-                    p_cur = (s.get("params") or {}).get("process_pattern", "").lower()
-                    p_old = (cleaned[-2].get("params") or {}).get("process_pattern", "").lower()
-                    if p_cur and p_cur == p_old:
-                        cleaned.pop()  # drop wait between duplicate switches
-                        cleaned[-1] = s
-                        continue
-
-            cleaned.append(s)
-
-        # Strip trailing wait / trailing window_activate right before stopping
-        while cleaned and cleaned[-1].get("type") in ("wait", "window_activate"):
-            cleaned.pop()
-        return cleaned
+        self._step_count += 1
 
     def _maybe_record_window_switch(
         self,
@@ -1204,7 +1311,7 @@ class ActionRecorder:
         if not final_text:
             return
 
-        elapsed = max(0.05, time.time() - self._text_start_time)
+        elapsed = max(0.05, self._last_key_ts - self._text_start_time)
         avg_char_ms = int(min(90, max(15, (elapsed * 1000) / max(1, len(final_text)))))
         step = WorkflowStep(
             id=new_id("step"),
@@ -1218,8 +1325,7 @@ class ActionRecorder:
                 "char_delay_ms": avg_char_ms,
             },
         )
-        self._target_list().append(step.model_dump())
-        self._last_event_time = time.time()
+        self._append_step(step, self._text_gap_ms)
 
     def _handle_click(self, ts: float, x: int, y: int, button: mouse.Button, pressed: bool) -> None:
         if self._paused:
@@ -1242,11 +1348,13 @@ class ActionRecorder:
             if not self._down_pos:
                 return
             sx, sy, sbtn, t0, thumb, patch, down_win = self._down_pos
+            if sbtn != btn_name:
+                return
             self._down_pos = None
 
             win = down_win or get_window_at_point(x, y)
             is_tab_click = self._is_browser_tab_strip_click(win, sx, sy)
-            is_studio_host = bool(win and "AutoForge Studio" in (win.get("title") or ""))
+            is_studio_host = bool(win and "Orlume Studio" in (win.get("title") or ""))
             tab_name = ""
             if is_tab_click and sbtn == "left":
                 try:
@@ -1254,23 +1362,24 @@ class ActionRecorder:
                     u = UIAEngine().control_from_point(sx, sy)
                     cname = (u.get("name") or "").strip()
                     ctype = (u.get("control_type") or "")
-                    if cname and ("Tab" in ctype or not cname.startswith("关闭")) and "AutoForge Studio" not in cname:
+                    if cname and ("Tab" in ctype or not cname.startswith("关闭")) and "Orlume Studio" not in cname:
                         tab_name = cname[:80]
                 except Exception:
                     tab_name = ""
-                # If the user clicked the AutoForge Studio tab itself, ignore!
+                # If the user clicked the Orlume Studio tab itself, ignore!
                 if is_studio_host and not tab_name:
-                    # Wait briefly to see if clicking switched away from AutoForge Studio
+                    # Wait briefly to see if clicking switched away from Orlume Studio
                     time.sleep(0.06)
                     after_win = get_window_at_point(x, y)
                     after_title = (after_win.get("title") or "") if after_win else ""
-                    if "AutoForge Studio" in after_title:
+                    if "Orlume Studio" in after_title:
                         return
                     elif after_title:
                         tab_name = after_title.split(" - ")[0].strip()[:60]
 
             dist = math.hypot(x - sx, y - sy)
-            gap_ms = self._consume_gap_ms(ts)
+            gap_ms = self._consume_gap_ms(t0)
+            self._last_event_time = ts
             gap_ms = self._maybe_record_window_switch(win, gap_ms, allow_studio_host=is_studio_host or is_tab_click)
 
             if dist > 14:
@@ -1281,7 +1390,7 @@ class ActionRecorder:
                     thumbnail=thumb,
                     params={
                         "x1": sx, "y1": sy, "x2": x, "y2": y, "button": sbtn,
-                        "duration_sec": round(max(0.25, min(3.0, ts - t0)), 2),
+                        "duration_sec": round(max(0.05, ts - t0), 2),
                     },
                 )
                 self._append_step(step, gap_ms=gap_ms)
@@ -1289,13 +1398,16 @@ class ActionRecorder:
                 self._notify_change()
                 return
 
+            x, y = sx, sy
             cur_target = self._target_list()
             if (
                 self._last_click
                 and cur_target
                 and cur_target[-1]["type"] == "mouse_click"
                 and self._last_click[2] == btn_name
-                and (ts - self._last_click[3]) < 0.42
+                and not cur_target[-1]["params"].get("hold_ms")
+                and ts - t0 < 0.35 and (ts - self._last_click[3]) < 0.42
+                and self._last_click[4] == (win or {}).get("hwnd")
                 and math.hypot(x - self._last_click[0], y - self._last_click[1]) < 10
             ):
                 cur_target[-1]["params"]["clicks"] = int(cur_target[-1]["params"].get("clicks", 1)) + 1
@@ -1349,7 +1461,7 @@ class ActionRecorder:
                 },
             )
             self._append_step(step, gap_ms=gap_ms)
-            self._last_click = (x, y, btn_name, ts)
+            self._last_click = (x, y, btn_name, ts, (win or {}).get("hwnd"))
             if btn_name == "left":
                 self._last_target_click_xy = (x, y)
                 self._post_click_focus = None
@@ -1364,27 +1476,32 @@ class ActionRecorder:
             if self._is_ignored_window(win, x, y):
                 return
             self._flush_text_buffer()
-            clicks = dy * 3 if dy else dx * 3
-            if self._steps and self._steps[-1]["type"] == "mouse_scroll" and (ts - self._last_event_time) < 0.8:
-                self._steps[-1]["params"]["clicks"] += clicks
-                self._steps[-1]["name"] = f"滚轮滚动 ({self._steps[-1]['params']['clicks']})"
-                self._last_event_time = ts
-                return
-            gap_ms = self._consume_gap_ms(ts)
-            step = WorkflowStep(
-                id=new_id("step"),
-                name=f"滚轮滚动 ({clicks})",
-                type="mouse_scroll",
-                params={"clicks": clicks, "x": x, "y": y, "horizontal": dy == 0},
-            )
-            self._append_step(step, gap_ms=gap_ms)
+            target = self._target_list()
+            for horizontal, clicks in ((False, dy), (True, dx)):
+                if not clicks:
+                    continue
+                last = target[-1] if target else None
+                if last and last["id"] == self._scroll_id and ts - self._last_event_time < 0.15:
+                    params = last["params"]
+                    if (params["horizontal"] == horizontal and clicks * params["clicks"] > 0
+                            and (x, y) == (params["x"], params["y"])):
+                        params["clicks"] += clicks
+                        last["name"] = f"滚轮滚动 ({params['clicks']})"
+                        self._last_event_time = ts
+                        continue
+                step = WorkflowStep(
+                    name=f"滚轮滚动 ({clicks})", type="mouse_scroll",
+                    params={"clicks": clicks, "x": x, "y": y, "horizontal": horizontal},
+                )
+                self._append_step(step, gap_ms=self._consume_gap_ms(ts))
+                self._scroll_id = step.id
             self._notify_change()
 
     def _handle_key_press(self, ts: float, key: Any) -> None:
         with self._lock:
             is_esc = (key == keyboard.Key.esc) or (getattr(key, "vk", None) == 0x1B)
             if is_esc and not self._pressed_mods and not self._paused:
-                threading.Thread(target=self.stop, daemon=True).start()
+                self._request_stop()
                 return
             if self._paused:
                 return
@@ -1401,7 +1518,7 @@ class ActionRecorder:
             self._win_alone_pending = False
 
             active_non_shift = [m for m in ("ctrl", "alt", "win") if m in self._pressed_mods]
-            if active_non_shift:
+            if active_non_shift or ("shift" in self._pressed_mods and key in SPECIAL_KEY_NAMES):
                 self._flush_text_buffer()
                 kname = self._key_to_name(key)
                 if kname:
@@ -1458,6 +1575,7 @@ class ActionRecorder:
 
             if key == keyboard.Key.backspace and self._text_buffer:
                 self._text_buffer.pop()
+                self._last_event_time = ts
                 self._last_key_ts = ts
                 self._ime_dirty = True
                 self._notify_change()
@@ -1465,10 +1583,12 @@ class ActionRecorder:
 
             if key == keyboard.Key.enter and self._text_buffer:
                 self._flush_text_buffer(press_enter=True, check_ime=True)
+                self._last_event_time = ts
                 self._notify_change()
                 return
 
             if key == keyboard.Key.space and self._text_buffer:
+                self._last_event_time = ts
                 self._text_buffer.append(" ")
                 self._last_key_ts = ts
                 self._ime_dirty = True
@@ -1478,9 +1598,7 @@ class ActionRecorder:
 
             if hasattr(key, "char") and key.char and ord(key.char) >= 32:
                 if not self._text_buffer:
-                    gap_ms = self._consume_gap_ms(ts)
-                    if gap_ms >= self._min_delay_ms and self._delay_mode == "wait_step":
-                        self._target_list().append(self._make_wait_step(gap_ms))
+                    self._text_gap_ms = self._consume_gap_ms(ts)
                     self._text_start_time = ts
                     self._text_burst_id += 1
                     self._ime_committed_text = None

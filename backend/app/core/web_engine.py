@@ -86,11 +86,14 @@ def launch_browser_with_cdp(
     port: int = 9222,
     use_dedicated_profile: bool = True,
     start_url: str = "https://cn.bing.com",
+    fullscreen: bool = False,
 ) -> dict[str, Any]:
     resolved_channel, exe = resolve_available_browser(channel)
     if not exe:
         raise RuntimeError("未在本机找到 Chrome 或 Microsoft Edge 浏览器，请先安装其中任意一款浏览器。")
     args = [exe, f"--remote-debugging-port={port}", "--no-first-run", "--no-default-browser-check"]
+    if fullscreen:
+        args.append("--start-fullscreen")
     if use_dedicated_profile:
         prof = DATA_DIR / f"cdp_profile_{resolved_channel}_{port}"
         prof.mkdir(parents=True, exist_ok=True)
@@ -121,7 +124,7 @@ PICKER_JS = r"""
 
   const badge = document.createElement('div');
   badge.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483647;background:#0f172a;color:#67e8f9;font:12px/1.4 monospace;padding:4px 8px;border-radius:4px;border:1px solid #06b6d4;box-shadow:0 4px 12px rgba(0,0,0,0.4);max-width:460px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
-  badge.textContent = 'AutoForge 网页拾取模式：点击选择元素，按 Esc 取消';
+  badge.textContent = 'Orlume 网页拾取模式：点击选择元素，按 Esc 取消';
   badge.style.left = '12px';
   badge.style.top = '12px';
   document.documentElement.appendChild(badge);
@@ -1231,6 +1234,8 @@ class WebSession:
         self._context: Any = None
         self._page: Any = None
         self._active_mode: Optional[str] = None
+        self._connection = {}
+        self._connection_key = None
 
     @property
     def human_profile(self) -> dict[str, Any]:
@@ -1254,6 +1259,7 @@ class WebSession:
         profile_name: str = "default",
         human_level: Optional[str] = None,
         stealth_level: Optional[str] = None,
+        window_state: str = "keep",
     ) -> dict[str, Any]:
         self._check_stop()
         if human_level:
@@ -1266,26 +1272,32 @@ class WebSession:
         use_headless = self.default_headless if headless is None else headless
         self._headless_active = bool(use_headless)
 
-        if self._page and self._active_mode == use_mode:
+        key = (use_mode, use_cdp) if use_mode == "cdp" else (use_mode, use_channel, profile_name, use_headless)
+        if self._page and self._connection_key == key and not self._page.is_closed():
             try:
-                _ = self._page.url
+                title = self._page.title()
+            except Exception:
+                pass
+            else:
+                self._set_window_state(window_state)
+                if window_state != "keep":
+                    self._connection["window_state"] = window_state
                 if self.stealth_level != "off":
-                    try:
+                    if not self._stealth_bound:
                         self._context.add_init_script(STEALTH_INIT_JS)
-                    except Exception:
-                        pass
+                        self._stealth_bound = True
                     apply_stealth(self._page)
                 return {
-                    "mode": use_mode,
+                    "mode": self._active_mode,
                     "url": self._page.url,
-                    "title": self._page.title(),
+                    "title": title,
                     "human_level": self.human_level,
                     "stealth_level": self.stealth_level,
                 }
-            except Exception:
-                self.close()
 
         self.close()
+        self._connection = dict(mode=use_mode, cdp_url=use_cdp, channel=use_channel,
+                                headless=use_headless, profile_name=profile_name, window_state=window_state)
         from playwright.sync_api import sync_playwright
 
         self._pw = sync_playwright().start()
@@ -1296,12 +1308,15 @@ class WebSession:
                 try:
                     import urllib.parse
                     parsed = urllib.parse.urlparse(use_cdp)
+                    if parsed.hostname not in ("localhost", "127.0.0.1", "::1"):
+                        raise ValueError("非本机连接")
                     cdp_port = int(parsed.port or 9222)
                     st = launch_browser_with_cdp(
                         channel=use_channel,
                         port=cdp_port,
                         use_dedicated_profile=True,
-                        start_url="",
+                        start_url="about:blank",
+                        fullscreen=window_state == "fullscreen",
                     )
                 except Exception:
                     st = {"connected": False}
@@ -1312,6 +1327,7 @@ class WebSession:
                 pages = self._context.pages
                 self._page = pages[-1] if pages else self._context.new_page()
                 self._active_mode = "cdp"
+                self._headless_active = False
             else:
                 # Graceful fallback to persistent Playwright Chrome so workflows NEVER crash on missing CDP!
                 use_mode = "persistent"
@@ -1322,7 +1338,7 @@ class WebSession:
             launch_kwargs: dict[str, Any] = {
                 "user_data_dir": str(prof_dir),
                 "headless": use_headless,
-                "viewport": None,
+                "no_viewport": not use_headless,
                 "args": hardening.get("args") or [
                     "--disable-blink-features=AutomationControlled",
                     "--start-maximized",
@@ -1330,6 +1346,11 @@ class WebSession:
                 ],
                 "ignore_default_args": hardening.get("ignore_default_args") or ["--enable-automation"],
             }
+            if not use_headless and window_state in ("fullscreen", "normal"):
+                args = [arg for arg in launch_kwargs["args"] if arg != "--start-maximized"]
+                if window_state == "fullscreen":
+                    args.append("--start-fullscreen")
+                launch_kwargs["args"] = args
             resolved_channel, resolved_exe = resolve_available_browser(use_channel)
             if resolved_exe:
                 launch_kwargs["channel"] = resolved_channel
@@ -1339,7 +1360,9 @@ class WebSession:
             self._active_mode = "persistent"
 
         # 监听新标签页事件：点击后只在很短的宽限期内等待，不再固定 sleep
+        self._connection_key = key
         self._page_events = []
+        self._followed_events = 0
         try:
             self._context.on("page", lambda pg: self._page_events.append(pg))
         except Exception:
@@ -1360,6 +1383,7 @@ class WebSession:
             self._page.bring_to_front()
         except Exception:
             pass
+        self._set_window_state(window_state)
         warnings: list[str] = []
         if use_headless and self.stealth_level != "off":
             warnings.append("无头模式会被多数风控站点识别（UA/渲染特征），建议改为有头或 CDP 模式")
@@ -1374,16 +1398,37 @@ class WebSession:
             "warnings": warnings,
         }
 
+    def _set_window_state(self, state: str) -> None:
+        if self._headless_active or state == "keep":
+            return
+        if state not in ("fullscreen", "maximized", "normal"):
+            raise ValueError("不支持的浏览器窗口模式")
+        session = self._context.new_cdp_session(self._page)
+        try:
+            current = session.send("Browser.getWindowForTarget")
+            old = current["bounds"]["windowState"]
+            if old == state:
+                return
+            def change(value):
+                session.send("Browser.setWindowBounds", {
+                    "windowId": current["windowId"], "bounds": {"windowState": value},
+                })
+            if old != "normal" and state != "normal":
+                change("normal")
+            change(state)
+        finally:
+            session.detach()
+
     def _ensure_page(self) -> Any:
         self._check_stop()
         if self._page is None:
-            self.connect()
-        try:
-            if self._page.is_closed():
-                pages = self._context.pages if self._context else []
+            self.connect(**self._connection)
+        elif self._page.is_closed():
+            try:
+                pages = [pg for pg in self._context.pages if not pg.is_closed()]
                 self._page = pages[-1] if pages else self._context.new_page()
-        except Exception:
-            self.connect()
+            except Exception:
+                self.connect(**self._connection)
         # 迟到的弹窗（点击后浏览器稍晚才创建标签页）：下一次操作时补跟一次
         if len(self._page_events) > self._followed_events:
             latest = self._page_events[-1]
@@ -1427,8 +1472,23 @@ class WebSession:
             page, selector, parent_selector=parent_selector, parent_index=parent_index
         ).first
 
-    def goto(self, url: str, wait_until: str = "domcontentloaded", timeout_ms: int = 30000) -> dict[str, Any]:
+    def goto(self, url: str, wait_until: str = "domcontentloaded", timeout_ms: int = 30000,
+             window_state: str = "keep") -> dict[str, Any]:
+        url = url.strip()
+        if not url or url in ("http://", "https://"):
+            raise ValueError("请填写目标网址")
+        # Playwright dispatches external window-close events on the next protocol call.
+        # Drain those events before choosing a tab. Never replay a navigation on timeout.
+        if self._page is not None and not self._page.is_closed():
+            try:
+                self._page.wait_for_timeout(0)
+            except Exception:
+                if not self._page.is_closed():
+                    raise
+        if self._page is None and window_state != "keep":
+            self.connect(**{**self._connection, "window_state": window_state})
         page = self._ensure_page()
+        self._set_window_state(window_state)
         if not url.startswith(("http://", "https://", "file://", "about:", "data:", "chrome://", "edge://")):
             url = "https://" + url
         page.goto(url, wait_until=wait_until, timeout=timeout_ms)
@@ -2353,6 +2413,7 @@ class WebSession:
         self._context = None
         self._page = None
         self._active_mode = None
+        self._connection_key = None
         self._stealth_bound = False
 
 

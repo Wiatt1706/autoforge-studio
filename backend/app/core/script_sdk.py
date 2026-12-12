@@ -1,5 +1,7 @@
 from __future__ import annotations
 import json
+from contextlib import contextmanager
+from copy import deepcopy
 import os
 import subprocess
 import time
@@ -198,8 +200,38 @@ class _PoolFacade:
     def __init__(self, run_id: str) -> None:
         self._run_id = run_id
 
-    def pop(self, pool_name: str, default: Any = None) -> Any:
-        res = db.pop_pool_item(pool_name, run_id=self._run_id)
+        # Each entry is scoped to one iteration, never to the process or the whole run.
+        self._rows: list[dict[str, dict]] = []
+
+    def _remember(self, name: str, item: dict) -> None:
+        if self._rows and item.get("mode") == "consume_once":
+            snapshot = deepcopy(item)
+            for key in (name, item.get("pool_id"), item.get("pool_name")):
+                if key:
+                    self._rows[-1][key] = snapshot
+
+    @contextmanager
+    def iteration(self, name: str = "", item: Optional[dict] = None):
+        self._rows.append({})
+        try:
+            if item:
+                self._remember(name, item)
+            yield
+        finally:
+            self._rows.pop()
+
+    def read_item(self, pool_name: str, *, fresh: bool = False) -> Optional[dict]:
+        if not fresh:
+            for rows in reversed(self._rows):
+                if pool_name in rows:
+                    return {**deepcopy(rows[pool_name]), "reused": True}
+        item = db.pop_pool_item(pool_name, run_id=self._run_id)
+        if item and not fresh:
+            self._remember(pool_name, item)
+        return item
+
+    def pop(self, pool_name: str, default: Any = None, *, fresh: bool = False) -> Any:
+        res = self.read_item(pool_name, fresh=fresh)
         return res["value"] if res else default
 
     def push(self, pool_name: str, item: Any) -> dict[str, Any]:
@@ -491,7 +523,8 @@ class ExecutionContext:
                     except Exception:
                         pass
             self.vars["loop_index"] = idx
-            yield val
+            with self.pool.iteration(pool_name, item):
+                yield val
 
     def iter_lines(self, items: Any, max_items: int = 50):
         """Yield non-empty items from a list or newline/comma-separated text up to `max_items`."""
@@ -505,7 +538,8 @@ class ExecutionContext:
         for idx, it in enumerate(raw_list[:cap]):
             self._stop_checker()
             self.vars["loop_index"] = idx
-            yield it
+            with self.pool.iteration():
+                yield it
 
     def call_workflow(self, workflow_id: str, variables: Optional[dict[str, Any]] = None, save_to: str = "") -> dict[str, Any]:
         """调用子流程。声明了输入契约的子流程只接收自己声明的参数，返回值只含声明的输出。

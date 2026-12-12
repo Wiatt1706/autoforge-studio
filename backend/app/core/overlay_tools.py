@@ -59,7 +59,7 @@ def _prepare_window_for_pick(
     auto_hide_studio: bool = True,
 ) -> tuple[list[int], int, str]:
     """
-    Smoothly minimize AutoForge Studio and pop the target desktop window to foreground
+    Smoothly minimize Orlume Studio and pop the target desktop window to foreground
     so picking desktop controls / points / regions works effortlessly from inside the editor panel.
     Returns `(minimized_studio_hwnds, resolved_target_hwnd, resolved_target_title)`.
     """
@@ -420,7 +420,7 @@ def _main_pick_point() -> None:
     canvas.create_text(
         bx + banner_w // 2,
         34,
-        text="AutoForge 屏幕拾取器  |  左键点击取点并识别窗口/UIA控件  •  右键或 ESC 取消",
+        text="Orlume 屏幕拾取器  |  左键点击取点并识别窗口/UIA控件  •  右键或 ESC 取消",
         fill="#67e8f9",
         font=("Microsoft YaHei UI", 10, "bold"),
     )
@@ -598,7 +598,7 @@ def _main_pick_control(target_hwnd_str: str = "0", target_title: str = "") -> No
     canvas.create_text(
         bx + banner_w // 2,
         32,
-        text=f"AutoForge 桌面控件拾取 · 「{short_title}」  |  悬浮高亮控件 · 左键选取 · 右键/ESC 取消",
+        text=f"Orlume 桌面控件拾取 · 「{short_title}」  |  悬浮高亮控件 · 左键选取 · 右键/ESC 取消",
         fill="#e2e8f0",
         font=("Microsoft YaHei UI", 10, "bold"),
     )
@@ -844,7 +844,7 @@ def _main_pick_list(target_hwnd_str: str = "0", target_title: str = "") -> None:
     banner_text = canvas.create_text(
         bx + banner_w // 2,
         32,
-        text=f"AutoForge 循环列表拾取 · 「{(target_title or '当前窗口')[:24]}」 | 鼠标移到任意一行，绿色 = 将被循环的全部元素",
+        text=f"Orlume 循环列表拾取 · 「{(target_title or '当前窗口')[:24]}」 | 鼠标移到任意一行，绿色 = 将被循环的全部元素",
         fill="#e2e8f0",
         font=("Microsoft YaHei UI", 10, "bold"),
     )
@@ -1116,7 +1116,7 @@ def _main_crop_region(save_name: str = "") -> None:
     canvas.create_text(
         bx + banner_w // 2,
         34,
-        text="AutoForge 区域框选截图  |  按住左键拖拽框选找图/OCR/验证码区域  •  ESC 取消",
+        text="Orlume 区域框选截图  |  按住左键拖拽框选找图/OCR/验证码区域  •  ESC 取消",
         fill="#67e8f9",
         font=("Microsoft YaHei UI", 10, "bold"),
     )
@@ -1239,7 +1239,7 @@ def _main_hud(workflow_name: str, api_base: str, run_id: str) -> None:
     import httpx
 
     root = tk.Tk()
-    root.title("AutoForge 运行监控浮窗")
+    root.title("Orlume 运行监控浮窗")
     root.overrideredirect(True)
     root.attributes("-topmost", True)
     try:
@@ -1355,7 +1355,7 @@ def _main_recorder_pill(api_base: str) -> None:
     client = httpx.Client(base_url=api_base, timeout=3.0)
 
     root = tk.Tk()
-    root.title("AutoForge 录制控制条")
+    root.title("Orlume 录制控制条")
     root.overrideredirect(True)
     root.attributes("-topmost", True)
     try:
@@ -1545,7 +1545,7 @@ def _main_recorder_pill(api_base: str) -> None:
         if state["modal_open"]:
             return
         pause_for_modal()
-        dlg, body, footer = create_modal_shell("AutoForge 远程人工协助 / 区域截图反馈")
+        dlg, body, footer = create_modal_shell("Orlume 远程人工协助 / 区域截图反馈")
 
         tk.Label(body, text="📱 远程人工协助：截取屏幕区域 → 发手机客户端 → 反馈自动写进目标框", fg="#f0abfc", bg="#0b101d", font=("Microsoft YaHei UI", 9, "bold"), anchor="w").pack(fill="x", pady=(0, 8))
 
@@ -1760,7 +1760,7 @@ def _main_recorder_pill(api_base: str) -> None:
         if state["modal_open"]:
             return
         pause_for_modal()
-        dlg, body, footer = create_modal_shell("AutoForge 插入动态数据池取值")
+        dlg, body, footer = create_modal_shell("Orlume 插入动态数据池取值")
 
         tk.Label(body, text="📦 录制中绑定「动态配置数据池」并精准反写到目标输入框", fg="#67e8f9", bg="#0b101d", font=("Microsoft YaHei UI", 9, "bold"), anchor="w").pack(fill="x", pady=(0, 8))
 
@@ -1944,7 +1944,7 @@ def _main_recorder_pill(api_base: str) -> None:
         if state["modal_open"]:
             return
         pause_for_modal()
-        dlg, body, footer = create_modal_shell("AutoForge 插入全局变量/加密凭据")
+        dlg, body, footer = create_modal_shell("Orlume 插入全局变量/加密凭据")
 
         tk.Label(body, text="🔑 录制中插入全局变量或加密密码凭据", fg="#34d399", bg="#0b101d", font=("Microsoft YaHei UI", 9, "bold"), anchor="w").pack(fill="x", pady=(0, 8))
 
@@ -2057,7 +2057,7 @@ def _main_recorder_pill(api_base: str) -> None:
         if state["modal_open"]:
             return
         pause_for_modal()
-        dlg, body, footer = create_modal_shell("AutoForge 视觉巡检 · OCR 识字与异常手机决策")
+        dlg, body, footer = create_modal_shell("Orlume 视觉巡检 · OCR 识字与异常手机决策")
 
         tk.Label(
             body,
@@ -2350,7 +2350,7 @@ def _main_recorder_pill(api_base: str) -> None:
                             if fg and fg != state.get("own_hwnd"):
                                 buf = ctypes.create_unicode_buffer(128)
                                 user32.GetWindowTextW(ctypes.c_void_p(fg), buf, 128)
-                                if buf.value and "AutoForge" not in buf.value:
+                                if buf.value and "Orlume" not in buf.value:
                                     state["last_target_hwnd"] = fg
                         except Exception:
                             pass
@@ -2403,7 +2403,7 @@ def _main_toolbox(api_base: str, initial_wf_id: str = "") -> None:
     from app.core.window_engine import activate_window
 
     root = tk.Tk()
-    root.title("AutoForge 悬浮工具箱")
+    root.title("Orlume 悬浮工具箱")
     root.overrideredirect(True)
     root.attributes("-topmost", True)
     try:
@@ -2428,7 +2428,7 @@ def _main_toolbox(api_base: str, initial_wf_id: str = "") -> None:
 
     status_dot = tk.Label(hdr, text="●", fg="#10b981", bg="#0f172a", font=("Segoe UI", 10, "bold"))
     status_dot.pack(side="left", padx=(8, 4))
-    title_lbl = tk.Label(hdr, text="AutoForge 悬浮调试小工具", fg="#e2e8f0", bg="#0f172a", font=("Microsoft YaHei UI", 9, "bold"))
+    title_lbl = tk.Label(hdr, text="Orlume 悬浮调试小工具", fg="#e2e8f0", bg="#0f172a", font=("Microsoft YaHei UI", 9, "bold"))
     title_lbl.pack(side="left")
     title_lbl.bind("<Button-1>", lambda e: drag.update(x=e.x, y=e.y))
     title_lbl.bind("<B1-Motion>", lambda e: root.geometry(f"+{root.winfo_x() + e.x - drag['x']}+{root.winfo_y() + e.y - drag['y']}"))
@@ -2538,7 +2538,7 @@ def _main_toolbox(api_base: str, initial_wf_id: str = "") -> None:
     tk.Button(r3, text="🎯 取点", command=quick_pick, bg="#1e293b", fg="#e2e8f0", relief="flat", font=("Microsoft YaHei UI", 8), pady=4, cursor="hand2").pack(side="left", fill="x", expand=True, padx=2)
     tk.Button(r3, text="✂ 找图", command=lambda: post_bg("/api/tools/crop-region", {"save_as_template": True}, "框选找图模板..."), bg="#1e293b", fg="#e2e8f0", relief="flat", font=("Microsoft YaHei UI", 8), pady=4, cursor="hand2").pack(side="left", fill="x", expand=True, padx=2)
     tk.Button(
-        r3, text="主界面", command=lambda: threading.Thread(target=lambda: activate_window(title_pattern="AutoForge Studio", timeout_sec=1.5), daemon=True).start(),
+        r3, text="主界面", command=lambda: threading.Thread(target=lambda: activate_window(title_pattern="Orlume Studio", timeout_sec=1.5), daemon=True).start(),
         bg="#1e293b", fg="#67e8f9", relief="flat", font=("Microsoft YaHei UI", 8), pady=4, cursor="hand2"
     ).pack(side="left", fill="x", expand=True, padx=(3, 0))
 

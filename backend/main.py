@@ -1,9 +1,10 @@
 from __future__ import annotations
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api import approvals, blueprints, pools, presets, runs, schedules, tools, updates, vault, webhooks, workflows
@@ -20,10 +21,11 @@ from app.config import (
     TEMPLATES_DIR,
     THUMBNAILS_DIR,
 )
+from app.frontend import mount_frontend
 from app.core.hotkey_manager import hotkey_manager
 from app.core.input_engine import ensure_dpi_aware
 from app.core.overlay_tools import toolbox_manager
-from app.core.recorder import recorder
+from app.core.recorder import recorder, stitch_recording
 from app.core.relay_client import ensure_device_identity, relay_client
 from app.core.runner import broadcaster
 from app.core.scheduler import schedule_manager
@@ -39,33 +41,30 @@ def _on_recorder_change(status_payload: dict) -> None:
 
 
 def _on_recorder_finish(finish_payload: dict) -> None:
-    toolbox_manager.close_recorder_pill()
-    if finish_payload.get("discarded"):
-        broadcaster.emit("recorder_finished", {**finish_payload, "stitched": False})
-        return
     wf_id = finish_payload.get("target_workflow_id")
     after_id = finish_payload.get("insert_after_step_id")
     new_raw = finish_payload.get("steps") or []
     stitched = False
-
-    if wf_id and new_raw:
+    if wf_id and new_raw and not finish_payload.get("discarded"):
+        from app.core.code_sync import steps_to_python
         wf = db.get_workflow(wf_id)
-        if wf:
-            new_steps = [WorkflowStep(**s) for s in new_raw]
-            merged = list(wf.steps)
-            if after_id:
-                idx = next((i for i, s in enumerate(merged) if s.id == after_id), -1)
-                if idx >= 0:
-                    merged = merged[: idx + 1] + new_steps + merged[idx + 1 :]
-                else:
-                    merged.extend(new_steps)
-            else:
-                merged.extend(new_steps)
-            from app.core.code_sync import steps_to_python
-            db.update_workflow(wf_id, WorkflowUpdate(steps=merged, script_code=steps_to_python(merged)))
-            stitched = True
+        if not wf:
+            raise RuntimeError("录制目标流程不存在")
+        new_steps = [WorkflowStep(**s) for s in new_raw]
+        merged = stitch_recording(wf.steps, new_steps, after_id)
+        if not db.update_workflow(wf_id, WorkflowUpdate(steps=merged, script_code=steps_to_python(merged))):
+            raise RuntimeError("录制结果未保存")
+        stitched = True
 
-    broadcaster.emit("recorder_finished", {**finish_payload, "stitched": stitched})
+    # A notification failure after committing must never cause duplicate insertion on retry.
+    try:
+        broadcaster.emit("recorder_finished", {**finish_payload, "stitched": stitched})
+    except Exception:
+        logging.exception("录制完成通知失败")
+    try:
+        toolbox_manager.close_recorder_pill()
+    except Exception:
+        logging.exception("关闭录制看板失败")
 
 
 @asynccontextmanager
@@ -94,7 +93,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="AutoForge Studio — 桌面与网页自动化数字员工引擎",
+    title="Orlume Studio — 桌面与网页自动化数字员工引擎",
     version=APP_VERSION,
     lifespan=lifespan,
 )
@@ -117,6 +116,8 @@ async def lan_pin_guard(request: Request, call_next):
         is_remote = is_proxied_remote or (client_host not in ("127.0.0.1", "::1", "localhost", "testclient"))
         if is_remote:
             pin = (db.get_global_config().mobile_pin or "").strip()
+            if not pin and path.rstrip("/") == "/api/workflows/plan":
+                return JSONResponse(status_code=403, content={"detail": "请先在电脑端设置手机访问口令"})
             if pin:
                 provided = request.headers.get("X-AutoForge-Pin") or request.query_params.get("pin") or ""
                 if provided != pin:
@@ -159,7 +160,7 @@ def health():
     win_count = len(list_windows())
     return {
         "status": "ok",
-        "engine": "AutoForge Studio",
+        "engine": "Orlume Studio",
         "version": APP_VERSION,
         "env_mode": ENV_MODE,
         "port": SERVER_PORT,
@@ -192,20 +193,7 @@ async def ws_events(websocket: WebSocket):
         broadcaster.remove(websocket)
 
 
-# Serve built React SPA (both Desktop Studio `/` and Mobile Companion PWA `/mobile`)
-if FRONTEND_DIST_DIR.is_dir():
-    assets_dir = FRONTEND_DIST_DIR / "assets"
-    if assets_dir.is_dir():
-        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="spa_assets")
-
-    @app.get("/{full_path:path}")
-    async def serve_spa(full_path: str):
-        if full_path.startswith(("api/", "ws/")):
-            return JSONResponse(status_code=404, content={"detail": "Not Found"})
-        candidate = FRONTEND_DIST_DIR / full_path
-        if full_path and candidate.is_file():
-            return FileResponse(str(candidate))
-        return FileResponse(str(FRONTEND_DIST_DIR / "index.html"))
+mount_frontend(app, FRONTEND_DIST_DIR, frozen=IS_FROZEN)
 
 
 if __name__ == "__main__":

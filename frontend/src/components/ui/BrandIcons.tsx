@@ -28,45 +28,8 @@ import {
   Blocks,
 } from 'lucide-react'
 
-/** Minimalist sculpted Prism-A geometric brand mark for AutoForge Studio */
-export const AutoForgeLogoMark: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
-  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
-    <path
-      d="M11.05 4.2C11.4 3.45 12.6 3.45 12.95 4.2L19.2 19.1H16.45L12 8.2L7.55 19.1H4.8L11.05 4.2Z"
-      fill="currentColor"
-    />
-    <path
-      d="M10.1 13.6H13.85L15.15 15.15L13.35 16.75H9.55L10.8 15.15L10.1 13.6Z"
-      fill="#60A5FA"
-    />
-  </svg>
-)
-
-/** Flagship Apple-squircle + Sapphire-Obsidian App Icon matching Desktop & Android launchers */
-export const AutoForgeAppIcon: React.FC<{ className?: string }> = ({ className = 'w-9 h-9' }) => (
-  <svg viewBox="0 0 64 64" fill="none" className={className} aria-hidden="true">
-    <defs>
-      <radialGradient id="afSqBg" cx="28%" cy="14%" r="92%">
-        <stop offset="0%" stopColor="#2563EB" />
-        <stop offset="46%" stopColor="#172554" />
-        <stop offset="100%" stopColor="#0B1220" />
-      </radialGradient>
-      <linearGradient id="afPrism" x1="26" y1="36" x2="40" y2="46" gradientUnits="userSpaceOnUse">
-        <stop offset="0%" stopColor="#7DD3FC" />
-        <stop offset="100%" stopColor="#2563EB" />
-      </linearGradient>
-    </defs>
-    <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#afSqBg)" />
-    <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="14.25" stroke="white" strokeOpacity="0.16" strokeWidth="1.2" />
-    <path
-      d="M29.4 13.4C30.4 11.1 33.6 11.1 34.6 13.4L49.4 49.2H42.6L32 22.8L21.4 49.2H14.6L29.4 13.4Z"
-      fill="#FFFFFF"
-    />
-    <path
-      d="M27.1 36.2H36.6L40.1 40.1L35.5 44.3H25.7L28.9 40.1L27.1 36.2Z"
-      fill="url(#afPrism)"
-    />
-  </svg>
+export const OrlumeIcon: React.FC<{ className?: string }> = ({ className = 'w-9 h-9' }) => (
+  <img alt="" src="./icon.svg" className={className} />
 )
 
 /** Crisp custom geometric icon for Extract / Capture Result action */

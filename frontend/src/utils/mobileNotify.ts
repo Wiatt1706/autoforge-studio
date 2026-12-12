@@ -1,3 +1,5 @@
+import { isCapacitorNative, clientRoute } from '../runtime'
+
 /**
  * Unified Mobile Alerting Bridge:
  * 1. Native Capacitor LocalNotifications (when compiled as Android .apk / iOS .ipa)
@@ -7,13 +9,10 @@
 
 let audioCtx: AudioContext | null = null
 
-export function isCapacitorNative(): boolean {
-  const w = window as any
-  return !!(w?.Capacitor && (w.Capacitor.isNativePlatform?.() || w.Capacitor.platform === 'android' || w.Capacitor.platform === 'ios'))
-}
+export { isCapacitorNative }
 
 export async function registerCompanionSW(): Promise<void> {
-  if ('serviceWorker' in navigator && !isCapacitorNative()) {
+  if ('serviceWorker' in navigator && !isCapacitorNative() && !clientRoute.relay) {
     try {
       await navigator.serviceWorker.register('/sw.js')
     } catch {

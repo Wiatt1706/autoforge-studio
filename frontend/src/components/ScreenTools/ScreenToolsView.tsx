@@ -68,6 +68,7 @@ export const ScreenToolsView: React.FC<Props> = ({ onNotify }) => {
   const [ocrWindow, setOcrWindow] = useState('')
   const [ocrItems, setOcrItems] = useState<any[]>([])
   const [ocrPreview, setOcrPreview] = useState<string>('')
+  const [fullscreen, setFullscreen] = useState(false)
   const [cdpUrl, setCdpUrl] = useState('http://127.0.0.1:9222')
   const [cdpStatus, setCdpStatus] = useState<CDPStatus | null>(null)
   const [webPicked, setWebPicked] = useState<any>(null)
@@ -180,7 +181,7 @@ export const ScreenToolsView: React.FC<Props> = ({ onNotify }) => {
   const launchCDPBrowser = async (channel: 'chrome' | 'msedge') => {
     setBusy(`cdp_${channel}`)
     try {
-      const st = await api.launchCDP({ channel, port: 9222, use_dedicated_profile: true })
+      const st = await api.launchCDP({ fullscreen, channel, port: 9222, use_dedicated_profile: true })
       setCdpStatus(st)
       onNotify(st.connected ? `${channel.toUpperCase()} CDP 已成功连接！` : '浏览器已启动，请稍候点击刷新', st.connected ? 'success' : 'warn')
     } catch (e: any) {
@@ -210,13 +211,13 @@ export const ScreenToolsView: React.FC<Props> = ({ onNotify }) => {
   return (
     <div className="h-full flex flex-col overflow-hidden">
       {/* Sub-Tabs — Google Material 3 Segmented Glass */}
-      <div className="px-6 py-3.5 border-b border-white/[0.06] flex items-center justify-between gap-3 flex-wrap">
-        <div className="af-segmented overflow-x-auto max-w-full">
+      <div className="px-3 sm:px-6 py-3 border-b border-white/[0.06] flex items-center justify-between gap-3 flex-wrap">
+        <div className="af-segmented studio-tool-tabs">
           {[
-            { id: 'uia', label: '屏幕拾取 & UIA 控件树', icon: Monitor },
-            { id: 'templates', label: `图像模板库 (${templates.length})`, icon: Crop },
-            { id: 'ocr', label: 'RapidOCR 文字定位', icon: ScanText },
-            { id: 'browser', label: '浏览器 CDP 接管', icon: Globe },
+            { id: 'uia', label: '屏幕与控件', icon: Monitor },
+            { id: 'templates', label: `图像模板 (${templates.length})`, icon: Crop },
+            { id: 'ocr', label: '文字识别', icon: ScanText },
+            { id: 'browser', label: '浏览器', icon: Globe },
           ].map((t) => {
             const Icon = t.icon
             return (
@@ -233,16 +234,16 @@ export const ScreenToolsView: React.FC<Props> = ({ onNotify }) => {
       </div>
 
       {/* Tab Content */}
-      <div className="flex-1 overflow-y-auto p-6">
+      <div className="flex-1 overflow-y-auto p-3 sm:p-6">
         {subTab === 'uia' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             <div className="lg:col-span-5 space-y-4">
               <div className="af-card p-4 space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="text-sm font-semibold text-white">全能屏幕拾取器</span>
+                  <span className="text-sm font-semibold text-white">屏幕取点</span>
                   <button onClick={runPickPoint} disabled={!!busy} className="af-btn-primary text-xs">
                     {busy === 'pick' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Crosshair className="w-3.5 h-3.5" />}
-                    启动十字准星取点
+                    开始取点
                   </button>
                 </div>
                 {picked && !picked.cancelled && (
@@ -462,10 +463,10 @@ export const ScreenToolsView: React.FC<Props> = ({ onNotify }) => {
               <div className="flex items-center justify-between gap-3 flex-wrap">
                 <div>
                   <h3 className="text-base font-semibold text-white flex items-center gap-2">
-                    <Chrome className="w-5 h-5 text-cyan-400" /> 本机真实浏览器 CDP 接管中心
+                    <Chrome className="w-5 h-5 text-cyan-400" /> 本机真实浏览器中心
                   </h3>
                   <p className="text-xs text-slate-400 mt-1">
-                    以调试端口启动 Chrome/Edge 后，你在里面登录的任何网站（微信网页版、企业后台、电商/社媒、CRM 等）都能被 AutoForge 直接复用登录态无缝操控！
+                    以调试端口启动 Chrome/Edge 后，你在里面登录的任何网站（微信网页版、企业后台、电商/社媒、CRM 等）都能被 Orlume 直接复用登录态无缝操控！
                   </p>
                 </div>
                 <span
@@ -484,12 +485,13 @@ export const ScreenToolsView: React.FC<Props> = ({ onNotify }) => {
                 <button onClick={refreshCDP} className="af-btn-secondary text-xs">
                   <RefreshCw className="w-3.5 h-3.5" /> 检测状态
                 </button>
+                <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={fullscreen} onChange={e => setFullscreen(e.target.checked)}/>启动时全屏</label>
                 <button onClick={() => launchCDPBrowser('chrome')} disabled={!!busy} className="af-btn-primary text-xs">
                   {busy === 'cdp_chrome' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Chrome className="w-3.5 h-3.5" />}
-                  一键启动可接管 Chrome
+                  启动 Chrome
                 </button>
                 <button onClick={() => launchCDPBrowser('msedge')} disabled={!!busy} className="af-btn-secondary text-xs">
-                  启动可接管 Edge
+                  启动 Edge
                 </button>
               </div>
             </div>

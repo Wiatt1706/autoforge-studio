@@ -1,0 +1,99 @@
+.studio-nav {
+  --rail: 224px;
+  width: var(--rail);
+  max-width: 90vw;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: #f6f9f7;
+  color: #182335;
+  border-right: 1px solid #e4e8ef;
+  overflow: hidden;
+  transition: width .21s cubic-bezier(.22,.8,.25,1);
+}
+.studio-nav[data-small=true] { --rail: 66px; }
+.studio-brand { height: 56px; flex: none; padding: 0 17px; display: flex; align-items: center; gap: 10px; }
+.studio-label { white-space: nowrap; transition: opacity .14s .05s; }
+[data-small=true] .studio-label { opacity: 0; pointer-events: none; transition-delay: 0s; }
+.studio-nav section + section { margin-top: 19px; }
+.studio-group {
+  position: relative;
+  display: flex;
+  height: 25px;
+  align-items: center;
+  padding: 0 12px;
+  color: #717e93;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: .05em;
+}
+[data-small=true] .studio-group::after { content: ''; position: absolute; inset: 12px 9px auto; height: 1px; background: #dfe5ed; }
+.studio-link, .settings-item {
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: 39px;
+  gap: 11px;
+  align-items: center;
+  padding: 0 12px;
+  border-radius: 9px;
+  margin: 3px 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: #455369;
+  transition: background-color .14s, color .14s;
+}
+.studio-link svg, .settings-item svg { flex: none; }
+.studio-link:hover, .settings-item:hover { background: #edf0f5; color: #14213a; }
+.studio-link[aria-current], .settings-item[aria-current] { color: #075f54; background: #dcefe8; font-weight: 600; }
+.studio-count { margin-left:auto; font-size:11px; padding:1px 6px; background:#cbece0; color:#075f54; border-radius:6px; }
+.studio-count[data-alert=true] { background:#ffe5e5; color:#ad2334; }
+[data-small=true] .studio-count { position:absolute; top:4px; right:4px; width:7px; height:7px; background:#2768e6; padding:0; overflow:hidden; font-size:0; }
+[data-small=true] .studio-count[data-alert=true] { background:#e34555; }
+.studio-drawer .studio-nav { --rail: 258px; }
+.settings-shell {
+  position:fixed;
+  z-index:69;
+  left:50%;
+  top:50%;
+  transform:translate(-50%,-50%);
+  width:min(944px,95vw);
+  height:min(664px,91dvh);
+  display:flex;
+  background:white;
+  outline:none;
+  color:#192338;
+  border-radius:18px;
+  overflow:hidden;
+  box-shadow:0 26px 88px -22px #10224466, 0 0 0 1px #152e4c0c;
+}
+.settings-sidebar { width:214px; flex:none; background:#f7f9fc; padding:19px 13px; border-right:1px solid #e4e9f0; overflow-y:auto; }
+.settings-pane { overflow-wrap:anywhere; }
+.settings-pane .af-input { border:1px solid #dce2eb; box-shadow:none; border-radius:8px; background:white; font-size:13px; }
+.settings-pane .af-input:focus { border-color:#5789e9; box-shadow:0 0 0 3px #e9f1ff; }
+.settings-pane .af-label { font-size:12px; color:#475569; margin-bottom:6px; }
+.settings-pane > div + div { border-top:1px solid #edf0f5; padding-top:20px; }
+.settings-pane .grid > * { min-width:0; }
+@media(max-width:767px) {
+  .settings-sidebar { display:none; }
+  .settings-shell { width:100%; height:100dvh; border-radius:0; }
+  .settings-pane .flex.items-center.justify-between { flex-wrap:wrap; gap:8px; }
+  .settings-pane .flex.items-center.gap-2 { flex-wrap:wrap; }
+}
+@media(prefers-reduced-motion:no-preference) {
+  .studio-drawer { animation:studio-drawer-in .19s ease-out; }
+  .settings-shell { animation:studio-settings-in .16s ease-out; }
+}
+@media(prefers-reduced-motion:reduce) {
+  .studio-nav, .studio-label { transition:none; }
+}
+@keyframes studio-drawer-in { from { transform:translateX(-100%); } }
+@keyframes studio-settings-in { from { transform:translate(-50%,-48%) scale(.99); opacity:0; } }
+
+.af-input.pl-8, .af-input.pl-7 { padding-left: 2rem; }
+.studio-nav[data-small=true] .studio-link { overflow:hidden; }
+.studio-nav[data-small=true] section:first-child .studio-group::after { display:none; }
+@media(max-width:767px) {
+  .af-segmented.studio-tool-tabs { display:grid; width:100%; grid-template-columns:repeat(2,minmax(0,1fr)); border-radius:14px; }
+  .studio-tool-tabs .af-segmented-item { justify-content:center; padding-inline:4px; }
+}

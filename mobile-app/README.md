@@ -1,4 +1,4 @@
-# AutoForge 伴侣原生 App 工程（Capacitor Android / iOS）
+# Orlume 伴侣原生 App 工程（Capacitor Android / iOS）
 
 本工程直接复用 `frontend/dist` 的毛玻璃伴侣端界面，通过 **Capacitor 6** 封装为可公开分发安装的原生 **Android `.apk` / iOS `.ipa`**。
 

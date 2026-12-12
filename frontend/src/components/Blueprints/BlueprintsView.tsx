@@ -90,6 +90,7 @@ export const BlueprintsView: React.FC<Props> = ({
 }) => {
   const [category, setCategory] = useState('全部')
   const [query, setQuery] = useState('')
+  const [preview, setPreview] = useState(false)
   const [selectedId, setSelectedId] = useState<string>(blueprints[0]?.id || '')
   const [detailTab, setDetailTab] = useState<'structure' | 'guide'>('structure')
   const [busyId, setBusyId] = useState<string>('')
@@ -138,12 +139,12 @@ export const BlueprintsView: React.FC<Props> = ({
   return (
     <div className="h-full flex flex-col overflow-hidden">
       {/* Top Filter & Action Bar */}
-      <div className="px-6 py-3.5 border-b border-white/[0.06] flex items-center justify-between gap-3 flex-wrap">
+      <div className="px-3 sm:px-6 py-3 border-b border-white/[0.06] flex items-center justify-between gap-3 flex-wrap">
         <div className="af-segmented overflow-x-auto max-w-full">
           {categories.map((cat) => (
             <button
               key={cat}
-              onClick={() => setCategory(cat)}
+              onClick={() => {setCategory(cat); setPreview(false)}}
               className={`af-segmented-item shrink-0 ${category === cat ? 'af-segmented-item-active' : ''}`}
             >
               {cat}
@@ -152,13 +153,13 @@ export const BlueprintsView: React.FC<Props> = ({
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="relative w-56">
+          <div className="relative min-w-0 flex-1 sm:w-56">
             <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-2.5" />
             <input
               className="af-input pl-8 py-1.5 text-xs"
               placeholder="搜索案例或能力关键词..."
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => {setQuery(e.target.value); setPreview(false)}}
             />
           </div>
           <button
@@ -167,7 +168,7 @@ export const BlueprintsView: React.FC<Props> = ({
             className="af-btn-secondary text-xs py-1.5 px-3 shrink-0"
           >
             {busyId === '__all__' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <PackagePlus className="w-3.5 h-3.5 text-sky-400" />}
-            一键导入全套案例
+            导入全部
           </button>
         </div>
       </div>
@@ -175,7 +176,7 @@ export const BlueprintsView: React.FC<Props> = ({
       {/* Master-Detail Split */}
       <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
         {/* Left: Blueprint Cards List */}
-        <div className="lg:col-span-5 xl:col-span-5 border-r border-white/[0.06] overflow-y-auto p-5 space-y-3">
+        <div className={`lg:block lg:col-span-5 border-r border-slate-200 overflow-y-auto p-3 sm:p-5 space-y-3 ${preview && activeBp ? 'hidden' : ''}`}>
           {filtered.length === 0 ? (
             <div className="af-card p-10 text-center text-xs text-slate-500">没有匹配的标准案例</div>
           ) : (
@@ -187,7 +188,9 @@ export const BlueprintsView: React.FC<Props> = ({
               return (
                 <div
                   key={bp.id}
-                  onClick={() => setSelectedId(bp.id)}
+                  role="button" tabIndex={0}
+                  onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.click() }}
+                  onClick={() => {setSelectedId(bp.id); setPreview(true)}}
                   className={`p-4 rounded-2xl border cursor-pointer transition duration-150 ${
                     active
                       ? 'bg-[#e8f0fe] border-[#1a73e8]/60 shadow-sm'
@@ -237,7 +240,8 @@ export const BlueprintsView: React.FC<Props> = ({
         </div>
 
         {/* Right: Detailed Architecture & Step/Code Inspector */}
-        <div className="lg:col-span-7 xl:col-span-7 overflow-y-auto p-6">
+        <div className={`lg:block lg:col-span-7 overflow-y-auto p-3 sm:p-6 ${preview && activeBp ? '' : 'hidden'}`}>
+          <button className="lg:hidden text-blue-700 text-xs mb-3" onClick={() => setPreview(false)}>← 返回模板列表</button>
           {!activeBp ? (
             <div className="h-full flex items-center justify-center text-sm text-slate-500">选择左侧案例查看完整步骤与最佳实践</div>
           ) : (

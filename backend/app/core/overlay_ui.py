@@ -1,5 +1,5 @@
 """
-AutoForge Studio — Modern Anti-Aliased Canvas Floating UI (Zero Retro Win32 Widgets)
+Orlume Studio — Modern Anti-Aliased Canvas Floating UI (Zero Retro Win32 Widgets)
 ====================================================================================
 - 2x-Supersampled Pillow (LANCZOS) anti-aliased pill buttons, custom geometric vector
   icons, shadcn-style toggle switches, segmented pill controls, and rounded input boxes.
@@ -679,7 +679,7 @@ def _open_inline_cropper(root: Any, on_done: Callable[[dict[str, Any]], None], s
     dimmed = ImageEnhance.Brightness(img).enhance(0.45)
 
     win = tk.Toplevel(root)
-    win.title("AutoForge 区域框选")
+    win.title("Orlume 区域框选")
     win.overrideredirect(True)
     win.attributes("-topmost", True)
     win.geometry(f"{vw}x{vh}+{vx}+{vy}")
@@ -831,7 +831,7 @@ def _open_inline_point_picker(root: Any, on_done: Callable[[dict[str, Any]], Non
     dimmed = ImageEnhance.Brightness(img).enhance(0.82)
 
     win = tk.Toplevel(root)
-    win.title("AutoForge 屏幕拾取")
+    win.title("Orlume 屏幕拾取")
     win.overrideredirect(True)
     win.attributes("-topmost", True)
     win.geometry(f"{vw}x{vh}+{vx}+{vy}")
@@ -975,7 +975,7 @@ def main_hud_light(workflow_name: str, api_base: str, run_id: str) -> None:
     import tkinter as tk
 
     root = tk.Tk()
-    root.title("AutoForge 运行中")
+    root.title("Orlume 运行中")
     root.overrideredirect(True)
     root.attributes("-topmost", True)
     root.configure(bg=C_BG)
@@ -1234,22 +1234,24 @@ def main_recorder_pill_light(api_base: str) -> None:
     import tkinter as tk
 
     root = tk.Tk()
-    root.title("AutoForge 录制悬浮条")
+    root.title("Orlume 录制悬浮条")
     root.overrideredirect(True)
     root.attributes("-topmost", True)
     root.configure(bg=C_BG)
 
     sw = root.winfo_screenwidth()
     sh = root.winfo_screenheight()
-    pill_h = 52
     # Width adapts dynamically as pills appear/update
     root.geometry(f"+{max(12, (sw - 860) // 2)}+12")
 
     outer = tk.Frame(root, bg=C_BG, highlightbackground=C_BORDER, highlightthickness=1)
     outer.pack(fill="both", expand=True)
 
-    bar = tk.Frame(outer, bg=C_BG, padx=10, pady=9)
-    bar.pack(fill="both", expand=True)
+    bar = tk.Frame(outer, bg=C_BG, padx=9, pady=6)
+    bar.pack(fill="x")
+    tk.Frame(outer, height=1, bg=C_BORDER).pack(fill="x", padx=10)
+    tools = tk.Frame(outer, bg=C_BG, padx=6, pady=4)
+    tools.pack(fill="x")
 
     # Magnetic edge-snapping drag handle (glides attached docked tab drawer smoothly along with toolbar!)
     drag = {"x": 0, "y": 0}
@@ -1327,13 +1329,13 @@ def main_recorder_pill_light(api_base: str) -> None:
     }
     dot_canvas.create_image(0, 0, anchor="nw", image=dot_imgs["rec_on"])
 
-    count_lbl = tk.Label(left_box, text="0 步", fg=C_INK, bg=C_BG, font=(UI_FONT, 9, "bold"), cursor="fleur")
+    count_lbl = tk.Label(left_box, text="录制中 · 0 步", fg=C_INK, bg=C_BG, font=(UI_FONT, 9, "bold"), cursor="fleur")
     count_lbl.pack(side="left", padx=(0, 6))
     count_lbl.bind("<Button-1>", start_drag)
     count_lbl.bind("<B1-Motion>", do_drag)
     count_lbl.bind("<ButtonRelease-1>", end_drag)
 
-    step_lbl = tk.Label(left_box, text="请操作目标窗口", fg=C_MUTED, bg=C_BG, font=(UI_FONT, 8), width=15, anchor="w", cursor="fleur")
+    step_lbl = tk.Label(left_box, text="请操作目标窗口", fg=C_MUTED, bg=C_BG, font=(UI_FONT, 8), width=20, anchor="w", cursor="fleur")
     step_lbl.pack(side="left")
     step_lbl.bind("<Button-1>", start_drag)
     step_lbl.bind("<B1-Motion>", do_drag)
@@ -1357,60 +1359,91 @@ def main_recorder_pill_light(api_base: str) -> None:
         "extract_seq": 0,
     }
 
-    def post_bg(path: str, payload: Optional[dict] = None, cb: Any = None, timeout: float = 15.0):
-        def _go():
-            res = None
-            try:
-                res = http.post_json(path, payload or {}, timeout=timeout)
-            except Exception:
-                pass
-            if cb and not state["stopping"]:
-                try:
-                    root.after(0, lambda: cb(res))
-                except Exception:
-                    pass
-        threading.Thread(target=_go, daemon=True).start()
+    def notice(message):
+        state["notice_until"] = time.monotonic() + 4
+        step_lbl.config(text=message, fg=C_RED_INK)
 
-    def pause_for_modal(sync: bool = False):
-        state["modal_open"] = True
-        if sync:
+    def post_bg(path: str, payload=None, cb=None, timeout=15.0):
+        cancel = path.endswith("/cancel-live-approval")
+        if not cancel:
+            if state.get("busy"):
+                return
+            state["busy"] = True
+
+        def complete(result):
+            if cancel or state["stopping"]:
+                return
+            state["busy"] = False
+            if result is None:
+                if not active_drawer["win"]:
+                    state["modal_open"] = False
+                notice("操作失败，请核对步骤")
+            elif cb:
+                cb(result)
+
+        def send():
             try:
-                http.post_json("/api/tools/recorder/pause", timeout=2.0)
+                result = http.post_json(path, payload or {}, timeout=timeout)
             except Exception:
-                pass
-        else:
-            post_bg("/api/tools/recorder/pause", timeout=3.0)
+                result = None
+            if not state["stopping"]:
+                root.after(0, complete, result)
+        threading.Thread(target=send, daemon=True).start()
+
+    def open_tool(command):
+        if state.get("busy") or state["stopping"] or state.get("save_failed"):
+            return
+        if state["modal_open"]:
+            if active_drawer["win"]:
+                command()
+            return
+
+        def ready(status):
+            if not status.get("paused"):
+                notice("未能暂停录制")
+                return
+            state.update(modal_open=True, paused=True, branch_count=status.get("branch_count", 0), restore_pause=status.get("was_paused", False),
+                         recent_steps=status.get("recent_steps", []), scope_stack=status.get("scope_stack", []),
+                         active_scope=status.get("active_scope"), live_vars=status.get("live_vars", {}))
+            step_lbl.config(text="正在编辑步骤", fg=C_MUTED)
+            command()
+        post_bg("/api/tools/recorder/pause", cb=ready)
 
     def resume_after_modal():
+        if not state["modal_open"] or active_drawer.get("win"):
+            return
         state["modal_open"] = False
-        if not state["stopping"]:
-            post_bg("/api/tools/recorder/resume", timeout=3.0)
+        if not state["stopping"] and not state.get("restore_pause"):
+            post_bg("/api/tools/recorder/resume", cb=lambda st: state.update(paused=st["paused"]))
 
     def finish_recording():
-        if state["stopping"]:
+        if state["stopping"] or state.get("busy"):
+            return
+        if state["modal_open"]:
+            notice("请先关闭工具面板")
             return
         state["stopping"] = True
-        close_active_drawer(resume=False)
-        try:
-            root.withdraw()
-        except Exception:
-            pass
+        step_lbl.config(text="正在保存…", fg=C_MUTED)
 
-        def _stop():
+        def retry():
+            state["stopping"] = False
+            notice("保存未确认，请重试")
+            poll_status()
+
+        def stop():
             try:
-                http.post_json("/api/tools/recorder/stop", timeout=5.0)
+                http.post_json("/api/tools/recorder/stop", timeout=20)
             except Exception:
-                pass
-            finally:
-                http.close()
-                try:
-                    root.after(0, root.quit)
-                except Exception:
-                    pass
+                root.after(0, retry)
+                return
+            root.after(0, root.quit)
 
-        threading.Thread(target=_stop, daemon=True).start()
+        threading.Thread(target=stop, daemon=True).start()
 
     def exit_branch():
+        if state["modal_open"]:
+            notice("请先关闭工具面板")
+            return
         def _after_pop(res):
             depth_now = len((res or {}).get("scope_stack") or [])
             msg = f"已返回第 {depth_now} 层" if depth_now > 0 else "已退回主流程"
@@ -1418,6 +1451,9 @@ def main_recorder_pill_light(api_base: str) -> None:
         post_bg("/api/tools/recorder/scope", {"action": "pop"}, _after_pop)
 
     def switch_if_branch():
+        if state["modal_open"]:
+            notice("请先关闭工具面板")
+            return
         def _after_sw(res):
             sc = (res or {}).get("active_scope") or {}
             br = sc.get("branch", "")
@@ -1453,30 +1489,6 @@ def main_recorder_pill_light(api_base: str) -> None:
         padx=9,
         bold=True,
     )
-
-    # Dynamic live-extracted result quick badge (appears when >= 1 variable extracted!)
-    def open_quick_vars():
-        open_data_var_popover(prefer_extracted=True)
-
-    var_quick_pill = CanvasPillButton(
-        bar,
-        text="已提 1 项",
-        command=open_quick_vars,
-        icon="spark",
-        bg=C_BLUE_TINT,
-        hover_bg="#DBEAFE",
-        fg=C_BLUE_INK,
-        border=C_BLUE_BORDER,
-        height=28,
-        radius=14,
-        padx=9,
-        bold=True,
-    )
-
-    def _sep():
-        tk.Frame(bar, bg=C_BORDER, width=1, height=22).pack(side="left", padx=7)
-
-    _sep()
 
     # ---- Tab-Docked Auto-Switching Topmost Popover Drawer Factory ----
     def _highlight_tab(active_kind: Optional[str]):
@@ -1520,13 +1532,10 @@ def main_recorder_pill_light(api_base: str) -> None:
         - Moves synchronously when dragging the toolbar
         - Highlights its parent toolbar button as an active tab!
         """
-        already_paused = state["modal_open"]
         close_active_drawer(resume=False)
-        if not already_paused:
-            pause_for_modal()
 
         dlg = tk.Toplevel(root)
-        dlg.title(f"AutoForge 调试面板 · {title}")
+        dlg.title(f"Orlume 调试面板 · {title}")
         dlg.overrideredirect(True)
         dlg.attributes("-topmost", True)
         dlg.configure(bg=C_BG)
@@ -1545,12 +1554,12 @@ def main_recorder_pill_light(api_base: str) -> None:
         tk.Frame(card, bg=accent_color, height=2).pack(fill="x")
 
         # Clean compact header (dragging moves BOTH bar + docked drawer together!)
-        hdr = tk.Frame(card, bg=C_SUB, padx=16, pady=10)
+        hdr = tk.Frame(card, bg=C_SUB, padx=16, pady=8)
         hdr.pack(fill="x")
 
         tcol = tk.Frame(hdr, bg=C_SUB)
         tcol.pack(side="left", fill="x", expand=True)
-        tk.Label(tcol, text=title, fg=C_INK, bg=C_SUB, font=(UI_FONT, 9, "bold"), anchor="w").pack(fill="x")
+        tk.Label(tcol, text=title, fg=C_INK, bg=C_SUB, font=(UI_FONT, 10, "bold"), anchor="w").pack(fill="x")
         if subtitle:
             tk.Label(tcol, text=subtitle, fg=C_MUTED, bg=C_SUB, font=(UI_FONT, 8), anchor="w").pack(fill="x", pady=(1, 0))
 
@@ -1617,8 +1626,8 @@ def main_recorder_pill_light(api_base: str) -> None:
 
         dlg, body, footer, close_holder, finalize_size = create_popover_sheet(
             "extract",
-            "提取操作结果并复用",
-            "抓下当前屏幕/网页返回的数据存为变量，接下来按 Ctrl+V 或点变量胶囊即可动态填入",
+            "提取结果",
+            "选择来源，预览后保存为变量",
             width=530,
             accent_color=C_CYAN_INK,
         )
@@ -1656,11 +1665,11 @@ def main_recorder_pill_light(api_base: str) -> None:
         dlg.bind("<Escape>", lambda _e: close_me(resume=True))
 
         # Step A: 3 Clean Clickable Source Cards
-        tk.Label(body, text="1. 选择怎么抓取当前结果（点一下立刻抓取预览）", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 6))
+        tk.Label(body, text="1. 选择来源", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 6))
         cards_row = tk.Frame(body, bg=C_BG)
         cards_row.pack(fill="x", pady=(0, 10))
 
-        preview_status = tk.Label(body, text="点击上方任一方式，立即抓取并预览结果", fg=C_MUTED, bg=C_BG, font=(UI_FONT, 8), anchor="w")
+        preview_status = tk.Label(body, text="选择来源后可预览", fg=C_MUTED, bg=C_BG, font=(UI_FONT, 8), anchor="w")
 
         # Live preview panel
         preview_box = tk.Frame(body, bg=C_SUB, highlightbackground=C_BORDER, highlightthickness=1, padx=10, pady=8)
@@ -1674,7 +1683,7 @@ def main_recorder_pill_light(api_base: str) -> None:
                     preview_val_lbl.config(text=cleaned[:260], fg=C_INK, bg=C_BLUE_TINT)
                     preview_box.config(highlightbackground=C_BLUE_BORDER, bg=C_BLUE_TINT)
                 else:
-                    preview_val_lbl.config(text="（已执行抓取，但内容为空，可重新框选或调整清洗规则）", fg=C_AMBER_INK, bg=C_AMBER_TINT)
+                    preview_val_lbl.config(text="内容为空，请重选范围或更换规则", fg=C_AMBER_INK, bg=C_AMBER_TINT)
                     preview_box.config(highlightbackground=C_AMBER_BORDER, bg=C_AMBER_TINT)
 
         def run_ocr_crop():
@@ -1820,7 +1829,7 @@ def main_recorder_pill_light(api_base: str) -> None:
                     root.after(0, lambda: (
                         dlg.deiconify() if send_copy else None,
                         dlg.lift(),
-                        preview_status.config(text="✓ 已读取剪贴板内容，可存入变量供后续使用", fg=C_GREEN_INK),
+                        preview_status.config(text="✓ 已读取剪贴板", fg=C_GREEN_INK),
                         refresh_preview(),
                         finalize_size(),
                     ))
@@ -1834,7 +1843,7 @@ def main_recorder_pill_light(api_base: str) -> None:
 
         CanvasPillButton(
             cards_row,
-            text="框选屏幕识字（通用推荐）",
+            text="框选识字",
             icon="extract",
             command=run_ocr_crop,
             bg=C_BLUE_TINT,
@@ -1879,7 +1888,7 @@ def main_recorder_pill_light(api_base: str) -> None:
         preview_box.pack(fill="x", pady=(0, 10))
 
         # Step B: Live Clean-Mode Segmented Pill
-        tk.Label(body, text="2. 数据清洗（自动去掉多余空格或只留编号/数字）", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 5))
+        tk.Label(body, text="2. 保留内容", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 5))
         clean_seg = CanvasSegmentControl(
             body,
             options=[
@@ -2007,13 +2016,13 @@ def main_recorder_pill_light(api_base: str) -> None:
             return
         cur_depth = len(state.get("scope_stack") or [])
         subtitle = (
-            f"当前已位于第 {cur_depth} 层内，本次新建的循环将自动嵌套进当前层！"
+            f"嵌套在第 {cur_depth} 层中"
             if cur_depth > 0
-            else "支持遍历动态数据池搜索、遍历页面卡片（点开或卡片内填值）以及任意多层嵌套循环"
+            else "选择要重复处理的数据或页面元素"
         )
         dlg, body, footer, close_holder, finalize_size = create_popover_sheet(
             "loop_list",
-            f"新建循环（第 {cur_depth + 1} 层）" if cur_depth > 0 else "万能循环设计器（数据池 · 卡片 · 嵌套）",
+            f"新建循环（第 {cur_depth + 1} 层）" if cur_depth > 0 else "添加循环",
             subtitle,
             width=556,
             accent_color=C_GREEN_INK,
@@ -2100,7 +2109,7 @@ def main_recorder_pill_light(api_base: str) -> None:
 
         pool_preview_lbl = tk.Label(
             tab_pool,
-            text="进入循环后会自动载入首条样本到「用变量」，直接点击搜索框再用 {{row.字段}} 即可边录边搜！",
+            text="点击输入框，从「变量」填入 {{row.字段}}",
             fg=C_BLUE_INK,
             bg=C_BLUE_TINT,
             font=(UI_FONT, 8),
@@ -2121,7 +2130,7 @@ def main_recorder_pill_light(api_base: str) -> None:
             if not pls:
                 tk.Label(
                     pool_list_box,
-                    text="暂无数据池 · 可在主界面「协助与数据」创建清单，或切到右侧「文本清单」直接粘贴多行关键词",
+                    text="暂无数据池，可切到「文本清单」粘贴内容",
                     fg=C_MUTED, bg=C_SUB, font=(UI_FONT, 8), anchor="w", wraplength=490, justify="left",
                 ).pack(fill="x", pady=4)
                 finalize_size()
@@ -2214,7 +2223,7 @@ def main_recorder_pill_light(api_base: str) -> None:
         web_card.pack(fill="x", pady=(0, 5))
         web_info = tk.Label(
             web_card,
-            text="点第 1 张卡片 → 再点第 2 张卡片，自动适配普通浏览器 / CDP / 桌面列表",
+            text="依次点击前两张卡片",
             fg=C_SEC, bg=C_SUB, font=(UI_FONT, 8), anchor="w", wraplength=355, justify="left",
         )
         web_info.pack(side="left", fill="x", expand=True)
@@ -2400,7 +2409,7 @@ def main_recorder_pill_light(api_base: str) -> None:
         # Sub-tab 2.4: Irregular/Grid step
         grid_card = tk.Frame(sub_grid, bg=C_SUB, highlightbackground=C_BORDER, highlightthickness=1, padx=10, pady=8)
         grid_card.pack(fill="x")
-        grid_info = tk.Label(grid_card, text="点选第 1、2 张卡片，纵向列表自动开启不等高聚类防漂移", fg=C_SEC, bg=C_SUB, font=(UI_FONT, 8), anchor="w")
+        grid_info = tk.Label(grid_card, text="依次点选前两张卡片", fg=C_SEC, bg=C_SUB, font=(UI_FONT, 8), anchor="w")
         grid_info.pack(side="left", fill="x", expand=True)
 
         def pick_two_grid_pts():
@@ -2526,7 +2535,7 @@ def main_recorder_pill_light(api_base: str) -> None:
         sub_web.pack(fill="x", pady=(6, 4), before=card_behavior_box)
 
         # ==================== TOP TAB 3: QUICK TEXT LINES LIST LOOP ====================
-        tk.Label(tab_lines, text="粘贴要遍历搜索/处理的清单（每行一条，支持动态逐条填入输入框）", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 4))
+        tk.Label(tab_lines, text="粘贴清单，每行一条", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 4))
         lines_frame = tk.Frame(tab_lines, bg=C_BG, highlightbackground=C_BORDER, highlightthickness=1)
         lines_frame.pack(fill="x", pady=(0, 8))
         lines_text = tk.Text(lines_frame, height=4, bg=C_BG, fg=C_INK, insertbackground=C_BLUE, relief="flat", bd=0, font=(MONO_FONT, 9), padx=8, pady=6)
@@ -2766,7 +2775,7 @@ def main_recorder_pill_light(api_base: str) -> None:
                 lambda _r: (
                     step_lbl.config(
                         text=(
-                            f"已入循环：点「用变量」可填数据"
+                            f"已进入循环，可填入变量"
                             if tt in ("data_pool", "text_lines")
                             else ("卡片内录制：请在第1张卡内操作" if (tt == "cards" and ls["card_action"] == "in_card") else "循环中：请示范处理第1项")
                         ),
@@ -2785,7 +2794,6 @@ def main_recorder_pill_light(api_base: str) -> None:
     # ========================================================================
     def quick_image_click():
         close_active_drawer(resume=False)
-        pause_for_modal(sync=True)
         root.withdraw()
 
         def _on_cropped(res: dict[str, Any]):
@@ -2832,11 +2840,11 @@ def main_recorder_pill_light(api_base: str) -> None:
 
         dlg, body, footer, close_holder, finalize_size = create_popover_sheet(
             "vision",
-            "条件判断 / 分支控制",
+            "添加条件",
             (
-                "当前位于循环内：可按当前卡片文字/画面筛选，符合条件才执行，否则跳过或走其他步骤"
+                "按当前项的文字或画面判断"
                 if in_any_loop
-                else "免写代码设置判断条件，支持录制「满足 / 否则」双分支，以及屏幕找字点击"
+                else "选择判断依据，再录制分支动作"
             ),
             width=548,
             accent_color=C_BLUE,
@@ -2974,7 +2982,7 @@ def main_recorder_pill_light(api_base: str) -> None:
         # --- Cond Tab 3: Live Screen / Card Image ---
         img_row = tk.Frame(tab_img, bg=C_SUB, highlightbackground=C_BORDER, highlightthickness=1, padx=10, pady=8)
         img_row.pack(fill="x", pady=(0, 6))
-        c_img_lbl = tk.Label(img_row, text="框选用于条件判断的标志图标/徽章", fg=C_SEC, bg=C_SUB, font=(UI_FONT, 8), anchor="w")
+        c_img_lbl = tk.Label(img_row, text="框选识别目标", fg=C_SEC, bg=C_SUB, font=(UI_FONT, 8), anchor="w")
         c_img_lbl.pack(side="left", fill="x", expand=True)
 
         def _crop_cond_img():
@@ -3001,7 +3009,7 @@ def main_recorder_pill_light(api_base: str) -> None:
         img_card_sw.pack(fill="x", pady=(6, 0))
 
         # --- Cond Tab 4: Quick OCR Click ---
-        tk.Label(tab_ocr_click, text="查找屏幕文字并立即点击（如：确认、下一步、发送）", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 4))
+        tk.Label(tab_ocr_click, text="要点击的文字", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 4))
         ocr_in = RoundedInput(tab_ocr_click, initial="")
         ocr_in.pack(fill="x", pady=(0, 6))
         ocr_live_toggle = CanvasToggleSwitch(tab_ocr_click, "插入后立即识别并点击它，无缝进入下一步", initial=True)
@@ -3009,7 +3017,7 @@ def main_recorder_pill_light(api_base: str) -> None:
 
         # --- Shared "When Condition Matches, What Should Happen?" Action Selector ---
         tk.Frame(action_box, bg=C_BORDER, height=1).pack(fill="x", pady=(4, 7))
-        tk.Label(action_box, text="满足条件时做什么？（支持切「否则」分支录制备选步骤）", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 4))
+        tk.Label(action_box, text="满足条件时", fg=C_SEC, bg=C_BG, font=(UI_FONT, 8, "bold"), anchor="w").pack(fill="x", pady=(0, 4))
 
         def _refresh_confirm_lbl():
             lbl_map = {
@@ -3169,8 +3177,8 @@ def main_recorder_pill_light(api_base: str) -> None:
             return
         dlg, body, footer, close_holder, finalize_size = create_popover_sheet(
             "vars",
-            "插入动态变量 / 数据池",
-            "支持搜索过滤与海量数据池 · 点选任意一行立即填入当前焦点框",
+            "插入数据",
+            "点击一行，填入当前输入框",
             width=540,
             accent_color=C_GREEN_INK,
         )
@@ -3449,36 +3457,38 @@ def main_recorder_pill_light(api_base: str) -> None:
                     sample = pl.get("sample_value")
                     fields = pl.get("fields") or []
                     pop_step = {"name": f"从数据池「{pname}」取一条", "type": "pool_pop", "params": {"pool_name": pname, "save_to": "pool_item", "on_empty": "skip_remaining"}}
+                    current = pl.get("loop_var") if pl.get("mode") == "consume_once" else None
+                    variable = current or "pool_item"
                     if fields and isinstance(sample, dict):
                         for f in fields:
                             sval = str(sample.get(f, ""))
                             s_short = sval.replace("\n", " ")[:32]
                             items.append({
                                 "cat": "pool",
-                                "badge": "数据池",
+                                "badge": "本轮" if current else "数据池",
                                 "badge_bg": C_GREEN_TINT,
                                 "badge_fg": C_GREEN_INK,
                                 "title": f"{pname}.{f}",
                                 "preview": f"余 {avail} 条 · 首条：{s_short}" if s_short else f"余 {avail} 条",
-                                "expr": f"{{{{pool_item.{f}}}}}",
+                                "expr": f"{{{{{variable}.{f}}}}}",
                                 "live_val": sval,
-                                "label": f"pool_item.{f}",
-                                "extra_steps": [pop_step],
+                                "label": f"{variable}.{f}",
+                                "extra_steps": None if current else [pop_step],
                             })
                     else:
                         sval = str(sample or "")
                         s_short = sval.replace("\n", " ")[:32]
                         items.append({
                             "cat": "pool",
-                            "badge": "数据池",
+                            "badge": "本轮" if current else "数据池",
                             "badge_bg": C_GREEN_TINT,
                             "badge_fg": C_GREEN_INK,
                             "title": f"{pname}",
                             "preview": f"余 {avail} 条 · 首条：{s_short}" if s_short else f"余 {avail} 条",
-                            "expr": "{{pool_item}}",
+                            "expr": "{{" + variable + "}}",
                             "live_val": sval,
                             "label": pname,
-                            "extra_steps": [pop_step],
+                            "extra_steps": None if current else [pop_step],
                         })
 
                 # 3. Global Variables & Secrets (NO hard [:8] cap!)
@@ -3527,8 +3537,8 @@ def main_recorder_pill_light(api_base: str) -> None:
             return
         dlg, body, footer, close_holder, finalize_size = create_popover_sheet(
             "mobile",
-            "远程手机协助 / 验证码回填",
-            "截取屏幕区域发到手机伴侣端，手机回复后自动填入当前输入框并继续录",
+            "手机协助",
+            "发送截图，自动回填手机回复",
             width=490,
             accent_color=C_VIOLET_INK,
         )
@@ -3559,7 +3569,7 @@ def main_recorder_pill_light(api_base: str) -> None:
 
         rg_row = tk.Frame(body, bg=C_SUB, highlightbackground=C_BORDER, highlightthickness=1, padx=10, pady=7)
         rg_row.pack(fill="x", pady=(0, 8))
-        rg_lbl = tk.Label(rg_row, text="截图范围：全屏（推荐点右侧框选验证码区域）", fg=C_SEC, bg=C_SUB, font=(UI_FONT, 8), anchor="w")
+        rg_lbl = tk.Label(rg_row, text="截图范围 · 全屏", fg=C_SEC, bg=C_SUB, font=(UI_FONT, 8), anchor="w")
         rg_lbl.pack(side="left", fill="x", expand=True)
 
         def crop_apr():
@@ -3588,10 +3598,12 @@ def main_recorder_pill_light(api_base: str) -> None:
         )
         apr_mode_seg.pack(anchor="w", pady=(0, 8))
 
-        status_lbl = tk.Label(body, text="点击右下角「发手机并等待」后，手机端将立刻弹出截图卡片", fg=C_MUTED, bg=C_BG, font=(UI_FONT, 8), anchor="w")
+        status_lbl = tk.Label(body, text="发送前请检查截图范围", fg=C_MUTED, bg=C_BG, font=(UI_FONT, 8), anchor="w")
         status_lbl.pack(fill="x")
 
         def send_live():
+            if apr_state["waiting"]:
+                return
             apr_state["waiting"] = True
             status_lbl.config(text="已推送到手机，等待手机端回复中...", fg=C_VIOLET_INK)
             t = apr_mode_seg.get()
@@ -3613,6 +3625,8 @@ def main_recorder_pill_light(api_base: str) -> None:
                     apr = res.get("approval") or {}
                     def _finish():
                         apr_state["waiting"] = False
+                        if active_drawer["win"] is not dlg:
+                            return
                         close_me(resume=False)
                         if apr.get("approved"):
                             post_bg(
@@ -3629,10 +3643,15 @@ def main_recorder_pill_light(api_base: str) -> None:
                                 lambda _r: resume_after_modal(),
                             )
                         else:
+                            notice("手机已拒绝，未插入")
                             resume_after_modal()
                     root.after(0, _finish)
                 except Exception:
-                    root.after(0, lambda: close_me(resume=True))
+                    def failed():
+                        if active_drawer["win"] is dlg:
+                            apr_state["waiting"] = False
+                            status_lbl.config(text="未收到手机回复，请检查连接后重试", fg=C_RED_INK)
+                    root.after(0, failed)
 
             threading.Thread(target=_go, daemon=True).start()
 
@@ -3640,162 +3659,110 @@ def main_recorder_pill_light(api_base: str) -> None:
         CanvasPillButton(footer, "发手机并等待回填", send_live, icon="phone", bg=C_BLUE, hover_bg=C_BLUE_HOVER, fg="#FFFFFF", parent_bg=C_SUB, height=30, radius=15, padx=16, bold=True).pack(side="right")
         finalize_size()
 
-    # ---- Assemble the 5 First-Class Anti-Aliased Tool Tabs on the Bar ----
-    extract_btn = CanvasPillButton(
-        bar,
-        text="提取结果",
-        icon="extract",
-        command=open_extract_popover,
-        bg=C_CYAN_TINT,
-        hover_bg="#CFFAFE",
-        fg=C_CYAN_INK,
-        border=C_CYAN_BORDER,
-        height=32,
-        radius=16,
-        padx=11,
-        bold=True,
-    )
-    extract_btn.pack(side="left", padx=(0, 5))
-    tab_buttons["extract"] = (extract_btn, {"bg": C_CYAN_TINT, "hover_bg": "#CFFAFE", "fg": C_CYAN_INK, "border": C_CYAN_BORDER, "bold": True})
+    def open_steps():
+        if active_drawer["kind"] == "steps":
+            close_active_drawer()
+            return
+        stack = state["scope_stack"]
+        branch = {"loop": "循环内", "then": "条件满足", "else": "否则"}
+        path = "  /  ".join(["主流程"] + [branch.get(f["branch"], "子步骤") for f in stack])
+        dlg, body, footer, close, resize = create_popover_sheet(
+            "steps", "最近步骤", path, width=480)
+        close["fn"] = close_active_drawer
+        dlg.bind("<Escape>", lambda _: close_active_drawer())
+        recent = state["recent_steps"]
+        if not recent:
+            tk.Label(body, bg=C_BG, fg=C_MUTED, text="切到目标窗口，点击或输入即可录制", pady=14).pack()
+        for index, step in enumerate(recent, max(1, state["branch_count"] - len(recent) + 1)):
+            selected = step is recent[-1]
+            bg = C_BLUE_TINT if selected else C_BG
+            row = tk.Frame(body, bg=bg, padx=8, pady=4)
+            row.pack(fill="x", pady=1)
+            tk.Label(row, text=f"{index:02}", font=("Consolas", 10), fg=C_BLUE_INK if selected else C_MUTED, bg=bg).pack(side="left")
+            tk.Label(row, text=step["name"].replace("\n", " ")[:31], font=(UI_FONT, 9),
+                     bg=bg, fg=C_INK, anchor="w").pack(side="left", padx=12)
 
-    loop_list_btn = CanvasPillButton(
-        bar,
-        text="循环",
-        icon="loop",
-        command=open_loop_list_popover,
-        bg=C_GREEN_TINT,
-        hover_bg="#DCFCE7",
-        fg=C_GREEN_INK,
-        icon_color=C_GREEN_INK,
-        border=C_GREEN_BORDER,
-        height=32,
-        radius=16,
-        padx=10,
-        bold=True,
-    )
-    loop_list_btn.pack(side="left", padx=(0, 5))
-    tab_buttons["loop_list"] = (loop_list_btn, {"bg": C_GREEN_TINT, "hover_bg": "#DCFCE7", "fg": C_GREEN_INK, "border": C_GREEN_BORDER, "bold": True})
+        def insert(name, kind, params):
+            close_active_drawer(resume=False)
+            if kind == "wait":
+                name = f"等待 {name}"
+            post_bg("/api/tools/recorder/insert-step",
+                    {"steps": [{"name": name, "type": kind, "params": params}]},
+                    lambda _: resume_after_modal())
 
-    vision_btn = CanvasPillButton(
-        bar,
-        text="条件判断",
-        icon="eye",
-        command=open_vision_popover,
-        bg=C_AMBER_TINT,
-        hover_bg="#FEF3C7",
-        fg=C_AMBER_INK,
-        icon_color=C_AMBER_INK,
-        border=C_AMBER_BORDER,
-        height=32,
-        radius=16,
-        padx=10,
-        bold=True,
-    )
-    vision_btn.pack(side="left", padx=(0, 5))
-    tab_buttons["vision"] = (vision_btn, {"bg": C_AMBER_TINT, "hover_bg": "#FEF3C7", "fg": C_AMBER_INK, "border": C_AMBER_BORDER, "bold": True})
+        def choices(label, options):
+            row = tk.Frame(body, bg=C_BG)
+            row.pack(fill="x", pady=(10, 0))
+            tk.Label(row, text=label, font=(UI_FONT, 8), fg=C_SEC, bg=C_BG, width=9, anchor="w").pack(side="left")
+            for name, kind, params in options:
+                CanvasPillButton(row, text=name, bg=C_SUB, border=C_BORDER, radius=8,
+                                 command=lambda n=name, k=kind, p=params: insert(n, k, p)).pack(side="left", padx=3)
 
-    CanvasPillButton(
-        bar,
-        text="找图点",
-        icon="crop",
-        command=quick_image_click,
-        bg=C_BG,
-        hover_bg=C_MUTED_BG,
-        fg=C_INK,
-        icon_color=C_AMBER_INK,
-        border=C_BORDER,
-        height=32,
-        radius=16,
-        padx=10,
-    ).pack(side="left", padx=(0, 5))
+        tk.Frame(body, bg=C_BORDER, height=1).pack(fill="x", pady=(10, 0))
+        choices("插入等待", [(f"{ms / 1000:g} 秒", "wait", {"ms": ms, "smart_wait": False})
+                             for ms in (500, 1000, 2000, 5000)])
+        if any(f["branch"] == "loop" for f in stack):
+            choices("循环控制", [("跳过本轮", "loop_control", {"action": "continue"}),
+                                 ("结束循环", "loop_control", {"action": "break"})])
+        tk.Label(footer, text="插入后仅在回放时执行", bg=C_SUB, fg=C_MUTED, font=(UI_FONT, 8)).pack(side="left")
+        if state["live_vars"]:
+            suggest, action = "填入变量", lambda: open_data_var_popover(True)
+        elif recent and recent[-1]["type"] == "mouse_click":
+            suggest, action = "提取结果", open_extract_popover
+        else:
+            suggest, action = "添加条件", open_vision_popover
+        CanvasPillButton(footer, text=suggest, icon="spark", command=action, bg=C_BLUE_TINT,
+                         fg=C_BLUE_INK, parent_bg=C_SUB, radius=8).pack(side="right")
+        resize()
 
-    vars_btn = CanvasPillButton(
-        bar,
-        text="用变量",
-        icon="pool",
-        command=lambda: open_data_var_popover(False),
-        bg=C_BG,
-        hover_bg=C_MUTED_BG,
-        fg=C_INK,
-        icon_color=C_GREEN_INK,
-        border=C_BORDER,
-        height=32,
-        radius=16,
-        padx=10,
-    )
-    vars_btn.pack(side="left", padx=(0, 5))
-    tab_buttons["vars"] = (vars_btn, {"bg": C_BG, "hover_bg": C_MUTED_BG, "fg": C_INK, "border": C_BORDER, "bold": False})
+    def toggle_pause():
+        if state.get("save_failed"):
+            return
+        if state["modal_open"]:
+            notice("请先关闭工具面板")
+            return
+        path = "resume" if state["paused"] else "pause"
+        post_bg("/api/tools/recorder/" + path, cb=lambda st: state.update(paused=st["paused"]))
 
-    mobile_btn = CanvasPillButton(
-        bar,
-        text="手机协助",
-        icon="phone",
-        command=open_mobile_popover,
-        bg=C_BG,
-        hover_bg=C_MUTED_BG,
-        fg=C_INK,
-        icon_color=C_VIOLET_INK,
-        border=C_BORDER,
-        height=32,
-        radius=16,
-        padx=10,
-    )
-    mobile_btn.pack(side="left")
-    tab_buttons["mobile"] = (mobile_btn, {"bg": C_BG, "hover_bg": C_MUTED_BG, "fg": C_INK, "border": C_BORDER, "bold": False})
+    def undo():
+        if state["modal_open"]:
+            notice("请先关闭工具面板")
+            return
+        post_bg("/api/tools/recorder/undo")
 
-    _sep()
+    CanvasPillButton(bar, text="完成", icon="check", command=finish_recording, radius=9,
+                     bg=C_BLUE, hover_bg=C_BLUE_HOVER, fg="#FFFFFF", bold=True).pack(side="right")
+    pause_btn = CanvasPillButton(bar, text="暂停", icon="pause", command=toggle_pause,
+                                 fg=C_SEC, radius=8, padx=9)
+    pause_btn.pack(side="right", padx=3)
+    CanvasPillButton(bar, text="撤销", icon="undo", command=undo, radius=8,
+                     fg=C_SEC, padx=9).pack(side="right")
 
-    # Right playback controls: Undo, Pause/Resume, Done!
-    CanvasPillButton(
-        bar,
-        text="",
-        icon="undo",
-        command=lambda: post_bg("/api/tools/recorder/undo"),
-        bg=C_BG,
-        hover_bg=C_MUTED_BG,
-        fg=C_SEC,
-        height=32,
-        radius=16,
-        padx=7,
-        min_width=32,
-    ).pack(side="left", padx=(0, 4))
+    def tool(kind, text, icon, command):
+        style = dict(bg=C_BG, hover_bg=C_MUTED_BG, fg=C_SEC, border=C_BG, bold=False)
+        btn = CanvasPillButton(tools, text=text, icon=icon, command=lambda: open_tool(command),
+                               icon_color=C_BLUE_INK, radius=8, padx=10, **style)
+        btn.pack(side="left", expand=True)
+        tab_buttons[kind] = (btn, style)
+        return btn
 
-    pause_btn = CanvasPillButton(
-        bar,
-        text="",
-        icon="pause",
-        command=lambda: post_bg("/api/tools/recorder/resume" if state["paused"] else "/api/tools/recorder/pause"),
-        bg=C_BG,
-        hover_bg=C_MUTED_BG,
-        fg=C_SEC,
-        height=32,
-        radius=16,
-        padx=7,
-        min_width=32,
-    )
-    pause_btn.pack(side="left", padx=(0, 6))
-
-    CanvasPillButton(
-        bar,
-        text="完成 ESC",
-        icon="check",
-        command=finish_recording,
-        bg=C_BLUE,
-        hover_bg=C_BLUE_HOVER,
-        fg="#FFFFFF",
-        height=32,
-        radius=16,
-        padx=12,
-        bold=True,
-    ).pack(side="left")
+    tool("steps", "步骤", "spark", open_steps)
+    tk.Frame(tools, height=17, width=1, bg=C_BORDER).pack(side="left", padx=4)
+    tool("extract", "提取", "extract", open_extract_popover)
+    vars_btn = tool("vars", "变量", "pool", lambda: open_data_var_popover(bool(state["live_vars"])))
+    tool("crop", "找图点击", "crop", quick_image_click)
+    tool("loop_list", "循环", "loop", open_loop_list_popover)
+    tool("vision", "条件", "eye", open_vision_popover)
+    tool("mobile", "手机协助", "phone", open_mobile_popover)
 
     # Apply Win11 rounded shadow + true WS_EX_NOACTIVATE (never closes target popups!)
     root.update_idletasks()
+    pill_h = outer.winfo_reqheight()
     w0 = outer.winfo_reqwidth()
     root.geometry(f"{w0}x{pill_h}+{max(12, (sw - w0) // 2)}+12")
     _apply_google_light_glass(root, alpha=0.98, no_activate=True)
 
-    # Single-flight ultra-fast (1ms!) background status polling
+    # Keep only one status request in flight.
     def poll_status():
         if state["stopping"]:
             return
@@ -3804,7 +3771,7 @@ def main_recorder_pill_light(api_base: str) -> None:
 
             def _fetch():
                 try:
-                    st = http.get_json("/api/tools/recorder/status", timeout=2.5)
+                    st = http.get_json("/api/tools/recorder/status?compact=true", timeout=2.5)
                     if not st.get("recording"):
                         state["stopping"] = True
                         root.after(0, root.quit)
@@ -3812,6 +3779,11 @@ def main_recorder_pill_light(api_base: str) -> None:
 
                     def _apply():
                         if state["stopping"]:
+                            return
+                        if st.get("save_failed"):
+                            count_lbl.config(text=f"待保存 · {st['step_count']} 步")
+                            notice("保存失败，点完成重试")
+                            state["save_failed"] = True
                             return
                         p = bool(st.get("paused"))
                         state["paused"] = p
@@ -3825,9 +3797,9 @@ def main_recorder_pill_light(api_base: str) -> None:
                         state["scope_stack"] = sstack
                         state["live_vars"] = lvars
 
-                        count_lbl.config(text=f"{cnt} 步")
-                        if not state["modal_open"]:
-                            step_lbl.config(text=last[:16], fg=C_AMBER_INK if p else C_MUTED)
+                        count_lbl.config(text=f"{'已暂停' if p else '录制中'} · {cnt} 步")
+                        if not state["modal_open"] and time.monotonic() >= state.get("notice_until", 0):
+                            step_lbl.config(text=last[:14], fg=C_AMBER_INK if p else C_MUTED)
 
                         dot_canvas.delete("all")
                         if p:
@@ -3838,7 +3810,7 @@ def main_recorder_pill_light(api_base: str) -> None:
                         want_icon = "play" if p else "pause"
                         if state["last_pause_icon"] != want_icon:
                             state["last_pause_icon"] = want_icon
-                            pause_btn.configure_style(icon=want_icon)
+                            pause_btn.configure_style(icon=want_icon, text="继续" if p else "暂停")
 
                         # Dynamic nested scope breadcrumb + exit-1-layer pill (redraw ONLY when changed!)
                         sdepth = len(sstack)
@@ -3893,17 +3865,14 @@ def main_recorder_pill_light(api_base: str) -> None:
                         vcnt = len(lvars)
                         if vcnt != state["last_var_cnt"]:
                             state["last_var_cnt"] = vcnt
-                            if vcnt > 0:
-                                var_quick_pill.configure_style(text=f"已提 {vcnt} 项")
-                                if not var_quick_pill.canvas.winfo_ismapped():
-                                    var_quick_pill.pack(side="left", after=left_box, padx=(4, 0))
-                            elif var_quick_pill.canvas.winfo_ismapped():
-                                var_quick_pill.pack_forget()
+                            vars_btn.configure_style(text=f"变量 {vcnt}" if vcnt else "变量")
 
                         root.update_idletasks()
                         nw = outer.winfo_reqwidth()
-                        if abs(nw - root.winfo_width()) > 6:
-                            root.geometry(f"{nw}x{pill_h}")
+                        if nw != root.winfo_width():
+                            nx = min(root.winfo_x(), max(0, sw - nw - 8))
+                            root.geometry(f"{nw}x{pill_h}+{nx}+{max(0, root.winfo_y())}")
+                            sync_drawer_pos()
 
                     root.after(0, _apply)
                 except Exception:
@@ -3917,6 +3886,7 @@ def main_recorder_pill_light(api_base: str) -> None:
 
     root.after(300, poll_status)
     root.mainloop()
+    http.close()
     try:
         root.destroy()
     except Exception:
@@ -3933,7 +3903,7 @@ def main_toolbox_light(api_base: str, initial_workflow_id: str = "") -> None:
     import tkinter as tk
 
     root = tk.Tk()
-    root.title("AutoForge 悬浮工具")
+    root.title("Orlume 悬浮工具")
     root.overrideredirect(True)
     root.attributes("-topmost", True)
     root.configure(bg=C_BG)
@@ -3952,7 +3922,7 @@ def main_toolbox_light(api_base: str, initial_workflow_id: str = "") -> None:
     hdr.bind("<Button-1>", lambda e: drag.update(x=e.x, y=e.y))
     hdr.bind("<B1-Motion>", lambda e: root.geometry(f"+{root.winfo_x() + e.x - drag['x']}+{root.winfo_y() + e.y - drag['y']}"))
 
-    tk.Label(hdr, text="AutoForge 悬浮调试", fg=C_INK, bg=C_SUB, font=(UI_FONT, 9, "bold"), cursor="fleur").pack(side="left")
+    tk.Label(hdr, text="Orlume 悬浮调试", fg=C_INK, bg=C_SUB, font=(UI_FONT, 9, "bold"), cursor="fleur").pack(side="left")
     CanvasPillButton(hdr, "", root.quit, icon="close", bg=C_SUB, hover_bg=C_HOVER, fg=C_SEC, parent_bg=C_SUB, height=22, radius=11, padx=4, min_width=22).pack(side="right")
 
     tk.Frame(outer, bg=C_BORDER, height=1).pack(fill="x")

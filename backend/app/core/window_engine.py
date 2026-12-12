@@ -183,7 +183,7 @@ def find_window(
         if overlay_pids and w.get("pid") in overlay_pids:
             return False
         t = w.get("title") or ""
-        return "AutoForge 录制" not in t and "AutoForge 运行" not in t and "AutoForge 悬浮" not in t
+        return "Orlume 录制" not in t and "Orlume 运行" not in t and "Orlume 悬浮" not in t
 
     # Exclude AutoForge's own browser studio window when matching generic browser processes (unless explicitly allowed)
     def _not_autoforge_studio(w: dict[str, Any]) -> bool:
@@ -192,7 +192,7 @@ def find_window(
         if allow_studio_host:
             return True
         t = w.get("title") or ""
-        return "AutoForge Studio" not in t
+        return "Orlume Studio" not in t
 
     # Tier 1: Both title_pattern and process_pattern match (regex or safe substring)
     tier1 = [
@@ -201,7 +201,7 @@ def find_window(
     ]
     if tier1:
         # Prefer non-Studio window first if multiple match
-        non_studio = [w for w in tier1 if "AutoForge Studio" not in (w.get("title") or "")]
+        non_studio = [w for w in tier1 if "Orlume Studio" not in (w.get("title") or "")]
         pool = non_studio if (non_studio and not allow_studio_host) else tier1
         pool.sort(key=_win_rank_key, reverse=True)
         return pool[0]
@@ -248,7 +248,7 @@ def find_window(
 
 
 def minimize_studio_windows() -> list[int]:
-    """Minimize AutoForge Studio desktop/browser window(s) before running/debugging so target apps are unobstructed."""
+    """Minimize Orlume Studio desktop/browser window(s) before running/debugging so target apps are unobstructed."""
     SW_MINIMIZE = 6
     minimized: list[int] = []
     try:
@@ -261,7 +261,7 @@ def minimize_studio_windows() -> list[int]:
             if w.get("pid") in overlay_pids:
                 continue
             title = w.get("title") or ""
-            if "AutoForge Studio" in title and not w.get("minimized"):
+            if "Orlume Studio" in title and not w.get("minimized"):
                 hwnd = int(w["hwnd"])
                 user32.ShowWindow(wintypes.HWND(hwnd), SW_MINIMIZE)
                 minimized.append(hwnd)
@@ -271,12 +271,12 @@ def minimize_studio_windows() -> list[int]:
 
 
 def restore_studio_windows(hwnds: Optional[list[int]] = None) -> None:
-    """Restore previously minimized AutoForge Studio window(s) cleanly."""
+    """Restore previously minimized Orlume Studio window(s) cleanly."""
     targets = list(hwnds or [])
     if not targets:
         try:
             for w in list_windows(include_empty_title=False):
-                if "AutoForge Studio" in (w.get("title") or ""):
+                if "Orlume Studio" in (w.get("title") or ""):
                     targets.append(int(w["hwnd"]))
         except Exception:
             pass

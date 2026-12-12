@@ -13,7 +13,7 @@ on:
       notes:
         description: "Release changelog summary"
         required: false
-        default: "AutoForge Studio 双端正式发行版（Windows 安装包 + Android 伴侣 APK）"
+        default: "Orlume Studio 双端正式发行版（Windows 安装包 + Android 伴侣 APK）"
 
 permissions:
   contents: write
@@ -145,8 +145,8 @@ jobs:
           $p = Start-Process -FilePath $exe -ArgumentList "/CURRENTUSER", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOAUTOSTART", "/DIR=$testDir" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Real installer smoke test failed with ExitCode=$($p.ExitCode)" }
           if (-not (Test-Path (Join-Path $testDir "AutoForgeStudio.exe"))) { throw "Installed AutoForgeStudio.exe missing!" }
-          $smDir = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\AutoForge Studio"
-          if (-not (Test-Path (Join-Path $smDir "AutoForge Studio.lnk"))) { throw "Start Menu shortcut missing!" }
+          $smDir = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Orlume Studio"
+          if (-not (Test-Path (Join-Path $smDir "Orlume Studio.lnk"))) { throw "Start Menu shortcut missing!" }
           Write-Host "Real Windows Installer & Start Menu Shortcuts smoke test PASSED 100%!"
           $unins = Join-Path $testDir "unins000.exe"
           if (Test-Path $unins) {
@@ -323,7 +323,7 @@ jobs:
               except Exception:
                   notes = ""
           if not notes:
-              notes = f"AutoForge Studio v{ver} 双端正式发布（Windows 安装包 + Android 伴侣 APK）。"
+              notes = f"Orlume Studio v{ver} 双端正式发布（Windows 安装包 + Android 伴侣 APK）。"
 
           manifest = {
               "version": ver,
@@ -355,7 +355,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.resolve-meta.outputs.tag }}
-          name: AutoForge Studio ${{ needs.resolve-meta.outputs.tag }}
+          name: Orlume Studio ${{ needs.resolve-meta.outputs.tag }}
           body_path: release-assets/RELEASE_NOTES.md
           files: |
             release-assets/AutoForge-Studio-Setup-*.exe

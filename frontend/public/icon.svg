@@ -1,17 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <defs>
-    <radialGradient id="afSqBg" cx="28%" cy="14%" r="92%">
-      <stop offset="0%" stop-color="#2563EB"/>
-      <stop offset="46%" stop-color="#172554"/>
-      <stop offset="100%" stop-color="#0B1220"/>
-    </radialGradient>
-    <linearGradient id="afPrism" x1="26" y1="36" x2="40" y2="46" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#7DD3FC"/>
-      <stop offset="100%" stop-color="#2563EB"/>
-    </linearGradient>
-  </defs>
-  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#afSqBg)"/>
-  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="14.25" stroke="white" stroke-opacity="0.16" stroke-width="1.2"/>
-  <path d="M29.4 13.4C30.4 11.1 33.6 11.1 34.6 13.4L49.4 49.2H42.6L32 22.8L21.4 49.2H14.6L29.4 13.4Z" fill="#FFFFFF"/>
-  <path d="M27.1 36.2H36.6L40.1 40.1L35.5 44.3H25.7L28.9 40.1L27.1 36.2Z" fill="url(#afPrism)"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#073F39"/><polygon fill="#F5FFF9" points="8,46 27,15 34,26 21,46"/><polygon fill="#74E4BF" points="25,46 39,25 56,46"/><circle cx="42.5" cy="16.5" r="4.5" fill="#FFD994"/></svg>

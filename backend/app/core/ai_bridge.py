@@ -52,6 +52,7 @@ class AIBridge:
         expect_json: bool = False,
         temperature: float = 0.2,
         timeout_sec: float = 60.0,
+        max_tokens: Optional[int] = None,
     ) -> Any:
         if not self.api_key and "localhost" not in self.base_url and "127.0.0.1" not in self.base_url:
             raise RuntimeError("尚未配置 AI API Key，请前往「数字员工配置」中填写大模型 Base URL 与 API Key。")
@@ -66,6 +67,8 @@ class AIBridge:
             "messages": messages,
             "temperature": temperature,
         }
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
         if expect_json:
             payload["response_format"] = {"type": "json_object"}
 

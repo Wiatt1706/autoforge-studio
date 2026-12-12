@@ -1,5 +1,5 @@
 """
-AutoForge Studio — Native Windows System Tray Silent Runner
+Orlume Studio — Native Windows System Tray Silent Runner
 Runs FastAPI/Uvicorn cleanly in the background with NO ugly black command prompt,
 and provides a native Windows notification tray icon with quick right-click actions.
 """
@@ -116,13 +116,13 @@ def main() -> None:
                 webbrowser.open(url)
             elif lparam == WM_RBUTTONUP:
                 menu = user32.CreatePopupMenu()
-                user32.AppendMenuW(menu, MF_STRING, ID_OPEN_STUDIO, "打开 AutoForge 控制台")
+                user32.AppendMenuW(menu, MF_STRING, ID_OPEN_STUDIO, "打开 Orlume 控制台")
                 user32.AppendMenuW(menu, MF_STRING, ID_OPEN_TOOLBOX, "弹出桌面悬浮调试小工具")
                 user32.AppendMenuW(menu, MF_STRING, ID_OPEN_MOBILE, "预览手机伴侣端")
                 user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
                 user32.AppendMenuW(menu, MF_STRING, ID_STOP_ALL, "紧急停止全部任务 (F12)")
                 user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
-                user32.AppendMenuW(menu, MF_STRING, ID_EXIT, "退出 AutoForge 后台服务")
+                user32.AppendMenuW(menu, MF_STRING, ID_EXIT, "退出 Orlume 后台服务")
                 pt = wintypes.POINT()
                 user32.GetCursorPos(ctypes.byref(pt))
                 user32.SetForegroundWindow(hwnd)
@@ -155,7 +155,7 @@ def main() -> None:
     wc.lpszClassName = cls_name
     user32.RegisterClassW(ctypes.byref(wc))
 
-    hwnd = user32.CreateWindowExW(0, cls_name, "AutoForge Studio", 0, 0, 0, 0, 0, None, None, hinst, None)
+    hwnd = user32.CreateWindowExW(0, cls_name, "Orlume Studio", 0, 0, 0, 0, 0, None, None, hinst, None)
 
     nid = NOTIFYICONDATAW()
     nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
@@ -164,7 +164,7 @@ def main() -> None:
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
     nid.uCallbackMessage = WM_TRAYICON
     nid.hIcon = user32.LoadIconW(None, ctypes.c_wchar_p(IDI_APPLICATION))
-    nid.szTip = f"AutoForge Studio 数字员工运行中 (:{SERVER_PORT})"
+    nid.szTip = f"Orlume Studio 数字员工运行中 (:{SERVER_PORT})"
     shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid))
 
     msg = wintypes.MSG()

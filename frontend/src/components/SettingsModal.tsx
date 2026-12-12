@@ -1,3 +1,4 @@
+import * as Dialog from '@radix-ui/react-dialog'
 import React, { useEffect, useMemo, useState } from 'react'
 import {
   Shield,
@@ -54,12 +55,12 @@ const AI_PRESETS = [
   { label: '本地 Ollama', base: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:14b', vision: 'qwen2.5vl:7b' },
 ]
 
-const SECTIONS: { id: SettingsSection; label: string; keywords: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { id: 'general', label: '环境与常规', keywords: '环境 自检 开机自启 防火墙 热键 浏览器 cdp 并发', icon: Sliders },
-  { id: 'network', label: '手机远程与推送', keywords: '手机 pin 4g 5g 穿透 tunnel token 域名 中继 bark 飞书 钉钉 推送', icon: Smartphone },
-  { id: 'vault', label: '变量与加密凭据', keywords: '变量 密钥 secret 密码 加密 fernet', icon: KeyRound },
-  { id: 'ai', label: 'AI 大模型引擎', keywords: 'ai 大模型 openai deepseek gemini ollama 视觉 api key', icon: Sparkles },
-  { id: 'updates', label: '软件更新与关于', keywords: '更新 升级 版本 下载 关于', icon: Download },
+export const SECTIONS: { id: SettingsSection; label: string; keywords: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  { id: 'general', label: '常规与执行', keywords: '环境 自检 开机自启 防火墙 热键 浏览器 cdp 并发', icon: Sliders },
+  { id: 'ai', label: 'AI 模型', keywords: 'ai 大模型 openai deepseek gemini ollama 视觉 api key', icon: Sparkles },
+  { id: 'vault', label: '变量与凭据', keywords: '变量 密钥 secret 密码 加密 fernet', icon: KeyRound },
+  { id: 'network', label: '远程与通知', keywords: '手机 pin 4g 5g 穿透 tunnel token 域名 中继 bark 飞书 钉钉 推送 webhook', icon: Smartphone },
+  { id: 'updates', label: '版本与更新', keywords: '更新 升级 版本 下载 关于', icon: Download },
 ]
 
 function fmtSize(bytes?: number): string {
@@ -85,6 +86,10 @@ export const SettingsModal: React.FC<Props> = ({
   const [newSecret, setNewSecret] = useState(false)
 
   const [cfg, setCfg] = useState<GlobalConfig | null>(null)
+  const [baseline, setBaseline] = useState<GlobalConfig | null>(null)
+  const [discard, setDiscard] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [loadError, setLoadError] = useState('')
   const [saving, setSaving] = useState(false)
   const [testingAI, setTestingAI] = useState(false)
   const [envInfo, setEnvInfo] = useState<EnvCheckResult | null>(null)
@@ -96,36 +101,36 @@ export const SettingsModal: React.FC<Props> = ({
   const [upgrading, setUpgrading] = useState(false)
 
   useEffect(() => {
-    if (open) setSection(initialSection)
+    if (open) {
+      setSection(initialSection)
+      setQuery('')
+      setDiscard(false)
+      setNewKey('')
+      setNewVal('')
+      setNewDesc('')
+      setNewSecret(false)
+    }
   }, [open, initialSection])
 
-  const loadAll = async () => {
-    try {
-      const [v, c, env] = await Promise.all([
-        api.listVariables(),
-        api.getConfig(),
-        api.envCheck().catch(() => null),
-      ])
-      setVars(v)
-      setCfg(c)
-      if (env) setEnvInfo(env)
-    } catch (e: any) {
-      onNotify(e.message, 'error')
-    }
-  }
-
-  useEffect(() => {
-    if (open) loadAll()
-  }, [open])
-
+  const [reload, setReload] = useState(0)
   useEffect(() => {
     if (!open) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !upgrading) onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [open, upgrading, onClose])
+    let current = true
+    setLoading(true)
+    setLoadError('')
+    setCfg(null)
+    setBaseline(null)
+    setVars([])
+    setEnvInfo(null)
+    api.getConfig().then(config => {
+      if (!current) return
+      setCfg(config)
+      setBaseline(config)
+    }).catch(e => current && setLoadError(e.message)).finally(() => current && setLoading(false))
+    api.listVariables().then(rows => current && setVars(rows)).catch(e => current && onNotify(e.message, 'error'))
+    api.envCheck().then(env => current && setEnvInfo(env)).catch(() => {})
+    return () => { current = false }
+  }, [open, reload])
 
   useEffect(() => {
     if (!prog || !['downloading', 'verifying', 'launching'].includes(prog.status)) return
@@ -153,6 +158,8 @@ export const SettingsModal: React.FC<Props> = ({
     setEnvLoading(true)
     try {
       setEnvInfo(await api.envCheck())
+    } catch (error: any) {
+      onNotify(error.message, 'error')
     } finally {
       setEnvLoading(false)
     }
@@ -185,24 +192,22 @@ export const SettingsModal: React.FC<Props> = ({
       setNewKey('')
       setNewVal('')
       setNewDesc('')
-      await loadAll()
+      setVars(await api.listVariables())
       onNotify(`已保存${newSecret ? '加密凭据' : '全局变量'}：${newKey}`, 'success')
     } catch (err: any) {
       onNotify(err.message, 'error')
     }
   }
 
-  const saveGlobalCfg = async (closeAfter = false) => {
-    if (!cfg) {
-      if (closeAfter) onClose()
-      return
-    }
+  const saveGlobalCfg = async () => {
+    if (!cfg || saving) return false
     setSaving(true)
     try {
       const saved = await api.saveConfig(cfg)
-      setCfg(saved)
+      setCfg(current => current === cfg ? saved : current)
+      setBaseline(saved)
       onNotify('系统设置已保存生效', 'success')
-      if (closeAfter) onClose()
+      return true
     } catch (e: any) {
       onNotify(e.message, 'error')
     } finally {
@@ -212,7 +217,7 @@ export const SettingsModal: React.FC<Props> = ({
 
   const testAI = async () => {
     if (!cfg) return
-    await saveGlobalCfg(false)
+    if (!(await saveGlobalCfg())) return
     setTestingAI(true)
     try {
       const res = await api.testAI()
@@ -251,97 +256,108 @@ export const SettingsModal: React.FC<Props> = ({
     }
   }
 
-  const activeSecMeta = SECTIONS.find((s) => s.id === section) || SECTIONS[0]
+  const activeSecMeta = SECTIONS.find(s => s.id === section) || SECTIONS[0]
+  const dirty = JSON.stringify(baseline) !== JSON.stringify(cfg)
+  const unfinished = !!(newKey || newVal || newDesc)
+  const requestClose = () => {
+    if (upgrading || saving) return
+    if (dirty || unfinished) setDiscard(true)
+    else onClose()
+  }
+  const selectSection = (id: SettingsSection) => {
+    setSection(id)
+    setQuery('')
+    setDiscard(false)
+  }
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-slate-900/35 backdrop-blur-sm flex items-center justify-center p-4"
-      onClick={() => !upgrading && onClose()}
-    >
-      <div
-        className="w-[920px] max-w-[95vw] h-[640px] max-h-[88vh] rounded-2xl border border-[#e4e4e7] bg-white shadow-[0_24px_64px_-12px_rgba(0,0,0,0.2)] flex flex-col overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Main IDEA Split Body */}
-        <div className="flex-1 flex min-h-0">
-          {/* Left IDEA Category Tree */}
-          <aside className="w-56 shrink-0 border-r border-[#e4e4e7] bg-[#fafafa] flex flex-col">
-            <div className="p-3 border-b border-[#e4e4e7]">
-              <div className="text-[13px] font-semibold text-[#18181b] mb-2 px-1">系统设置</div>
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-[#a1a1aa] absolute left-2.5 top-1/2 -translate-y-1/2" />
-                <input
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="搜索设置..."
-                  className="w-full h-8 pl-8 pr-2.5 rounded-lg border border-[#e4e4e7] bg-white text-xs text-[#18181b] placeholder:text-[#a1a1aa] focus:outline-none focus:border-[#1a73e8]"
-                />
-              </div>
+    <Dialog.Root open={open} onOpenChange={next => { if (!next) requestClose() }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-[68] bg-slate-950/35 backdrop-blur-[3px]" />
+        <Dialog.Content className="settings-shell" aria-describedby={undefined}
+          onOpenAutoFocus={e => {e.preventDefault(); e.currentTarget instanceof HTMLElement && e.currentTarget.focus()}}
+          onEscapeKeyDown={e => {
+            if (discard || query) {e.preventDefault(); setDiscard(false); setQuery('')}
+          }}>
+          <aside className="settings-sidebar">
+            <Dialog.Title className="flex items-center gap-2 px-2 py-1 font-semibold text-[16px] text-slate-900">
+              <Sliders size={17} className="text-blue-600"/>系统设置
+            </Dialog.Title>
+            <div className="relative mx-1 mt-4 mb-5">
+              <Search size={14} className="absolute left-2.5 top-2.5 text-slate-400"/>
+              <input aria-label="搜索设置" placeholder="搜索设置" type="search" value={query}
+                onChange={e => setQuery(e.target.value)}
+                onKeyDown={e => {if(e.key==='Enter' && visibleSections[0]) selectSection(visibleSections[0].id)}}
+                className="w-full border border-slate-200 rounded-lg pl-8 pr-2 h-[34px] bg-white text-xs focus:outline-blue-500"/>
             </div>
-
-            <nav className="flex-1 overflow-y-auto p-2 space-y-0.5">
-              {visibleSections.map((item) => {
-                const Icon = item.icon
-                const active = section === item.id
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setSection(item.id)}
-                    className={cn(
-                      'w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-[13px] font-medium transition-colors text-left',
-                      active
-                        ? 'bg-[#eff6ff] text-[#1d4ed8]'
-                        : 'text-[#3f3f46] hover:bg-[#f4f4f5] hover:text-[#18181b]'
-                    )}
-                  >
-                    <Icon className={cn('w-4 h-4 shrink-0', active ? 'text-[#1d4ed8]' : 'text-[#71717a]')} />
-                    <span className="truncate flex-1">{item.label}</span>
-                    {item.id === 'updates' && updateInfo?.has_update && (
-                      <span className="w-2 h-2 rounded-full bg-[#1a73e8] shrink-0" />
-                    )}
-                  </button>
-                )
-              })}
+            <nav aria-label="设置目录" className="space-y-1">
+              {visibleSections.map(({id,label,icon:Icon}) =>
+                <button key={id} onClick={() => selectSection(id)} aria-current={section === id ? 'page' : undefined}
+                  className="settings-item">
+                  <Icon className="size-4"/>{label}
+                  {id === 'updates' && updateInfo?.has_update && <span className="ml-auto size-2 rounded-full bg-blue-500"/>}
+                </button>)}
+              {!visibleSections.length && <p className="p-2 text-xs text-slate-500">没有匹配的设置</p>}
             </nav>
-
-            <div className="px-3.5 py-2.5 border-t border-[#e4e4e7] text-[11px] font-mono text-[#71717a] flex items-center justify-between">
-              <span>AutoForge v{APP_VERSION}</span>
-              <kbd className="af-kbd">Ctrl+,</kbd>
-            </div>
           </aside>
-
-          {/* Right Settings Content Pane */}
-          <div className="flex-1 flex flex-col min-w-0 bg-white">
-            {/* Breadcrumb Header */}
-            <div className="h-12 px-6 border-b border-[#f4f4f5] flex items-center justify-between shrink-0">
-              <div className="flex items-center gap-2 text-sm">
-                <span className="text-[#71717a]">设置</span>
-                <span className="text-[#d4d4d8]">/</span>
-                <span className="font-semibold text-[#18181b]">{activeSecMeta.label}</span>
-              </div>
-              {!upgrading && (
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="p-1.5 rounded-lg text-[#71717a] hover:bg-[#f4f4f5] hover:text-[#18181b] transition"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-
-            {/* Scrollable Section Body */}
-            <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
-              {/* SECTION 1: General & Environment */}
+          <div className="min-h-0 min-w-0 flex flex-1 flex-col">
+            <header className="flex justify-between items-center gap-2 px-4 sm:px-6 py-4 border-b border-slate-100">
+              <h2 className="hidden md:block text-[17px] font-semibold tracking-tight">{activeSecMeta.label}</h2>
+              <select className="md:hidden bg-slate-50 rounded-lg p-2 font-semibold text-sm" aria-label="设置分区"
+                value={section} onChange={e => selectSection(e.target.value as SettingsSection)}>
+                {SECTIONS.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
+              </select>
+              <button type="button" aria-label="关闭设置" disabled={upgrading || saving} onClick={requestClose}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100"><X size={17}/></button>
+            </header>
+            <div key={section} className="settings-pane flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-5 space-y-5">
+              {section !== 'updates' && section !== 'vault' && (loading ?
+                <p role="status" className="text-xs text-slate-500">正在读取设置…</p> :
+                loadError && <p role="alert" className="text-xs text-red-600">{loadError} <button onClick={() => setReload(v => v+1)}>重试</button></p>)}
+              {/* Execution and device */}
               {section === 'general' && (
                 <>
+                  {cfg && (
+                    <div className="space-y-3.5">
+                      <div className="text-[13.5px] font-semibold text-[#18181b]">执行引擎</div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="af-label">全局紧急停止热键</label>
+                          <input
+                            className="af-input font-mono text-xs"
+                            value={cfg.emergency_stop_hotkey}
+                            onChange={(e) => setCfg({ ...cfg, emergency_stop_hotkey: e.target.value })}
+                          />
+                        </div>
+                        <div>
+                          <label className="af-label">后台并发上限</label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={16}
+                            className="af-input font-mono text-xs"
+                            value={cfg.max_background_workers ?? 4}
+                            onChange={(e) => setCfg({ ...cfg, max_background_workers: Number(e.target.value) })}
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <label className="af-label">浏览器调试地址（CDP）</label>
+                        <input
+                          className="af-input font-mono text-xs"
+                          value={cfg.default_cdp_url}
+                          onChange={(e) => setCfg({ ...cfg, default_cdp_url: e.target.value })}
+                        />
+                      </div>
+                    </div>
+                  )}
+                  {!envInfo && !loading && <Button variant="outline" size="sm" onClick={refreshEnv} disabled={envLoading}>检查本机环境</Button>}
                   {envInfo && (
                     <div className="space-y-3">
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
-                          <div className="text-[13.5px] font-semibold text-[#18181b]">本机环境自检与开机自启</div>
-                          <div className="text-xs text-[#71717a] mt-0.5">检查本机浏览器、离线 OCR、远程穿透与开机恢复状态</div>
+                          <div className="text-[13.5px] font-semibold text-[#18181b]">本机环境</div>
+                          <div className="text-xs text-[#71717a] mt-0.5">{envInfo.checks.filter(c => c.ok).length} / {envInfo.checks.length} 项通过</div>
                         </div>
                         <div className="flex items-center gap-1.5">
                           <Button variant="outline" size="xs" onClick={allowFirewall}>
@@ -357,8 +373,8 @@ export const SettingsModal: React.FC<Props> = ({
                         <div className="flex items-center gap-2.5">
                           <Power className={cn('w-4 h-4', envInfo.autostart_enabled ? 'text-[#16a34a]' : 'text-[#71717a]')} />
                           <div>
-                            <div className="text-xs font-medium text-[#18181b]">开机静默托盘自启</div>
-                            <div className="text-[11px] text-[#71717a]">重启电脑后自动在托盘恢复定时任务与远程连接</div>
+                            <div className="text-xs font-medium text-[#18181b]">开机时启动</div>
+                            <div className="text-[11px] text-[#71717a]">在系统托盘恢复定时任务与远程连接</div>
                           </div>
                         </div>
                         <Switch checked={!!envInfo.autostart_enabled} onCheckedChange={toggleAutostart} />
@@ -370,7 +386,7 @@ export const SettingsModal: React.FC<Props> = ({
                             key={c.key}
                             className={cn(
                               'rounded-xl border px-3 py-2.5 text-xs flex items-start gap-2.5',
-                              c.ok ? 'bg-[#f0fdf4]/70 border-[#bbf7d0]' : 'bg-[#fffbeb] border-[#fde68a]'
+                              c.ok ? 'border-slate-200' : 'bg-amber-50 border-amber-200'
                             )}
                           >
                             {c.ok ? (
@@ -388,49 +404,15 @@ export const SettingsModal: React.FC<Props> = ({
                     </div>
                   )}
 
-                  {cfg && (
-                    <div className="pt-4 border-t border-[#f4f4f5] space-y-3.5">
-                      <div className="text-[13.5px] font-semibold text-[#18181b]">执行引擎常规参数</div>
-                      <div className="grid grid-cols-2 gap-3">
-                        <div>
-                          <label className="af-label">全局紧急停止热键</label>
-                          <input
-                            className="af-input font-mono text-xs"
-                            value={cfg.emergency_stop_hotkey}
-                            onChange={(e) => setCfg({ ...cfg, emergency_stop_hotkey: e.target.value })}
-                          />
-                        </div>
-                        <div>
-                          <label className="af-label">最大后台安全并发任务数</label>
-                          <input
-                            type="number"
-                            min={1}
-                            max={16}
-                            className="af-input font-mono text-xs"
-                            value={cfg.max_background_workers ?? 4}
-                            onChange={(e) => setCfg({ ...cfg, max_background_workers: Number(e.target.value) })}
-                          />
-                        </div>
-                      </div>
-                      <div>
-                        <label className="af-label">默认浏览器 CDP 调试地址</label>
-                        <input
-                          className="af-input font-mono text-xs"
-                          value={cfg.default_cdp_url}
-                          onChange={(e) => setCfg({ ...cfg, default_cdp_url: e.target.value })}
-                        />
-                      </div>
-                    </div>
-                  )}
                 </>
               )}
 
               {/* SECTION 2: Mobile Network & Push */}
               {section === 'network' && cfg && (
                 <div className="space-y-4">
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="af-label">本机友好名称（显示在手机端）</label>
+                      <label className="af-label">设备名称</label>
                       <input
                         className="af-input text-xs"
                         value={cfg.device_name || ''}
@@ -439,10 +421,10 @@ export const SettingsModal: React.FC<Props> = ({
                       />
                     </div>
                     <div>
-                      <label className="af-label">手机访问口令 PIN（留空免密）</label>
+                      <label className="af-label">手机 PIN（留空免密）</label>
                       <input
                         className="af-input font-mono text-xs"
-                        value={cfg.mobile_pin || ''}
+                        type="password" autoComplete="off" value={cfg.mobile_pin || ''}
                         onChange={(e) => setCfg({ ...cfg, mobile_pin: e.target.value })}
                         placeholder="6 位数字口令"
                       />
@@ -451,8 +433,8 @@ export const SettingsModal: React.FC<Props> = ({
 
                   <div className="p-3.5 rounded-xl bg-[#fafafa] border border-[#e4e4e7] flex items-center justify-between gap-3">
                     <div>
-                      <div className="text-xs font-medium text-[#18181b]">重启电脑自动恢复 4G/5G 公网穿透</div>
-                      <div className="text-[11px] text-[#71717a] mt-0.5">开启后断网/休眠唤醒也会在后台自动重连守护</div>
+                      <div className="text-xs font-medium text-[#18181b]">自动恢复远程连接</div>
+                      <div className="text-[11px] text-[#71717a] mt-0.5">重启、网络恢复或唤醒后自动重连</div>
                     </div>
                     <Switch
                       checked={Boolean(cfg.auto_start_tunnel)}
@@ -483,8 +465,8 @@ export const SettingsModal: React.FC<Props> = ({
                   </div>
 
                   <div className="pt-3 border-t border-[#f4f4f5] space-y-3">
-                    <div className="text-xs font-semibold text-[#18181b]">审批强提醒推送通道</div>
-                    <div className="grid grid-cols-3 gap-2.5">
+                    <div className="text-xs font-semibold text-[#18181b]">审批通知</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                       <div>
                         <label className="af-label">通道类型</label>
                         <SimpleSelect
@@ -501,11 +483,11 @@ export const SettingsModal: React.FC<Props> = ({
                           ]}
                         />
                       </div>
-                      <div className="col-span-2">
+                      <div className="sm:col-span-2">
                         <label className="af-label">推送地址 URL</label>
                         <input
                           className="af-input font-mono text-xs"
-                          value={cfg.notify_webhook_url || ''}
+                          type="password" autoComplete="off" value={cfg.notify_webhook_url || ''}
                           onChange={(e) => setCfg({ ...cfg, notify_webhook_url: e.target.value })}
                           placeholder="https://api.day.app/你的Key/"
                         />
@@ -515,21 +497,21 @@ export const SettingsModal: React.FC<Props> = ({
 
                   <div className="pt-3 border-t border-[#f4f4f5] space-y-2.5">
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-[#18181b]">云端中继服务（Cloud Relay · 可选）</span>
+                      <span className="text-xs font-semibold text-[#18181b]">云端中继（选填）</span>
                       {cfg.device_id && <Badge variant="outline" className="font-mono">设备码 {cfg.device_id}</Badge>}
                     </div>
-                    <div className="grid grid-cols-2 gap-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <input
                         className="af-input font-mono text-xs"
                         value={cfg.cloud_relay_url || ''}
-                        onChange={(e) => setCfg({ ...cfg, cloud_relay_url: e.target.value })}
+                        aria-label="中继地址" onChange={(e) => setCfg({ ...cfg, cloud_relay_url: e.target.value })}
                         placeholder="wss://relay.yourdomain.com/ws/device"
                       />
                       <input
                         type="password"
                         className="af-input font-mono text-xs"
                         value={cfg.cloud_relay_secret || ''}
-                        onChange={(e) => setCfg({ ...cfg, cloud_relay_secret: e.target.value })}
+                        aria-label="中继密钥" onChange={(e) => setCfg({ ...cfg, cloud_relay_secret: e.target.value })}
                         placeholder="中继密钥（选填）"
                       />
                     </div>
@@ -546,10 +528,10 @@ export const SettingsModal: React.FC<Props> = ({
                   </p>
 
                   <form onSubmit={addVar} className="space-y-2.5 p-3.5 rounded-xl bg-[#fafafa] border border-[#e4e4e7]">
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <input
                         className="af-input font-mono text-xs"
-                        placeholder="Key（如 erp_password）"
+                        placeholder="变量名，如 erp_password"
                         value={newKey}
                         onChange={(e) => setNewKey(e.target.value)}
                         required
@@ -557,7 +539,7 @@ export const SettingsModal: React.FC<Props> = ({
                       <input
                         type={newSecret ? 'password' : 'text'}
                         className="af-input font-mono text-xs"
-                        placeholder="值 Value"
+                        placeholder="变量值"
                         value={newVal}
                         onChange={(e) => setNewVal(e.target.value)}
                         required
@@ -613,10 +595,13 @@ export const SettingsModal: React.FC<Props> = ({
                               >
                                 <Copy className="w-3 h-3" /> 复制引用
                               </Button>
-                              <button
+                              <button aria-label={'删除 ' + v.key}
                                 onClick={async () => {
-                                  await api.deleteVariable(v.key)
-                                  await loadAll()
+                                  if (!window.confirm('删除「' + v.key + '」？引用它的步骤可能无法运行。')) return
+                                  try {
+                                    await api.deleteVariable(v.key)
+                                    setVars(await api.listVariables())
+                                  } catch (error: any) { onNotify(error.message, 'error') }
                                 }}
                                 className="p-1.5 rounded-md text-[#71717a] hover:text-[#dc2626] hover:bg-[#fef2f2]"
                               >
@@ -635,10 +620,10 @@ export const SettingsModal: React.FC<Props> = ({
               {section === 'ai' && cfg && (
                 <div className="space-y-4">
                   <div className="flex items-center justify-between">
-                    <p className="text-xs text-[#52525b]">支持 OpenAI / DeepSeek / Gemini / 本地 Ollama 等兼容协议</p>
-                    <Button variant="outline" size="xs" onClick={testAI} disabled={testingAI}>
+                    <p className="text-xs text-[#52525b]">选择服务商以填入默认参数</p>
+                    <Button variant="outline" size="xs" onClick={testAI} disabled={testingAI || saving}>
                       {testingAI ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5 text-[#16a34a]" />}
-                      测试连通性
+                      保存并测试
                     </Button>
                   </div>
 
@@ -674,7 +659,7 @@ export const SettingsModal: React.FC<Props> = ({
                         placeholder="sk-..."
                       />
                     </div>
-                    <div className="grid grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label className="af-label">文本推理模型</label>
                         <input
@@ -702,16 +687,16 @@ export const SettingsModal: React.FC<Props> = ({
                   <div className="p-4 rounded-xl bg-[#fafafa] border border-[#e4e4e7] flex items-center justify-between gap-3">
                     <div className="space-y-1">
                       <div className="flex items-center gap-2">
-                        <span className="text-sm font-semibold text-[#18181b]">AutoForge Studio</span>
+                        <span className="text-sm font-semibold text-[#18181b]">Orlume Studio</span>
                         <Badge variant="blue" className="font-mono">v{updateInfo?.current_version || APP_VERSION}</Badge>
                         {updateInfo?.has_update ? (
                           <Badge variant="emerald">发现新版 v{updateInfo.latest_version}</Badge>
                         ) : (
-                          <Badge variant="outline">已是最新</Badge>
+                          <Badge variant="outline">{updateInfo ? '已是最新' : '尚未检查'}</Badge>
                         )}
                       </div>
                       <div className="text-xs text-[#71717a]">
-                        桌面与网页自动化数字员工工作台 · 支持 Windows 一键增量覆盖升级
+                        Windows 桌面与网页自动化
                       </div>
                     </div>
                     <Button
@@ -799,24 +784,25 @@ export const SettingsModal: React.FC<Props> = ({
               )}
             </div>
 
-            {/* IDEA-style Modal Footer */}
-            <div className="px-6 py-3 border-t border-[#e4e4e7] bg-[#fafafa] flex items-center justify-between gap-2 shrink-0">
-              <span className="text-[11px] text-[#71717a]">提示：按 ESC 关闭，任意页面按 Ctrl+, 可随时唤起设置</span>
-              <div className="flex items-center gap-2">
-                <Button variant="outline" size="sm" onClick={onClose} disabled={upgrading}>
-                  关闭
-                </Button>
-                {section !== 'updates' && section !== 'vault' && (
-                  <Button variant="brand" size="sm" onClick={() => saveGlobalCfg(true)} disabled={saving}>
-                    {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                    保存并生效
-                  </Button>
-                )}
-              </div>
-            </div>
+            <footer className="flex items-center flex-wrap justify-end gap-2 border-t border-slate-200 px-4 sm:px-6 py-3">
+              {discard ? <>
+                <span role="alert" className="mr-auto text-xs text-amber-700">放弃未保存的内容？</span>
+                <Button variant="outline" size="sm" onClick={() => setDiscard(false)}>继续编辑</Button>
+                <Button variant="outline" size="sm" className="text-red-600" onClick={onClose}>放弃更改</Button>
+              </> : <>
+                <span role="status" className="mr-auto text-xs text-slate-500">
+                  {dirty ? '更改尚未保存' : unfinished ? '变量尚未添加' : section === 'vault' ? '变量操作即时生效' : ''}
+                </span>
+                <Button variant="outline" size="sm" disabled={upgrading || saving} onClick={requestClose}>关闭</Button>
+                {(dirty || !['updates','vault'].includes(section)) &&
+                  <Button variant="brand" size="sm" disabled={saving || !dirty || upgrading} onClick={() => saveGlobalCfg()}>
+                    {saving ? <Loader2 size={14} className="animate-spin"/> : <Save size={14}/>}保存更改
+                  </Button>}
+              </>}
+            </footer>
           </div>
-        </div>
-      </div>
-    </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   )
 }

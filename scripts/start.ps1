@@ -46,15 +46,15 @@ function Find-SystemPython {
 if (-not (Test-Path $VenvPython)) {
     $SysPy = Find-SystemPython
     $PyVer = (& $SysPy -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}')")
-    Write-Host "[AutoForge] 使用 Python $PyVer 初始化独立虚拟环境..." -ForegroundColor Cyan
+    Write-Host "[Orlume] 使用 Python $PyVer 初始化独立虚拟环境..." -ForegroundColor Cyan
     & $SysPy -m venv $VenvDir
     if ($LASTEXITCODE -ne 0) { throw "创建虚拟环境失败" }
 
-    Write-Host "[AutoForge] 正在安装核心运行依赖（自动优先预编译轮子，兼容 Python 3.10 ~ 3.14+）..." -ForegroundColor Cyan
+    Write-Host "[Orlume] 正在安装核心运行依赖（自动优先预编译轮子，兼容 Python 3.10 ~ 3.14+）..." -ForegroundColor Cyan
     & $VenvPython -m pip install --upgrade pip --quiet
     & $VenvPython -m pip install --prefer-binary -r (Join-Path $BackendDir "requirements.txt")
     if ($LASTEXITCODE -ne 0) {
-        Write-Host "[AutoForge] 检测到当前 Python 版本部分可选视觉轮子尚未发布，自动切换核心模式安装（OCR 将启用 Windows 原生引擎）..." -ForegroundColor Yellow
+        Write-Host "[Orlume] 检测到当前 Python 版本部分可选视觉轮子尚未发布，自动切换核心模式安装（OCR 将启用 Windows 原生引擎）..." -ForegroundColor Yellow
         $corePkgs = @(
             "fastapi>=0.115.0", "uvicorn[standard]>=0.32.0", "pydantic>=2.10.0",
             "apscheduler>=3.10.4", "croniter>=3.0.3", "mss>=9.0.1", "pillow>=11.0.0",
@@ -69,6 +69,8 @@ if (-not (Test-Path $VenvPython)) {
     }
 }
 
+$env:AUTOFORGE_VITE_PORT = $null
+& (Join-Path $PSScriptRoot "ensure-frontend.ps1")
 $env:AUTOFORGE_PORT = "$Port"
 $Url = "http://127.0.0.1:$Port"
 
@@ -79,25 +81,26 @@ if ($Tray) {
     exit 0
 }
 
-# Clean up stale port listener so browser never hits an old background instance
-$oldConns = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
-foreach ($c in $oldConns) {
-    if ($c.OwningProcess -gt 0) {
-        Write-Host "[AutoForge] 正在替换旧服务进程 (PID $($c.OwningProcess))..." -ForegroundColor Yellow
-        Stop-Process -Id $c.OwningProcess -Force -ErrorAction SilentlyContinue
-        Start-Sleep -Milliseconds 350
-    }
+# Reuse a running Studio service. Never terminate an unrelated port owner.
+$reuseStudio = $false
+if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) {
+    try {
+        $health = Invoke-RestMethod -Uri "$Url/api/health" -TimeoutSec 3 -UseBasicParsing
+        $reuseStudio = $health.engine -eq "Orlume Studio"
+    } catch {}
+    if (-not $reuseStudio) { throw "端口 $Port 已被占用，请使用 -Port 指定其他端口。" }
+    Write-Host "[Orlume] 已有工作台运行，复用现有服务。后端代码更新后请重新启动服务。" -ForegroundColor Yellow
 }
 
 Write-Host "=====================================================" -ForegroundColor Cyan
-Write-Host "  AutoForge Studio [DEV 开发模式] · 与正式版 .exe (:18765) 隔离运行" -ForegroundColor Cyan
+Write-Host "  Orlume Studio [源码启动] · 与正式版 .exe (:18765) 隔离运行" -ForegroundColor Cyan
 Write-Host "  控制台地址: $Url" -ForegroundColor Green
 Write-Host "  数据目录:   $Root\data" -ForegroundColor Gray
 Write-Host "  紧急停止热键: F12 (操控向日葵/管理员窗口请右键「以管理员身份运行」)" -ForegroundColor Yellow
 Write-Host "=====================================================" -ForegroundColor Cyan
 
 if (-not $NoBrowser) {
-    Start-Job -ScriptBlock {
+    $openStudio = {
         param($u, $useApp)
         for ($i = 0; $i -lt 50; $i++) {
             try {
@@ -119,8 +122,14 @@ if (-not $NoBrowser) {
         } else {
             Start-Process $u
         }
-    } -ArgumentList $Url, $AppWindow.IsPresent | Out-Null
+    }
+    if ($reuseStudio) {
+        & $openStudio $Url $AppWindow.IsPresent
+    } else {
+        Start-Job -ScriptBlock $openStudio -ArgumentList $Url, $AppWindow.IsPresent | Out-Null
+    }
 }
+if ($reuseStudio) { return }
 
 Set-Location $BackendDir
 & $VenvPython -m uvicorn main:app --host 0.0.0.0 --port $Port

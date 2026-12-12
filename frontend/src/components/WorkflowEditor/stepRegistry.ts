@@ -523,6 +523,7 @@ export function buildStepVisualSummary(
     }
 
     case 'web_connect': {
+      if (p.window_state === 'fullscreen') chips.push({ kind: 'flag', label: '全屏' })
       chips.push({ kind: 'flag', label: p.mode === 'persistent' ? '独立浏览器' : 'CDP 接管', tone: 'blue' })
       if (p.mode !== 'persistent' && p.cdp_url) chips.push({ kind: 'selector', label: p.cdp_url })
       plainText = p.mode === 'persistent' ? '启动独立浏览器' : `CDP ${p.cdp_url || ''}`
@@ -530,6 +531,7 @@ export function buildStepVisualSummary(
     }
 
     case 'web_goto': {
+      if (p.window_state === 'fullscreen') chips.push({ kind: 'flag', label: '全屏' })
       chips.push({ kind: 'selector', prefix: 'URL', label: p.url || 'https://' })
       plainText = p.url || ''
       break
@@ -612,6 +614,7 @@ export function buildStepVisualSummary(
     }
 
     case 'pool_pop': {
+      if (p.fresh) chips.push({ kind: 'flag', label: '额外取一条' })
       const out = String(p.save_to || 'pool_item')
       outputVar = out
       chips.push({ kind: 'target', prefix: '数据池', label: p.pool_name || '未选数据池' })

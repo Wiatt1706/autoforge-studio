@@ -67,8 +67,8 @@ def main():
     with TestClient(server_main.app) as client:
         print("3. Testing Desktop SPA (/), Mobile PWA (/mobile), Widget State & Mobile QR Info...")
         assert str(client.get("/api/health").json()["version"]).startswith("2.")
-        assert "AutoForge Studio" in client.get("/").text
-        assert "AutoForge Studio" in client.get("/mobile").text
+        assert "Orlume Studio" in client.get("/").text
+        assert "Orlume Studio" in client.get("/mobile").text
         minfo = client.get("/api/tools/mobile-info").json()
         assert "/mobile" in minfo["mobile_url"]
         wstate = client.get("/api/tools/widget-state").json()

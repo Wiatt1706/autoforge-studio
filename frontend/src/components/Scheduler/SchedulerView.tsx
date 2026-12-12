@@ -109,7 +109,7 @@ export const SchedulerView: React.FC<Props> = ({ schedules, workflows, onRefresh
         {/* Create New Schedule Card */}
         <form onSubmit={handleCreate} className="lg:col-span-5 af-card p-5 space-y-4 h-fit">
           <div className="flex items-center gap-2 text-base font-semibold text-white">
-            <Clock className="w-5 h-5 text-cyan-400" /> 新建定时自动触发计划
+            <Clock className="w-5 h-5 text-cyan-400" /> 新建定时任务
           </div>
 
           <div>
@@ -267,11 +267,11 @@ export const SchedulerView: React.FC<Props> = ({ schedules, workflows, onRefresh
 
           {schedules.length === 0 ? (
             <div className="af-card p-10 text-center text-slate-500 text-sm">
-              还没有定时任务，在左侧创建一个即可让你的数字员工全天候自动上班！
+              暂无定时任务
             </div>
           ) : (
             schedules.map((sch) => (
-              <div key={sch.id} className={`af-card p-4 flex items-center justify-between gap-4 transition ${!sch.enabled ? 'opacity-55' : ''}`}>
+              <div key={sch.id} className={`af-card p-4 flex flex-wrap items-center justify-between gap-4 transition ${!sch.enabled ? 'opacity-55' : ''}`}>
                 <div className="min-w-0 space-y-1">
                   <div className="flex items-center gap-2">
                     <span className={`w-2 h-2 rounded-full ${sch.enabled ? 'bg-emerald-400 shadow-sm shadow-emerald-400' : 'bg-slate-600'}`} />

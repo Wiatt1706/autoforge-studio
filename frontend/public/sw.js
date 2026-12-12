@@ -12,7 +12,8 @@ self.addEventListener('notificationclick', (event) => {
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
       for (const client of clients) {
-        if ('focus' in client) {
+        const url = new URL(client.url)
+        if ('focus' in client && (url.pathname === '/mobile' || url.searchParams.get('client') === 'mobile')) {
           return client.focus()
         }
       }
@@ -24,7 +25,7 @@ self.addEventListener('notificationclick', (event) => {
 })
 
 self.addEventListener('push', (event) => {
-  let payload = { title: 'AutoForge 远程协助提醒', body: 'PC 端有新的截图反馈等待处理' }
+  let payload = { title: 'Orlume 远程协助提醒', body: 'PC 端有新的截图反馈等待处理' }
   try {
     if (event.data) payload = Object.assign(payload, event.data.json())
   } catch {

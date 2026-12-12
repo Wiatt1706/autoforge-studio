@@ -4,6 +4,11 @@ export default {
   theme: {
     extend: {
       colors: {
+        blue: {
+          50: '#edf8f4', 100: '#d6f1e8', 200: '#b1e4d6', 300: '#80cfbe',
+          400: '#48b29f', 500: '#15947f', 600: '#087664', 700: '#075f54',
+          800: '#094d45', 900: '#0b3e3a', 950: '#042c28',
+        },
         // Mapped cleanly to Google Material 3 Light neutral surfaces
         obsidian: {
           950: '#F4F6F9',

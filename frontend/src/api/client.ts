@@ -1,9 +1,20 @@
+import { getStoredPin, resolveApiBase } from './connection'
+export * from './connection'
+
+export interface WorkflowPlan {
+  name: string
+  steps: WorkflowStep[]
+  draft: unknown[]
+  source: 'local' | 'ai'
+}
+
 import type {
   ApprovalItem,
   BlueprintCase,
   CDPStatus,
   DashboardStats,
   DataPool,
+  EditorCommand,
   EnvCheckResult,
   ExecutionQueueInfo,
   GlobalConfig,
@@ -23,106 +34,6 @@ import type {
   WorkflowSettings,
   WorkflowStep,
 } from '../types'
-
-const PIN_KEY = 'autoforge_mobile_pin'
-const HOSTS_KEY = 'autoforge_mobile_hosts'
-const ACTIVE_HOST_KEY = 'autoforge_active_host_id'
-
-export interface SavedPCHost {
-  id: string
-  name: string
-  baseUrl: string // e.g. https://relay.yourdomain.com/d/pc_xxxx or http://192.168.1.3:18765
-  pin: string
-}
-
-export function listSavedHosts(): SavedPCHost[] {
-  try {
-    const raw = localStorage.getItem(HOSTS_KEY)
-    return raw ? JSON.parse(raw) : []
-  } catch {
-    return []
-  }
-}
-
-export function saveHostsList(hosts: SavedPCHost[]): void {
-  try {
-    localStorage.setItem(HOSTS_KEY, JSON.stringify(hosts))
-  } catch {}
-}
-
-export function getActiveHost(): SavedPCHost | null {
-  try {
-    const id = localStorage.getItem(ACTIVE_HOST_KEY)
-    if (!id) return null
-    return listSavedHosts().find((h) => h.id === id) || null
-  } catch {
-    return null
-  }
-}
-
-export function setActiveHost(id: string | null): void {
-  try {
-    if (id) localStorage.setItem(ACTIVE_HOST_KEY, id)
-    else localStorage.removeItem(ACTIVE_HOST_KEY)
-  } catch {}
-}
-
-/**
- * Resolves the effective API/Media base URL cleanly across:
- * 1. Desktop Studio (`""`)
- * 2. Cloud Relay Mobile Web (`/d/pc_xxx/mobile` -> `/d/pc_xxx`)
- * 3. Capacitor Native App / Multi-PC Host Switcher (`https://relay.domain/d/pc_xxx` or `http://192.168.1.3:18765`)
- */
-export function resolveApiBase(): string {
-  const host = getActiveHost()
-  if (host?.baseUrl) {
-    return host.baseUrl.replace(/\/+$/, '').replace(/\/mobile$/, '')
-  }
-  const m = window.location.pathname.match(/^(\/d\/[^/]+)/)
-  if (m) return m[1]
-  return ''
-}
-
-export function resolveMediaUrl(path: string): string {
-  const base = resolveApiBase()
-  const pin = getStoredPin()
-  const full = `${base}${path}`
-  if (!pin) return full
-  return full + (full.includes('?') ? '&' : '?') + `pin=${encodeURIComponent(pin)}`
-}
-
-export function getStoredPin(): string {
-  const host = getActiveHost()
-  if (host?.pin) return host.pin
-  try {
-    return localStorage.getItem(PIN_KEY) || ''
-  } catch {
-    return ''
-  }
-}
-
-export function setStoredPin(pin: string): void {
-  try {
-    const clean = pin.trim()
-    const activeId = localStorage.getItem(ACTIVE_HOST_KEY)
-    if (activeId) {
-      const hosts = listSavedHosts()
-      let changed = false
-      const next = hosts.map((h) => {
-        if (h.id === activeId) {
-          changed = true
-          return { ...h, pin: clean }
-        }
-        return h
-      })
-      if (changed) saveHostsList(next)
-    }
-    if (clean) localStorage.setItem(PIN_KEY, clean)
-    else localStorage.removeItem(PIN_KEY)
-  } catch {
-    // ignore
-  }
-}
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const pin = getStoredPin()
@@ -178,6 +89,18 @@ export interface RecorderStartOptions {
 
 export const api = {
   // Workflows
+  planEditorChange: (prompt: string, editor: { types: string[]; selected: number }, signal: AbortSignal) =>
+    req<{ commands: EditorCommand[]; source: 'local' | 'ai' } | { question: string }>('/api/workflows/plan', {
+      method: 'POST', body: JSON.stringify({ prompt, editor }), signal,
+    }),
+  planHome: (prompt: string, draft: unknown[] | undefined, signal: AbortSignal) =>
+    req<WorkflowPlan | { question: string } | { run_name: string }>('/api/workflows/plan', {
+      method: 'POST', body: JSON.stringify({ prompt, draft, home: true }), signal,
+    }),
+  planWorkflow: (prompt: string, draft?: unknown[], signal?: AbortSignal) =>
+    req<WorkflowPlan | { question: string }>('/api/workflows/plan', {
+      method: 'POST', body: JSON.stringify({ prompt, draft }), signal,
+    }),
   listWorkflows: () => req<Workflow[]>('/api/workflows'),
   getWorkflow: (id: string) => req<Workflow>(`/api/workflows/${id}`),
   createWorkflow: (data: Partial<Workflow>) =>
@@ -317,12 +240,13 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ save_as_template, name, ...(opts || {}) }),
     }),
-  recorderStatus: () => req<any>('/api/tools/recorder/status'),
+  recorderStatus: () => req<any>('/api/tools/recorder/status?compact=true'),
+  recorderUndo: () => req<any>('/api/tools/recorder/undo', { method: 'POST' }),
   recorderStart: (opts: RecorderStartOptions = {}) =>
     req<any>('/api/tools/recorder/start', { method: 'POST', body: JSON.stringify(opts) }),
   recorderPause: () => req<any>('/api/tools/recorder/pause', { method: 'POST' }),
   recorderResume: () => req<any>('/api/tools/recorder/resume', { method: 'POST' }),
-  recorderScope: (branch: 'main' | 'then' | 'else', step_id = '', label = '') =>
+  recorderScope: (branch: 'main' | 'then' | 'else' | 'pop', step_id = '', label = '') =>
     req<any>('/api/tools/recorder/scope', {
       method: 'POST',
       body: JSON.stringify({ branch, step_id, label }),
@@ -355,7 +279,7 @@ export const api = {
     req<{ count: number; items: any[] }>('/api/tools/vision/ocr-scan', { method: 'POST', body: JSON.stringify(payload) }),
   cdpStatus: (cdp_url = 'http://127.0.0.1:9222') =>
     req<CDPStatus>(`/api/tools/browser/cdp-status?cdp_url=${encodeURIComponent(cdp_url)}`),
-  launchCDP: (payload: { channel?: string; port?: number; use_dedicated_profile?: boolean; start_url?: string }) =>
+  launchCDP: (payload: { fullscreen?: boolean; channel?: string; port?: number; use_dedicated_profile?: boolean; start_url?: string }) =>
     req<CDPStatus>('/api/tools/browser/launch-cdp', { method: 'POST', body: JSON.stringify(payload) }),
   pickWebElement: (cdp_url = 'http://127.0.0.1:9222', tab_index?: number) =>
     req<any>('/api/tools/browser/pick-element', { method: 'POST', body: JSON.stringify({ cdp_url, tab_index }) }),

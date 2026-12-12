@@ -81,6 +81,7 @@ class OCRScanReq(BaseModel):
 
 
 class LaunchCDPReq(BaseModel):
+    fullscreen: bool = False
     channel: str = "chrome"
     port: int = 9222
     use_dedicated_profile: bool = True
@@ -155,8 +156,8 @@ def crop_screen_region(req: CropRequest = CropRequest()):
 
 
 @router.get("/recorder/status")
-def recorder_status():
-    return recorder.status()
+def recorder_status(compact: bool = False):
+    return recorder.status(compact=compact)
 
 
 @router.post("/recorder/start")
@@ -166,8 +167,8 @@ def recorder_start(req: RecorderStartReq = RecorderStartReq()):
             status_code=409,
             detail="当前后端运行在受限/非交互桌面会话中，无法捕获本机键鼠！请双击项目根目录的「启动_AutoForge.bat」在真实桌面启动服务。",
         )
-    if req.show_pill:
-        toolbox_manager.open_recorder_pill()
+    if recorder.status(compact=True)["save_failed"]:
+        raise HTTPException(status_code=409, detail="请先重试保存或放弃上一段录制")
     st = recorder.start(
         record_delays=req.record_delays,
         min_delay_ms=req.min_delay_ms,
@@ -179,6 +180,8 @@ def recorder_start(req: RecorderStartReq = RecorderStartReq()):
         target_workflow_id=req.target_workflow_id,
         insert_after_step_id=req.insert_after_step_id,
     )
+    if req.show_pill:
+        toolbox_manager.open_recorder_pill()
     return st
 
 
@@ -283,58 +286,42 @@ _live_apr_cancel_ev = None
 @router.post("/recorder/insert-step")
 def recorder_insert_step(req: RecorderInsertReq):
     """Mid-recording director injection with nested scope stack, card-relative offset, & seamless live click/type!"""
-    st = recorder.insert_steps(
-        req.steps,
-        enter_branch=req.enter_branch,
-        branch_label=req.branch_label,
-        card_anchor=req.card_anchor,
-        card_relative=req.card_relative,
+    if not recorder.is_recording:
+        raise HTTPException(status_code=409, detail="录制已结束")
+    options = dict(
+        enter_branch=req.enter_branch, branch_label=req.branch_label,
+        card_anchor=req.card_anchor, card_relative=req.card_relative,
         live_vars_update=req.live_vars_update,
     )
-    if (
-        req.live_type_text
-        or req.live_click_web_selector
-        or (req.live_click_only and req.live_click_x is not None and req.live_click_y is not None)
-    ):
-        was_paused = st.get("paused", False)
-        if not was_paused:
-            recorder.pause()
-        try:
-            from app.core.input_engine import InputEngine
-            time.sleep(0.12)
-            if req.live_click_web_selector:
-                try:
-                    from app.core.web_engine import WebSession
-                    sess = WebSession(default_mode="cdp", default_cdp_url=req.live_cdp_url or "http://127.0.0.1:9222")
-                    try:
-                        sess.connect(mode="cdp", cdp_url=req.live_cdp_url or "http://127.0.0.1:9222")
-                        sess.click_nth(req.live_click_web_selector, 0)
-                    finally:
-                        sess.close()
-                except Exception:
-                    pass
-            cx = req.live_click_x
-            cy = req.live_click_y
-            if cx is None or cy is None:
-                last_xy = st.get("last_click_xy")
-                if last_xy and len(last_xy) == 2:
-                    cx, cy = int(last_xy[0]), int(last_xy[1])
-            inp = InputEngine(human_like=False)
-            if req.live_type_text:
-                inp.smart_input(
-                    req.live_type_text,
-                    mode="auto",
-                    click_x=cx,
-                    click_y=cy,
-                    clear_before=req.live_clear_before,
-                    press_enter=req.live_press_enter,
-                )
-            elif req.live_click_only and cx is not None and cy is not None:
-                inp.click(int(cx), int(cy), button="left", clicks=1)
-        finally:
-            if not was_paused:
-                recorder.resume()
-    return recorder.status()
+
+    def preview(st):
+        from app.core.input_engine import InputEngine
+        time.sleep(0.12)
+        if req.live_click_web_selector:
+            from app.core.web_engine import WebSession
+            url = req.live_cdp_url or "http://127.0.0.1:9222"
+            session = WebSession(default_mode="cdp", default_cdp_url=url)
+            try:
+                session.connect(mode="cdp", cdp_url=url)
+                session.click_nth(req.live_click_web_selector, 0)
+            finally:
+                session.close()
+        cx, cy = req.live_click_x, req.live_click_y
+        if req.live_type_text:
+            if (cx is None or cy is None) and not req.live_click_web_selector and st.get("last_click_xy"):
+                cx, cy = st["last_click_xy"]
+            InputEngine(human_like=False).smart_input(
+                req.live_type_text, mode="auto", click_x=cx, click_y=cy,
+                clear_before=req.live_clear_before, press_enter=req.live_press_enter,
+            )
+        elif req.live_click_only and not req.live_click_web_selector:
+            InputEngine(human_like=False).click(cx, cy, button="left", clicks=1)
+
+    if req.live_click_only and not req.live_click_web_selector and (req.live_click_x is None or req.live_click_y is None):
+        raise HTTPException(status_code=422, detail="缺少点击坐标")
+    if req.live_type_text or req.live_click_web_selector or req.live_click_only:
+        return recorder.insert_with_preview(req.steps, preview, **options)
+    return recorder.insert_steps(req.steps, **options)
 
 
 @router.post("/recorder/scope")
@@ -601,7 +588,9 @@ def recorder_live_approval(req: RecorderLiveApprovalReq):
         if cancel_ev.is_set():
             raise RuntimeError("已取消本次实时手机协助")
 
-    st = recorder.status()
+    if not recorder.is_recording:
+        raise HTTPException(status_code=409, detail="录制已结束")
+    st = recorder.status(compact=True)
     tx, ty = req.target_x, req.target_y
     if (tx is None or ty is None) and st.get("last_click_xy"):
         tx, ty = int(st["last_click_xy"][0]), int(st["last_click_xy"][1])
@@ -642,7 +631,9 @@ def recorder_live_approval(req: RecorderLiveApprovalReq):
             "on_reject": "fail",
         },
     }
-    recorder.insert_steps([step])
+    _check_cancel()
+    if apr_res.get("approved"):
+        recorder.insert_steps([step], expected_session=st["session_id"])
 
     # Apply the phone's live feedback right onto the desktop (unless caller hides its modal first and calls /apply-feedback)
     if apr_res.get("approved") and not req.defer_apply:
@@ -718,6 +709,7 @@ def recorder_undo():
 @router.get("/recorder/context-data")
 def recorder_context_data():
     """Returns pools (with sample JSON field names) + variables/secrets for the Floating Recording Director Bar."""
+    bindings = recorder.active_pool_bindings()
     pools_out = []
     for pl in db.list_pools():
         detail = db.get_pool(pl["id"], include_items=True) or pl
@@ -734,6 +726,7 @@ def recorder_context_data():
                 "available_count": pl["available_count"],
                 "fields": fields,
                 "sample_value": sample_val,
+                "loop_var": bindings.get(pl["id"]) or bindings.get(pl["name"]),
             }
         )
     vars_list = db.list_variables(reveal_secrets=False)
@@ -749,8 +742,10 @@ def recorder_context_data():
 
 @router.post("/recorder/stop")
 def recorder_stop(discard: bool = False):
-    res = recorder.stop(discard=discard)
-    toolbox_manager.close_recorder_pill()
+    try:
+        res = recorder.stop(discard=discard)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="录制尚未保存，已保留步骤，请重试") from exc
     wf_id = res.get("target_workflow_id")
     if wf_id:
         wf = db.get_workflow(wf_id)
@@ -960,6 +955,7 @@ def browser_launch_cdp(req: LaunchCDPReq = LaunchCDPReq()):
             port=req.port,
             use_dedicated_profile=req.use_dedicated_profile,
             start_url=req.start_url,
+            fullscreen=req.fullscreen,
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

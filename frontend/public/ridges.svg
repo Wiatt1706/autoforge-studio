@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 360" preserveAspectRatio="xMaxYMid slice">
+  <defs>
+    <linearGradient id="mist" x2="0" y2="1">
+      <stop stop-color="#9bcdb9"/><stop offset="1" stop-color="#e9f7eb"/>
+    </linearGradient>
+    <linearGradient id="fade">
+      <stop stop-color="#ecf8f2"/><stop offset="1" stop-color="#ecf8f2" stop-opacity="0"/>
+    </linearGradient>
+    <path id="ridge" d="M0 354Q170 205 280 263T521 212T800 104"/>
+  </defs>
+  <circle cx="615" cy="90" r="46" fill="#ffda95"/>
+  <path fill="url(#mist)" d="M0 310Q89 138 226 174C407 225 389 76 555 124S692 32 800 54V360H0Z"/>
+  <path fill="#79baa9" d="M0 330C226 84 333 289 500 172S678 167 800 82V360H0Z"/>
+  <path fill="#499c8a" d="M0 354Q170 205 280 263T521 212T800 104V360H0Z"/>
+  <path fill="#176a60" d="M30 360Q246 227 427 288C592 344 614 146 800 186V360Z"/>
+  <path fill="#0e514b" d="M340 360C548 280 600 364 800 234V360Z"/>
+  <g stroke="#fff" opacity=".32" fill="none">
+    <use href="#ridge" y="14"/><use href="#ridge" y="28"/><use href="#ridge" y="42"/><use href="#ridge" y="56"/>
+  </g>
+  <path fill="url(#fade)" d="M0 0H540V360H0Z"/>
+</svg>

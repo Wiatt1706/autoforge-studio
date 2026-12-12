@@ -21,6 +21,7 @@ import type { ApprovalItem, DataPool } from '../../types'
 import { SimpleSelect } from '../ui/select'
 
 interface Props {
+  subTab: 'approvals' | 'pools'
   approvals: ApprovalItem[]
   pools: DataPool[]
   onRefresh: () => Promise<void>
@@ -35,13 +36,13 @@ const MODE_LABELS: Record<string, { label: string; cls: string }> = {
 }
 
 export const ApprovalsPoolsView: React.FC<Props> = ({
+  subTab,
   approvals,
   pools,
   onRefresh,
   onOpenMobileModal,
   onNotify,
 }) => {
-  const [subTab, setSubTab] = useState<'approvals' | 'pools'>('approvals')
   const [aprFilter, setAprFilter] = useState<'all' | 'pending' | 'resolved'>('all')
   const [poolItemQuery, setPoolItemQuery] = useState('')
   const [inputs, setInputs] = useState<Record<string, string>>({})
@@ -166,31 +167,9 @@ export const ApprovalsPoolsView: React.FC<Props> = ({
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
-      {/* Sub-navigation bar */}
-      <div className="px-6 py-3.5 border-b border-white/[0.06] flex items-center justify-between gap-3 flex-wrap">
-        <div className="af-segmented">
-          <button
-            onClick={() => setSubTab('approvals')}
-            className={`af-segmented-item ${subTab === 'approvals' ? 'af-segmented-item-active' : ''}`}
-          >
-            <Smartphone className="w-3.5 h-3.5 text-violet-400" />
-            远程协助 / 截图反馈
-            {pendingCount > 0 && (
-              <span className="px-1.5 py-0.5 text-[10px] font-mono rounded-full bg-rose-500 text-white af-on-color font-semibold tabular-nums">
-                {pendingCount}
-              </span>
-            )}
-          </button>
-          <button
-            onClick={() => setSubTab('pools')}
-            className={`af-segmented-item ${subTab === 'pools' ? 'af-segmented-item-active' : ''}`}
-          >
-            <Database className="w-3.5 h-3.5 text-sky-400" />
-            动态配置数据池 ({pools.length})
-          </button>
-        </div>
-
-        <div className="flex items-center gap-2">
+      <div className="px-3 sm:px-6 py-3 border-b border-slate-200 bg-white">
+        <div className="flex flex-wrap items-center gap-2">
+          {subTab === 'pools' && <span className="mr-auto text-sm font-medium">数据池 · {pools.length}</span>}
           {subTab === 'approvals' && (
             <>
               <div className="af-segmented">
@@ -213,14 +192,14 @@ export const ApprovalsPoolsView: React.FC<Props> = ({
               </button>
             </>
           )}
-          <button onClick={onOpenMobileModal} className="af-btn-primary text-xs">
+          {subTab === 'approvals' && <button onClick={onOpenMobileModal} className="af-btn-primary text-xs">
             <Smartphone className="w-3.5 h-3.5" /> 手机扫码连接
-          </button>
+          </button>}
         </div>
       </div>
 
       {/* Body */}
-      <div className="flex-1 overflow-y-auto p-6">
+      <div className="flex-1 overflow-y-auto p-3 sm:p-6">
         {subTab === 'approvals' ? (
           <div className="max-w-5xl mx-auto space-y-4">
             {filteredApprovals.length === 0 ? (
@@ -350,7 +329,7 @@ export const ApprovalsPoolsView: React.FC<Props> = ({
             {/* Left: Pool List & Creator */}
             <div className="lg:col-span-4 space-y-4">
               <form onSubmit={handleCreatePool} className="af-card p-4 space-y-3">
-                <div className="text-sm font-semibold text-white">新建动态配置数据池</div>
+                <div className="text-sm font-semibold text-white">新建数据池</div>
                 <input className="af-input text-xs" placeholder="数据池名称（如：待录入客户手机号）" value={newPoolName} onChange={(e) => setNewPoolName(e.target.value)} required />
                 <input className="af-input text-xs" placeholder="用途说明（可选）" value={newPoolDesc} onChange={(e) => setNewPoolDesc(e.target.value)} />
                 <div className="grid grid-cols-3 gap-1.5">
@@ -407,13 +386,13 @@ export const ApprovalsPoolsView: React.FC<Props> = ({
             {/* Right: Pool Inspector & Batch Importer */}
             <div className="lg:col-span-8">
               {!poolDetail ? (
-                <div className="af-card p-10 text-center text-slate-500 text-sm">选择左侧数据池管理条目（支持手机客户端同步增补）</div>
+                <div className="af-card p-10 text-center text-slate-500 text-sm">选择数据池以管理条目</div>
               ) : (
                 <div className="af-card p-5 space-y-4">
                   <div className="flex items-start justify-between gap-3 flex-wrap">
                     <div>
                       <h3 className="text-base font-bold text-white">{poolDetail.name}</h3>
-                      <p className="text-xs text-slate-400 mt-0.5">{poolDetail.description || '在步骤中添加「数据池取下一条配置」即可消费'}</p>
+                      <p className="text-xs text-slate-400 mt-0.5">{poolDetail.description || '在流程中添加「数据池取值」即可使用'}</p>
                     </div>
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <SimpleSelect

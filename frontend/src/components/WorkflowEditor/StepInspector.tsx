@@ -26,7 +26,7 @@ import {
   RotateCcw,
   ArrowUpRight,
 } from 'lucide-react'
-import { ACTION_MAP } from '../../constants/actions'
+import { ACTION_MAP, createNewStep } from '../../constants/actions'
 import { api } from '../../api/client'
 import type { DataPool, ParamPreset, StepExecState, TemplateAsset, WindowInfo, Workflow, WorkflowSettings, WorkflowStep } from '../../types'
 import { Switch } from '../ui/switch'
@@ -34,7 +34,7 @@ import { Button } from '../ui/button'
 import { SimpleSelect } from '../ui/select'
 import { getStepVisualMeta } from '../ui/BrandIcons'
 import { getStepAccent } from './stepRegistry'
-import { findStepBreadcrumb } from './stepTree'
+import { findStepBreadcrumb, findStepLocation, insertStepAtLocation, poolBinding, stepLinks, updateStepInTree } from './stepTree'
 import { cn } from '../../lib/utils'
 
 /** Dot colour per binding source — adding a source only needs one entry here + one group descriptor */
@@ -128,6 +128,7 @@ interface Props {
   workflow: Workflow
   allWorkflows: Workflow[]
   onClose?: () => void
+  onLink: (steps: WorkflowStep[], focus: string) => void
   onChange: (updated: WorkflowStep) => void
   onSelectStep?: (stepId: string) => void
   onOpenCode?: (stepId: string) => void
@@ -147,6 +148,7 @@ export const StepInspector: React.FC<Props> = ({
   allWorkflows,
   onClose,
   onChange,
+  onLink,
   onSelectStep,
   onOpenCode,
   onOpenSubWorkflow,
@@ -169,7 +171,6 @@ export const StepInspector: React.FC<Props> = ({
   const [listPreview, setListPreview] = useState<any>(null)
   const [testResult, setTestResult] = useState<{ ok: boolean; duration_ms: number; result?: any; error?: string } | null>(null)
   const [showAdvanced, setShowAdvanced] = useState(false)
-  const [showComment, setShowComment] = useState(false)
   const [showWaitTune, setShowWaitTune] = useState(false)
   // Binding picker: a compact popover (one trigger row) instead of an always-expanded panel
   const [bindingQuery, setBindingQuery] = useState('')
@@ -216,8 +217,9 @@ export const StepInspector: React.FC<Props> = ({
   }, [subWorkflowId])
 
   useEffect(() => {
+    setShowAdvanced(false)
+    setShowWaitTune(false)
     setTestResult(null)
-    setShowComment(!!step?.comment)
     // 切换步骤时必须清掉上一步的拾取/预览结果，否则不同循环步骤会显示「共用」的识别项
     setListPick(null)
     setListPreview(null)
@@ -745,14 +747,24 @@ export const StepInspector: React.FC<Props> = ({
   }
 
   /** Insert a token at the caret of the bound field; fall back to appending when unfocused */
-  const insertToken = (field: string, expr: string) => {
+  const insertToken = (field: string, expr: string, source?: string) => {
     const el = fieldRefs.current[field]
     const cur = String(p[field] ?? '')
     let start = el ? el.selectionStart : cur.length
     let end = el ? el.selectionEnd : cur.length
     if (start == null || start < 0 || start > cur.length) start = cur.length
     if (end == null || end < start) end = start
-    updateParam(field, cur.slice(0, start) + expr + cur.slice(end))
+    const value = cur.slice(0, start) + expr + cur.slice(end)
+    if (source) {
+      const loc = findStepLocation(workflow.steps, step.id)
+      if (!loc) return
+      const read = createNewStep('pool_pop')
+      read.params = {...read.params, pool_name: source, save_to: expr.slice(2, -2).split('.')[0]}
+      const updated = updateStepInTree(workflow.steps, step.id, s => ({...s, params:{...s.params, [field]: value}}))
+      onLink(insertStepAtLocation(updated, loc.parentId, loc.branch, read, loc.index), step.id)
+    } else {
+      updateParam(field, value)
+    }
     requestAnimationFrame(() => {
       if (!el) return
       el.focus()
@@ -846,52 +858,17 @@ export const StepInspector: React.FC<Props> = ({
       .filter((s) => s.type === 'human_approval')
       .map((s) => s.params?.save_to || 'client_feedback')
 
-    // 运行时真正保存「数据池当前行」的变量名：
-    // - 位于「遍历动态数据池」循环体内 → 用该循环的 item_var（默认 row）
-    // - 否则用最近一个前置 pool_pop 的 save_to（默认 pool_item）
-    // 若硬编码 pool_item，循环体里插入的占位符会永远解析不到，运行时静默输入空内容。
-    const poolVarName = (() => {
-      const trail: WorkflowStep[] = []
-      const locate = (list: WorkflowStep[], path: WorkflowStep[]): boolean => {
-        for (const s of list) {
-          if (s.id === step.id) {
-            trail.push(...path)
-            return true
-          }
-          if (s.children?.length && locate(s.children, [...path, s])) return true
-          if (s.else_children?.length && locate(s.else_children, [...path, s])) return true
-        }
-        return false
-      }
-      locate(workflow.steps, [])
-      for (let i = trail.length - 1; i >= 0; i--) {
-        const a = trail[i]
-        if (a.type === 'loop' && a.params?.loop_mode === 'data_pool') {
-          return String(a.params?.item_var || 'row')
-        }
-      }
-      let name = ''
-      const scan = (list: WorkflowStep[]): boolean => {
-        for (const s of list) {
-          if (s.id === step.id) return true
-          if (s.type === 'pool_pop') name = String(s.params?.save_to || 'pool_item')
-          if (s.children?.length && scan(s.children)) return true
-          if (s.else_children?.length && scan(s.else_children)) return true
-        }
-        return false
-      }
-      scan(workflow.steps)
-      return name || 'pool_item'
-    })()
-
-    const poolChips: { label: string; expr: string }[] = []
+    const poolChips: { label: string; expr: string; source?: string }[] = []
     for (const pl of ctxData.pools || []) {
+      const binding = poolBinding(workflow.steps, step.id, pl)
+      const poolVarName = binding || 'pool_' + pl.id.replace(/^pool_/, '').replace(/[^a-zA-Z0-9_]/g, '_').slice(-12)
+      const source = binding ? undefined : pl.name
       if (pl.fields?.length) {
         for (const f of pl.fields) {
-          poolChips.push({ label: `${pl.name}.${f}`, expr: `{{${poolVarName}.${f}}}` })
+          poolChips.push({ source, label: `${pl.name}.${f}`, expr: `{{${poolVarName}.${f}}}` })
         }
       } else {
-        poolChips.push({ label: pl.name, expr: `{{${poolVarName}}}` })
+        poolChips.push({ source, label: pl.name, expr: `{{${poolVarName}}}` })
       }
     }
     const feedbackChips = (approvalVars.length ? approvalVars : ['client_feedback']).map((v) => ({
@@ -941,7 +918,7 @@ export const StepInspector: React.FC<Props> = ({
       key: 'pool' | 'feedback' | 'vars' | 'secrets'
       label: string
       empty: string
-      items: Array<{ label: string; expr: string }>
+      items: Array<{ label: string; expr: string; source?: string }>
     }> = [
       { key: 'pool', label: '数据池', empty: '尚未创建数据池', items: poolChips },
       { key: 'feedback', label: '手机反馈', empty: '流程中暂无人工协助步骤', items: feedbackChips },
@@ -954,12 +931,6 @@ export const StepInspector: React.FC<Props> = ({
     const activeItems = q
       ? activeGroup.items.filter((c) => c.label.toLowerCase().includes(q) || c.expr.toLowerCase().includes(q))
       : activeGroup.items
-    // Prefer the pool currently selected in the pool dialog when inserting a pool_pop step
-    const poolNameForInsert =
-      (ctxData.pools || []).find((x: any) => x.id === poolDialogId)?.name ||
-      pools[0]?.name ||
-      '示例_待处理任务队列'
-
     const openPicker = (e: React.MouseEvent) => {
       if (bindingOpen) {
         setBindingOpen(false)
@@ -1027,11 +998,11 @@ export const StepInspector: React.FC<Props> = ({
             <span className="text-[#e4e6ed]">·</span>
             <button
               type="button"
-              onClick={() => onInsertBefore(step.id, 'pool_pop', { pool_name: poolNameForInsert })}
+              onClick={e => { setBindingTab('pool'); openPicker(e) }}
               className="text-[10px] text-[#1d4ed8] hover:underline"
-              title="在此输入框步骤之前插入一个「数据池取下一条」步骤"
+              title="从数据池选择字段，优先引用已有数据"
             >
-              数据池取值
+              选择池字段
             </button>
           </div>
         )}
@@ -1052,7 +1023,7 @@ export const StepInspector: React.FC<Props> = ({
                   onChange={(e) => setBindingQuery(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && activeItems[0]) {
-                      insertToken(field, activeItems[0].expr)
+                      insertToken(field, activeItems[0].expr, activeItems[0].source)
                       setBindingOpen(false)
                     }
                   }}
@@ -1101,10 +1072,10 @@ export const StepInspector: React.FC<Props> = ({
               ) : (
                 activeItems.map((c) => (
                   <button
-                    key={c.expr}
+                    key={c.label + c.expr}
                     type="button"
                     onClick={() => {
-                      insertToken(field, c.expr)
+                      insertToken(field, c.expr, c.source)
                       setBindingOpen(false)
                     }}
                     className="group w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left hover:bg-[#f4f6fa] transition-colors"
@@ -1112,7 +1083,7 @@ export const StepInspector: React.FC<Props> = ({
                     <span className={cn('w-1.5 h-1.5 rounded-full shrink-0', BINDING_DOTS[bindingTab])} />
                     <span className="flex-1 min-w-0 truncate text-[11.5px] text-[#334155]">{c.label}</span>
                     <span className="shrink-0 max-w-[46%] truncate font-mono text-[9.5px] text-[#a1a1aa] group-hover:text-[#2563eb]">
-                      {c.expr}
+                      {c.source ? '＋取数并引用' : c.expr}
                     </span>
                   </button>
                 ))
@@ -1308,9 +1279,21 @@ export const StepInspector: React.FC<Props> = ({
   const accMeta = getStepAccent(step.type)
   const StepIconComp = visMeta.icon
   const breadcrumb = findStepBreadcrumb(workflow.steps, step.id)
+  const links = stepLinks(workflow.steps, step, workflow.settings.default_delay_ms)
+  const windowMode = (
+    <div>
+      <label className="af-label">浏览器窗口</label>
+      <div className="flex gap-1 rounded-xl bg-slate-100 p-1">
+        {[['keep', '默认'], ['normal','普通'], ['maximized', '最大化'], ['fullscreen', '全屏']].map(([value, label]) =>
+          <button key={value} type="button" aria-pressed={(p.window_state || 'keep') === value}
+            onClick={() => updateParam('window_state', value)}
+            className="flex-1 rounded-lg py-1.5 text-xs text-slate-600 hover:text-blue-700 aria-pressed:bg-white aria-pressed:text-blue-700 aria-pressed:shadow-sm">{label}</button>)}
+      </div>
+    </div>
+  )
 
   return (
-    <div className="h-full flex flex-col bg-white">
+    <div className="af-inspector h-full flex flex-col bg-white">
       {/* Header */}
       <div className="px-4 py-3 border-b border-[#e5e7ef] space-y-2.5 bg-[#fafbfd]">
         {breadcrumb && breadcrumb.length > 1 && (
@@ -1340,12 +1323,6 @@ export const StepInspector: React.FC<Props> = ({
               <StepIconComp className="w-4 h-4" />
             </div>
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span className="text-[10px] font-mono text-[#64748b] uppercase tracking-wider truncate">{step.type}</span>
-                <span className={cn('px-1.5 py-[1px] rounded-full border text-[9.5px] font-medium whitespace-nowrap shrink-0', accMeta.tagBg, accMeta.tagText, accMeta.tagBorder)}>
-                  {visMeta.tagLabel}
-                </span>
-              </div>
               <div className="text-[14px] font-semibold text-[#18181b] truncate">{def?.label || step.type}</div>
             </div>
           </div>
@@ -1380,7 +1357,9 @@ export const StepInspector: React.FC<Props> = ({
         </div>
 
         {/* Context-Aware Debug Actions */}
-        <div className="grid grid-cols-3 gap-1.5">
+        <details className="text-xs text-slate-600">
+          <summary className="cursor-pointer hover:text-blue-700">调试与接录</summary>
+          <div className="grid grid-cols-3 gap-1.5 mt-2">
           <button
             onClick={() => onRunToHere(step.id)}
             className="af-btn-secondary py-1.5 px-2 text-[11px]"
@@ -1402,11 +1381,16 @@ export const StepInspector: React.FC<Props> = ({
           >
             <CircleDot className="w-3 h-3 text-[#dc2626]" /> 跑完接录
           </button>
-        </div>
+          </div>
+        </details>
       </div>
 
       {/* Scrollable Body */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+      <div key={step.id} className="flex-1 overflow-y-auto p-4 space-y-4">
+        {links.map(link => <button key={link.label} type="button" onClick={() => onLink(link.apply(), link.focus)}
+          className="flex items-center gap-2 w-full p-2.5 rounded-xl text-left bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs">
+          <Zap size={14}/>{link.label}
+        </button>)}
         {/* Live Step Error / Status Banner */}
         {stepState?.error && (
           <div className="p-3 rounded-xl bg-[#fce8e6] border border-[#f6aea9] text-xs text-[#c5221f]">
@@ -1424,43 +1408,11 @@ export const StepInspector: React.FC<Props> = ({
               className="w-24 h-14 object-cover rounded-lg border border-slate-200 shrink-0"
             />
             <div className="text-[11px] text-[#5f6368]">
-              <div className="font-semibold text-[#202124]">录制点击现场锚点</div>
-              <div className="mt-0.5">红圈即为录制时实际点击的界面位置</div>
+              <div className="font-semibold text-[#202124]">点击位置</div>
+              <div className="mt-0.5">红圈标记录制位置</div>
             </div>
           </div>
         )}
-
-        {def?.desc && <p className="text-[11.5px] text-[#5f6368] bg-[#f8fafd] border border-slate-200/80 rounded-xl px-3 py-2 leading-relaxed">{def.desc}</p>}
-
-        {/* Step Name & Optional Comment */}
-        <div className="space-y-2.5 pb-3.5 border-b border-[#f0f1f4]">
-          <div>
-            <div className="flex items-center justify-between">
-              <label className="af-label">步骤名称</label>
-              {!showComment && (
-                <button
-                  type="button"
-                  onClick={() => setShowComment(true)}
-                  className="text-[11px] text-[#2563eb] hover:underline mb-1"
-                >
-                  + 添加备注
-                </button>
-              )}
-            </div>
-            <input className="af-input" value={step.name} onChange={(e) => onChange({ ...step, name: e.target.value })} />
-          </div>
-          {showComment && (
-            <div>
-              <label className="af-label">备注（选填）</label>
-              <input
-                className="af-input text-xs"
-                value={step.comment || ''}
-                onChange={(e) => onChange({ ...step, comment: e.target.value })}
-                placeholder="例如：确认提交前停顿一秒"
-              />
-            </div>
-          )}
-        </div>
 
         {/* ---- Remote Human Assistance / Screenshot Feedback Inspector ---- */}
         {step.type === 'human_approval' && (
@@ -1469,16 +1421,16 @@ export const StepInspector: React.FC<Props> = ({
               <Smartphone className="w-4 h-4" /> 远程人工协助 / 区域截图反馈
             </div>
             <div>
-              <label className="af-label">任务标题（显示在手机通知卡片）</label>
+              <label className="af-label">通知标题</label>
               <input className="af-input" value={p.title ?? ''} onChange={(e) => updateParam('title', e.target.value)} placeholder="如：请查看截图并回复核对值 / 验证码 / 审批意见" />
             </div>
             <div>
-              <label className="af-label">给手机客户端的提示说明</label>
+              <label className="af-label">回复提示</label>
               <textarea rows={2} className="af-input text-xs" value={p.prompt ?? ''} onChange={(e) => updateParam('prompt', e.target.value)} />
             </div>
             <div className="grid grid-cols-2 gap-2.5">
               <div>
-                <label className="af-label">客户端反馈形式</label>
+                <label className="af-label">回复方式</label>
                 <SimpleSelect
                   className="text-xs"
                   value={p.approval_type || 'text_input'}
@@ -1509,7 +1461,7 @@ export const StepInspector: React.FC<Props> = ({
                 value={p.capture_mode || 'region'}
                 onValueChange={(v) => updateParam('capture_mode', v)}
                 options={[
-                  { value: 'region', label: '自定义屏幕框选区域（推荐，清晰精准）' },
+                  { value: 'region', label: '框选区域' },
                   { value: 'full_screen', label: '整个桌面屏幕' },
                   { value: 'web_selector', label: '网页元素选择器（CDP 浏览器专用）' },
                   { value: 'window', label: '指定桌面窗口' },
@@ -1542,7 +1494,7 @@ export const StepInspector: React.FC<Props> = ({
             {p.approval_type === 'text_input' && (
               <div className="space-y-2.5 pt-3 border-t border-[#eceef2]">
                 <div className="text-[11px] text-[#52525b]">
-                  收到手机反馈后会自动存入 <code className="px-1 py-0.5 rounded bg-[#f5f3ff] text-[#6d28d9]">{`{{${p.save_to || 'client_feedback'}}}`}</code>，并可直接精准反写进目标输入框：
+                  回复存入 <code className="px-1 py-0.5 rounded bg-[#f5f3ff] text-[#6d28d9]">{`{{${p.save_to || 'client_feedback'}}}`}</code>
                 </div>
                 <div className="flex flex-wrap gap-3 text-xs text-[#27272a]">
                   <label className="flex items-center gap-1.5">
@@ -1561,7 +1513,7 @@ export const StepInspector: React.FC<Props> = ({
                 {p.auto_type_desktop && (
                   <div className="p-2.5 rounded-xl bg-white border border-[#eceef2] space-y-2">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] text-[#1d4ed8] font-medium">反写目标输入框精确坐标（支持多段输入框）</span>
+                      <span className="text-[11px] text-[#1d4ed8] font-medium">回填位置</span>
                       {p.target_x != null && p.target_y != null && (
                         <button
                           type="button"
@@ -1641,7 +1593,7 @@ export const StepInspector: React.FC<Props> = ({
           <div className="space-y-3 p-3.5 rounded-xl bg-[#fafafa] border border-[#eceef2]">
             <div className="flex items-center justify-between">
               <span className="flex items-center gap-1.5 text-xs font-semibold text-[#1d4ed8]">
-                <Database className="w-4 h-4" /> 动态配置数据池（手机端实时同步）
+                <Database className="w-4 h-4" /> 数据池
               </span>
               <button type="button" onClick={loadAuxData} className="text-[11px] text-[#2563eb] hover:underline">刷新</button>
             </div>
@@ -1662,8 +1614,15 @@ export const StepInspector: React.FC<Props> = ({
             </div>
             {step.type === 'pool_pop' ? (
               <>
+                {breadcrumb?.some(({step: parent}) => ['loop', 'loop_list'].includes(parent.type)) &&
+                  pools.some(pl => [pl.name, pl.id].includes(p.pool_name) && pl.mode === 'consume_once') && (
+                  <label className="flex items-center justify-between gap-2 rounded-xl bg-blue-50 px-3 py-2 text-xs text-blue-800">
+                    {p.fresh ? '额外消耗一条' : '同一轮复用同一条'}
+                    <Switch checked={!p.fresh} onCheckedChange={v => updateParam('fresh', !v)} />
+                  </label>
+                )}
                 <div className="grid grid-cols-2 gap-2.5">
-                  <div><label className="af-label">取出存入变量名</label><input className="af-input font-mono text-xs" value={p.save_to ?? 'pool_item'} onChange={(e) => updateParam('save_to', e.target.value)} /></div>
+                  <div><label className="af-label">存入变量</label><input className="af-input font-mono text-xs" value={p.save_to ?? 'pool_item'} onChange={(e) => updateParam('save_to', e.target.value)} /></div>
                   <div>
                     <label className="af-label">池空时动作</label>
                     <SimpleSelect
@@ -1679,7 +1638,7 @@ export const StepInspector: React.FC<Props> = ({
                   </div>
                 </div>
                 <div className="text-[11px] text-[#52525b] bg-white p-2.5 rounded-lg border border-[#eceef2] leading-relaxed">
-                  后续输入框可直接填 <code className="px-1 py-0.5 rounded bg-[#eff6ff] text-[#1d4ed8]">{`{{${p.save_to || 'pool_item'}}}`}</code>；若条目是 JSON（如 <code>{`{"account":"..."}`}</code>），支持 <code className="px-1 py-0.5 rounded bg-[#eff6ff] text-[#1d4ed8]">{`{{${p.save_to || 'pool_item'}.account}}`}</code>。
+                  引用结果 <code>{'{{' + (p.save_to || 'pool_item') + '}}'}</code>
                 </div>
               </>
             ) : (
@@ -1806,7 +1765,7 @@ export const StepInspector: React.FC<Props> = ({
           <div className="space-y-3">
             {renderDynamicDataBar('text')}
             <div>
-              <label className="af-label">输入文本（支持直接输入，或点击上方标签插入到光标处）</label>
+              <label className="af-label">输入文本</label>
               <textarea
                 rows={4}
                 ref={(el) => {
@@ -1817,25 +1776,27 @@ export const StepInspector: React.FC<Props> = ({
                 onChange={(e) => updateParam('text', e.target.value)}
               />
             </div>
+            <details className="af-fold"><summary>输入方式与速度</summary>
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="af-label">输入引擎模式（支持向日葵等远程桌面）</label>
+                <label className="af-label">输入方式</label>
                 <SimpleSelect
                   className="text-xs"
                   value={p.mode || 'auto'}
                   onValueChange={(v) => updateParam('mode', v)}
                   options={[
-                    { value: 'auto', label: '智能自适应（推荐：远控自动切扫描码）' },
-                    { value: 'hardware_scancode', label: '硬件扫描码直打（向日葵/ToDesk/锁屏）' },
-                    { value: 'remote_paste', label: '远程同步粘贴（向日葵/ToDesk 中文）' },
-                    { value: 'human_unicode', label: '拟真 Unicode（本地防输入法乱码）' },
-                    { value: 'unicode', label: '极速 Unicode（本地防输入法乱码）' },
-                    { value: 'clipboard', label: '剪贴板粘贴（大段秒输）' },
+                    { value: 'auto', label: '自动选择' },
+                    { value: 'hardware_scancode', label: '硬件扫描码' },
+                    { value: 'remote_paste', label: '远程粘贴' },
+                    { value: 'human_unicode', label: '模拟键入' },
+                    { value: 'unicode', label: '快速键入' },
+                    { value: 'clipboard', label: '粘贴' },
                   ]}
                 />
               </div>
               <div><label className="af-label">字符间隔(ms)</label><input type="number" className="af-input font-mono" value={p.char_delay_ms ?? 22} onChange={(e) => updateParam('char_delay_ms', Number(e.target.value))} /></div>
             </div>
+            </details>
             <div className="flex flex-wrap gap-4 text-xs text-[#3f3f46]">
               <label className="flex items-center gap-1.5"><input type="checkbox" checked={!!p.clear_before} onChange={(e) => updateParam('clear_before', e.target.checked)} /> 先清空</label>
               <label className="flex items-center gap-1.5"><input type="checkbox" checked={!!p.press_enter} onChange={(e) => updateParam('press_enter', e.target.checked)} /> 回车</label>
@@ -2023,13 +1984,17 @@ export const StepInspector: React.FC<Props> = ({
                 value={p.mode || 'cdp'}
                 onValueChange={(v) => updateParam('mode', v)}
                 options={[
-                  { value: 'cdp', label: '智能接管本机 Chrome/Edge (CDP，保留登录态)' },
-                  { value: 'persistent', label: '独立持久化浏览器 (Playwright)' },
+                  { value: 'cdp', label: '接管本机浏览器' },
+                  { value: 'persistent', label: '独立浏览器' },
                 ]}
               />
             </div>
-            {p.mode === 'cdp' ? (
-              <div><label className="af-label">CDP 调试地址</label><input className="af-input font-mono text-xs" value={p.cdp_url ?? 'http://127.0.0.1:9222'} onChange={(e) => updateParam('cdp_url', e.target.value)} /></div>
+            {(p.mode !== 'persistent' || !p.headless) && windowMode}
+            {(p.mode || 'cdp') === 'cdp' ? (
+              <details className="af-fold"><summary>连接设置</summary>
+              <SimpleSelect value={p.channel || 'chrome'} onValueChange={v => updateParam('channel',v)}
+                options={[{value:'chrome',label:'Chrome'},{value:'msedge',label:'Edge'}]}/>
+              <div className="mt-2"><label className="af-label">CDP 调试地址</label><input className="af-input font-mono text-xs" value={p.cdp_url ?? 'http://127.0.0.1:9222'} onChange={(e) => updateParam('cdp_url', e.target.value)} /></div></details>
             ) : (
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
@@ -2052,8 +2017,13 @@ export const StepInspector: React.FC<Props> = ({
 
         {step.type === 'web_goto' && (
           <div className="space-y-3">
-            <div><label className="af-label">目标网址 URL</label><input className="af-input font-mono text-xs" value={p.url ?? ''} onChange={(e) => updateParam('url', e.target.value)} /></div>
+            <div><label className="af-label">网址</label><input className="af-input font-mono text-xs" value={p.url ?? ''} onChange={(e) => updateParam('url', e.target.value)} /></div>
             <div>
+              <p className="text-xs text-slate-500 mb-3">优先使用当前浏览器，未连接时自动启动。</p>
+              {windowMode}
+            </div>
+            <details className="af-fold">
+              <summary>加载设置</summary>
               <label className="af-label">等待条件</label>
               <SimpleSelect
                 className="text-xs"
@@ -2065,7 +2035,9 @@ export const StepInspector: React.FC<Props> = ({
                   { value: 'networkidle', label: '网络空闲' },
                 ]}
               />
-            </div>
+              <label className="af-label mt-3">超时（毫秒）</label>
+              <input className="af-input" type="number" min={0} value={p.timeout_ms ?? 30000} onChange={e => updateParam('timeout_ms',Number(e.target.value))}/>
+            </details>
           </div>
         )}
 
@@ -2074,24 +2046,28 @@ export const StepInspector: React.FC<Props> = ({
             <div className="grid grid-cols-2 gap-2">
               <button onClick={() => handlePickWebElement('selector')} disabled={!!busyTool} className="w-full af-btn-secondary border-[#c7d2fe] bg-[#eef2ff]/60 text-[#4338ca] hover:bg-[#e0e7ff] py-2 text-xs">
                 {busyTool === 'webpick' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Globe className="w-4 h-4" />}
-                从实时浏览器拾取
+                拾取元素
               </button>
               <button onClick={() => handleVerifyWebSelector('selector')} disabled={!!busyTool} className="w-full af-btn-secondary border-[#bbf7d0] bg-[#f0fdf4]/70 text-[#15803d] hover:bg-[#dcfce7] py-2 text-xs">
                 {busyTool === 'webverify' ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
                 验证能否点到
               </button>
             </div>
-            <div><label className="af-label">元素选择器 (CSS / XPath / text=...)</label><input className="af-input font-mono text-xs" value={p.selector ?? ''} onChange={(e) => updateParam('selector', e.target.value)} /></div>
+            <div><label className="af-label">元素选择器</label><input className="af-input font-mono text-xs" value={p.selector ?? ''} onChange={(e) => updateParam('selector', e.target.value)} /></div>
             {Array.isArray(p.selector_candidates) && p.selector_candidates.length > 1 && (
               <div className="text-[11px] text-[#52525b] bg-[#fafafa] border border-[#e4e4e7] rounded-lg px-2.5 py-1.5">
-                已缓存 {p.selector_candidates.length - 1} 个备用选择器：主选择器失效时运行期会自动自愈
+                备用选择器 · {p.selector_candidates.length - 1} 个
               </div>
             )}
+            {step.type === 'web_wait' && (p.selector
+              ? <SimpleSelect value={p.state || 'visible'} onValueChange={v => updateParam('state',v)}
+                  options={[{value:'visible',label:'等待可见'},{value:'hidden',label:'等待隐藏'},{value:'attached',label:'等待出现'},{value:'detached',label:'等待移除'}]} />
+              : <p className="text-xs text-slate-500">留空时等待网络空闲</p>)}
             {step.type === 'web_input' && (
               <>
                 {renderDynamicDataBar('text')}
                 <div>
-                  <label className="af-label">填写文本（支持直接输入或点击上方标签插入）</label>
+                  <label className="af-label">填写内容</label>
                   <textarea
                     rows={3}
                     ref={(el) => {
@@ -2202,8 +2178,8 @@ export const StepInspector: React.FC<Props> = ({
             {/* 方式二选一：一眼选定，不需要读说明 */}
             <div className="grid grid-cols-2 gap-2">
               {[
-                { smart: true, icon: <Zap className="w-3.5 h-3.5" />, title: '智能等待', sub: '画面就绪就走，不空等' },
-                { smart: false, icon: <Clock className="w-3.5 h-3.5" />, title: '固定等待', sub: '老老实实等够时长' },
+                { smart: true, icon: <Zap className="w-3.5 h-3.5" />, title: '智能等待', sub: '就绪后继续' },
+                { smart: false, icon: <Clock className="w-3.5 h-3.5" />, title: '固定等待', sub: '按指定时长继续' },
               ].map((m) => {
                 const active = !!p.smart_wait === m.smart
                 return (
@@ -2290,12 +2266,6 @@ export const StepInspector: React.FC<Props> = ({
               </div>
             )}
 
-            {/* 一句话讲清这一步实际会发生什么 */}
-            <div className="px-3 py-2 rounded-xl bg-[#f8fafd] border border-[#e4e4e7] text-[11.5px] text-[#52525b] leading-relaxed">
-              {p.smart_wait
-                ? `下一步画面一就绪就继续；发呆超过 ${p.idle_cap_ms ?? 1400}ms 不再空等，最长等 ${((p.max_wait_ms ?? 10000) / 1000).toFixed(1)}s。`
-                : `固定停 ${p.ms ?? 1000}ms 后执行下一步。`}
-            </div>
           </div>
         )}
 
@@ -2312,14 +2282,14 @@ export const StepInspector: React.FC<Props> = ({
           return (
             <div className="space-y-3 p-3.5 rounded-2xl bg-[#f8fafd] border border-[#e4e4e7]">
               <div className="flex items-center justify-between">
-                <div className="text-xs font-semibold text-[#18181b]">可视化条件判断（免写代码）</div>
+                <div className="text-xs font-semibold text-[#18181b]">分支规则</div>
                 <label className="flex items-center gap-1.5 text-[11px] text-[#52525b] cursor-pointer">
                   <input type="checkbox" checked={!!p.negate} onChange={(e) => updateParam('negate', e.target.checked)} />
                   结果取反 (NOT)
                 </label>
               </div>
               <div className="text-[11px] text-[#52525b] leading-relaxed">
-                满足走 <span className="font-semibold text-[#1d4ed8]">THEN 满足分支</span>，否则走 <span className="font-semibold text-[#b45309]">ELSE 否则分支</span>（分支里可放「跳过本项 / 跳出循环」）。
+                条件成立时执行「满足」，否则执行「否则」。
               </div>
 
               <div>
@@ -2536,20 +2506,19 @@ export const StepInspector: React.FC<Props> = ({
 
         {step.type === 'loop_list' && (
           <div className="space-y-3.5">
-            <div className="p-3 rounded-xl bg-[#f0fdf4] border border-[#bbf7d0] text-[11.5px] text-[#166534] leading-relaxed">
-              流程：① 选来源 → ② 选目标窗口 → ③ 点「选择元素」，系统会自动打开该窗口并<strong>高亮全部将被循环的元素</strong> → ④ 用过滤条件决定哪些项真正进入循环。当前项文本存入{' '}
-              <code className="px-1 py-0.5 rounded bg-white border border-[#bbf7d0] font-mono text-[10.5px]">{`{{${p.item_var || 'card_text'}}}`}</code>。
+            <details className="af-fold">
+              <summary>当前项 · {'{{' + (p.item_var || 'card_text') + '}}'}</summary>
               <div className="mt-1.5 pt-1.5 border-t border-[#bbf7d0]">
                 <strong>循环嵌套</strong>：每一层有独立变量作用域，内层结束会自动还原外层的当前项；内层读取外层用{' '}
                 <code className="px-1 py-0.5 rounded bg-white border border-[#bbf7d0] font-mono text-[10.5px]">{`{{outer.${p.item_var || 'card_text'}}}`}</code>
                 （上一层）或 <code className="px-1 py-0.5 rounded bg-white border border-[#bbf7d0] font-mono text-[10.5px]">{`{{loops.0.${p.item_var || 'card_text'}}}`}</code>
                 （0 = 最外层）。
               </div>
-            </div>
+            </details>
 
             {/* ① 列表来源 */}
             <div>
-              <label className="af-label">① 列表来源（网页 / 桌面程序通用）</label>
+              <label className="af-label">① 列表来源</label>
               <SimpleSelect
                 className="text-xs"
                 value={p.source_mode || 'web_cards'}
@@ -2572,7 +2541,7 @@ export const StepInspector: React.FC<Props> = ({
             {(p.source_mode || 'web_cards') === 'web_cards' ? (
               <div className="space-y-2 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">
                 <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-semibold text-[#52525b]">② 目标窗口（浏览器标签页）</span>
+                  <span className="text-[11px] font-semibold text-[#52525b]">② 浏览器标签页</span>
                   <button
                     type="button"
                     onClick={handleRefreshTabs}
@@ -2601,7 +2570,7 @@ export const StepInspector: React.FC<Props> = ({
                   </div>
                 )}
                 <div>
-                  <label className="af-label">或按标题 / 网址关键字定位（运行时自动匹配，更稳）</label>
+                  <label className="af-label">标题或网址关键词</label>
                   <input
                     className="af-input text-xs"
                     value={p.tab_match ?? ''}
@@ -2641,7 +2610,7 @@ export const StepInspector: React.FC<Props> = ({
             ) : (
               <div className="space-y-2 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">
                 <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-semibold text-[#52525b]">② 目标窗口（桌面应用程序）</span>
+                  <span className="text-[11px] font-semibold text-[#52525b]">② 目标窗口</span>
                   <button
                     type="button"
                     onClick={loadAuxData}
@@ -2676,7 +2645,7 @@ export const StepInspector: React.FC<Props> = ({
 
             {(p.source_mode || 'web_cards') === 'web_cards' && (
               <div className="space-y-2.5 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">
-                <div className="text-[11px] font-semibold text-[#52525b]">③ 选择元素（自动打开目标窗口并高亮全部循环项）</div>
+                <div className="text-[11px] font-semibold text-[#52525b]">③ 匹配列表项</div>
                 <button
                   type="button"
                   onClick={handlePickListWeb}
@@ -2684,11 +2653,10 @@ export const StepInspector: React.FC<Props> = ({
                   className="af-btn-primary w-full py-2 text-xs"
                 >
                   {busyTool === 'picklistweb' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Crosshair className="w-3.5 h-3.5" />}
-                  选择元素（鼠标悬停即高亮全部同类元素）
+                  选择同类元素
                 </button>
                 <div className="text-[10.5px] text-[#71717a] leading-snug">
-                  点击后会自动切到目标标签页；把鼠标移到你要循环的那个元素上（例如表格里的「修改」按钮），
-                  <span className="text-[#16a34a] font-medium">绿色框 = 将被循环并点击的全部元素</span>，所见即所得；↑/↓ 可调整层级，左键确认，Esc 取消。
+                  绿框标记同类元素，↑ ↓ 调整范围，点击确认。
                 </div>
                 {listPick?.mode === 'web_cards' && (
                   <div className="p-2 rounded-lg bg-[#f0fdf4] border border-[#bbf7d0] text-[11px] text-[#166534] space-y-1">
@@ -2706,7 +2674,7 @@ export const StepInspector: React.FC<Props> = ({
                   </div>
                 )}
                 <div>
-                  <label className="af-label">列表项选择器 (CSS / XPath，可手工微调)</label>
+                  <label className="af-label">列表项选择器</label>
                   <input
                     className="af-input font-mono text-xs"
                     value={p.selector ?? ''}
@@ -2751,7 +2719,7 @@ export const StepInspector: React.FC<Props> = ({
                   </div>
                 </div>
                 <div>
-                  <label className="af-label">单张卡片处理完如何返回列表</label>
+                  <label className="af-label">返回列表方式</label>
                   <SimpleSelect
                     className="text-xs"
                     value={p.return_mode || 'none'}
@@ -2768,7 +2736,7 @@ export const StepInspector: React.FC<Props> = ({
 
             {p.source_mode === 'uia_items' && (
               <div className="space-y-2.5 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">
-                <div className="text-[11px] font-semibold text-[#52525b]">③ 选择元素（自动置顶目标窗口并高亮全部循环项）</div>
+                <div className="text-[11px] font-semibold text-[#52525b]">③ 匹配列表项</div>
                 <button
                   type="button"
                   onClick={handlePickListDesktop}
@@ -2779,7 +2747,7 @@ export const StepInspector: React.FC<Props> = ({
                   选择元素（鼠标悬停即高亮全部同类控件）
                 </button>
                 <div className="text-[10.5px] text-[#71717a] leading-snug">
-                  点击后会自动置顶目标窗口；把鼠标移到任意一行上，<span className="text-[#16a34a] font-medium">绿色框 = 将被循环的全部元素</span>，↑/↓ 调整层级，左键确认，右键 / Esc 取消。
+                  绿框标记同类元素，↑ ↓ 调整范围，点击确认。
                 </div>
                 {listPick?.mode === 'uia_items' && (
                   <div className="p-2 rounded-lg bg-[#f0fdf4] border border-[#bbf7d0] text-[11px] text-[#166534] space-y-1">
@@ -2813,7 +2781,7 @@ export const StepInspector: React.FC<Props> = ({
                   </div>
                 </div>
                 <div>
-                  <label className="af-label">名称过滤（正则，可选；一般留空以免漏项）</label>
+                  <label className="af-label">名称正则（选填）</label>
                   <input
                     className="af-input font-mono text-xs"
                     value={p.uia_control_name ?? ''}
@@ -2915,7 +2883,7 @@ export const StepInspector: React.FC<Props> = ({
             {/* ④ 过滤条件 */}
             <div className="space-y-2 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold text-[#52525b]">④ 过滤条件（只有满足条件的项才进入循环）</span>
+                <span className="text-[11px] font-semibold text-[#52525b]">④ 筛选项目</span>
                 <Switch
                   checked={!!listFilter.enabled && listFilterConditions.length > 0}
                   onCheckedChange={(v) => {
@@ -2989,14 +2957,14 @@ export const StepInspector: React.FC<Props> = ({
                 </>
               ) : (
                 <div className="text-[10.5px] text-[#71717a] leading-snug">
-                  未启用：识别到的每一项都会进入循环。开启后可按「文本 / 链接 / 属性 / 序号」等条件筛选，是「只处理符合条件的项」的核心能力。
+                  未筛选，将处理全部项目。
                 </div>
               )}
             </div>
 
             {/* ⑤ 预览与高亮 */}
             <div className="space-y-2 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">
-              <div className="text-[11px] font-semibold text-[#52525b]">⑤ 预览与高亮（配置期验证准确度）</div>
+              <div className="text-[11px] font-semibold text-[#52525b]">⑤ 预览结果</div>
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
@@ -3074,22 +3042,22 @@ export const StepInspector: React.FC<Props> = ({
             )}
 
             {/* Safety & Anti-Duplicate Switches */}
-            <div className="space-y-2 pt-2 border-t border-[#f0f1f4]">
-              <div className="text-[11px] font-semibold text-[#52525b]">批量防坑与防重策略</div>
+            <details className="af-fold space-y-2">
+              <summary>处理规则 · {p.max_items === 0 ? '不限数量' : '最多 ' + (p.max_items ?? 30) + ' 项'}</summary>
               <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#fafafa] border border-[#eceef2] text-xs text-[#27272a]">
-                <span>每轮开始前自动点击打开当前卡片</span>
+                <span>先打开当前项</span>
                 <Switch checked={p.click_before_children !== false} onCheckedChange={(v) => updateParam('click_before_children', v)} />
               </label>
               <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#fafafa] border border-[#eceef2] text-xs text-[#27272a]">
-                <span>防重复聊天去重（跳过已处理卡片）</span>
+                <span>跳过已处理项</span>
                 <Switch checked={p.dedupe !== false} onCheckedChange={(v) => updateParam('dedupe', v)} />
               </label>
               <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#fafafa] border border-[#eceef2] text-xs text-[#27272a]">
-                <span>自动滚屏加载更多，到底自动结束</span>
+                <span>自动滚动加载</span>
                 <Switch checked={p.auto_scroll !== false} onCheckedChange={(v) => updateParam('auto_scroll', v)} />
               </label>
               <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#fafafa] border border-[#eceef2] text-xs text-[#27272a]">
-                <span>单张卡片出错时跳过并继续下一张</span>
+                <span>出错时跳过当前项</span>
                 <Switch
                   checked={(p.on_item_error || 'continue_item') === 'continue_item'}
                   onCheckedChange={(v) => updateParam('on_item_error', v ? 'continue_item' : 'fail')}
@@ -3109,14 +3077,14 @@ export const StepInspector: React.FC<Props> = ({
                   <input className="af-input font-mono text-xs" value={p.item_var ?? 'card_text'} onChange={(e) => updateParam('item_var', e.target.value)} />
                 </div>
               </div>
-            </div>
+            </details>
           </div>
         )}
 
         {step.type === 'loop' && (
           <div className="space-y-3">
             <div>
-              <label className="af-label">循环驱动方式（支持多层嵌套循环与条件判断）</label>
+              <label className="af-label">循环方式</label>
               <SimpleSelect
                 className="text-xs"
                 value={p.loop_mode || 'times'}
@@ -3159,7 +3127,7 @@ export const StepInspector: React.FC<Props> = ({
                   </div>
                 </div>
                 <div className="text-[11px] text-[#52525b] bg-white p-2 rounded-lg border border-[#eceef2]">
-                  循环体内可用 <code className="text-[#1d4ed8]">{`{{${p.item_var || 'row'}}}`}</code> 或字段 <code className="text-[#1d4ed8]">{`{{${p.item_var || 'row'}.keyword}}`}</code> 直接填入搜索框！
+                  本轮数据 <code className="text-blue-700">{'{{' + (p.item_var || 'row') + '}}'}</code>，子步骤可直接引用。
                 </div>
               </div>
             ) : p.loop_mode === 'text_lines' ? (
@@ -3342,7 +3310,7 @@ export const StepInspector: React.FC<Props> = ({
 
             {subWorkflow && subInputs.length === 0 && (
               <div className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1.5 leading-relaxed">
-                该子流程尚未声明输入契约：将<b>全量继承父流程变量</b>（隐式耦合）。建议在子流程的「流程配置 → 输入/输出契约」中声明参数。
+                未指定输入，将继承父流程的全部变量。
               </div>
             )}
 
@@ -3373,7 +3341,7 @@ export const StepInspector: React.FC<Props> = ({
               />
               {subOutputs.length > 0 && (
                 <div className="text-[10.5px] text-[#94a3b8] mt-1">
-                  该子流程声明的输出：{subOutputs.map((o) => o.key).join('、')}（只有这些会回传）
+                  返回变量 · {subOutputs.map((o) => o.key).join('、')}
                 </div>
               )}
             </div>
@@ -3460,10 +3428,17 @@ export const StepInspector: React.FC<Props> = ({
           </div>
         )}
 
+        <details className="af-fold">
+          <summary>名称与备注{step.comment && ' · 已备注'}</summary>
+          <input aria-label="步骤名称" className="af-input mb-2" value={step.name} onChange={e => onChange({...step, name:e.target.value})} />
+          <textarea aria-label="备注" rows={2} className="af-input text-xs" placeholder="备注（选填）" value={step.comment || ''} onChange={e => onChange({...step, comment:e.target.value})}/>
+        </details>
+        {def?.desc && <details className="af-fold"><summary>如何使用</summary><p className="text-xs leading-relaxed">{def.desc}</p></details>}
+
         {/* Advanced Delay / Retry / Error Handling */}
         <div className="pt-3 border-t border-[#f0f1f4]">
           <button type="button" onClick={() => setShowAdvanced(!showAdvanced)} className="text-xs text-[#71717a] hover:text-[#1d4ed8] flex items-center gap-1.5 transition">
-            <Sliders className="w-3.5 h-3.5" /> {showAdvanced ? '收起容错、停顿与重试设置' : '展开步前停顿、重试与容错设置'}
+            <Sliders className="w-3.5 h-3.5" /> {showAdvanced ? '收起执行设置' : '停顿、重试与容错'}{!showAdvanced && step.delay_before_ms > 0 && ' · 等待 ' + step.delay_before_ms + ' ms'}
           </button>
           {showAdvanced && (
             <div className="mt-3 space-y-2.5 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">

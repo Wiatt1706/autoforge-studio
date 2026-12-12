@@ -245,9 +245,9 @@ export const ACTION_DEFS: ActionDef[] = [
   },
   {
     type: 'web_goto',
-    label: '网页跳转 URL',
+    label: '打开网址',
     category: 'web',
-    desc: '在当前浏览器标签页打开指定网址',
+    desc: '自动启动或复用浏览器，在当前标签页打开网址',
     defaultParams: { url: 'https://', wait_until: 'domcontentloaded', timeout_ms: 30000 },
   },
   {
@@ -341,7 +341,7 @@ export const ACTION_DEFS: ActionDef[] = [
   },
   {
     type: 'pool_pop',
-    label: '数据池取下一条配置',
+    label: '数据池取值',
     category: 'human_pool',
     desc: '从配置数据池取出下一条数据（支持用完即消 / 循环 / 随机，可在手机端随时补充）',
     defaultParams: { pool_name: '示例_待处理任务队列', save_to: 'pool_item', on_empty: 'skip_remaining' },

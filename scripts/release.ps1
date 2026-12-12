@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  AutoForge Studio — One-Command Version Bump, Pre-Flight Verification & GitHub Release Trigger
+  Orlume Studio — One-Command Version Bump, Pre-Flight Verification & GitHub Release Trigger
 .EXAMPLE
   .\scripts\release.ps1 -Version 2.2.1 -Notes "- 优化录制体验`n- 修复若干已知问题" -Push
 #>
@@ -20,7 +20,7 @@ if ($Ver -notmatch '^\d+\.\d+\.\d+$') {
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Set-Location $Root
-Write-Host "=== Preparing AutoForge Studio Release v$Ver ===" -ForegroundColor Cyan
+Write-Host "=== Preparing Orlume Studio Release v$Ver ===" -ForegroundColor Cyan
 
 # 1. Sync version across all 5 source files
 function Replace-InFile($Path, $Pattern, $Replacement) {

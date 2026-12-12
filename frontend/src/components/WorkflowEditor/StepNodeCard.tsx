@@ -7,22 +7,16 @@ import {
   ArrowUpRight,
   CheckCircle2,
   ChevronDown,
-  ChevronRight,
-  CircleDot,
   Clock,
   Code2,
   Copy,
   Crosshair,
-  Eye,
-  EyeOff,
-  FastForward,
   GripVertical,
   Loader2,
   MessageSquare,
   Plus,
   Power,
   Smartphone,
-  StepForward,
   Trash2,
   XCircle,
   Zap,
@@ -60,9 +54,6 @@ export interface StepFlowCallbacks {
   onRenameStep: (stepId: string, newName: string) => void
   onToggleSmartWait: (stepId: string) => void
   onInsertAt: (parentId: string | null, branch: BranchKey | null, actionType: string, index?: number) => void
-  onRunToStep: (stepId: string) => void
-  onRunFromStep: (stepId: string) => void
-  onReplayThenRecord: (stepId: string) => void
   onTogglePackId: (stepId: string) => void
   onAddPackId?: (stepId: string) => void
   onSetPackIds?: (ids: string[]) => void
@@ -78,38 +69,29 @@ interface FlatStepRowProps {
   siblingCount: number
   depth: number
   track: number
-  railColor: string
   activeRails: ActiveRail[]
-  hierarchicalNo?: string
+  lineNumber?: number
   parentId: string | null
   branch: BranchKey | null
-  isFirstRoot: boolean
-  isLastRoot: boolean
   hasChildrenOpen: boolean
   isReadOnlySubWf?: boolean
   subWorkflowId?: string
   subWorkflowName?: string
-  isDashed?: boolean
   isCollapsed: boolean
-  isSubWfExpanded: boolean
-  selectedStepId: string | null
-  hoveredSelfId: string | null
-  hoveredCodeStepId?: string | null
-  activeRunningStepId?: string | null
-  stepStates: Record<string, StepExecState>
-  diagnosticsByStep: Record<string, DiagnosticIssue[]>
+  selected: boolean
+  codeHovered: boolean
+  st?: StepExecState
+  diagnostics?: DiagnosticIssue[]
   allWorkflows: Workflow[]
-  hideWaits: boolean
   compact: boolean
   searchQuery: string
-  searchActiveStepId?: string | null
+  searchActive: boolean
   packMode: boolean
-  packIds: Set<string>
+  packed: boolean
   /** 拖拽会话进行中：隐藏悬浮操作条与插入按钮，避免干扰落点判断 */
   dragging?: boolean
   /** 需要置灰的步骤 id：被拖动的步骤及其全部子孙（整棵子树一起淡出） */
-  draggedStepIds?: string[]
-  setHoveredSelfId: (id: string | null) => void
+  dimmed: boolean
   callbacks: StepFlowCallbacks
 }
 
@@ -333,45 +315,36 @@ function StepChipsRow({ chips }: { chips: StepChip[] }) {
   )
 }
 
-export const StepNodeCard: React.FC<FlatStepRowProps> = ({
+export const StepNodeCard = React.memo(function StepNodeCard({
   rowKey,
   step,
   index,
   siblingCount,
   depth,
   track,
-  railColor,
   activeRails,
-  hierarchicalNo,
+  lineNumber,
   parentId,
   branch,
-  isFirstRoot,
-  isLastRoot,
   hasChildrenOpen,
   isReadOnlySubWf = false,
   subWorkflowId,
   subWorkflowName,
-  isDashed = false,
   isCollapsed,
-  isSubWfExpanded,
-  selectedStepId,
-  hoveredSelfId,
-  hoveredCodeStepId,
-  activeRunningStepId,
-  stepStates,
-  diagnosticsByStep,
+  selected,
+  codeHovered,
+  st,
+  diagnostics,
   allWorkflows,
-  hideWaits,
   compact,
   searchQuery,
-  searchActiveStepId,
+  searchActive,
   packMode,
-  packIds,
+  packed,
   dragging = false,
-  draggedStepIds,
-  setHoveredSelfId,
+  dimmed,
   callbacks,
-}) => {
+}: FlatStepRowProps) {
   const [editingName, setEditingName] = useState(false)
   const [nameDraft, setNameDraft] = useState(step.name)
 
@@ -382,19 +355,17 @@ export const StepNodeCard: React.FC<FlatStepRowProps> = ({
   const accent = summary.accent
   const p = step.params || {}
 
-  const isSelected = !isReadOnlySubWf && selectedStepId === step.id
-  const isPacked = !isReadOnlySubWf && packMode && packIds.has(step.id)
-  const isHoveredSelf = hoveredSelfId === rowKey
-  const isCodeHovered = !isReadOnlySubWf && hoveredCodeStepId === step.id && !isSelected
-  const isDraggingSelf = !isReadOnlySubWf && !!draggedStepIds?.includes(step.id)
-  const st = stepStates[step.id]
+  const isSelected = !isReadOnlySubWf && selected
+  const isPacked = !isReadOnlySubWf && packMode && packed
+  const [isHoveredSelf, setHoveredSelf] = useState(false)
+  const isCodeHovered = !isReadOnlySubWf && codeHovered && !isSelected
+  const isDraggingSelf = !isReadOnlySubWf && dimmed
   const stName = st?.status
-  const isActiveStep = activeRunningStepId === step.id || stName === 'running'
-  const issues = !isReadOnlySubWf ? diagnosticsByStep[step.id] || [] : []
+  const issues = !isReadOnlySubWf ? diagnostics || [] : []
   const errorIssue = issues.find((i) => i.severity === 'error')
   const warnIssue = issues.find((i) => i.severity === 'warning')
   const isSearchMatch = searchQuery.trim().length > 0 && stepMatchesQuery(step, searchQuery)
-  const isSearchActive = !isReadOnlySubWf && !!searchActiveStepId && searchActiveStepId === step.id
+  const isSearchActive = !isReadOnlySubWf && searchActive
   const isLast = index === siblingCount - 1
   const railIndent = getRailIndent(depth)
   const isContainer = tier === 'container'
@@ -440,198 +411,36 @@ export const StepNodeCard: React.FC<FlatStepRowProps> = ({
     return <Icon className={cls} />
   }
 
-  const railNodeDotColor =
-    stName === 'running'
-      ? '#2563eb'
-      : stName === 'ok'
-      ? '#16a34a'
-      : stName === 'error' || stName === 'error_paused'
-      ? '#dc2626'
-      : isSelected
-      ? '#2563eb'
-      : isContainer || isCallWorkflow
-      ? accent.railHex
-      : track === 0
-      ? '#94a3b8'
-      : railColor
-
-  // 拖拽目标由画布统一解析（指针位置 + 行几何），卡片只负责标记自身属性
-
-  // ---- Left Gutter: a clean, code-editor style line number (breakpoints live on the rail node) ----
-  // Hierarchical numbers can grow long in deep nesting; keep the tail so it never clips.
-  const displayNo = hierarchicalNo
-    ? hierarchicalNo.length <= 7
-      ? hierarchicalNo
-      : `…${hierarchicalNo.slice(-6)}`
-    : ''
-
-  const unifiedGutter = (
-    <div
-      className="shrink-0 flex items-center justify-end select-none pr-1.5"
+  const unifiedGutter = isReadOnlySubWf ? (
+    <span className="grid place-items-center text-xs text-indigo-400" style={{ width: FLOW_GUTTER_W }}>↳</span>
+  ) : (
+    <button type="button" aria-label={`第 ${lineNumber} 行断点`} aria-pressed={!!step.breakpoint}
+      title={`第 ${lineNumber} 行 · ${step.breakpoint ? '取消' : '设置'}断点 (F9)`}
+      className={cn('af-line', isSelected && 'is-selected')}
       style={{ width: FLOW_GUTTER_W }}
-    >
-      {isReadOnlySubWf ? (
-        <span className="font-mono text-[10px] leading-none text-[#818cf8] tabular-nums whitespace-nowrap">
-          {displayNo ? `↳${displayNo}` : '·'}
-        </span>
-      ) : tier === 'connector' ? (
-        <span className="w-full" />
-      ) : (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation()
-            callbacks.onToggleBreakpoint(step.id)
-          }}
-          className={cn(
-            'font-mono text-[10px] leading-none tabular-nums whitespace-nowrap transition-colors',
-            step.breakpoint
-              ? 'text-[#dc2626] font-semibold'
-              : isSelected
-              ? 'text-[#2563eb] font-semibold'
-              : isCodeHovered
-              ? 'text-[#4f46e5] font-medium'
-              : 'text-[#b6bdc9] hover:text-[#475569]'
-          )}
-          title={`步骤 ${hierarchicalNo || ''}（点击切换断点 F9）`}
-        >
-          {displayNo}
-        </button>
-      )}
-    </div>
+      onClick={(event) => { event.stopPropagation(); callbacks.onToggleBreakpoint(step.id) }}>
+      {lineNumber}
+    </button>
+  )
+  const rail = (
+    <StepRailCell railWidth={railIndent} track={track} activeRails={activeRails}
+      expanded={hasChildrenOpen}
+      onToggle={isContainer ? () => callbacks.onToggleCollapse(isReadOnlySubWf ? rowKey : step.id)
+        : targetSubWf ? () => callbacks.onToggleExpandSubWorkflow?.(step.id) : undefined} />
   )
 
-  // ---- Compact Wait Connector (default; click the tick to expand into the full card) ----
-  if (tier === 'connector' && hideWaits && !isSelected) {
-    const recorded = Number(p.ms ?? 1000)
-    const idleCap = Number(p.idle_cap_ms ?? 1400)
-    return (
-      <div
-        data-step-id={isReadOnlySubWf ? undefined : step.id}
-        data-readonly-subwf={isReadOnlySubWf ? '1' : undefined}
-        data-flow-key={rowKey}
-        data-row-kind="step"
-        data-drop-row={isReadOnlySubWf ? undefined : '1'}
-        data-drop-parent={isReadOnlySubWf ? undefined : parentId ?? ''}
-        data-drop-branch={isReadOnlySubWf ? undefined : branch ?? ''}
-        data-drop-index={isReadOnlySubWf ? undefined : index}
-        className={cn('relative flex items-stretch h-4', isDraggingSelf && 'opacity-40 saturate-50')}
-        onMouseOver={(e) => {
-          e.stopPropagation()
-          setHoveredSelfId(rowKey)
-        }}
-        onMouseLeave={() => {
-          if (hoveredSelfId === rowKey) setHoveredSelfId(null)
-        }}
-      >
-        {unifiedGutter}
-        <StepRailCell
-          railWidth={railIndent}
-          track={track}
-          railColor={railColor}
-          activeRails={activeRails}
-          isDashed={isDashed}
-          dotColor={p.smart_wait ? '#d97706' : '#94a3b8'}
-          isConnector
-          isFirstRoot={isFirstRoot}
-          isLastRoot={isLastRoot}
-          breakpoint={step.breakpoint}
-        />
-        <div className="flex-1 min-w-0 flex items-center pl-1" data-drop-body>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                onClick={selectThis}
-                className={cn(
-                  'inline-flex items-center gap-1 h-4 px-1.5 rounded-full text-[9.5px] font-mono transition',
-                  isSelected
-                    ? 'bg-[#eff6ff] text-[#1d4ed8] ring-1 ring-[#93c5fd]'
-                    : 'text-[#94a3b8] hover:bg-white hover:text-[#52525b]'
-                )}
-              >
-                {p.smart_wait ? <Zap className="w-2.5 h-2.5 text-[#d97706]" /> : <Clock className="w-2.5 h-2.5" />}
-                <span>{p.smart_wait ? `≤${formatDurationCompact(idleCap)}` : formatDurationCompact(recorded)}</span>
-              </button>
-            </TooltipTrigger>
-            <TooltipContent>{step.name} · {summary.plainText}</TooltipContent>
-          </Tooltip>
-        </div>
-      </div>
-    )
-  }
-
   // ---- Floating Glass Action Dock (Strictly per hovered card!) ----
-  const floatingDock = !isReadOnlySubWf && !dragging && (
+  const floatingDock = (isHoveredSelf || isSelected) && !isReadOnlySubWf && !dragging && (
     <div
       data-no-drag="1"
       onClick={(e) => e.stopPropagation()}
-      onMouseEnter={(e) => {
-        e.stopPropagation()
-        setHoveredSelfId(rowKey)
-      }}
       className={cn(
-        'absolute -top-3.5 right-2.5 z-30 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-lg bg-white/95 backdrop-blur-md border border-[#dfe3ec] shadow-[0_6px_16px_-4px_rgba(15,23,42,0.14)] transition-all duration-150',
+        'absolute top-0.5 right-1 z-30 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-lg bg-white/95 backdrop-blur-md border border-[#dfe3ec] shadow-sm transition-all duration-150',
         isHoveredSelf
           ? 'opacity-100 translate-y-0 pointer-events-auto'
           : 'opacity-0 translate-y-0.5 pointer-events-none focus-within:opacity-100 focus-within:translate-y-0 focus-within:pointer-events-auto'
       )}
     >
-      {callbacks.onOpenCodeForStep && (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              onClick={() => callbacks.onOpenCodeForStep?.(step.id)}
-              className="p-1 rounded-md text-[#64748b] hover:bg-[#eff6ff] hover:text-[#2563eb] transition"
-            >
-              <Code2 className="w-3.5 h-3.5" />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent>在代码中定位</TooltipContent>
-        </Tooltip>
-      )}
-      {depth === 0 && (
-        <>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                onClick={() => callbacks.onRunToStep(step.id)}
-                className="p-1 rounded-md text-[#64748b] hover:bg-[#eff6ff] hover:text-[#2563eb] transition"
-              >
-                <StepForward className="w-3.5 h-3.5" />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent>运行到此步停下</TooltipContent>
-          </Tooltip>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                onClick={() => callbacks.onRunFromStep(step.id)}
-                className="p-1 rounded-md text-[#64748b] hover:bg-[#eff6ff] hover:text-[#2563eb] transition"
-              >
-                <FastForward className="w-3.5 h-3.5" />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent>从此步往后运行</TooltipContent>
-          </Tooltip>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                onClick={() => callbacks.onReplayThenRecord(step.id)}
-                className="p-1 rounded-md text-[#64748b] hover:bg-[#fef2f2] hover:text-[#dc2626] transition"
-              >
-                <CircleDot className="w-3.5 h-3.5" />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent>跑完此步无缝接录</TooltipContent>
-          </Tooltip>
-          <span className="w-px h-3.5 bg-[#e6e8ee] mx-0.5" />
-        </>
-      )}
       <Tooltip>
         <TooltipTrigger asChild>
           <button
@@ -740,19 +549,6 @@ export const StepNodeCard: React.FC<FlatStepRowProps> = ({
       </span>
     ) : null
 
-  const categoryPill = (
-    <span
-      className={cn(
-        'shrink-0 whitespace-nowrap inline-flex items-center px-1.5 py-[1.5px] rounded-md border text-[10px] font-medium tracking-wide',
-        accent.tagBg,
-        accent.tagText,
-        accent.tagBorder
-      )}
-    >
-      {vis.tagLabel}
-    </span>
-  )
-
   const mediaThumb = step.thumbnail ? (
     <Popover>
       <PopoverTrigger asChild>
@@ -762,7 +558,7 @@ export const StepNodeCard: React.FC<FlatStepRowProps> = ({
           className="relative w-12 h-8 rounded-md overflow-hidden border border-[#e2e5ed] bg-[#f8fafc] shrink-0 hover:border-[#2563eb] transition"
           title="点击放大查看录制锚点"
         >
-          <img src={`/media/thumbnails/${step.thumbnail}`} alt="anchor" draggable={false} className="w-full h-full object-cover" />
+          <img src={`/media/thumbnails/${step.thumbnail}`} alt="anchor" loading="lazy" draggable={false} className="w-full h-full object-cover" />
         </button>
       </PopoverTrigger>
       <PopoverContent side="top" className="w-64 p-2 space-y-1.5">
@@ -779,7 +575,7 @@ export const StepNodeCard: React.FC<FlatStepRowProps> = ({
           className="relative w-11 h-8 rounded-md overflow-hidden border border-[#fde68a] bg-[#fffbeb] p-0.5 shrink-0 hover:border-[#d97706] transition flex items-center justify-center"
           title="点击放大查看找图模板"
         >
-          <img src={`/media/templates/${summary.templatePreview}`} alt="template" draggable={false} className="max-w-full max-h-full object-contain rounded-[3px]" />
+          <img src={`/media/templates/${summary.templatePreview}`} alt="template" loading="lazy" draggable={false} className="max-w-full max-h-full object-contain rounded-[3px]" />
         </button>
       </PopoverTrigger>
       <PopoverContent side="top" className="w-56 p-2 space-y-1.5">
@@ -844,31 +640,18 @@ export const StepNodeCard: React.FC<FlatStepRowProps> = ({
         data-drop-branch={isReadOnlySubWf ? undefined : branch ?? ''}
         data-drop-index={isReadOnlySubWf ? undefined : index}
         className={cn('relative flex items-stretch', isDraggingSelf && 'opacity-40 saturate-50')}
-        onMouseOver={(e) => {
+        onMouseEnter={(e) => {
           e.stopPropagation()
-          setHoveredSelfId(rowKey)
+          setHoveredSelf(true)
           if (!isReadOnlySubWf) callbacks.onHoverStep?.(step.id)
         }}
         onMouseLeave={() => {
-          if (hoveredSelfId === rowKey) setHoveredSelfId(null)
+          setHoveredSelf(false)
           if (!isReadOnlySubWf) callbacks.onHoverStep?.(null)
         }}
       >
         {unifiedGutter}
-        <StepRailCell
-          railWidth={railIndent}
-          track={track}
-          railColor={railColor}
-          activeRails={activeRails}
-          isDashed={isDashed}
-          dotColor={p.smart_wait ? '#d97706' : '#94a3b8'}
-          isConnector
-          isFirstRoot={isFirstRoot}
-          isLastRoot={isLastRoot}
-          breakpoint={step.breakpoint}
-          isActive={isActiveStep}
-          onToggleBreakpoint={isReadOnlySubWf ? undefined : () => callbacks.onToggleBreakpoint(step.id)}
-        />
+        {rail}
         <div className="flex-1 min-w-0 py-1 flex items-center gap-1.5" data-drop-body>
           <div
             onClick={selectThis}
@@ -982,40 +765,26 @@ export const StepNodeCard: React.FC<FlatStepRowProps> = ({
       data-drop-parent={isReadOnlySubWf ? undefined : parentId ?? ''}
       data-drop-branch={isReadOnlySubWf ? undefined : branch ?? ''}
       data-drop-index={isReadOnlySubWf ? undefined : index}
-      className={cn('relative flex items-stretch', isFoldedContainer && 'pb-2')}
-      onMouseOver={(e) => {
+      className={cn('relative flex items-stretch', isSelected && 'bg-blue-50/50')}
+      onMouseEnter={(e) => {
         e.stopPropagation()
-        setHoveredSelfId(rowKey)
+        setHoveredSelf(true)
         if (!isReadOnlySubWf) callbacks.onHoverStep?.(step.id)
       }}
       onMouseLeave={() => {
-        if (hoveredSelfId === rowKey) setHoveredSelfId(null)
+        setHoveredSelf(false)
         if (!isReadOnlySubWf) callbacks.onHoverStep?.(null)
       }}
     >
       {unifiedGutter}
-      <StepRailCell
-        railWidth={railIndent}
-        track={track}
-        railColor={railColor}
-        activeRails={activeRails}
-        isDashed={isDashed}
-        dotColor={railNodeDotColor}
-        isFirstRoot={isFirstRoot}
-        isLastRoot={isLastRoot}
-        hasChildrenOpen={hasChildrenOpen}
-        breakpoint={step.breakpoint}
-        isActive={isActiveStep}
-        onToggleBreakpoint={isReadOnlySubWf ? undefined : () => callbacks.onToggleBreakpoint(step.id)}
-      />
+      {rail}
 
       <div className={cn('flex-1 min-w-0 relative', compact ? 'py-[3px]' : 'py-[5px]')} data-drop-body>
         <div
           onClick={selectThis}
           className={cn(
-            'relative w-full rounded-xl border cursor-pointer transition-all duration-150',
-            compact ? 'px-3 py-1.5' : 'px-3 py-2',
-            isFoldedContainer && 'af-folded-card',
+            'relative w-full rounded-lg border cursor-pointer transition-colors',
+            compact ? 'pl-1 pr-2 py-1.5' : 'px-3 py-2',
             isReadOnlySubWf
               ? 'bg-[#fafbff] border-dashed border-[#c7d2fe] hover:border-[#818cf8]'
               : stName === 'running'
@@ -1029,33 +798,18 @@ export const StepNodeCard: React.FC<FlatStepRowProps> = ({
               : isPacked
               ? 'bg-[#f5f9ff] border-[#2563eb]/70 ring-2 ring-[#2563eb]/30 shadow-[0_4px_14px_-6px_rgba(37,99,235,0.25)]'
               : isSelected
-              ? 'bg-white border-[#2563eb]/70 ring-2 ring-[#2563eb]/12 shadow-[0_4px_14px_-6px_rgba(37,99,235,0.2)]'
+              ? 'bg-blue-50 border-blue-200'
               : isCodeHovered
               ? 'bg-[#f8faff] border-[#6366f1]/55 ring-1 ring-[#6366f1]/20'
               : isSearchActive
               ? 'bg-[#fffbeb] border-[#f59e0b] ring-2 ring-[#f59e0b]/45'
               : isSearchMatch
               ? 'bg-[#fffef5] border-[#f59e0b]/70 ring-1 ring-[#fde68a]'
-              : isFoldedContainer
-              ? 'border-[#d4dae4]'
-              : tier === 'aux'
-              ? 'bg-[#fcfcfd] border-[#e6e8ee] hover:bg-white hover:border-[#cbd5e1]'
-              : 'bg-white border-[#e4e6ed] shadow-[0_1px_2px_rgba(15,23,42,0.025)] hover:border-[#cbd5e1]',
+              : 'border-transparent hover:bg-slate-50',
             !step.enabled && 'opacity-45 grayscale-[35%]',
             isDraggingSelf && 'opacity-40 saturate-50 scale-[0.99]'
           )}
         >
-          {/* Crisp 2.5px semantic left bar — clean type differentiation without noisy backgrounds */}
-          <span
-            className={cn(
-              'pointer-events-none absolute left-0 top-2 bottom-2 w-[2.5px] rounded-r-full transition-opacity',
-              accent.stripe,
-              isSelected || isActiveStep || isContainer || isCallWorkflow
-                ? 'opacity-95'
-                : 'opacity-50'
-            )}
-          />
-
           {floatingDock}
 
           <div className="flex items-start gap-2 min-w-0">
@@ -1063,7 +817,7 @@ export const StepNodeCard: React.FC<FlatStepRowProps> = ({
               {!isReadOnlySubWf && (
                 <span
                   className={cn(
-                    'text-[#cbd5e1] hover:text-[#64748b] cursor-grab active:cursor-grabbing transition-opacity -ml-1',
+                    'absolute right-1 bottom-1 text-slate-400 cursor-grab',
                     isHoveredSelf ? 'opacity-100' : 'opacity-0'
                   )}
                   title="拖拽排序或拖入任意分支"
@@ -1075,7 +829,7 @@ export const StepNodeCard: React.FC<FlatStepRowProps> = ({
               {packMode && !isReadOnlySubWf && (
                 <input
                   type="checkbox"
-                  checked={packIds.has(step.id)}
+                  checked={packed}
                   onChange={(e) => {
                     e.stopPropagation()
                     callbacks.onTogglePackId(step.id)
@@ -1083,26 +837,6 @@ export const StepNodeCard: React.FC<FlatStepRowProps> = ({
                   onClick={(e) => e.stopPropagation()}
                   className="w-3.5 h-3.5 shrink-0 cursor-pointer accent-[#2563eb] rounded mr-0.5"
                 />
-              )}
-
-              {/* Collapse / Expand toggle for Containers (IF / Loop / LoopList) */}
-              {isContainer && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    callbacks.onToggleCollapse(step.id)
-                  }}
-                  className={cn(
-                    'w-5 h-5 rounded-md flex items-center justify-center transition',
-                    isCollapsed
-                      ? 'bg-[#eff6ff] text-[#2563eb] hover:bg-[#dbeafe]'
-                      : 'text-[#64748b] hover:bg-[#f1f5f9] hover:text-[#18181b]'
-                  )}
-                  title={isCollapsed ? '展开嵌套分支' : '折叠嵌套分支'}
-                >
-                  {isCollapsed ? <ChevronRight className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                </button>
               )}
 
               {/* Restrained flat semantic icon square */}
@@ -1134,23 +868,6 @@ export const StepNodeCard: React.FC<FlatStepRowProps> = ({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation()
-                          callbacks.onToggleExpandSubWorkflow?.(step.id)
-                        }}
-                        className={cn(
-                          'inline-flex items-center gap-1 px-1.5 py-[1.5px] rounded-md border text-[10.5px] font-medium transition',
-                          isSubWfExpanded
-                            ? 'bg-[#eef2ff] border-[#c7d2fe] text-[#4338ca]'
-                            : 'bg-white border-[#e4e6ed] text-[#64748b] hover:border-[#c7d2fe] hover:text-[#4338ca]'
-                        )}
-                        title={isSubWfExpanded ? '收起组件内部步骤预览' : '原地展开预览组件内部步骤'}
-                      >
-                        {isSubWfExpanded ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
-                        <span>{isSubWfExpanded ? '收起' : '预览'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation()
                           callbacks.onOpenSubWorkflow?.(targetSubWf.id)
                         }}
                         className="inline-flex items-center gap-0.5 px-1.5 py-[1.5px] rounded-md bg-[#eef2ff] hover:bg-[#e0e7ff] border border-[#c7d2fe] text-[10.5px] font-medium text-[#4338ca] transition"
@@ -1173,7 +890,7 @@ export const StepNodeCard: React.FC<FlatStepRowProps> = ({
                     </Tooltip>
                   )}
 
-                  {categoryPill}
+
                 </div>
               </div>
 
@@ -1266,4 +983,4 @@ export const StepNodeCard: React.FC<FlatStepRowProps> = ({
       </div>
     </div>
   )
-}
+})

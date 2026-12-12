@@ -56,14 +56,29 @@ export function updateStepInTree(
   targetId: string,
   updater: (s: WorkflowStep) => WorkflowStep
 ): WorkflowStep[] {
-  return steps.map((s) => {
-    if (s.id === targetId) return updater(s)
-    return {
-      ...s,
-      children: s.children?.length ? updateStepInTree(s.children, targetId, updater) : [],
-      else_children: s.else_children?.length ? updateStepInTree(s.else_children, targetId, updater) : [],
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i]
+    let next = step
+    if (step.id === targetId) {
+      next = updater(step)
+    } else {
+      for (const key of ['children', 'else_children'] as const) {
+        const branch = step[key]
+        if (!branch?.length) continue
+        const updated = updateStepInTree(branch, targetId, updater)
+        if (updated !== branch) {
+          next = { ...step, [key]: updated }
+          break
+        }
+      }
     }
-  })
+    if (next !== step) {
+      const result = steps.slice()
+      result[i] = next
+      return result
+    }
+  }
+  return steps
 }
 
 export function deleteStepInTree(steps: WorkflowStep[], targetId: string): WorkflowStep[] {
@@ -619,7 +634,7 @@ export type FlowRow =
       track: number
       parentId: string | null
       branch: BranchKey | null
-      hierarchicalNo?: string
+      lineNumber?: number
       railColor: string
       activeRails: ActiveRail[]
       hasChildrenOpen: boolean
@@ -753,6 +768,7 @@ export function buildFlattenedFlowRows({
   const wfById = new Map(allWorkflows.map((w) => [w.id, w]))
 
   // One track per nesting level — no clamping, so every ancestor keeps its own rail.
+  const lineNumbers = new Map(collectAllStepIds(steps).map((id, i) => [id, i + 1]))
   const trackForDepth = (d: number) => d
 
   const walkList = (
@@ -760,29 +776,21 @@ export function buildFlattenedFlowRows({
     depth: number,
     parentId: string | null,
     branch: BranchKey | null,
-    prefixNo: string,
     railColor: string,
     activeRails: ActiveRail[],
     ancestors: FlowAncestor[],
-    readOnlyCtx?: { subWorkflowId: string; subWorkflowName: string; visitedWfIds: Set<string> }
+    readOnlyCtx?: { subWorkflowId: string; subWorkflowName: string; callerId: string }
   ) => {
     const ownTrack = trackForDepth(depth)
-    let seq = 0
+
 
     for (let i = 0; i < list.length; i++) {
       const step = list[i]
       const tier = getStepPresentation(step.type)
-      const isConnector = tier === 'connector'
-      if (!isConnector) seq += 1
-      const stepNo = isConnector
-        ? undefined
-        : prefixNo
-        ? `${prefixNo}.${seq}`
-        : String(seq)
-
       const def = ACTION_MAP[step.type]
       const isContainer = tier === 'container'
-      const isCollapsed = collapsedIds.has(step.id)
+      const rowKey = readOnlyCtx ? `ro:${readOnlyCtx.callerId}:${step.id}:${i}` : step.id
+      const isCollapsed = collapsedIds.has(rowKey)
 
       // Check inline sub-workflow peek expansion
       const targetSubWfId = step.type === 'call_workflow' ? String(step.params?.workflow_id || '') : ''
@@ -798,7 +806,7 @@ export function buildFlattenedFlowRows({
 
       rows.push({
         kind: 'step',
-        key: readOnlyCtx ? `ro:${readOnlyCtx.subWorkflowId}:${step.id}:${i}` : step.id,
+        key: rowKey,
         step,
         index: i,
         siblingCount: list.length,
@@ -806,9 +814,9 @@ export function buildFlattenedFlowRows({
         track: ownTrack,
         parentId,
         branch,
-        hierarchicalNo: stepNo,
+        lineNumber: readOnlyCtx ? undefined : lineNumbers.get(step.id),
         railColor,
-        activeRails: [...activeRails],
+        activeRails,
         hasChildrenOpen,
         ancestors,
         isReadOnlySubWf: !!readOnlyCtx,
@@ -824,9 +832,9 @@ export function buildFlattenedFlowRows({
         const isIf = step.type === 'condition_if'
         // Rail colors identify the level/type, so both condition branches share one hue (amber);
         // THEN vs ELSE is told apart by the header label and track position, not by color.
-        const primaryColor = isIf ? '#f59e0b' : step.type === 'loop_list' ? '#10b981' : '#8b5cf6'
+        const primaryColor = isIf ? '#d6ad6b' : step.type === 'loop_list' ? '#10b981' : '#a89bdd'
         const primaryLabel = isIf
-          ? '满足条件 (THEN)'
+          ? '满足条件'
           : step.type === 'loop_list'
           ? step.params?.click_before_children === false
             ? '卡内相对操作'
@@ -847,7 +855,7 @@ export function buildFlattenedFlowRows({
 
         rows.push({
           kind: 'branch_header',
-          key: `${step.id}:hdr:children:${readOnlyCtx?.subWorkflowId || ''}`,
+          key: `${step.id}:hdr:children:${readOnlyCtx?.callerId || ''}`,
           parentStep: step,
           branch: 'children',
           label: primaryLabel,
@@ -856,14 +864,14 @@ export function buildFlattenedFlowRows({
           fromTrack: ownTrack,
           toTrack: childTrack,
           railColor: primaryColor,
-          activeRails: [...activeRails],
+          activeRails,
           isDashed: !!readOnlyCtx,
         })
 
         if (thenSteps.length === 0) {
           rows.push({
             kind: 'branch_empty',
-            key: `${step.id}:empty:children:${readOnlyCtx?.subWorkflowId || ''}`,
+            key: `${step.id}:empty:children:${readOnlyCtx?.callerId || ''}`,
             parentStep: step,
             branch: 'children',
             label: isIf ? '暂无满足分支步骤 · 拖拽步骤到此处或点击添加' : '暂无循环体步骤 · 拖拽步骤到此处或点击添加',
@@ -879,7 +887,6 @@ export function buildFlattenedFlowRows({
             depth + 1,
             step.id,
             'children',
-            stepNo || String(i + 1),
             primaryColor,
             railsWithPrimary,
             [...ancestors, { id: step.id, name: step.name, type: step.type, track: ownTrack, color: primaryColor }],
@@ -889,7 +896,7 @@ export function buildFlattenedFlowRows({
 
         rows.push({
           kind: 'branch_footer',
-          key: `${step.id}:ftr:children:${readOnlyCtx?.subWorkflowId || ''}`,
+          key: `${step.id}:ftr:children:${readOnlyCtx?.callerId || ''}`,
           parentStep: step,
           branch: 'children',
           isLoop: !isIf,
@@ -903,13 +910,13 @@ export function buildFlattenedFlowRows({
           fromTrack: childTrack,
           toTrack: ownTrack,
           railColor: primaryColor,
-          activeRails: [...activeRails],
+          activeRails,
           isDashed: !!readOnlyCtx,
         })
 
         // Branch 2: ELSE (rendered cleanly when populated or dragging!)
         if (shouldRenderElse) {
-          const elseColor = '#f59e0b'
+          const elseColor = '#d6ad6b'
           const railsWithElse: ActiveRail[] = [
             ...activeRails.filter((r) => r.track !== childTrack),
             { track: childTrack, color: elseColor, dashed: !!readOnlyCtx },
@@ -917,7 +924,7 @@ export function buildFlattenedFlowRows({
 
           rows.push({
             kind: 'branch_header',
-            key: `${step.id}:hdr:else:${readOnlyCtx?.subWorkflowId || ''}`,
+            key: `${step.id}:hdr:else:${readOnlyCtx?.callerId || ''}`,
             parentStep: step,
             branch: 'else_children',
             label: '否则执行 (ELSE)',
@@ -926,14 +933,14 @@ export function buildFlattenedFlowRows({
             fromTrack: ownTrack,
             toTrack: childTrack,
             railColor: elseColor,
-            activeRails: [...activeRails],
+            activeRails,
             isDashed: !!readOnlyCtx,
           })
 
           if (elseSteps.length === 0) {
             rows.push({
               kind: 'branch_empty',
-              key: `${step.id}:empty:else:${readOnlyCtx?.subWorkflowId || ''}`,
+              key: `${step.id}:empty:else:${readOnlyCtx?.callerId || ''}`,
               parentStep: step,
               branch: 'else_children',
               label: '拖拽步骤放入 ELSE 分支',
@@ -949,7 +956,6 @@ export function buildFlattenedFlowRows({
               depth + 1,
               step.id,
               'else_children',
-              `${stepNo || String(i + 1)}E`,
               elseColor,
               railsWithElse,
               [...ancestors, { id: step.id, name: step.name, type: step.type, track: ownTrack, color: elseColor }],
@@ -959,7 +965,7 @@ export function buildFlattenedFlowRows({
 
           rows.push({
             kind: 'branch_footer',
-            key: `${step.id}:ftr:else:${readOnlyCtx?.subWorkflowId || ''}`,
+            key: `${step.id}:ftr:else:${readOnlyCtx?.callerId || ''}`,
             parentStep: step,
             branch: 'else_children',
             isLoop: false,
@@ -967,7 +973,7 @@ export function buildFlattenedFlowRows({
             fromTrack: childTrack,
             toTrack: ownTrack,
             railColor: elseColor,
-            activeRails: [...activeRails],
+            activeRails,
             isDashed: !!readOnlyCtx,
           })
         }
@@ -994,7 +1000,7 @@ export function buildFlattenedFlowRows({
           fromTrack: ownTrack,
           toTrack: subTrack,
           railColor: subColor,
-          activeRails: [...activeRails],
+          activeRails,
           isDashed: true,
           subWorkflowId: targetSubWf.id,
           subWorkflowName: targetSubWf.name,
@@ -1019,14 +1025,13 @@ export function buildFlattenedFlowRows({
             depth + 1,
             null,
             null,
-            '',
             subColor,
             railsWithSub,
             [...ancestors, { id: step.id, name: step.name, type: step.type, track: ownTrack, color: subColor }],
             {
               subWorkflowId: targetSubWf.id,
               subWorkflowName: targetSubWf.name,
-              visitedWfIds: new Set([currentWorkflowId, targetSubWf.id]),
+              callerId: step.id,
             }
           )
         }
@@ -1041,7 +1046,7 @@ export function buildFlattenedFlowRows({
           fromTrack: subTrack,
           toTrack: ownTrack,
           railColor: subColor,
-          activeRails: [...activeRails],
+          activeRails,
           isDashed: true,
           subWorkflowId: targetSubWf.id,
           subWorkflowName: targetSubWf.name,
@@ -1050,6 +1055,98 @@ export function buildFlattenedFlowRows({
     }
   }
 
-  walkList(steps, 0, null, null, '', '#cbd5e1', [{ track: 0, color: '#cbd5e1' }], [])
+  walkList(steps, 0, null, null, '#cbd5e1', [{ track: 0, color: '#cbd5e1' }], [])
   return { rows }
+}
+
+export function applyDraft(
+  steps: WorkflowStep[], draft: WorkflowStep[], targetId: string | null, replace: boolean
+): WorkflowStep[] {
+  if (!targetId && !replace) return [...steps, ...draft]
+  const location = targetId && findStepLocation(steps, targetId)
+  if (!location) throw new Error('选中步骤已变更，请重新选择')
+  const { parentId, branch, index } = location
+  const splice = (list: WorkflowStep[]) => [
+    ...list.slice(0, replace ? index : index + 1), ...draft, ...list.slice(index + 1),
+  ]
+  if (!parentId || !branch) return splice(steps)
+  return updateStepInTree(steps, parentId, parent => ({ ...parent, [branch]: splice(parent[branch]) }))
+}
+
+/** Only reason about neighbours in the same branch. */
+export function stepLinks(steps: WorkflowStep[], step: WorkflowStep, defaultDelay: number) {
+  const loc = findStepLocation(steps, step.id)
+  const siblings = loc?.parentId && loc.branch
+    ? findStepInTree(steps, loc.parentId)?.[loc.branch] ?? [] : steps
+  const index = loc?.index ?? -1
+  const before = siblings[index - 1]
+  const next = siblings[index + 1]
+  const p = step.params
+  const links: { label: string; apply: () => WorkflowStep[]; focus: string }[] = []
+  const suggest = (label: string, patch: Record<string, string>) => links.push({
+    label, focus: step.id,
+    apply: () => updateStepInTree(steps, step.id, s => ({ ...s, params: { ...s.params, ...patch } })),
+  })
+  if (!loc || !step.enabled) return links
+  if (before?.enabled) {
+    if (before.type === 'web_wait' && before.params.selector && !p.selector &&
+        ['visible', 'attached'].includes(before.params.state || 'visible') &&
+        ['web_click','web_input','web_select','web_extract'].includes(step.type)) {
+      suggest('使用上一步等待的元素', {selector: before.params.selector})
+    }
+    const key = before.type === 'set_var' ? before.params.key : before.params.save_to
+    if (typeof key === 'string' && /^[a-zA-Z_]\w*$/.test(key)) {
+      const value = '{{' + key + '}}'
+      if (['web_input','text_input','uia_set_text','clipboard_set'].includes(step.type) && !p.text)
+        suggest('填入上一步结果 ' + value, {text: value})
+      if (step.type === 'log_message' && !p.message) suggest('记录上一步结果 ' + value, {message: value})
+    }
+    if (before.type === 'window_activate' && before.params.title_pattern && !p.window_title &&
+        ['uia_click','uia_set_text','uia_get_text','screenshot'].includes(step.type))
+      suggest('沿用上一步窗口', {window_title: before.params.title_pattern})
+  }
+  if (step.type === 'wait' && p.smart_wait === false && !p.min_ms && !p.max_ms &&
+      !step.comment && !step.breakpoint && !step.retry_count && !step.thumbnail &&
+      !step.children.length && !step.else_children.length && next?.enabled && !next.breakpoint &&
+      !['loop','loop_list','condition_if','loop_control'].includes(next.type)) {
+    const times = [step.delay_before_ms, p.ms, step.delay_after_ms ?? defaultDelay, next.delay_before_ms]
+    if (times.every(t => Number.isSafeInteger(t) && t >= 0) && p.ms > 0) {
+      const delay = times.reduce((sum, t) => sum + t, 0)
+      links.push({
+        label: '合入下一步 · 执行前等待 ' + delay + ' ms', focus: next.id,
+        apply: () => updateStepInTree(deleteStepInTree(steps, step.id), next.id, s => ({...s, delay_before_ms: delay})),
+      })
+    }
+  }
+  return links
+}
+
+/** Resolve only ancestors and preceding siblings, never a different branch's last pop. */
+export function poolBinding(steps: WorkflowStep[], id: string, pool: {name: string; id: string}) {
+  const trail = findStepBreadcrumb(steps, id) || []
+  const loops = trail.slice(0, -1).filter(({step}) => ['loop', 'loop_list'].includes(step.type))
+  const matches = (s: WorkflowStep) => s.enabled && !!s.params.pool_name &&
+    [pool.name, pool.id].includes(s.params.pool_name)
+  for (let i = loops.length - 1; i >= 0; i--) {
+    const s = loops[i].step
+    if (matches(s) && s.params.loop_mode === 'data_pool') {
+      const key = s.params.item_var || 'row'
+      return i === loops.length - 1 ? key : 'loops.' + i + '.' + key
+    }
+  }
+  let siblings = steps
+  let result = ''
+  for (const [i, {step}] of trail.entries()) {
+    for (const prev of siblings) {
+      if (prev.id === step.id) break
+      if (prev.enabled && prev.type === 'pool_pop') {
+        const name = prev.params.save_to || 'pool_item'
+        if (matches(prev)) result = name
+        else if (name === result) result = ''
+      }
+    }
+    const branch = trail[i + 1]?.branchFromParent
+    if (branch) siblings = step[branch]
+  }
+  return result
 }

@@ -46,7 +46,7 @@ def diagnose_workflow(wf: Workflow | WorkflowCreate, workflow_id: str = "") -> d
         )
 
     global_vars, secrets_map = db.get_all_vars_and_secrets()
-    pools_by_name = {p["name"]: p for p in db.list_pools()}
+    pools_by_name = {key: p for p in db.list_pools() for key in (p["name"], p.get("id")) if key}
     wf_ids = {w.id for w in db.list_workflows()}
     cfg = db.get_global_config()
 
@@ -87,11 +87,8 @@ def diagnose_workflow(wf: Workflow | WorkflowCreate, workflow_id: str = "") -> d
         if not enabled_steps and not issues:
             add("warning", "EMPTY_STEPS", "流程中没有已启用的步骤", "点击「开始录制」捕获操作，或在步骤流 / 代码视图中编写步骤")
 
-        has_web_connect = False
-        has_pool_pop = False
-
-        def walk(steps: list[WorkflowStep]):
-            nonlocal has_web_connect, has_pool_pop
+        def walk(steps: list[WorkflowStep], page_ready=False, has_pool_pop=False):
+            previous = None
             for s in steps:
                 if not s.enabled:
                     continue
@@ -107,7 +104,7 @@ def diagnose_workflow(wf: Workflow | WorkflowCreate, workflow_id: str = "") -> d
                                 "warning",
                                 "MISSING_SECRET",
                                 f"引用了未配置的加密凭据 {{{{{ref}}}}}",
-                                f"请前往「系统与凭据」添加加密键 {skey}",
+                                f"请前往「系统设置 → 变量与凭据」添加加密键 {skey}",
                                 s.id,
                                 s.name,
                             )
@@ -126,25 +123,31 @@ def diagnose_workflow(wf: Workflow | WorkflowCreate, workflow_id: str = "") -> d
                             )
 
                 # 2. Action-specific checks
-                if t == "web_connect":
-                    has_web_connect = True
-                elif t == "web_goto":
+                if t in ("web_connect", "web_goto"):
+                    if p.get("window_state", "keep") not in ("keep", "normal", "maximized", "fullscreen"):
+                        add("error", "WINDOW_STATE", "窗口模式无效", "重新选择浏览器窗口模式", s.id, s.name)
+                    if t == "web_connect":
+                        page_ready = p.get("mode", wf.settings.browser_mode) == "cdp"
+                    else:
+                        page_ready = True
+                if t == "web_switch_tab":
+                    page_ready = True
+                if t == "web_goto":
                     url = str(p.get("url") or "").strip()
                     if not url or url in ("http://", "https://"):
                         add("error", "EMPTY_URL", "网页跳转 URL 未填写", "请输入完整网址或 {{变量}}", s.id, s.name)
                 elif t in ("web_click", "web_input", "web_extract", "web_select"):
                     if not str(p.get("selector") or "").strip():
-                        add("error", "EMPTY_SELECTOR", "缺少网页元素选择器", "点击右侧「从实时浏览器拾取网页元素」一键捕获", s.id, s.name)
-                    if not has_web_connect:
-                        add(
-                            "info",
-                            "IMPLICIT_WEB_CONNECT",
-                            "未显式前置「连接/启动浏览器」步骤，将按工作流默认设置自动连接",
-                            "推荐在首个网页动作前添加 web_connect 以明确接管模式",
-                            s.id,
-                            s.name,
-                        )
-                        has_web_connect = True
+                        add("error", "EMPTY_SELECTOR", "缺少网页元素选择器", "点击「拾取元素」选择目标", s.id, s.name)
+                    if not page_ready:
+                        add("info", "CHECK_WEB_TARGET", "此操作依赖已打开的页面",
+                            "若运行时没有目标标签页，请先添加「打开网址」", s.id, s.name)
+                        page_ready = True
+                    if (previous and previous.type == "web_wait" and p.get("selector")
+                            and previous.params.get("selector") == p["selector"]
+                            and previous.params.get("state") in ("hidden", "detached")):
+                        add("warning", "HIDDEN_WEB_TARGET", "上一步等待此元素消失",
+                            "如需立即操作，请改为等待可见或更换目标", s.id, s.name)
                 elif t in ("image_click", "image_wait"):
                     tpl = str(p.get("template") or "").strip()
                     if not tpl:
@@ -154,14 +157,15 @@ def diagnose_workflow(wf: Workflow | WorkflowCreate, workflow_id: str = "") -> d
                 elif t == "ocr_click":
                     if not str(p.get("query") or "").strip():
                         add("error", "EMPTY_OCR_QUERY", "未填写要查找点击的屏幕文字", "输入按钮文字或关键字", s.id, s.name)
-                elif t in ("pool_pop", "pool_push"):
+                elif t in ("pool_pop", "pool_push") or (t == "loop" and p.get("loop_mode") == "data_pool"):
                     pname = str(p.get("pool_name") or "").strip()
                     if not pname:
                         add("error", "EMPTY_POOL", "未选择目标配置数据池", "在下拉框中选择数据池", s.id, s.name)
                     elif pname not in pools_by_name:
-                        add("error", "MISSING_POOL", f"数据池「{pname}」不存在", "请先在「协助与数据池」中创建该数据池", s.id, s.name)
-                    elif t == "pool_pop":
-                        has_pool_pop = True
+                        add("error", "MISSING_POOL", f"数据池「{pname}」不存在", "请先在「资源与工具 → 数据池」中创建该数据池", s.id, s.name)
+                    elif t != "pool_push":
+                        if t == "pool_pop":
+                            has_pool_pop = True
                         pl = pools_by_name[pname]
                         if pl["mode"] == "consume_once" and pl["available_count"] == 0:
                             add(
@@ -295,7 +299,7 @@ def diagnose_workflow(wf: Workflow | WorkflowCreate, workflow_id: str = "") -> d
                             "warning",
                             "MISSING_AI_KEY",
                             "尚未配置大模型 API Key",
-                            "请前往「系统与凭据」填写 OpenAI / DeepSeek / Gemini API Key 或切换至本地 Ollama",
+                            "请前往「系统设置 → AI 模型」填写 OpenAI / DeepSeek / Gemini API Key 或切换至本地 Ollama",
                             s.id,
                             s.name,
                         )
@@ -306,9 +310,10 @@ def diagnose_workflow(wf: Workflow | WorkflowCreate, workflow_id: str = "") -> d
                         defined_vars.add(str(p[var_key_field]))
 
                 if s.children:
-                    walk(s.children)
+                    walk(s.children, page_ready, has_pool_pop)
                 if s.else_children:
-                    walk(s.else_children)
+                    walk(s.else_children, page_ready, has_pool_pop)
+                previous = s
 
         walk(steps_to_check)
 

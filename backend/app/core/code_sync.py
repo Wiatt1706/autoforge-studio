@@ -168,15 +168,19 @@ def _render_step_body_lines(s: WorkflowStep) -> list[str]:
         var_name = p.get("save_to") or "shot_path"
         return [f"ctx.vars[{var_name!r}] = ctx.screenshot(filename={p.get('filename') or None!r}, window_title={p.get('window_title', '')!r})"]
 
+    if t in ("web_connect", "web_goto"):
+        window = f", window_state={p['window_state']!r}" if p.get("window_state") else ""
+
     if t == "web_connect":
         return [
             f"ctx.web.connect(mode={p.get('mode', 'cdp')!r}, "
             f"cdp_url={p.get('cdp_url', 'http://127.0.0.1:9222')!r}, "
-            f"channel={p.get('channel', 'chrome')!r}, headless={bool(p.get('headless', False))})"
+            f"channel={p.get('channel', 'chrome')!r}, headless={bool(p.get('headless', False))}{window})"
         ]
 
     if t == "web_goto":
-        return [f"ctx.web.goto({p.get('url', '')!r}, wait_until={p.get('wait_until', 'domcontentloaded')!r})"]
+        timeout = f", timeout_ms={p['timeout_ms']!r}" if p.get("timeout_ms") is not None else ""
+        return [f"ctx.web.goto({p.get('url', '')!r}, wait_until={p.get('wait_until', 'domcontentloaded')!r}{timeout}{window})"]
 
     if t == "web_click":
         cands = p.get("selector_candidates") or []
@@ -237,7 +241,8 @@ def _render_step_body_lines(s: WorkflowStep) -> list[str]:
 
     if t == "pool_pop":
         var_name = p.get("save_to") or "pool_item"
-        return [f"ctx.vars[{var_name!r}] = ctx.pool.pop({p.get('pool_name', '')!r})"]
+        extra = ", fresh=True" if p.get("fresh") is True else ""
+        return [f"ctx.vars[{var_name!r}] = ctx.pool.pop({p.get('pool_name', '')!r}{extra})"]
 
     if t == "pool_push":
         return [f"ctx.pool.push({p.get('pool_name', '')!r}, {p.get('value', '')!r})"]
@@ -425,7 +430,7 @@ def _parse_condition_test(test_node: ast.AST, expr_src: str) -> tuple[dict[str, 
     return {"cond_type": "expr", "expression": expr_src}, f"条件分支 ({expr_src[:20]})"
 
 
-def steps_to_python(steps: list[WorkflowStep], indent: int = 0) -> str:
+def steps_to_python(steps: list[WorkflowStep], indent: int = 0, *, _numbers: dict[str, int] | None = None) -> str:
     """
     Canonical Steps → Python translator.
     Steps Flow and Code are two views of the exact same workflow entity:
@@ -435,11 +440,13 @@ def steps_to_python(steps: list[WorkflowStep], indent: int = 0) -> str:
     pad = " " * indent
     lines: list[str] = []
     if indent == 0:
-        lines.append("# AutoForge Studio · 步骤流与代码双向同体视图")
+        lines.append("# Orlume Studio · 步骤流与代码双向同体视图")
         lines.append("# 修改下方代码后，切回「步骤流」或保存/运行时将自动同步为可视化步骤")
         lines.append("")
 
-    for idx, s in enumerate(steps, 1):
+    if _numbers is None:
+        _numbers = {sid: n for n, sid in enumerate(_index_steps(steps), 1)}
+    for s in steps:
         p = s.params or {}
         t = s.type
 
@@ -450,7 +457,7 @@ def steps_to_python(steps: list[WorkflowStep], indent: int = 0) -> str:
             flags += "[已禁用] "
 
         clean_name = (s.name or t).replace("\n", " ").strip()
-        header = f"{pad}# [{idx}] {flags}{clean_name}  @af:{s.id}"
+        header = f"{pad}# [{_numbers[s.id]}] {flags}{clean_name}  @af:{s.id}"
         lines.append(header)
 
         if not s.enabled:
@@ -505,7 +512,7 @@ def steps_to_python(steps: list[WorkflowStep], indent: int = 0) -> str:
             kw_parts.append(f"max_items={int(p.get('max_items', 30) or 30)}")
             lines.append(f"{pad}for {item_var} in ctx.iter_list({', '.join(kw_parts)}):")
             if s.children:
-                lines.append(steps_to_python(s.children, indent=indent + 4))
+                lines.append(steps_to_python(s.children, indent=indent + 4, _numbers=_numbers))
             else:
                 lines.append(f"{pad}    pass")
             lines.append("")
@@ -537,7 +544,7 @@ def steps_to_python(steps: list[WorkflowStep], indent: int = 0) -> str:
                 lines.append(f"{pad}for _i in range({times}):")
                 lines.append(f"{pad}    ctx.vars['loop_index'] = _i")
             if s.children:
-                lines.append(steps_to_python(s.children, indent=indent + 4))
+                lines.append(steps_to_python(s.children, indent=indent + 4, _numbers=_numbers))
             else:
                 lines.append(f"{pad}    pass")
             lines.append("")
@@ -547,12 +554,12 @@ def steps_to_python(steps: list[WorkflowStep], indent: int = 0) -> str:
             expr = _render_condition_expr(p)
             lines.append(f"{pad}if {expr}:")
             if s.children:
-                lines.append(steps_to_python(s.children, indent=indent + 4))
+                lines.append(steps_to_python(s.children, indent=indent + 4, _numbers=_numbers))
             else:
                 lines.append(f"{pad}    pass")
             if s.else_children:
                 lines.append(f"{pad}else:")
-                lines.append(steps_to_python(s.else_children, indent=indent + 4))
+                lines.append(steps_to_python(s.else_children, indent=indent + 4, _numbers=_numbers))
             lines.append("")
             continue
 
@@ -857,12 +864,12 @@ def _parse_ctx_call(call: ast.Call, save_to: Optional[str] = None) -> Optional[t
         cdp = str(_arg_val(pos, kw, 1, "cdp_url", "http://127.0.0.1:9222") or "http://127.0.0.1:9222")
         ch = str(_arg_val(pos, kw, 2, "channel", "chrome") or "chrome")
         hl = bool(_arg_val(pos, kw, 3, "headless", False))
-        return "web_connect", "连接 / 启动浏览器", {"mode": mode, "cdp_url": cdp, "channel": ch, "headless": hl}
+        return "web_connect", "连接 / 启动浏览器", {"mode": mode, "cdp_url": cdp, "channel": ch, "headless": hl, "window_state": _arg_val(pos, kw, 7, "window_state", "keep")}
 
     if chain == ["ctx", "web", "goto"]:
         url = str(_arg_val(pos, kw, 0, "url", "") or "")
         wu = str(_arg_val(pos, kw, 1, "wait_until", "domcontentloaded") or "domcontentloaded")
-        return "web_goto", f"网页跳转 {url[:28]}", {"url": url, "wait_until": wu}
+        return "web_goto", f"网页跳转 {url[:28]}", {"url": url, "wait_until": wu, "timeout_ms": _arg_val(pos, kw, 2, "timeout_ms", 30000), "window_state": _arg_val(pos, kw, 3, "window_state", "keep")}
 
     if chain == ["ctx", "web", "click"]:
         sel = str(_arg_val(pos, kw, 0, "selector", "") or "")
@@ -929,7 +936,7 @@ def _parse_ctx_call(call: ast.Call, save_to: Optional[str] = None) -> Optional[t
     if chain == ["ctx", "pool", "pop"]:
         pname = str(_arg_val(pos, kw, 0, "pool_name", "") or "")
         var = save_to or "pool_item"
-        return "pool_pop", f"数据池取数「{pname}」→ {var}", {"pool_name": pname, "save_to": var}
+        return "pool_pop", f"数据池取数「{pname}」→ {var}", {"pool_name": pname, "save_to": var, "fresh": _arg_val(pos, kw, 2, "fresh", False) is True}
 
     if chain == ["ctx", "pool", "push"]:
         pname = str(_arg_val(pos, kw, 0, "pool_name", "") or "")
@@ -1024,7 +1031,7 @@ def _extract_comment_meta(lines: list[str], start_lineno: int, prev_end_lineno: 
         if not s.startswith("#"):
             break
         # Skip global file banner comments
-        if "AutoForge Studio" in s or "修改下方代码" in s:
+        if "AutoForge Studio" in s or "Orlume Studio" in s or "修改下方代码" in s:
             break
         m = _STEP_HEADER_RE.match(raw)
         if m:

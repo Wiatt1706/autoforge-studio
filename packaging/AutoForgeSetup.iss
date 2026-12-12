@@ -1,13 +1,13 @@
-﻿; AutoForge Studio — Commercial Inno Setup 6 Windows Installer Script
+﻿﻿; Orlume Studio — Commercial Inno Setup 6 Windows Installer Script
 ; Safe shortcut filenames (zero path-separator slashes!), custom brand wizard graphics,
 ; full PE version metadata, and %APPDATA%\AutoForgeStudio\data isolation across upgrades.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "2.6.0"
+  #define MyAppVersion "2.7.0"
 #endif
 
-#define MyAppName "AutoForge Studio"
-#define MyAppPublisher "AutoForge Studio"
+#define MyAppName "Orlume Studio"
+#define MyAppPublisher "Orlume Studio"
 #define MyAppURL "https://autoforge-studio-website.vercel.app"
 #define MyAppExeName "AutoForgeStudio.exe"
 
@@ -20,13 +20,14 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
-AppCopyright=Copyright (c) 2026 AutoForge Studio. All rights reserved.
+AppCopyright=Copyright (c) 2026 Orlume Studio. All rights reserved.
 VersionInfoVersion={#MyAppVersion}.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppName} Setup Installer
 VersionInfoProductName={#MyAppName}
 VersionInfoProductVersion={#MyAppVersion}
 DefaultDirName={autopf}\AutoForge Studio
+UsePreviousGroup=no
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 ArchitecturesAllowed=x64compatible
@@ -58,7 +59,7 @@ Name: "autostart"; Description: "开机托盘静默自启（推荐：保障重�
 Source: "..\dist\AutoForgeStudio\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Comment: "启动 AutoForge Studio 桌面数字员工平台"
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Comment: "启动 Orlume Studio 桌面数字员工平台"
 Name: "{group}\{#MyAppName} - 管理员模式"; Filename: "{app}\{#MyAppExeName}"; Comment: "右键以管理员身份运行，支持高权限桌面与远程窗口操控"
 Name: "{group}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
@@ -67,7 +68,7 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "AutoForgeStudio"; ValueData: """{app}\{#MyAppExeName}"" --no-browser"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
-Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""AutoForge Studio LAN"" dir=in action=allow protocol=TCP localport=18765"; Flags: runhidden; Check: IsAdminInstallMode
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Orlume Studio LAN"" dir=in action=allow protocol=TCP localport=18765"; Flags: runhidden; Check: IsAdminInstallMode
 Filename: "{app}\{#MyAppExeName}"; Description: "立即启动 {#MyAppName}"; Flags: nowait postinstall skipifsilent; Check: ShouldAutoLaunch
 Filename: "{app}\{#MyAppExeName}"; Flags: nowait skipifnotsilent; Check: ShouldAutoLaunch
 
