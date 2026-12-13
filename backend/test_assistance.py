@@ -272,6 +272,89 @@ class RemoteTests(unittest.TestCase):
         access.revoke()
         self.assertFalse(access.shortcuts)
 
+    def test_invite_defaults_and_local_permission_changes_preserve_identity(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "device"
+        access = DesktopAccess(path)
+        config = SimpleNamespace(mobile_pin="")
+        self.enterContext(patch.object(remote, "access", access))
+        self.enterContext(patch.object(remote.db, "get_global_config", return_value=config))
+        save = self.enterContext(patch.object(remote.db, "save_global_config"))
+        invite = remote.grant(remote.Grant(action="invite"))
+        save.assert_called_once_with(config)
+        self.assertTrue(config.mobile_pin and invite["keyboard"] and invite["shortcuts"] and invite["direct"])
+        nonce, client = access.challenge(), "b"*64
+        code = invite["code"]
+        binding, _ = access.pair(nonce,client,signature(code,nonce,"pair",client))
+        self.assertEqual(binding, signature(code,nonce,"binding",client)[:32])
+        key = signature(code, nonce, "device", client)
+        with self.assertRaises(RuntimeError):
+            access.permissions("other",False,False,False)
+        access.session = Mock()
+        with self.assertRaises(RuntimeError):
+            access.permissions(binding,False,False,False)
+        access.session = None
+        remote.grant(remote.Grant(action="permissions", binding=binding, direct=False, keyboard=False, shortcuts=True))
+        restored = DesktopAccess(path)
+        self.assertTrue(restored.valid(key))
+        self.assertEqual(restored.binding, binding)
+        self.assertFalse(restored.keyboard or restored.shortcuts or restored.direct)
+        access.revoke()
+        legacy = remote.grant(remote.Grant(action="pair"))
+        self.assertFalse(legacy["keyboard"] or legacy["shortcuts"])
+
+    def test_stream_requires_signed_session_and_rejects_damaged_or_repeated_input(self):
+        from app.core import remote_stream
+        import json
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        session = Mock(key="a"*64,nonce="b"*32)
+        session.closed.is_set.return_value=False
+        valid = self.enterContext(patch.object(remote_stream.access,"valid",return_value=True))
+        stream = remote_stream.DesktopStream(session)
+        iv = (1).to_bytes(12, "big")
+        message = {"op":"chord","modifiers":["ctrl"],"key":"c"}
+        key = bytes.fromhex(signature(session.key, session.nonce, "inputs"))
+        packet = iv + AESGCM(key).encrypt(iv,json.dumps([message]).encode(),None)
+        with self.assertRaises(PermissionError):
+            stream.receive(packet[:-1]+bytes([packet[-1]^1]))
+        self.assertFalse(session.receive.called)
+        stream.receive(packet)
+        with self.assertRaises(PermissionError):
+            stream.receive(packet)
+        with self.assertRaises(PermissionError):
+            stream.receive(b"bad")
+        valid.return_value=False
+        with self.assertRaises(PermissionError):
+            stream.receive(packet)
+        session.receive.assert_called_once_with(message,False)
+
+    def test_drag_timeout_releases_without_reviving_a_stale_gesture(self):
+        engine = Mock()
+        p = Pointer(100,100,engine)
+        def send(op,seq,gesture):
+            p.apply(dict(op=op,seq=seq,gesture=gesture,x=.5,y=.25),moves=op=="move")
+        send("down",1,1)
+        self.assertTrue(p.expire(time.monotonic()+1))
+        send("move",2,1)
+        send("up",3,1)
+        send("down",4,1)
+        engine.mouse_down.assert_called_once_with("left")
+        engine.mouse_up.assert_called_once_with("left")
+        send("down",5,2)
+        send("up",6,2)
+        self.assertEqual(engine.mouse_down.call_count,2)
+        self.assertEqual(engine.mouse_up.call_count,2)
+
+    def test_text_is_scoped_bounded_and_applied_once(self):
+        engine = Mock()
+        msg = dict(op="text", text="文A😀", seq=1, gesture=0)
+        Pointer(100,100,engine).apply(msg)
+        p = Pointer(100,100,engine,keyboard=True)
+        p.apply(msg)
+        p.apply(msg)
+        p.apply(dict(msg,seq=2,text="a"*129))
+        p.apply(dict(msg,seq=3,text="a\n"))
+        self.assertEqual([c.args[0] for c in engine._send_unicode_char.call_args_list],list("文A😀"))
+
     def test_chords_are_atomic_scoped_and_validated(self):
         engine = Mock()
         msg = dict(op="chord", modifiers=["ctrl","shift"], key="a", seq=1, gesture=0)
@@ -416,6 +499,74 @@ class RemoteTests(unittest.TestCase):
         p.apply(dict(op="down",seq=3,gesture=2,x=.5,y=.5))
         engine.mouse_down.assert_called_once()
         engine.mouse_up.assert_called_once()
+
+
+class DesktopStreamTests(unittest.IsolatedAsyncioTestCase):
+    async def test_close_while_pacing_never_starts_another_capture(self):
+        import asyncio
+        from app.core import remote_stream
+        session = Mock(key="a"*64, nonce="b"*32, idle=True)
+        session.closed = asyncio.Event()
+        self.enterContext(patch.object(remote_stream.access, "valid", return_value=True))
+        stream = remote_stream.DesktopStream(session)
+        stream.last_frame = time.monotonic()
+        asyncio.get_running_loop().call_soon(session.closed.set)
+        with self.assertRaises(PermissionError):
+            await stream.frame()
+        session.loop.run_in_executor.assert_not_called()
+
+    async def test_inline_ack_is_signed_and_cannot_replay_or_supply_input(self):
+        from unittest.mock import AsyncMock
+        stream = Mock(session=Mock(key="a"*64), poll=0, frame=AsyncMock(return_value=b"frame"))
+        self.enterContext(patch.object(remote, "active_stream", return_value=stream))
+        nonce = "b"*32
+        proof = signature(stream.session.key, nonce, "poll", "1", "2", "300", "economy", "1")
+        req = remote.FrameRequest(nonce=nonce, proof=proof, index=1, frame=2,
+                                  tick=300, profile="economy", idle=True, op="down")
+        with self.assertRaises(remote.HTTPException):
+            await remote.stream_frame(req.model_copy(update={"idle": False}))
+        stream.heartbeat.assert_not_called()
+        self.assertEqual((await remote.stream_frame(req)).body, b"frame")
+        with self.assertRaises(remote.HTTPException):
+            await remote.stream_frame(req)
+        stream.heartbeat.assert_called_once_with({"op":"alive", "tick":300, "frame":2,
+                                                  "profile":"economy", "idle":True, "reuse":True})
+        stream.receive.assert_not_called()
+
+    async def test_only_confirmed_unchanged_captures_may_reuse_an_image(self):
+        import asyncio
+        import json
+        import numpy as np
+        from app.core import remote_stream
+
+        pixels = np.zeros((60, 80, 3), dtype=np.uint8)
+        session = Mock(key="a"*64, nonce="b"*32, idle=False, pool=None, loop=asyncio.get_running_loop())
+        session.closed.is_set.return_value = False
+        session.sample.return_value = {"tick": 100}
+        session.screen.read.return_value.to_ndarray.return_value = pixels
+        self.enterContext(patch.object(remote_stream.access, "valid", return_value=True))
+        stream = remote_stream.DesktopStream(session)
+
+        async def read():
+            packet = await stream.frame()
+            raw = stream.video.decrypt(packet[:12], packet[12:], None)
+            meta, payload = raw.split(b"\n", 1)
+            return json.loads(meta)["image"], bool(payload)
+
+        self.assertEqual(await read(), (1, True))
+        self.assertEqual(await read(), (1, True))
+        iv = (1).to_bytes(12, "big")
+        ack = json.dumps([{"op":"alive", "frame":1, "reuse":True}]).encode()
+        stream.receive(iv + stream.control.encrypt(iv, ack, None))
+        self.assertEqual(await read(), (1, False))
+        pixels[0, 0] = 255
+        self.assertEqual(await read(), (4, True))
+        self.assertEqual(await read(), (4, True))
+        stream.ack = 5
+        self.assertEqual(await read(), (4, False))
+        stream._refresh = 0
+        self.assertEqual(await read(), (7, True))
+        self.assertEqual(session.screen.read.call_count, 7)
 
 
 if __name__ == "__main__":

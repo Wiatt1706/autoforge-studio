@@ -35,7 +35,7 @@ def check():
                 config.update(request.post_data_json)
             if url.path == "/api/remote/local" and request.method == "POST":
                 data = request.post_data_json
-                share.update(data, pairing=data["action"] == "pair", code="A"*20)
+                share.update(data, pairing=data["action"] == "invite", code="A"*20)
             if url.path=="/api/tools/tunnel/start":
                 network.update(tunnel=dict(enabled=True,ready=False,phase="retrying",error="公网回连超时",retry_in=4))
                 return request_route.fulfill(json={"mobile_info":network})
@@ -82,12 +82,19 @@ def check():
             preview("studio-sample")
             page.set_viewport_size({"width":1280,"height":800})
         click("连接手机")
-        page.get_by_role("button",name="生成配对码").wait_for()
+        page.get_by_role("button",name="开启跨网并生成二维码").wait_for()
+        assert page.get_by_role("button",name="跨网",exact=True).get_attribute("aria-pressed")=="true"
+        assert page.get_by_role("switch",name="键盘输入").get_attribute("aria-checked")=="true"
         preview("desktop-pair")
-        click("开启 4G/5G 穿透")
+        click("开启跨网并生成二维码")
         page.locator(".rp-wait").wait_for()
-        assert page.get_by_role("button",name="复制配对链接").is_disabled()
-        click("同一 Wi-Fi")
+        assert page.get_by_role("button",name="复制连接链接").is_disabled()
+        network["tunnel"].update(rate_limited=True,error="Cloudflare 临时隧道申请受限（HTTP 429）",retry_in=60)
+        page.get_by_text("60 秒后自动重试",exact=True).wait_for()
+        assert not page.get_by_role("button",name="立即重试").count()
+        preview("desktop-limited")
+        click("改用同一 Wi-Fi")
+        network["tunnel"].update(rate_limited=False,error="公网回连超时",retry_in=4)
         page.locator(".rp-qr title").wait_for(state="attached")
         click("跨网")
         click("立即重试")
@@ -100,20 +107,21 @@ def check():
         assert "pc.invalid" in page.get_by_label("配对链接",exact=True).input_value()
         click("跨网")
         click("网络详情")
-        click("生成配对码")
-        page.get_by_text("AAAA AAAA AAAA AAAA AAAA").wait_for()
+        click("网络详情")
+        link=urlsplit(page.get_by_label("配对链接",exact=True).input_value())
+        assert "pin=" not in link.query and "desktop=" not in link.query
+        assert "pin=123456" in link.fragment and "desktop=RFD1%3A"+"A"*20 in link.fragment
+        click("网络详情")
         preview("desktop-code")
         for width,height in [(860,600),(390,720),(1280,800)]:
             page.set_viewport_size({"width":width,"height":height})
             assert page.locator(".rp-scroll").evaluate("e=>e.scrollWidth<=e.clientWidth+1")
             if width==1280:
                 assert page.locator(".rp-scroll").evaluate("e=>e.scrollHeight<=e.clientHeight+1")
-        click("切换到电脑连接码")
-        click("切换到桌面授权码")
-        assert share["direct"] and not share["keyboard"]
+        assert share["direct"] and share["keyboard"] and share["shortcuts"]
         assert not page.get_by_text("授权时长").count()
-        click("取消配对")
-        page.get_by_text("生成配对码").wait_for()
+        click("取消授权")
+        page.get_by_text("生成连接二维码").wait_for()
         page.keyboard.press("Escape")
         page.reload()
         click("展开导航")
@@ -255,6 +263,7 @@ def check():
         page.get_by_text("Welcome to Runfold").wait_for()
         click("Pair phone")
         page.get_by_text("Pair your phone").wait_for()
+        click("Connect workspace only")
         click("Network details")
         assert "tunnel.invalid" in page.locator("input[readonly]").last.input_value()
         click("Wi-Fi")

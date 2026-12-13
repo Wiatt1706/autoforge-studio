@@ -1,6 +1,7 @@
 from __future__ import annotations
 import time
 from typing import Any, Optional
+from urllib.parse import quote
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
@@ -790,7 +791,8 @@ def mobile_info():
     pin = (cfg.mobile_pin or "").strip()
     primary_ip = ips[0]
     lan_base = f"http://{primary_ip}:{SERVER_PORT}/mobile"
-    lan_url = f"{lan_base}?pin={pin}" if pin else lan_base
+    suffix = f"?pin={quote(pin, safe='')}" if pin else ""
+    lan_url = lan_base + suffix
     best_url, access_mode = tunnel_manager.get_best_mobile_url()
     relay_st = relay_client.status()
     if relay_st["connected"] and relay_st["mobile_url"]:
@@ -804,7 +806,7 @@ def mobile_info():
         "mobile_url": best_url,
         "lan_url": lan_url,
         "base_mobile_url": lan_base,
-        "all_urls": [f"http://{ip}:{SERVER_PORT}/mobile" + (f"?pin={pin}" if pin else "") for ip in ips],
+        "all_urls": [f"http://{ip}:{SERVER_PORT}/mobile" + suffix for ip in ips],
         "access_mode": access_mode,  # cloud_relay | tunnel | custom_public | lan
         "public_base_url": cfg.public_base_url or "",
         "pin_enabled": bool(pin),

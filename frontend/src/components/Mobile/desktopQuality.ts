@@ -5,6 +5,7 @@ type Packets = {id:string; received:number; lost:number}
 // depress quality for the rest of a long session.
 export class DesktopQuality {
   profile:VideoProfile='clear'
+  bytes=0
   private previous?:Packets
   private healthy=0
 
@@ -21,6 +22,7 @@ export class DesktopQuality {
         route=candidates.includes('relay')?'中继':candidates.every(Boolean)?'直连':''
       }
       if(s.type!=='inbound-rtp' || (s.kind||s.mediaType)!=='video')return
+      if(Number.isFinite(s.bytesReceived))this.bytes=Math.max(this.bytes,s.bytesReceived)
       fps=Math.round(s.framesPerSecond || 0)
       jitter=Math.round((s.jitter || 0)*1000)
       const previous=this.previous

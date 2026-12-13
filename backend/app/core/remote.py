@@ -71,20 +71,32 @@ class DesktopAccess:
             self._expires = time.monotonic() + 300
             return self._code
 
+    def _save(self, binding: str, key: str, direct: bool, keyboard: bool, shortcuts: bool) -> None:
+        if self._path:
+            data = json.dumps(dict(key=key, binding=binding, keyboard=keyboard,
+                                   shortcuts=shortcuts, direct=direct))
+            temp = self._path.with_suffix(".tmp")
+            temp.write_text(self._cipher.encrypt(data), encoding="ascii")
+            temp.replace(self._path)
+
+    def permissions(self, binding: str, direct: bool, keyboard: bool, shortcuts: bool) -> None:
+        with self.lock:
+            if not self._key or binding != self.binding or self.busy:
+                raise RuntimeError("请先断开远控并确认当前绑定的手机")
+            self._save(binding, self._key, direct, keyboard, keyboard and shortcuts)
+            self.direct, self.keyboard, self.shortcuts = direct, keyboard, keyboard and shortcuts
+
     def pair(self, nonce: str, client: str, proof: str) -> tuple[str, str]:
         with self.lock:
             now = time.monotonic()
             if (now >= min(self._nonces.pop(nonce, 0), self._expires) or not self._code
                     or not hmac.compare_digest(signature(self._code, nonce, "pair", client), proof)):
-                raise PermissionError("一次性配对码无效或已失效，请在电脑上重新生成")
+                raise PermissionError("连接二维码无效或已过期，请在电脑上重新生成")
             key = signature(self._code, nonce, "device", client)
-            binding = secrets.token_hex(16)
-            if self._path:
-                data = json.dumps(dict(key=key, binding=binding, keyboard=self.keyboard,
-                                       shortcuts=self.shortcuts, direct=self.direct))
-                temp = self._path.with_suffix(".tmp")
-                temp.write_text(self._cipher.encrypt(data), encoding="ascii")
-                temp.replace(self._path)
+            # Both sides can derive the ID before committing. A lost HTTP reply
+            # must not leave the only valid device key stranded on the PC.
+            binding = signature(self._code, nonce, "binding", client)[:32]
+            self._save(binding, key, self.direct, self.keyboard, self.shortcuts)
             self.binding, self._key = binding, key
             self._code = ""
             self._nonces.clear()
@@ -115,7 +127,7 @@ class DesktopAccess:
         with self.lock:
             now = time.monotonic()
             if not self._key and (not self._code or now >= self._expires):
-                raise PermissionError("请先在电脑「连接手机」中生成一次性配对码")
+                raise PermissionError("请在电脑「连接手机」中生成连接二维码")
             self._nonces = {n: d for n, d in self._nonces.items() if d > now}
             if len(self._nonces) >= 32:
                 raise RuntimeError("请求过于频繁，请稍后再试")
@@ -177,7 +189,7 @@ class Pointer:
     def expire(self, now: float) -> bool:
         with self.lock:
             if self.held and now - self.last_hold > .8:
-                self.close()
+                self._release()
                 return True
             return False
 
@@ -196,7 +208,8 @@ class Pointer:
                 or len(set(modifiers)) != len(modifiers) or not isinstance(key, str)):
             return
         if not (key in self.SPECIAL_KEYS or (key == "win" and not modifiers)
-                or (modifiers and len(key) == 1 and key.isascii() and key.isalnum())):
+                or (modifiers and len(key) == 1 and key.isascii()
+                    and (key.isalnum() or key in "-=[]\\;',./`"))):
             return
         with ExitStack() as release:
             for part in [*modifiers, key]:
@@ -226,6 +239,14 @@ class Pointer:
             if op == "chord" and self.shortcuts and not self.held:
                 self.seq = seq
                 self._chord(data.get("modifiers"), data.get("key"))
+                return
+            if op == "text" and self.keyboard and not self.held:
+                text = data.get("text")
+                if (isinstance(text, str) and 0 < len(text) <= 128
+                        and all(ch.isprintable() or ch in ("\u200d", "\u00a0") for ch in text)):
+                    self.seq = seq
+                    for ch in text:
+                        self.engine._send_unicode_char(ch)
                 return
             if op == "key" and self.keyboard and not self.held:
                 key = data.get("key")

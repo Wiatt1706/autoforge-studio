@@ -1,184 +1,164 @@
-import React, { useEffect, useRef, useState } from 'react'
-import jsQR from 'jsqr'
-import { Camera, Image as ImageIcon, X } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Camera, CameraOff, ClipboardPaste, Image as ImageIcon, ScanLine, X } from 'lucide-react'
+import { createPortal } from 'react-dom'
+import './scanner.css'
 
 interface Props {
   control?: boolean
-  onDecoded: (text: string) => void
-  onClose: () => void
+  onDecoded: (text:string)=>void
+  onClose: ()=>void
+  onPaste?: ()=>void
+}
+type Detector = {detect:(image:HTMLCanvasElement)=>Promise<{rawValue:string}[]>}
+
+// The camera is never mirrored or stretched. The square preview and decoder
+// see the same center crop, even when the phone rotates.
+function decoder(){
+  const Native=(window as typeof window & {BarcodeDetector?:new(options:{formats:string[]})=>Detector}).BarcodeDetector
+  let native:Detector|undefined, worker:Worker|undefined
+  let disposed=false
+  try{if(Native)native=new Native({formats:['qr_code']})}catch{/* Unsupported format */}
+  const canvas=document.createElement('canvas')
+  const ctx=canvas.getContext('2d',{willReadFrequently:true})!
+  async function scan(source:HTMLVideoElement|HTMLImageElement){
+    const photo=source instanceof HTMLImageElement
+    const width=photo?source.naturalWidth:source.videoWidth
+    const height=photo?source.naturalHeight:source.videoHeight
+    const w=photo?width:Math.min(width,height)
+    const h=photo?height:w
+    const scale=Math.min(1,(photo?1400:448)/Math.max(w,h))
+    const dw=Math.round(w*scale),dh=Math.round(h*scale)
+    if(!dw||!dh)return ''
+    if(canvas.width!==dw)canvas.width=dw
+    if(canvas.height!==dh)canvas.height=dh
+    ctx.drawImage(source,(width-w)/2,(height-h)/2,w,h,0,0,dw,dh)
+    if(native){
+      try{
+        const hit=(await native.detect(canvas))[0]?.rawValue
+        if(hit||!photo)return hit||''
+      }catch{native=undefined}
+    }
+    if(disposed)return ''
+    const pixels=ctx.getImageData(0,0,dw,dh)
+    worker??=new Worker(new URL('./qr.worker.ts',import.meta.url),{type:'module'})
+    return new Promise<string>((resolve,reject)=>{
+      worker!.onmessage=e=>resolve(e.data)
+      worker!.onerror=reject
+      worker!.postMessage({pixels,photo},[pixels.data.buffer])
+    })
+  }
+  return {scan,stop(){disposed=true;worker?.terminate()}}
 }
 
-export const QrScannerModal: React.FC<Props> = ({ onDecoded, onClose, control=false }) => {
-  const decoded = useRef(onDecoded)
-  decoded.current = onDecoded
-  const videoRef = useRef<HTMLVideoElement | null>(null)
-  const canvasRef = useRef<HTMLCanvasElement | null>(null)
-  const fileRef = useRef<HTMLInputElement | null>(null)
-  const [camError, setCamError] = useState('')
-  const [status, setStatus] = useState('正在打开相机，请对准电脑端配对二维码...')
+export function QrScannerModal({onDecoded,onClose,onPaste,control=false}:Props){
+  const video=useRef<HTMLVideoElement>(null)
+  const file=useRef<HTMLInputElement>(null)
+  const decoded=useRef(onDecoded)
+  decoded.current=onDecoded
+  const [retry,setRetry]=useState(0)
+  const [photo,setPhoto]=useState<File>()
+  const [ready,setReady]=useState(false)
+  const [error,setError]=useState('')
+  const [hint,setHint]=useState('')
 
-  useEffect(() => {
-    let active = true
-    let stream: MediaStream | null = null
-    let rafId = 0
-    let lastScan = 0
-
-    const stopStream = () => {
-      if (rafId) cancelAnimationFrame(rafId)
-      if (stream) {
-        stream.getTracks().forEach((t) => t.stop())
-        stream = null
-      }
+  useEffect(()=>{
+    const el=video.current!
+    let active=true, timer=0, stream:MediaStream|undefined, last=-1
+    const reader=decoder()
+    function stop(){
+      active=false
+      clearTimeout(timer)
+      reader.stop()
+      stream?.getTracks().forEach(track=>track.stop())
+      el.srcObject=null
     }
-
-    const scanLoop = (ts: number) => {
-      if (!active) return
-      rafId = requestAnimationFrame(scanLoop)
-      if (ts - lastScan < 140) return
-      lastScan = ts
-
-      const video = videoRef.current
-      const canvas = canvasRef.current
-      if (!video || !canvas || video.readyState < 2 || video.videoWidth === 0) return
-
-      const maxDim = 640
-      const scale = Math.min(1, maxDim / Math.max(video.videoWidth, video.videoHeight))
-      const w = Math.max(1, Math.round(video.videoWidth * scale))
-      const h = Math.max(1, Math.round(video.videoHeight * scale))
-      if (canvas.width !== w) canvas.width = w
-      if (canvas.height !== h) canvas.height = h
-      const ctx = canvas.getContext('2d', { willReadFrequently: true })
-      if (!ctx) return
-      ctx.drawImage(video, 0, 0, w, h)
-      const imgData = ctx.getImageData(0, 0, w, h)
-      const code = jsQR(imgData.data, w, h, { inversionAttempts: 'dontInvert' })
-      if (code?.data) {
-        active = false
-        stopStream()
-        decoded.current(code.data)
-      }
+    function complete(code:string){
+      if(!active)return
+      stop()
+      decoded.current(code)
     }
-
-    async function startCamera() {
-      if (!navigator.mediaDevices?.getUserMedia) {
-        setCamError('当前环境不支持直接调用摄像头，可点击下方「从相册识别二维码」或粘贴配对链接。')
-        return
-      }
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
-          audio: false,
-        })
-        if (!active) {
-          stopStream()
+    async function scan(){
+      if(!active)return
+      const start=performance.now()
+      if(el.readyState>=2 && el.currentTime!==last){
+        last=el.currentTime
+        try{
+          const code=await reader.scan(el)
+          if(code)return complete(code)
+        }catch{
+          if(active){setError('识别组件未能启动，请重试或粘贴连接链接');stop()}
           return
         }
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream
-          await videoRef.current.play().catch(() => {})
-          setStatus(control?'请扫描电脑生成的远程桌面授权码':'请扫描电脑「连接手机」里的连接码')
-          rafId = requestAnimationFrame(scanLoop)
+      }
+      // Single flight. Never queue frames behind a slow decoder.
+      if(active)timer=window.setTimeout(scan,Math.max(60,175-(performance.now()-start)))
+    }
+    async function start(){
+      setReady(false)
+      setError('')
+      if(photo)setHint('')
+      if(photo){
+        const url=URL.createObjectURL(photo)
+        try{
+          const image=new Image()
+          image.src=url
+          await image.decode()
+          if(!active)return
+          const code=await reader.scan(image)
+          if(code)return complete(code)
+          setHint('未找到二维码，请选择清晰完整的图片')
+        }catch{if(active)setHint('图片读取失败，请换一张图片')}
+        finally{URL.revokeObjectURL(url)}
+        if(active)setPhoto(undefined)
+        return
+      }
+      if(!navigator.mediaDevices?.getUserMedia){
+        setError('此页面无法使用相机，请从相册选择二维码')
+        return
+      }
+      try{
+        stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{
+          facingMode:{ideal:'environment'},width:{ideal:960},height:{ideal:720},frameRate:{ideal:24,max:30},
+        }})
+        if(!active){stream.getTracks().forEach(track=>track.stop());return}
+        el.srcObject=stream
+        await el.play()
+        if(!active)return
+        setReady(true)
+        void scan()
+      }catch(e:any){
+        if(active){
+          setError(e.name==='NotAllowedError'?'请允许相机权限，或从相册选择二维码':'相机暂时不可用，请重试或从相册选择')
+          stop()
         }
-      } catch (e: any) {
-        setCamError(`相机启动失败（${e?.name || '权限未开启'}），请允许相机权限，或点击下方从相册选择二维码图片。`)
       }
     }
+    const visibility=()=>{if(document.hidden)stop();else setRetry(n=>n+1)}
+    document.addEventListener('visibilitychange',visibility)
+    // Avoid requesting the camera twice during StrictMode's setup probe.
+    if(!document.hidden)timer=window.setTimeout(start,0)
+    return ()=>{document.removeEventListener('visibilitychange',visibility);stop()}
+  },[photo,retry])
 
-    startCamera()
-    return () => {
-      active = false
-      stopStream()
-    }
-  }, [control])
-
-  const decodeFromImage = async (file: File) => {
-    setCamError('')
-    setStatus('正在识别图片中的二维码...')
-    try {
-      const url = URL.createObjectURL(file)
-      const img = new Image()
-      await new Promise<void>((resolve, reject) => {
-        img.onload = () => resolve()
-        img.onerror = () => reject(new Error('图片读取失败'))
-        img.src = url
-      })
-      const maxDim = 1024
-      const scale = Math.min(1, maxDim / Math.max(img.width, img.height))
-      const w = Math.max(1, Math.round(img.width * scale))
-      const h = Math.max(1, Math.round(img.height * scale))
-      const canvas = document.createElement('canvas')
-      canvas.width = w
-      canvas.height = h
-      const ctx = canvas.getContext('2d')
-      if (!ctx) throw new Error('画布不可用')
-      ctx.drawImage(img, 0, 0, w, h)
-      URL.revokeObjectURL(url)
-      const data = ctx.getImageData(0, 0, w, h)
-      const code = jsQR(data.data, w, h, { inversionAttempts: 'attemptBoth' })
-      if (code?.data) {
-        onDecoded(code.data)
-      } else {
-        setCamError('未在所选图片中检测到有效二维码，请确认二维码清晰完整。')
-      }
-    } catch {
-      setCamError('图片解码失败，请重试或直接粘贴配对链接。')
-    }
-  }
-
-  return (
-    <div className="af-dark-surface fixed inset-0 z-[60] bg-black/90 backdrop-blur-xl flex flex-col">
-      <div className="px-4 py-3.5 flex items-center justify-between border-b border-white/10">
-        <div className="flex items-center gap-2 text-sm font-semibold text-white">
-          <Camera className="w-4 h-4 text-sky-400" /> {control?'扫描桌面授权码':'扫码连接电脑'}
-        </div>
-        <button aria-label="关闭扫码" onClick={onClose} className="af-btn-ghost p-1.5 text-slate-300">
-          <X className="w-5 h-5" />
-        </button>
+  return createPortal(<div role="dialog" aria-modal="true" aria-label="扫码连接" className="rf-scanner">
+    <header><ScanLine size={21}/>扫一扫<button type="button" aria-label="关闭扫码" onClick={onClose}><X size={21}/></button></header>
+    <main>
+      <div className="rf-scan-window" data-active={ready}>
+        <video ref={video} playsInline muted autoPlay/>
+        {ready?<><i/><i/><i/><i/><span/></>:<div>{error?<CameraOff size={30}/>:<Camera size={30}/>}
+          {error?<button onClick={()=>setRetry(n=>n+1)}>重试相机</button>:photo?'正在识别图片…':'正在打开相机…'}</div>}
       </div>
-
-      <div className="flex-1 relative flex items-center justify-center overflow-hidden bg-black">
-        <video ref={videoRef} playsInline muted className="w-full h-full object-cover" />
-        <canvas ref={canvasRef} className="hidden" />
-
-        {/* Frosted viewfinder frame */}
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <div className="w-60 h-60 rounded-3xl border-2 border-sky-400/90 shadow-[0_0_0_9999px_rgba(3,7,18,0.58)] relative">
-            <span className="absolute -top-0.5 -left-0.5 w-6 h-6 border-t-4 border-l-4 border-sky-300 rounded-tl-2xl" />
-            <span className="absolute -top-0.5 -right-0.5 w-6 h-6 border-t-4 border-r-4 border-sky-300 rounded-tr-2xl" />
-            <span className="absolute -bottom-0.5 -left-0.5 w-6 h-6 border-b-4 border-l-4 border-sky-300 rounded-bl-2xl" />
-            <span className="absolute -bottom-0.5 -right-0.5 w-6 h-6 border-b-4 border-r-4 border-sky-300 rounded-br-2xl" />
-          </div>
-        </div>
-      </div>
-
-      <div className="p-4 bg-[#0b101c]/95 border-t border-white/10 space-y-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
-        {camError ? (
-          <div className="text-xs text-amber-300 bg-amber-500/10 border border-amber-400/25 rounded-xl px-3 py-2 text-center">
-            {camError}
-          </div>
-        ) : (
-          <div className="text-xs text-slate-300 text-center">{status}</div>
-        )}
-        <input
-          ref={fileRef}
-          type="file"
-          accept="image/*"
-          className="hidden"
-          onChange={(e) => {
-            const f = e.target.files?.[0]
-            if (f) decodeFromImage(f)
-            e.target.value = ''
-          }}
-        />
-        <div className="grid grid-cols-2 gap-2.5">
-          <button onClick={() => fileRef.current?.click()} className="af-btn-secondary py-2.5 text-xs justify-center">
-            <ImageIcon className="w-4 h-4 text-sky-400" /> 从相册选二维码
-          </button>
-          <button onClick={onClose} className="af-btn-ghost py-2.5 text-xs justify-center border border-white/10">
-            {control?'手动输入配对码':'粘贴连接链接'}
-          </button>
-        </div>
-      </div>
-    </div>
-  )
+      <section>
+        <h2>扫码连接电脑</h2>
+        <p role="status">{hint||error||'将电脑「连接手机」中的二维码放入框内'}</p>
+        <input ref={file} type="file" accept="image/*" hidden onChange={e=>{
+          const picked=e.target.files?.[0]
+          if(picked)setPhoto(picked)
+          e.target.value=''
+        }}/>
+        <div><button type="button" onClick={()=>file.current?.click()}><ImageIcon size={18}/>从相册选择</button>
+          <button type="button" onClick={onPaste||onClose}><ClipboardPaste size={18}/>{control?'手动输入':'粘贴链接'}</button></div>
+      </section>
+    </main>
+  </div>,document.fullscreenElement||document.body)
 }

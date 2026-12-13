@@ -1,40 +1,63 @@
-import { useRef, useState, type RefObject } from 'react'
-import { Check, ChevronDown, CornerDownLeft, Delete, SendHorizontal } from 'lucide-react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
+import { ChevronDown, CornerDownLeft, Delete, Grid2X2, SendHorizontal, X } from 'lucide-react'
 
-const modifiers = ['Win','Ctrl','Shift','Alt']
-const basic = [['esc','Esc'],['tab','Tab'],['backspace','退格'],['enter','回车']]
-const extended = [['left','←'],['up','↑'],['down','↓'],['right','→'],['delete','Del'],['space','空格'],
-  ['home','Home'],['end','End'],['pageup','PgUp'],['pagedown','PgDn'],['insert','Ins'],
-  ...Array.from({length:12},(_,i)=>['f'+(i+1),'F'+(i+1)])]
-type Props = {
+const modifiers=['Ctrl','Shift','Alt','Win']
+const shortcutsRow=[
+  ['复制','Ctrl','C'],['粘贴','Ctrl','V'],['全选','Ctrl','A'],
+  ['撤销','Ctrl','Z'],['剪切','Ctrl','X'],['切换','Alt','Tab'],
+]
+const special=[
+  ['left','←'],['up','↑'],['down','↓'],['right','→'],['delete','Del'],['space','空格'],
+  ['home','Home'],['end','End'],['pageup','PgUp'],['pagedown','PgDn'],['insert','Ins'],['enter','回车'],
+  ...Array.from({length:12},(_,i)=>['f'+(i+1),'F'+(i+1)]),
+]
+const rows=['1234567890','QWERTYUIOP','ASDFGHJKL','ZXCVBNM']
+const physical:Record<string,string>={
+  Escape:'esc',ArrowLeft:'left',ArrowRight:'right',ArrowUp:'up',ArrowDown:'down',' ':'space',
+}
+const basic=['esc','tab','backspace','enter']
+const symbols="-=[]\\;',./`"
+const printable=(key:string)=>/^[a-z0-9]$/i.test(key)||(key.length===1&&symbols.includes(key))
+type Props={
   field:RefObject<HTMLInputElement>
   shortcuts:boolean
+  batchText:boolean
   close:()=>void
   send:(op:string,extra:object)=>boolean
 }
 
-// Compose text locally, including IME candidates. A modifier only arms the next
-// shortcut here. Individual key-downs never cross the network.
-export function DesktopKeyboard({field,shortcuts,close,send}:Props) {
+// Only complete chords enter the reliable channel. The PC releases each key
+// in reverse order, even when the mobile keyboard closes during a shortcut.
+export function DesktopKeyboard({field,shortcuts,batchText,close,send}:Props) {
   const [draft,setDraft]=useState('')
   const [mods,setMods]=useState<string[]>([])
+  const [more,setMore]=useState(false)
   const [warning,setWarning]=useState('')
+  const [feedback,setFeedback]=useState('')
   const composing=useRef(false)
+  const timer=useRef(0)
+  useEffect(()=>()=>clearTimeout(timer.current),[])
   const armed=mods.length>0
   const focus=()=>field.current?.focus({preventScroll:true})
   function stroke(key:string,selected=mods){
-    const ok=selected.length||!basic.some(([k])=>k===key)
-      ? shortcuts && send('chord',{modifiers:selected,key})
-      : send('key',{key})
+    if(composing.current){setWarning('请先完成输入法选词');return}
+    const ok=!selected.length&&basic.includes(key)
+      ? send('key',{key})
+      : shortcuts&&send('chord',{modifiers:selected,key})
     setMods([])
     setWarning(ok?'':'画面未就绪，按键未发送')
+    clearTimeout(timer.current)
+    setFeedback(ok&&selected.length?[...selected,key].map(k=>k[0].toUpperCase()+k.slice(1)).join(' + '):'')
+    timer.current=window.setTimeout(()=>setFeedback(''),900)
     focus()
   }
   function submit(){
-    if(armed)return
-    if(!draft){stroke('enter');return}
+    if(composing.current)return
+    if(armed||!draft){stroke('enter');return}
     let left=draft
-    for(const key of draft){
+    if(batchText){
+      if(send('text',{text:draft}))left=''
+    }else for(const key of draft){
       if(!send('key',{key}))break
       left=left.slice(key.length)
     }
@@ -43,59 +66,81 @@ export function DesktopKeyboard({field,shortcuts,close,send}:Props) {
     focus()
   }
   function arm(mod:string){
-    if(composing.current)return
+    if(composing.current){setWarning('请先完成输入法选词');return}
     setWarning('')
+    setFeedback('')
     setMods(list=>list.includes(mod)?list.filter(k=>k!==mod):[...list,mod])
     focus()
   }
+
   return <section className="rf-typing" aria-label="电脑键盘">
+    {shortcuts&&<div className="rf-key-panel" onMouseDown={e=>e.preventDefault()}>
+      {more?<div className="rf-key-grid">
+        {special.map(([key,label])=><button key={key} onClick={()=>stroke(key)}>{label}</button>)}
+        {armed&&Array.from(symbols,key=><button key={key} onClick={()=>stroke(key)}>{key}</button>)}
+      </div>:armed?<div className="rf-letters">
+        {rows.map(row=><div key={row}>{Array.from(row,key=>
+          <button key={key} onClick={()=>stroke(key.toLowerCase())}>{key}</button>)}</div>)}
+      </div>:<div className="rf-key-grid rf-quick-keys">
+        {shortcutsRow.map(([label,mod,key])=>
+          <button key={key} aria-label={label+' '+mod+'+'+key}
+            onClick={()=>stroke(key.toLowerCase(),[mod.toLowerCase()])}>
+            <strong>{label}</strong><span>{mod}+{key}</span>
+          </button>)}
+      </div>}
+    </div>}
     <div className="rf-key-strip" onMouseDown={e=>e.preventDefault()}>
       {shortcuts&&modifiers.map(label=>{
         const mod=label.toLowerCase()
         return <button key={mod} aria-pressed={mods.includes(mod)} onClick={()=>arm(mod)}>{label}</button>
       })}
-      {(shortcuts?[...basic,...extended]:basic).map(([key,label])=>
-        <button key={key} aria-label={label} onClick={()=>stroke(key)}>
-          {key==='backspace'?<Delete size={18}/>:key==='enter'?<CornerDownLeft size={18}/>:label}
-        </button>)}
-      {shortcuts&&<button onClick={()=>stroke('win',[])}>开始菜单</button>}
+      <button onClick={()=>stroke('esc')}>Esc</button>
+      <button onClick={()=>stroke('tab')}>Tab</button>
+      <button aria-label="退格" onClick={()=>stroke('backspace')}><Delete size={17}/></button>
+      {shortcuts?<button aria-label="更多按键" aria-pressed={more} onClick={()=>{setMore(!more);focus()}}><Grid2X2 size={17}/></button>:
+        <button aria-label="回车" onClick={()=>stroke('enter')}><CornerDownLeft size={17}/></button>}
     </div>
-    <form onSubmit={e=>{e.preventDefault();if(!composing.current)submit()}}>
+    <form onSubmit={e=>{e.preventDefault();submit()}}>
       <input ref={field} className="rf-type-input" autoComplete="off" autoCapitalize="off" autoCorrect="off"
-        spellCheck={false} enterKeyHint="send" maxLength={64} aria-label="电脑输入"
-        placeholder={armed?'按字母、数字或上方按键':'在电脑当前焦点输入'}
+        spellCheck={false} enterKeyHint="send" maxLength={128} aria-label="电脑输入"
+        placeholder={armed?mods.map(s=>s[0].toUpperCase()+s.slice(1)).join(' + ')+' + …':'在电脑当前焦点输入'}
         value={armed?'':draft}
         onCompositionStart={()=>{composing.current=true}}
-        onCompositionEnd={()=>{composing.current=false}}
+        onCompositionEnd={e=>{
+          composing.current=false
+          if(armed && e.data && printable(e.data))stroke(e.data.toLowerCase())
+        }}
         onKeyDown={e=>{
           if(e.nativeEvent.isComposing||composing.current||e.keyCode===229)return
-          if(armed&&/^[a-z0-9]$/i.test(e.key)){
+          const held=shortcuts?[e.ctrlKey&&'ctrl',e.shiftKey&&'shift',e.altKey&&'alt',e.metaKey&&'win'].filter(Boolean) as string[]:[]
+          const selected=[...new Set([...mods,...held])]
+          const key=physical[e.key]||e.key.toLowerCase()
+          const combo=armed||e.ctrlKey||e.altKey||e.metaKey||
+            (e.shiftKey&&(basic.includes(key)||special.some(([k])=>key===k&&key!=='space')))
+          if(shortcuts&&combo&&(printable(key)||basic.includes(key)||special.some(([k])=>key===k))){
             e.preventDefault()
-            stroke(e.key.toLowerCase())
-          }else if(e.key==='Backspace'&&(armed||!draft)){
+            if(!e.repeat)stroke(key,selected)
+          }else if(!draft&&!combo&&(basic.includes(key)||(shortcuts&&special.some(([k])=>key===k&&key!=='space')))){
             e.preventDefault()
-            stroke('backspace')
-          }else if(e.key==='Enter'&&armed){
-            e.preventDefault()
-            stroke('enter')
+            stroke(key)
           }
         }}
         onChange={e=>{
           const value=e.target.value
           setWarning('')
           if(!armed)setDraft(value)
-          else if(composing.current)setWarning('请先切换到英文键盘，再输入组合键')
-          else if(/^[a-z0-9]$/i.test(value))stroke(value.toLowerCase())
-          else if(value)setWarning('请切换到英文键盘，或选择上方按键')
+          else if(!composing.current&&printable(value))stroke(value.toLowerCase())
+          else if(value&&!composing.current)setWarning('请点上方字母键完成组合')
         }}/>
-      {armed?<button type="button" aria-label="取消组合键" onMouseDown={e=>e.preventDefault()} onClick={()=>{setMods([]);setWarning('');focus()}}>取消</button>:
+      {armed?<button type="button" aria-label="取消组合键" onMouseDown={e=>e.preventDefault()} onClick={()=>{setMods([]);setWarning('');focus()}}><X size={18}/></button>:
         <button className="rf-type-send" type="submit" aria-label="输入" onMouseDown={e=>e.preventDefault()}>
           {draft?<SendHorizontal size={19}/>:<CornerDownLeft size={19}/>}
         </button>}
       <button type="button" aria-label="收起键盘" onClick={close}><ChevronDown size={20}/></button>
     </form>
     {warning?<p role="alert">{warning}</p>:armed&&mods.length===1&&mods[0]==='win'?
-      <button className="rf-win-only" onMouseDown={e=>e.preventDefault()} onClick={()=>stroke('win',[])}><Check size={14}/>单按 Win 打开开始菜单</button>:
-      !shortcuts?<p>当前仅授权基础按键，重新配对可开启组合键</p>:null}
+      <button className="rf-win-only" onMouseDown={e=>e.preventDefault()} onClick={()=>stroke('win',[])}>单按 Win 打开开始菜单</button>:
+      !shortcuts?<p>当前仅授权基础按键，可在电脑「连接手机」中开启组合键</p>:null}
+    {feedback&&<output className="rf-key-feedback">{feedback}</output>}
   </section>
 }

@@ -9,7 +9,7 @@ type Contact = {
 }
 type Options = {
   live:boolean; zoom:number; pan:Point; width:number; height:number
-  viewWidth:number; viewHeight:number; precision:boolean; pinCursor:boolean; point:()=>Point; fresh:()=>boolean
+  viewWidth:number; viewHeight:number; precision:boolean; pinCursor:boolean; aimOnly:boolean; point:()=>Point; fresh:()=>boolean
   send:(op:string, extra?:object)=>boolean; press:(right?:boolean)=>boolean
   togglePrecision:()=>void; middleClick:()=>void
   move:(pt:Point)=>void; view:(zoom:number, pan:Point)=>void
@@ -43,8 +43,10 @@ export function useDesktopGestures(options:Options) {
   }
   const cancel=()=>{
     const release=holding()
+    const moved=contact.current?.mode==='point' && contact.current.moved
     clear()
     if(release)opt.current.send('cancel')
+    else if(moved)opt.current.send('position')
   }
   function click(right=false) {
     const o=opt.current
@@ -79,6 +81,7 @@ export function useDesktopGestures(options:Options) {
       if(raf.current)cancelAnimationFrame(raf.current)
       raf.current=0
       e.currentTarget.setPointerCapture(e.pointerId)
+      if(current.mode==='point'&&current.moved)o.send('position')
       current.mode='pinch'
       current.start=midpoint(current.last,p)
       // With the floating mouse visible, zoom about its tip. In direct touch
@@ -163,11 +166,13 @@ export function useDesktopGestures(options:Options) {
       }
       return
     }
-    if(!c.moved && distance(c.start,p)>(c.part?3:5)){
+    // A thumb drifting off a side button is a cancelled tap. Only a
+    // deliberate long press starts a drag from a mouse button.
+    if((c.mode==='left'||c.mode==='right')&&distance(c.start,p)>8){cancel();return}
+    if(!c.moved && distance(c.start,p)>(c.mode==='point'?4:6)){
       c.moved=true
       window.clearTimeout(timer.current)
       if(c.mode==='point')setHint('point')
-      if(c.mode==='left'||c.mode==='right')press(c,'hold')
     }
     if(contact.current!==c)return
     if((c.mode==='point'&&!c.moved)||c.mode==='left'||c.mode==='right'){
@@ -196,7 +201,8 @@ export function useDesktopGestures(options:Options) {
           const r=picture(c.target)
           if(p.x>=r.left&&p.x<=r.right&&p.y>=r.top&&p.y<=r.bottom){
             o.move(relative(p,c.target))
-            click()
+            if(o.aimOnly&&e.pointerType==='touch')o.send('position')
+            else click()
           }
         }
       }

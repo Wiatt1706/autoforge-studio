@@ -1,11 +1,11 @@
 export interface ParsedPairing {
   baseUrl: string
   pin: string
+  grant?: string
   name: string
 }
 
-// Control codes never go in a navigation URL, saved host or pairing link.
-export const desktopQr = (code:string) => 'RFD1:' + code
+// Older, standalone desktop QR codes can still be imported.
 export const readDesktopQr = (text:string) => /^RFD1:([A-HJ-NP-Z2-9]{20})$/.exec(text.trim())?.[1]
 
 function normalizeHostUrl(raw: string): string {
@@ -73,13 +73,17 @@ export function parsePairingString(input: string, fallbackName = ''): ParsedPair
 
   try {
     const u = new URL(normalized)
-    const qPin = u.searchParams.get('pin')
+    if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password) return null
+    const fragment = new URLSearchParams(u.hash.slice(1))
+    const grant = readDesktopQr(fragment.get('desktop') || '')
+    const qPin = fragment.get('pin') || u.searchParams.get('pin')
     const qName = u.searchParams.get('name')
     if (qPin && !pin) pin = qPin.trim()
     if (qName && !name) name = qName.trim()
     const cleanBase = `${u.origin}${u.pathname}`.replace(/\/+$/, '').replace(/\/mobile$/, '')
     return {
       baseUrl: cleanBase,
+      grant,
       pin,
       name: name || cleanBase.replace(/^https?:\/\//, '').slice(0, 22),
     }
@@ -93,15 +97,23 @@ export function parsePairingString(input: string, fallbackName = ''): ParsedPair
   }
 }
 
-export function buildUniversalPairingLink(mobileUrl: string, deviceName?: string): string {
+export function buildUniversalPairingLink(mobileUrl: string, deviceName?: string, grant?: string): string {
   if (!mobileUrl) return ''
   try {
     const u = new URL(mobileUrl)
     if (deviceName && !u.searchParams.get('name')) {
       u.searchParams.set('name', deviceName)
     }
+    // Fragments stay out of HTTP requests and server logs. Never persist
+    // this URL as a host or pass it to the workbench API.
+    const fragment = new URLSearchParams()
+    const pin = u.searchParams.get('pin')
+    if (pin) fragment.set('pin', pin)
+    u.searchParams.delete('pin')
+    if (grant) fragment.set('desktop', 'RFD1:' + grant)
+    u.hash = fragment.toString()
     return u.toString()
   } catch {
-    return mobileUrl
+    return ''
   }
 }

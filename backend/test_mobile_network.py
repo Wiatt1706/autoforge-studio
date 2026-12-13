@@ -144,6 +144,36 @@ class TunnelTests(unittest.TestCase):
         self.proc.terminate.assert_called_once()
         self.assertEqual(self.manager.get_best_mobile_url()[1],"lan")
 
+    def test_unprefixed_quick_limit_survives_exit_and_cannot_be_spammed(self):
+        self.enterContext(patch.object(tunnel,"_reachable",return_value=True))
+        self.proc.stdout = io.StringIO("quick tunnel provisioning failed with status 429\nERR exiting\n")
+        self.proc.poll.return_value = 1
+        self.manager.start()
+        self.until("retrying")
+        status = self.manager.status()
+        self.assertTrue(status["rate_limited"])
+        self.assertIn("429", status["error"])
+        self.assertNotIn("7844", status["error"])
+        self.assertIn(status["retry_in"], (59, 60))
+        self.manager.check_now()
+        self.manager.stop(False)
+        self.manager.start()
+        self.until("retrying")
+        self.popen.assert_called_once()
+        self.assertFalse(self.manager.status()["ready"])
+        self.manager.stop(False)
+        self.manager._limited_until = 0
+        self.proc.stdout = io.StringIO("quick tunnel provisioning failed with status 429\n")
+        self.manager.start()
+        self.until("retrying")
+        self.assertIn(self.manager.status()["retry_in"], (119, 120))
+        self.assertIn("auto", self.popen.call_args.args[0])
+
+    def test_quick_service_error_is_distinct_from_edge_connection(self):
+        self.assertIn("503", tunnel._diagnose("quick tunnel provisioning failed with status 503"))
+        self.assertIn("7844", tunnel._diagnose("ERR quic timeout"))
+        self.assertIn("DNS", tunnel._diagnose("lookup api.trycloudflare.com failed"))
+
     def test_timeout_keeps_verified_link_but_mismatches_hide_it_immediately(self):
         probes = self.enterContext(patch.object(tunnel,"_reachable",side_effect=[
             True, True, None, True, False, None, True]))

@@ -12,7 +12,8 @@ export function useDesktopPointer(view:Projection){
   const point=useRef<Point>({x:.5,y:.5})
   const cursor=useRef<HTMLDivElement>(null)
   const paint=useRef<()=>void>(()=>{})
-  const pending=useRef({seq:0,at:0})
+  const pending=useRef({seq:-1,at:0})
+  const confirmed=useRef(-1)
   const [outside,setOutside]=useState(false)
   const [dockTop,setDockTop]=useState(false)
 
@@ -28,27 +29,28 @@ export function useDesktopPointer(view:Projection){
       if(away!==outside)setOutside(away)
       el.style.left=p.x*100+'%'
       el.style.top=p.y*100+'%'
-      // 132px = three 44px targets. Avoid the bottom dock and the handoff
-      // buttons. Never clamp the arrow to an incorrect desktop pixel.
-      const panel=132, margin=4
-      // Move the full-screen toolbar out of the taskbar's way. The extra
-      // exit margin avoids jumping between sides on tiny pointer changes.
-      const dockHeight=w>=540&&w>h?70:78
-      const lift=view.dock&&!away&&y>h-dockHeight-(dockTop?32:8)
+      // The cursor cancels the image zoom. Size the pad in screen pixels
+      // and move only its controls out of the toolbar and handoff regions.
+      const panel=w<=360||h<=420?90:96
+      const margin=4, dockHeight=62, header=view.assist?56:0
+      const dockHalf=Math.min(w/2,126)
+      const underDock=Math.abs(x-w/2)<dockHalf+8
+      const lift=view.dock&&!away&&underDock&&y>h-dockHeight-(dockTop?24:4)
       if(lift!==dockTop)setDockTop(lift)
-      const header=view.assist?56:0
-      const top=lift?dockHeight+header:(view.assist&&x>w-300?header:margin)
-      const bottom=h-(view.dock&&!lift?dockHeight:margin)
-      let left=Math.min(x+4,w-panel-margin)
-      let upper=Math.max(top,Math.min(y+6,bottom-panel))
-      if(left<x-10){
-        // Leave room for the arrow if a right-edge target would put it
-        // on top of a mouse button. The hotspot itself is never shifted.
-        if(y+32+panel<=bottom)upper=Math.max(upper,y+32)
+      let left=Math.min(x+3,w-panel-margin)
+      const meetsDock=left<w/2+dockHalf && left+panel>w/2-dockHalf
+      const top=lift&&meetsDock?dockHeight+header:(view.assist&&left+panel>w-170?header:margin)
+      const bottom=h-(view.dock&&!lift&&meetsDock?dockHeight:margin)
+      let upper=Math.max(top,Math.min(y+4,bottom-panel))
+      if(left<x-6 || upper<y-6){
+        // Keep a gap around the hotspot when the finger approaches an edge.
+        if(y+22+panel<=bottom)upper=y+22
         else if(x>panel+margin)left=x-panel-margin
+        else if(y>panel+top)upper=y-panel-margin
       }
-      el.style.setProperty('--arrow-x',x>w-26?'-1':'1')
-      el.style.setProperty('--arrow-y',y>h-32?'-1':'1')
+      el.style.setProperty('--arrow-x',x>w-16?'-1':'1')
+      el.style.setProperty('--arrow-y',y>h-20?'-1':'1')
+      el.style.setProperty('--mouse-size',panel+'px')
       el.style.setProperty('--mouse-x',left-x+'px')
       el.style.setProperty('--mouse-y',upper-y+'px')
     }
@@ -65,10 +67,17 @@ export function useDesktopPointer(view:Projection){
   function sync(data:{x:number;y:number;pointer_seq?:number},first:boolean,busy:boolean){
     if(!Number.isFinite(data.x)||!Number.isFinite(data.y))return
     const wait=pending.current
-    // A measurement in flight before the final reliable position/up must
-    // not snap a moving pointer back. Older desktops do not echo a sequence.
-    if(!first && (busy || ((data.pointer_seq??-1)<wait.seq && performance.now()-wait.at<950)))return
-    pending.current={seq:0,at:0}
+    // A timeout cannot acknowledge a move. Only legacy hosts without
+    // sequence numbers use a time guard. Retain the high-water mark even
+    // after accepting a new position (late frames can arrive out of order).
+    if(!first){
+      if(busy)return
+      if(data.pointer_seq!=null){
+        if(data.pointer_seq<Math.max(confirmed.current,wait.seq))return
+      }else if(wait.seq>=0 && performance.now()-wait.at<1200)return
+    }
+    confirmed.current=data.pointer_seq??-1
+    pending.current={seq:-1,at:0}
     const x=Math.max(0,Math.min(1,data.x)),y=Math.max(0,Math.min(1,data.y))
     if(x!==point.current.x||y!==point.current.y)move({x,y})
   }

@@ -98,8 +98,15 @@ def _reachable(base: str) -> bool | None:
         return False
 
 
+_RATE_LIMIT = "Cloudflare 临时隧道申请受限（HTTP 429），将自动重试。也可使用同一 Wi-Fi、固定域名或云中继"
+
+
 def _diagnose(line: str) -> str:
     text = line.lower()
+    if re.search(r"\b429\b|too many requests|rate limit exceeded", text):
+        return _RATE_LIMIT
+    if "flag provided but not defined" in text or "incorrect usage" in text:
+        return "穿透组件不支持当前启动参数，请更新 cloudflared"
     if "lookup" in text or "no such host" in text or "dns" in text:
         return "节点域名解析失败，请检查 DNS 和网络连接"
     if "token" in text or "unauthorized" in text:
@@ -108,8 +115,9 @@ def _diagnose(line: str) -> str:
         return "证书校验失败，请检查系统时间和网络代理"
     if "config.yaml" in text or "config.yml" in text:
         return "检测到 cloudflared 配置冲突，请检查用户目录的 .cloudflared 配置"
-    if "429" in text or "too many" in text:
-        return "临时隧道服务限流，请稍后再试或使用固定域名"
+    if "quick tunnel" in text or "api.trycloudflare.com" in text:
+        code = re.search(r"\b[45]\d\d\b", text)
+        return "临时域名申请失败" + (f"（HTTP {code[0]}）" if code else "，请检查 HTTPS 连接")
     return "公网节点未响应，请检查网络是否允许连接 Cloudflare 的 UDP 或 TCP 7844 端口"
 
 
@@ -127,6 +135,8 @@ class TunnelManager:
         self._retry_at = 0.0
         self._wake = threading.Event()
         self._preferred = "auto"
+        self._limited_until = 0.0
+        self._limit_count = 0
 
     def is_running(self) -> bool:
         with self._lock:
@@ -141,6 +151,7 @@ class TunnelManager:
             return {
                 "enabled": not self._stop.is_set(), "running": running, "ready": ready,
                 "phase": self._phase, "protocol": self._protocol,
+                "rate_limited": self._phase == "retrying" and self._error == _RATE_LIMIT,
                 "retry_in": max(0, math.ceil(self._retry_at - time.monotonic())),
                 "public_url": self._public_url if ready else "",
                 "mode": "fixed_token" if fixed else "quick",
@@ -169,6 +180,8 @@ class TunnelManager:
     def check_now(self) -> None:
         """Wake the current worker without starting a second tunnel or changing the URL."""
         with self._lock:
+            if self._error == _RATE_LIMIT and time.monotonic() < self._limited_until:
+                return
             if not self._stop.is_set() and self._phase in ("verifying", "rechecking", "ready", "retrying"):
                 self._wake.set()
 
@@ -190,7 +203,7 @@ class TunnelManager:
                     if self._started_at:
                         failures = 0
                     # A delayed local API during boot says nothing about UDP reachability.
-                    if self._proc is not None:
+                    if self._proc is not None and self._error != _RATE_LIMIT:
                         protocol = "http2" if self._protocol in ("auto","quic") else "auto"
                     self._terminate()
                     delay = min(60, 2 ** min(failures, 6))
@@ -200,8 +213,15 @@ class TunnelManager:
                         reason = str(exc)
                     else:
                         reason = "无法启动穿透组件，请检查安装文件与数据目录权限"
-                    if "限流" in reason:
-                        delay = 60
+                    if reason == _RATE_LIMIT:
+                        # A 429 precedes QUIC/TCP negotiation. Re-opening the
+                        # panel or toggling the tunnel must not hammer the API.
+                        now = time.monotonic()
+                        if self._limited_until <= now:
+                            self._limited_until = now + min(900, 60 * 2 ** min(self._limit_count, 4))
+                            self._limit_count += 1
+                        delay = self._limited_until - now
+                        self._wake.clear()
                     self._phase, self._error = "retrying", reason
                     self._retry_at = time.monotonic() + delay
                     wake = self._wake
@@ -222,6 +242,8 @@ class TunnelManager:
         if not cfg.mobile_pin.strip():
             raise RuntimeError("请先配置手机访问口令")
         token = cfg.cloudflare_tunnel_token.strip()
+        if not token and time.monotonic() < self._limited_until:
+            raise RuntimeError(_RATE_LIMIT)
         fixed = cfg.public_base_url.strip().rstrip("/") if token else ""
         if token and not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?", fixed):
             raise RuntimeError("请在远程设置填写固定隧道对应的 HTTPS 域名")
@@ -243,16 +265,24 @@ class TunnelManager:
                                     bufsize=1, env=env, creationflags=_NO_WIN)
             self._proc = proc
         ready = threading.Event()
-        threading.Thread(target=self._watch_stream, args=(proc, fixed, ready), daemon=True).start()
+        reader = threading.Thread(target=self._watch_stream, args=(proc, fixed, ready), daemon=True)
+        reader.start()
         deadline = time.monotonic() + timeout
         while not stop.is_set():
-            if proc.poll() is not None or time.monotonic() >= deadline:
-                raise RuntimeError(self._error or "穿透注册失败，请检查组件版本与 7844 端口出站连接")
+            exit_code = proc.poll()
+            if exit_code is not None:
+                # The process can exit before its last diagnostic is read.
+                reader.join(timeout=1)
+                raise RuntimeError(self._error or f"穿透组件已退出（退出码 {exit_code}），请检查组件和网络配置")
+            if time.monotonic() >= deadline:
+                raise RuntimeError(self._error or "等待穿透注册超时，请检查网络后重试")
             if ready.wait(.25):
                 break
         with self._lock:
             if stop.is_set():
                 return
+            self._limit_count = 0
+            self._limited_until = 0.0
             self._phase, self._error = "verifying", ""
             base = self._public_url
         failures = 0
@@ -309,7 +339,8 @@ class TunnelManager:
                     if registered and url and not ready.is_set():
                         self._public_url, self._error = url, ""
                         ready.set()
-                    elif "ERR" in line and not ready.is_set():
+                    elif not ready.is_set() and self._error != _RATE_LIMIT and re.search(
+                            r"\b(?:ERR|error|fatal|failed|failure)\b|too many requests|incorrect usage|flag provided", line, re.I):
                         self._error = _diagnose(line)
         finally:
             proc.stdout.close()

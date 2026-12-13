@@ -1,4 +1,5 @@
-import { req } from './client'
+import { req, resolveApiBase } from './client'
+import { desktopStream } from './desktopStream'
 import { clientRoute } from '../runtime'
 import type { ActiveRunInfo } from '../types'
 
@@ -7,9 +8,9 @@ export interface ShareStatus {
   pairing: boolean; paired: boolean; busy: boolean; code?: string; keyboard: boolean; shortcuts?: boolean
   direct: boolean; binding: string; turn: boolean; hotkey?: string
 }
-export const localShare = (action?: 'pair'|'disconnect'|'revoke',keyboard=false,direct=true) => req<ShareStatus>('/api/remote/local', {
+export const localShare = (action?: 'invite'|'permissions'|'disconnect'|'revoke',keyboard=true,direct=true,binding='',shortcuts=keyboard) => req<ShareStatus>('/api/remote/local', {
   headers: local, cache: 'no-store', signal:AbortSignal.timeout(10000),
-  ...(action ? {method:'POST', body: JSON.stringify({action,keyboard,direct,shortcuts:keyboard})} : {}),
+  ...(action ? {method:'POST', body: JSON.stringify({action,binding,keyboard,direct,shortcuts})} : {}),
 })
 
 export function checkRun(run: ActiveRunInfo, signal?:AbortSignal) {
@@ -56,47 +57,89 @@ function deviceStore(id:string, key?: CryptoKey | null): Promise<CryptoKey | und
   })
 }
 
-function post<T>(path:string, body:object, signal:AbortSignal) {
-  return req<T>('/api/remote/'+path,{method:'POST',signal,body:JSON.stringify(body),cache:'no-store',redirect:'error'})
+type Target = {baseUrl:string;pin:string}
+function post<T>(path:string, body:object, signal:AbortSignal, target?:Target) {
+  const headers = target ? {'X-AutoForge-Pin':target.pin} : undefined
+  return req<T>((target?.baseUrl||'')+'/api/remote/'+path,{
+    method:'POST',signal,headers,body:JSON.stringify(body),cache:'no-store',redirect:'error',
+  })
 }
 
-interface Challenge { nonce:string; binding:string }
-const challenge = (signal:AbortSignal) => post<Challenge>('challenge',{},signal)
+// Only device metadata, unused challenges and signed ICE configuration
+// can be fetched again. Never replay a session claim, pair or input.
+async function readRemote<T>(signal:AbortSignal, read:(attempt:AbortSignal)=>Promise<T>) {
+  for(let i=0;;i++){
+    signal.throwIfAborted()
+    const ctrl=new AbortController()
+    const cancel=()=>ctrl.abort()
+    signal.addEventListener('abort',cancel,{once:true})
+    const timer=setTimeout(cancel,i?6000:4000)
+    try{
+      return await read(ctrl.signal)
+    }catch(e:any){
+      if(signal.aborted||!navigator.onLine||i||(e.status&&![408,502,503,504,520,522,523,524,530].includes(e.status))){
+        if(!signal.aborted&&!e.status)throw new Error('电脑暂时没有响应，请检查网络或更新连接地址')
+        throw e
+      }
+    }finally{
+      clearTimeout(timer)
+      signal.removeEventListener('abort',cancel)
+    }
+    await new Promise(resolve=>setTimeout(resolve,350))
+  }
+}
+
+interface Challenge { nonce:string; binding:string; derive_binding?:boolean;stream?:boolean;ice?:boolean }
+const challenge = (signal:AbortSignal, target?:Target) => readRemote(signal,s=>post<Challenge>('challenge',{},s,target))
 
 export async function deviceState(signal:AbortSignal) {
-  const data=await req<Pick<ShareStatus,'binding'|'turn'|'direct'|'pairing'>>('/api/remote/device',{
-    signal,redirect:'error',cache:'no-store',
-  })
+  const data=await readRemote(signal,s=>req<Pick<ShareStatus,'binding'|'turn'|'direct'|'pairing'>>('/api/remote/device',{
+    signal:s,redirect:'error',cache:'no-store',
+  }))
   return {...data,known:!!data.binding && !!await deviceStore(data.binding)}
 }
 export const forgetDevice = (binding:string) => deviceStore(binding,null)
 
-export async function pairDevice(code:string,signal:AbortSignal){
-  await credentials(code,signal)
-  return deviceState(signal)
+export async function pairDevice(code:string, signal:AbortSignal, target?:Target) {
+  if (!globalThis.crypto?.subtle || !globalThis.indexedDB)
+    throw new Error('请用 Runfold 手机应用或 HTTPS 浏览器扫码连接')
+  const {nonce,binding,derive_binding}=await challenge(signal,target)
+  if(binding) {
+    if(!await deviceStore(binding))throw new Error('电脑已绑定其他设备，请在电脑上核对授权')
+    return
+  }
+  if(!/^[A-HJ-NP-Z2-9]{20}$/.test(code))throw new Error('请扫描电脑上的连接二维码')
+  const client = hex(crypto.getRandomValues(new Uint8Array(32)))
+  const secret = await importSecret(code)
+  const key = await importSecret(await sign(secret,nonce,'device',client))
+  const id = (await sign(secret,nonce,'binding',client)).slice(0,32)
+  if(derive_binding)await deviceStore(id,key)
+  let result
+  try{
+    result=await post<{binding:string;proof:string}>('pair',{
+      nonce,client,proof:await sign(secret,nonce,'pair',client),
+    },signal,target)
+  }catch(e:any){
+    // Do not replay the grant. Check whether the first reply was lost.
+    if(derive_binding && !signal.aborted && (!e.status||e.status>=500)){
+      const state=await challenge(signal,target).catch(()=>null)
+      if(state?.binding===id)return
+    }
+    if(derive_binding && e.status>=400 && e.status<500)await forgetDevice(id)
+    throw e
+  }
+  if((derive_binding && id!==result.binding) || result.proof!==await sign(key,nonce,'paired',result.binding))
+    throw new Error('电脑身份校验失败，请重新扫码')
+  if(!derive_binding)await deviceStore(result.binding,key)
 }
 
 async function credentials(code:string, signal:AbortSignal) {
-  if (!globalThis.crypto?.subtle || !globalThis.RTCPeerConnection)
-    throw new Error('请使用 Runfold 移动工作台或支持 WebRTC 的 HTTPS 浏览器')
-  const {nonce,binding} = await challenge(signal)
-  if (!binding) {
-    if(!/^[A-Z2-9]{20}$/.test(code)) throw new Error('请输入电脑显示的 20 位一次性配对码')
-    const client = hex(crypto.getRandomValues(new Uint8Array(32)))
-    const secret = await importSecret(code)
-    const key = await importSecret(await sign(secret,nonce,'device',client))
-    const result = await post<{binding:string;proof:string}>('pair',{
-      nonce,client,proof:await sign(secret,nonce,'pair',client),
-    },signal)
-    if(result.proof!==await sign(key,nonce,'paired',result.binding)) throw new Error('配对校验失败')
-    await deviceStore(result.binding,key)
-    const next = await challenge(signal)
-    if (next.binding!==result.binding) throw new Error('电脑端已解除绑定')
-    return {key,nonce:next.nonce}
-  }
+  if(code)await pairDevice(code,signal)
+  const {nonce,binding,stream,ice}=await challenge(signal)
+  if(!binding)throw new Error('请扫描电脑「连接手机」中的二维码')
   const key = await deviceStore(binding)
-  if(!key) throw new Error('未找到这台电脑的设备密钥，请在电脑端撤销原绑定后重新配对')
-  return {key,nonce}
+  if(!key) throw new Error('未找到这台电脑的设备密钥，请在电脑端核对绑定的手机')
+  return {key,nonce,stream,ice}
 }
 
 export async function requestPause(runId:string,code:string,signal:AbortSignal) {
@@ -104,12 +147,16 @@ export async function requestPause(runId:string,code:string,signal:AbortSignal) 
   await post('request/'+runId,{nonce,proof:await sign(key,nonce,'pause',runId)},signal)
 }
 
-export interface DesktopLink {
+interface PeerLink {
+  kind:'rtc'
+  fallback?:()=>Promise<void>
   pc: RTCPeerConnection
   control: RTCDataChannel
   motion: RTCDataChannel
   close: () => Promise<void>
 }
+
+export type DesktopLink=PeerLink | (Awaited<ReturnType<typeof desktopStream>> & {close:()=>Promise<void>})
 
 function gather(pc: RTCPeerConnection, signal: AbortSignal, relayOnly:boolean): Promise<void> {
   if (pc.iceGatheringState === 'complete' || signal.aborted) return Promise.resolve()
@@ -136,44 +183,92 @@ function gather(pc: RTCPeerConnection, signal: AbortSignal, relayOnly:boolean): 
 
 export async function connectDesktop(code: string, run: ActiveRunInfo | undefined, signal: AbortSignal,
   attach: (link: DesktopLink) => void, relayOnly = false) {
-  const {key,nonce} = await credentials(code,signal)
-  const ice = await post<{payload:string; proof:string}>('ice', {nonce,proof:await sign(key,nonce,'ice')},signal)
-  if (ice.proof !== await sign(key,nonce,'servers',ice.payload)) throw new Error('无法确认电脑身份')
+  const {key,nonce,stream,ice:configured} = await credentials(code,signal)
+  const run_id = run?.run_id || '', ticket = run?.assistance?.id || ''
+  const proof=(...parts:string[])=>sign(key,nonce,...parts)
+  let servers:RTCIceServer[]=[]
+  if(configured!==false){
+    const body={nonce,proof:await proof('ice')}
+    const ice=await readRemote(signal,s=>post<{payload:string;proof:string}>('ice',body,s))
+    if(ice.proof!==await proof('servers',ice.payload))throw new Error('无法确认电脑身份')
+    servers=JSON.parse(ice.payload)
+  }
   signal.throwIfAborted()
-  const pc = new RTCPeerConnection({iceServers:JSON.parse(ice.payload),bundlePolicy:'max-bundle',
-    iceTransportPolicy:relayOnly?'relay':'all'})
-  const control = pc.createDataChannel('control')
-  const motion = pc.createDataChannel('motion',{ordered:false,maxRetransmits:0})
+  const endpoint=new URL(resolveApiBase()||'/',location.href)
+  const local=/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\])/.test(endpoint.hostname)
+  const canStream=!!stream && !relayOnly
+  let pc:RTCPeerConnection|undefined
+  let control:RTCDataChannel|undefined
   let closing: Promise<void> | null = null
+  let switched=false
   const close = () => {
     if (!closing) {
       try {
-        if (control.readyState === 'open') control.send(JSON.stringify({op:'close'}))
-      } catch { /* The transport may have failed while closing. Still notify the host over HTTP. */ }
-      pc.close()
-      closing = sign(key,nonce,'close').then(proof => req<void>('/api/remote/close',{
+        if (!switched && control?.readyState === 'open') control.send(JSON.stringify({op:'close'}))
+      } catch { /* The signed close also works if the media route is gone. */ }
+      pc?.close()
+      closing = proof('close').then(proof => req<void>('/api/remote/close',{
         method:'POST', body:JSON.stringify({nonce,proof}), keepalive:true, redirect:'error',
         signal:AbortSignal.timeout(5000),
       })).catch(()=>{})
     }
     return closing
   }
-  attach({pc,control,motion,close})
+  async function startStream(upgrade=false){
+    if(switched||signal.aborted)return
+    switched=true
+    if(pc){
+      pc.onconnectionstatechange=pc.ontrack=null
+      if(control)control.onclose=control.onmessage=null
+    }
+    const connection=await desktopStream(nonce,proof,signal)
+    signal.throwIfAborted()
+    attach({...connection,close,async start(render,fail){
+      try{
+        const response=await post<{proof:string}>('stream',{
+          nonce,run_id,ticket,upgrade,proof:upgrade?await proof('fallback'):await proof('stream',run_id,ticket),
+        },signal)
+        if(response.proof!==await proof('stream-ready'))throw new Error('无法确认电脑身份')
+        pc?.close()
+        if(!signal.aborted)await connection.start(render,fail)
+      }catch(e:any){
+        if(!signal.aborted)fail(e.message||'无法连接兼容通道')
+      }
+    }})
+  }
   try {
+    if(canStream&&(!globalThis.RTCPeerConnection||(!local&&!servers.length))){
+      await startStream()
+      return
+    }
+    pc = new RTCPeerConnection({iceServers:servers,bundlePolicy:'max-bundle',
+      iceTransportPolicy:relayOnly?'relay':'all'})
+    control = pc.createDataChannel('control')
+    const motion = pc.createDataChannel('motion',{ordered:false,maxRetransmits:0})
+    const current:PeerLink={kind:'rtc',pc,control,motion,close}
+    attach(current)
     pc.addTransceiver('video',{direction:'recvonly'})
     await pc.setLocalDescription(await pc.createOffer())
     await gather(pc,signal,relayOnly)
     signal.throwIfAborted()
     const sdp = pc.localDescription!.sdp
     if(relayOnly&&!/ typ relay\b/.test(sdp))throw new Error('未连上视频中继，请取消仅用中继，或检查电脑端 TURN 设置')
-    if(!sdp.includes('a=candidate:'))throw new Error('未找到可用的视频连接，请检查网络后重试')
-    const run_id = run?.run_id || '', ticket = run?.assistance?.id || ''
+    if(!sdp.includes('a=candidate:')){
+      if(canStream)return await startStream()
+      throw new Error('未找到可用的视频连接，请检查网络后重试')
+    }
     const answer = await post<{sdp:string; proof:string}>('offer',{
-      nonce,run_id,ticket,sdp,proof:await sign(key,nonce,'offer',run_id,ticket,sdp),
+      nonce,run_id,ticket,sdp,proof:await proof('offer',run_id,ticket,sdp),
     },signal)
-    if (answer.proof !== await sign(key,nonce,'answer',answer.sdp)) throw new Error('连接应答校验失败')
+    if (answer.proof !== await proof('answer',answer.sdp)) throw new Error('连接应答校验失败')
     signal.throwIfAborted()
-    await pc.setRemoteDescription({type:'answer',sdp:answer.sdp})
+    if(canStream)current.fallback=()=>startStream(true)
+    try{
+      await pc.setRemoteDescription({type:'answer',sdp:answer.sdp})
+    }catch(error){
+      if(!canStream)throw error
+      await startStream(true)
+    }
   } catch (e) {
     void close()
     throw e

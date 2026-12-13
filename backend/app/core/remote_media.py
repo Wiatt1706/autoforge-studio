@@ -78,7 +78,8 @@ class DesktopVideo(VideoStreamTrack):
 
     async def recv(self) -> VideoFrame:
         owner = self.session
-        await asyncio.sleep(max(0, self.last + 1 / self.fps - time.monotonic()))
+        fps = min(5, self.fps) if owner.idle else self.fps
+        await asyncio.sleep(max(0, self.last + 1 / fps - time.monotonic()))
         if owner.closed.is_set():
             raise MediaStreamError
         self.last = time.monotonic()
@@ -98,6 +99,7 @@ class Session:
     def __init__(self, key: str, pin: str, ice: list[dict]):
         self.key, self.pin = key, pin
         self.loop = asyncio.get_running_loop()
+        self.stream = None
         self.pc = RTCPeerConnection(RTCConfiguration(iceServers=[RTCIceServer(**s) for s in ice]))
         self.screen = Screen()
         self.size = desktop_size()
@@ -112,13 +114,14 @@ class Session:
         self.channels = set()
         self.created = time.monotonic()
         self.heartbeat = 0.0
+        self.idle = False
         self.ready = asyncio.Event()
         self.done = asyncio.Event()
         self.pc.on("datachannel", self._channel)
         self.pc.on("connectionstatechange", self._state)
 
     def _state(self):
-        if self.pc.connectionState in ("failed", "closed", "disconnected"):
+        if not self.stream and self.heartbeat and self.pc.connectionState in ("failed", "closed"):
             self.end()
 
     async def answer(self, sdp: str) -> str:
@@ -130,6 +133,8 @@ class Session:
         return self.pc.localDescription.sdp
 
     def _channel(self, channel):
+        if self.stream:
+            return
         if channel.label in self.channels or channel.label not in ("control", "motion"):
             self.end()
             return
@@ -138,38 +143,51 @@ class Session:
         if not motion:
             self.command = channel
             self.ready.set()
-        channel.on("close", self.end)
+        channel.on("close", lambda: self.end() if not self.stream and self.heartbeat else None)
 
         @channel.on("message")
         def receive(raw):
-            if self.closed.is_set() or not isinstance(raw, str) or len(raw) > 512:
+            if self.stream or not isinstance(raw, str) or len(raw) > 512:
                 return
             try:
-                data = json.loads(raw)
-                if not isinstance(data, dict):
-                    return
-                op = data.get("op")
-                if not motion and op == "close":
-                    self.end()
-                    return
-                # The phone echoes a recent PC clock sample only while new frames render.
-                now = time.monotonic()
-                if not (0 <= now - float(data.get("tick", 0)) / 1000 <= .75):
-                    if not motion:
-                        self.pointer.release_late(data)
-                    return
-                if not access.valid(self.key) or desktop_size() != self.size:
-                    self.end()
-                    return
-                if op == "alive" and not motion:
-                    self.heartbeat = now
-                    self.track.adapt(data)
-                elif now - self.heartbeat < .8:
-                    self.pointer.apply(data, motion)
-                elif not motion:
-                    self.pointer.release_late(data)
+                self.receive(json.loads(raw), motion)
             except Exception:
                 self.end()
+
+    def receive(self, data: dict, motion: bool) -> None:
+        if self.closed.is_set() or not isinstance(data, dict):
+            return
+        op = data.get("op")
+        if not motion and op == "close":
+            self.end()
+            return
+        # Time is measured on this PC. Extending the connection grace period
+        # never gives stale commands or a held button a longer lifetime.
+        now = time.monotonic()
+        if not (0 <= now - float(data.get("tick", 0)) / 1000 <= .75):
+            if not motion:
+                self.pointer.release_late(data)
+            return
+        if not access.valid(self.key) or desktop_size() != self.size:
+            self.end()
+            return
+        if op == "alive" and not motion:
+            self.heartbeat = now
+            self.idle = data.get("idle") is True
+            self.track.adapt(data)
+        elif now - self.heartbeat < .8:
+            self.idle = False
+            self.pointer.apply(data, motion)
+        elif not motion:
+            self.pointer.release_late(data)
+
+    def sample(self) -> dict:
+        with self.pointer.lock:
+            x, y = get_cursor_pos()
+            return {"tick": int(time.monotonic() * 1000), "keyboard": self.pointer.keyboard,
+                    "shortcuts": self.pointer.shortcuts, "middle": True, "batch_text": True,
+                    "pointer_seq": self.pointer.seq, "profile": self.track.profile,
+                    "x": x / max(1, self.size[0] - 1), "y": y / max(1, self.size[1] - 1)}
 
     def _watchdog(self):
         while not self.closed.wait(.08):
@@ -177,8 +195,9 @@ class Session:
             if self.indicator and (not self.indicator.proc or self.indicator.proc.poll() is not None):
                 access.revoke()
                 return
-            if (self.pointer.expire(now) or not access.valid(self.key)
-                    or now - (self.heartbeat or self.created) > (2 if self.heartbeat else 25)):
+            self.pointer.expire(now)
+            if (not access.valid(self.key)
+                    or now - (self.heartbeat or self.created) > (10 if self.heartbeat else 25)):
                 self.end()
                 return
 
@@ -199,14 +218,9 @@ class Session:
                     if self.pin != config.mobile_pin.strip():
                         access.revoke()
                         break
-                if self.command and self.command.readyState == "open" and self.command.bufferedAmount < 4096:
-                    x, y = get_cursor_pos()
-                    self.command.send(json.dumps({"tick": int(now * 1000), "keyboard": self.pointer.keyboard,
-                                                  "shortcuts": self.pointer.shortcuts, "middle": True,
-                                                  "pointer_seq": self.pointer.seq,
-                                                  "profile": self.track.profile,
-                                                  "x": x / max(1, self.size[0] - 1),
-                                                  "y": y / max(1, self.size[1] - 1)}))
+                if (not self.stream and self.command and self.command.readyState == "open"
+                        and self.command.bufferedAmount < 4096):
+                    self.command.send(json.dumps(self.sample()))
                 await asyncio.sleep(.15)
         except Exception:
             log.warning("远程控制连接已中断", exc_info=True)

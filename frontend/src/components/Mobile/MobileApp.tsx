@@ -39,6 +39,7 @@ import {
   saveHostsList,
   setActiveHost,
   setStoredPin,
+  takeInvitation,
 } from '../../api/client'
 import {
   isCapacitorNative,
@@ -58,11 +59,16 @@ import { QrScannerModal } from './QrScannerModal'
 import { DeviceArt } from './DeviceArt'
 import { RemoteDesktop } from './RemoteDesktop'
 import { useMobileSync, type Launcher, type PoolPreview } from './useMobileSync'
-import { checkRun } from '../../api/remote'
+import { checkRun, pairDevice } from '../../api/remote'
 import { probeMobileHost } from '../../api/mobileProbe'
 import type { ActiveRunInfo } from '../../types'
 import { RunfoldIcon } from '../ui/BrandIcons'
 import type { ApprovalItem, DashboardStats, DataPool, RunLogEntry } from '../../types'
+
+const invitation=takeInvitation()
+const launchPairing=invitation ? pairDevice(invitation,AbortSignal.timeout(16000))
+  .then(()=>({ok:true,msg:'已绑定电脑，可直接使用远程桌面'}))
+  .catch(e=>({ok:false,msg:e.message || '绑定失败，请重新扫码'})) : undefined
 
 export const MobileApp: React.FC = () => {
   const [tab, setTab] = useState<'approvals' | 'pools' | 'workers' | 'monitor'>('approvals')
@@ -121,6 +127,12 @@ export const MobileApp: React.FC = () => {
     setToast({ msg, ok })
     setTimeout(() => setToast(null), 3200)
   }, [])
+
+  useEffect(()=>{
+    let mounted=true
+    launchPairing?.then(({msg,ok})=>{if(mounted)showToast(msg,ok)})
+    return ()=>{mounted=false}
+  },[showToast])
 
   const runMobileUpdateCheck = useCallback(
     async (manual = false) => {
@@ -300,7 +312,7 @@ export const MobileApp: React.FC = () => {
 
   const connectWithRawString = async (rawStr: string, verifyFirst = true, overrideName = '', overridePin = '') => {
     if(readDesktopQr(rawStr)){
-      setHostTestMsg({ok:false,text:'这是桌面授权码。请在电脑上切换到「电脑连接码」后再扫描。'})
+      setHostTestMsg({ok:false,text:'这是旧版桌面授权码，请扫描电脑「连接手机」中的连接二维码。'})
       return
     }
     const parsed = parsePairingString(rawStr, overrideName)
@@ -319,9 +331,17 @@ export const MobileApp: React.FC = () => {
       try {
         const h=await probeMobileHost(parsed.baseUrl,finalPin,ctrl.signal)
         if(ctrl.signal.aborted)return
+        if(parsed.grant){
+          setHostTestMsg({ok:true,text:'已连接，正在保存设备授权…'})
+          const timeout=window.setTimeout(()=>ctrl.abort('timeout'),16000)
+          try{
+            await pairDevice(parsed.grant,ctrl.signal,{baseUrl:parsed.baseUrl,pin:finalPin})
+          }finally{clearTimeout(timeout)}
+          if(ctrl.signal.aborted)return
+        }
         setHostTestMsg({ ok: true, text: `连接成功！已识别 ${h.engine} v${h.version || ''}` })
       } catch(e) {
-        if(ctrl.signal.aborted)return
+        if(ctrl.signal.aborted&&ctrl.signal.reason!=='timeout')return
         setHostTestMsg({
           ok: false,
           text: e instanceof Error && e.name==='Error'?e.message:'暂未连上电脑，请检查网络。使用临时公网地址时，请重新扫描电脑上的最新二维码。',
@@ -336,7 +356,7 @@ export const MobileApp: React.FC = () => {
     }
 
     const item: SavedPCHost = {
-      id: `pc_${Date.now().toString(36)}`,
+      id: hosts.find(h=>h.baseUrl===parsed.baseUrl)?.id ?? `pc_${Date.now().toString(36)}`,
       name: overrideName.trim() || parsed.name,
       baseUrl: parsed.baseUrl,
       pin: finalPin,
@@ -356,12 +376,12 @@ export const MobileApp: React.FC = () => {
     setPinError(null)
     setShowHostDrawer(false)
     showToast(`已绑定并连接至「${item.name}」`, true)
-    setTimeout(() => window.location.reload(), 200)
+    window.location.reload()
   }
 
-  const handleOneTapPasteConnect = async () => {
+  const handleOneTapPasteConnect = async (fromScanner=false) => {
     setHostTestMsg(null)
-    let raw = hostUrl.trim()
+    let raw = fromScanner?'':hostUrl.trim()
     if (!raw && navigator.clipboard?.readText) {
       try {
         raw = (await navigator.clipboard.readText()).trim()
@@ -372,10 +392,10 @@ export const MobileApp: React.FC = () => {
       }
     }
     if (!raw) {
-      setHostTestMsg({ ok: false, text: '剪贴板为空，请先在电脑端点击「一键复制配对链接」。' })
+      setHostTestMsg({ ok: false, text: '剪贴板为空，请先在电脑端点击「复制连接链接」。' })
       return
     }
-    await connectWithRawString(raw, true, hostName, hostPin)
+    await connectWithRawString(raw, true, fromScanner?'':hostName, fromScanner?'':hostPin)
   }
 
   const addPCHost = async (verifyFirst = true) => {
@@ -437,7 +457,7 @@ export const MobileApp: React.FC = () => {
             <button
               type="button"
               disabled={testingHost}
-              onClick={handleOneTapPasteConnect}
+              onClick={()=>void handleOneTapPasteConnect()}
               className="af-btn-secondary w-full py-2.5 text-xs font-medium justify-center border-sky-400/30 text-sky-200"
             >
               {testingHost ? (
@@ -465,7 +485,7 @@ export const MobileApp: React.FC = () => {
               }`}
             >
               <div>{hostTestMsg.text}</div>
-              {!hostTestMsg.ok && hostUrl.trim() && (
+              {!hostTestMsg.ok && hostUrl.trim() && !parsePairingString(hostUrl)?.grant && (
                 <button
                   type="button"
                   onClick={() => connectWithRawString(hostUrl, false, hostName, hostPin)}
@@ -548,6 +568,7 @@ export const MobileApp: React.FC = () => {
         {showQrScanner && (
           <QrScannerModal
             onClose={() => setShowQrScanner(false)}
+            onPaste={()=>{setShowQrScanner(false);void handleOneTapPasteConnect(true)}}
             onDecoded={(decoded) => {
               setShowQrScanner(false)
               if(!readDesktopQr(decoded))setHostUrl(decoded)
@@ -578,7 +599,9 @@ export const MobileApp: React.FC = () => {
 
   return (
     <div className="companion h-[100dvh] w-screen bg-[#f4f6fb] text-[#18181b] flex flex-col overflow-hidden">
-      {remote && !pinLocked && <RemoteDesktop host={currentHostObj?.name || '当前电脑'} run={remote.run} initialCode={remote.code} exit={()=>setRemote(null)}
+      {remote && !pinLocked && <RemoteDesktop host={currentHostObj?.name || '当前电脑'} run={remote.run} initialCode={remote.code}
+        onPair={raw=>{setRemote(null);setShowHostDrawer(true);setHostUrl(raw);void connectWithRawString(raw)}}
+        exit={()=>setRemote(null)}
         paused={()=>{setRemote(null); showToast('已申请接管，等待当前动作结束')}}/>}
       {/* Mobile Top App Bar — Airy iOS / Google Luxury Glass */}
       <header className="shrink-0 px-4 pt-3.5 pb-3 bg-white/85 backdrop-blur-xl shadow-[0_1px_0_rgba(15,23,42,0.04)] flex items-center justify-between gap-2">
@@ -1151,7 +1174,7 @@ export const MobileApp: React.FC = () => {
               )}
               <button
                 type="button"
-                onClick={handleOneTapPasteConnect}
+                onClick={()=>void handleOneTapPasteConnect()}
                 disabled={testingHost}
                 className="af-btn-secondary w-full py-2 text-xs justify-center"
               >
@@ -1181,6 +1204,7 @@ export const MobileApp: React.FC = () => {
       {showQrScanner && (
         <QrScannerModal
           onClose={() => setShowQrScanner(false)}
+          onPaste={()=>{setShowQrScanner(false);setShowHostDrawer(true);void handleOneTapPasteConnect(true)}}
           onDecoded={(decoded) => {
             setShowQrScanner(false)
             const code = readDesktopQr(decoded)
@@ -1190,7 +1214,7 @@ export const MobileApp: React.FC = () => {
               return
             }
             if(!code)setHostUrl(decoded)
-            if(!pinLocked)setShowHostDrawer(true)
+            setShowHostDrawer(true)
             void connectWithRawString(decoded, true)
           }}
         />

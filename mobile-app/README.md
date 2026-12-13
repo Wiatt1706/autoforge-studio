@@ -2,7 +2,7 @@
 
 本工程复用 `frontend/dist` 的移动工作台，通过 **Capacitor 6** 构建 Android 安装包。当前仓库有 iOS 配置和脚本，尚未包含 iOS 或 HarmonyOS NEXT 原生工程，也未提供这两个平台的安装包。
 
-在 iPhone 或原生鸿蒙设备上可先用浏览器打开电脑提供的 HTTPS 工作台链接。桌面授权需要 Web Crypto、IndexedDB 和 WebRTC。浏览器不支持扫码时可以手动输入配对码。实际兼容性需要在对应设备上验证。
+在 iPhone 或原生鸿蒙设备上可先用浏览器打开电脑提供的 HTTPS 工作台链接。桌面授权需要 Web Crypto 和 IndexedDB。使用「扫一扫」、相册识别或粘贴电脑端的连接链接即可完成绑定。没有可用的 WebRTC 线路时可通过原地址使用加密兼容通道。实际兼容性需要在对应设备上验证。
 
 ## 原生解锁能力
 - **原生系统强提醒通知**：集成 `@capacitor/local-notifications` 与 `@capacitor/push-notifications`，PC 端触发区域截图协助时支持锁屏横幅弹窗 + 铃声震动；

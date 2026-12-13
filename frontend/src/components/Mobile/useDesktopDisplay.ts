@@ -5,7 +5,6 @@ type OrientationControl = ScreenOrientation & {lock?:(mode:'landscape')=>Promise
 // Fullscreen must be requested from a user gesture. WebViews that reject it
 // can still use the same edge-to-edge layout without the normal header.
 export function useDesktopDisplay(viewport:RefObject<HTMLDivElement>) {
-  const [expanded,setExpanded]=useState(false)
   const [landscape,setLandscape]=useState(false)
   const [notice,setNotice]=useState('')
   const attempt=useRef(0)
@@ -30,7 +29,6 @@ export function useDesktopDisplay(viewport:RefObject<HTMLDivElement>) {
     clearTimeout(timer.current)
     setNotice('')
     unlock()
-    setExpanded(false)
     if(document.fullscreenElement && document.fullscreenElement===viewport.current){
       void document.exitFullscreen().catch(()=>{})
     }
@@ -40,7 +38,6 @@ export function useDesktopDisplay(viewport:RefObject<HTMLDivElement>) {
     if(!el)return
     const id=++attempt.current
     immersive.current=true
-    setExpanded(true)
     if(document.fullscreenElement===el)return
     try{
       if(!el.requestFullscreen)throw Error()
@@ -53,7 +50,7 @@ export function useDesktopDisplay(viewport:RefObject<HTMLDivElement>) {
   }
   async function rotate(){
     if(rotated.current){unlock();return}
-    if(!expanded)await enter()
+    if(document.fullscreenElement!==viewport.current)await enter()
     const id=attempt.current
     if(!immersive.current)return
     try{
@@ -82,5 +79,5 @@ export function useDesktopDisplay(viewport:RefObject<HTMLDivElement>) {
       if(el && document.fullscreenElement===el)void document.exitFullscreen().catch(()=>{})
     }
   },[])
-  return {expanded,enter,leave,rotate,landscape,explain,notice}
+  return {enter,leave,rotate,landscape,explain,notice}
 }

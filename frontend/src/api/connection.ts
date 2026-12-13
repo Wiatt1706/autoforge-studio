@@ -1,5 +1,15 @@
 import { clientRoute } from '../runtime'
 
+// The launch URL is scrubbed before mounting React. Hand its one-time
+// authorization to the lazy mobile bundle once, including under StrictMode.
+let invitation=''
+export function setInvitation(code:string){invitation=code}
+export function takeInvitation(){
+  const code=invitation
+  invitation=''
+  return code
+}
+
 const PIN_KEY = 'autoforge_mobile_pin' + clientRoute.relay
 const HOSTS_KEY = 'autoforge_mobile_hosts'
 const ACTIVE_HOST_KEY = 'autoforge_active_host_id' + clientRoute.relay

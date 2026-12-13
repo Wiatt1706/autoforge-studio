@@ -1,6 +1,7 @@
 """Real browser, HTTP signaling and WebRTC loopback. No desktop capture or OS input."""
 from contextlib import ExitStack
 import os
+import base64
 import sqlite3
 from pathlib import Path
 import socket
@@ -83,6 +84,7 @@ def check():
         stack.enter_context(patch.object(runs.db,"mobile_workflows",return_value=[
             {"id":"sample","name":"日常任务","description":"","step_count":2}]))
         app.include_router(runs.router)
+        app.get("/api/health")(lambda: {"status":"ok","engine":"Runfold Studio"})
         app.get("/api/{path:path}")(lambda path: [])
         mount_frontend(app,ROOT/"frontend/dist",frozen=True)
         sock = stack.enter_context(socket.socket())
@@ -138,7 +140,7 @@ def check():
             page.wait_for_timeout(350)
             assert remote.access.busy
         def wait_closed():
-            for _ in range(60):
+            for _ in range(125):
                 if not remote.access.busy:
                     break
                 page.wait_for_timeout(100)
@@ -242,7 +244,7 @@ def check():
         for width,height in [(320,640),(844,390),(390,844)]:
             page.set_viewport_size({"width":width,"height":height})
             assert page.locator(".companion > main").evaluate("el=>el.scrollWidth<=el.clientWidth+1")
-        page.route("**/api/remote/device",lambda route:route.abort(),times=1)
+        page.route("**/api/remote/device",lambda route:route.abort(),times=2)
         page.get_by_text("远程桌面",exact=True).first.click()
         page.get_by_text("暂时无法获取电脑状态",exact=True).wait_for()
         with page.expect_response("**/api/remote/device"):
@@ -257,6 +259,8 @@ def check():
         pixels = cv2.resize(qr,None,fx=8,fy=8,interpolation=cv2.INTER_NEAREST)
         page.evaluate("Object.defineProperty(navigator,'mediaDevices',{value:undefined})")
         click("扫码填入")
+        page.get_by_text("重试相机").wait_for()
+        preview("scanner")
         page.locator('input[type=file]').last.set_input_files({"name":"desktop.png","mimeType":"image/png",
             "buffer":cv2.imencode(".png",pixels)[1].tobytes()})
         page.get_by_text("已识别授权码",exact=False).wait_for()
@@ -267,6 +271,13 @@ def check():
         preview('bound')
         connect()
         assert remote.access.status()["paired"]
+        page.locator('.rf-remote[data-expanded=true]').wait_for()
+        assert not page.get_by_role("button",name="全屏",exact=True).count()
+        if page.evaluate("document.fullscreenEnabled"):
+            page.wait_for_function("document.fullscreenElement===document.querySelector('.rf-remote')")
+        assert page.locator(".rf-remote-picture").bounding_box()["height"]>=843
+        click("更多")
+        click("适应屏幕")
         # Use the browser's multi-touch input path with a mocked host mouse.
         touch_session=page.context.new_cdp_session(page)
         def fingers(kind,*positions):
@@ -288,12 +299,14 @@ def check():
             assert tip and shell,(tip,shell,host_cursor)
             assert abs(tip["x"]-video["x"]-video["width"]*host_cursor[0]/639)<1.6,(tip,video,host_cursor)
             assert abs(tip["y"]-video["y"]-video["height"]*host_cursor[1]/359)<1.6,(tip,video,host_cursor)
-            assert abs(shell["width"]-132)<.5 and abs(shell["height"]-132)<.5,shell
-            assert abs(tip["width"]-25)<.5,tip
+            side=90 if page.viewport_size["width"]<=360 or page.viewport_size["height"]<=420 else 96
+            assert abs(shell["width"]-side)<.5 and abs(shell["height"]-side)<.5,shell
+            assert abs(pad.bounding_box()["width"]-40)<.5
+            assert abs(tip["width"]-15)<.5 and abs(tip["height"]-19)<.5,tip
             return tip
         tip=aligned()
         shell=mouse_box.bounding_box()
-        assert abs(shell["x"]-tip["x"]-4)<1 and abs(shell["y"]-tip["y"]-6)<1
+        assert abs(shell["x"]-tip["x"]-3)<1 and abs(shell["y"]-tip["y"]-4)<1
         assert not page.locator(".rf-mouse-zone,.rf-remote-actual").count()
         px,py=middle_of(pad)
         fingers("Start",(px,py))
@@ -302,6 +315,13 @@ def check():
         after=aligned()
         assert abs(after["x"]-tip["x"]-42)<1,(tip,after)
         assert host_cursor[0]>320 and not fake.mouse_down.called
+        # A delayed echo must not pull the pointer back, even after the old
+        # 950 ms timeout, nor after a newer coordinate has already been seen.
+        session=remote.access.session
+        prior=session.sample()
+        with patch.object(session,"sample",side_effect=lambda:dict(prior,x=.1,y=.1,pointer_seq=-1,tick=int(time.monotonic()*1000))):
+            page.wait_for_timeout(1250)
+            aligned()
         px,py=middle_of(pad)
         fingers("Start",(px,py))
         fingers("End")
@@ -386,7 +406,7 @@ def check():
         page.wait_for_timeout(100)
         assert fake.mouse_up.call_args.args==("middle",)
         wheel=page.locator(".rf-wheel").bounding_box()
-        wx,wy=wheel["x"]+wheel["width"]/2,wheel["y"]+30
+        wx,wy=wheel["x"]+wheel["width"]/2,wheel["y"]+wheel["height"]/2
         nscroll=fake.scroll.call_count
         fingers("Start",(wx,wy))
         fingers("Move",(wx,wy+40))
@@ -398,7 +418,10 @@ def check():
         fingers("End")
         assert fake.mouse_down.call_count==4
         click("解除触控锁定")
-        click("全屏")
+        click("更多")
+        click("适应屏幕")
+        click("更多")
+        click("铺满画面")
         page.locator('.rf-remote[data-expanded=true]').wait_for()
         assert pad.is_visible()
         assert page.locator(".rf-remote-stage").bounding_box()["height"]>=page.viewport_size["height"]-1
@@ -428,8 +451,49 @@ def check():
         click("适应屏幕")
         assert picture.bounding_box()["width"]<=page.viewport_size["width"]+1
         aligned()
-        click("退出全屏")
         pad.wait_for()
+        # A touch on the screen aims without pressing. A slip on a side
+        # button cancels the click. The first wake-up tap is consumed.
+        rect=picture.bounding_box()
+        page.touchscreen.tap(rect["x"]+rect["width"]*.23,rect["y"]+rect["height"]*.35)
+        aligned()
+        assert abs(host_cursor[0]-147)<3 and abs(host_cursor[1]-126)<3,host_cursor
+        at_rest=host_cursor.copy()
+        lx,ly=middle_of(page.locator(".rf-left"))
+        fingers("Start",(lx,ly))
+        fingers("Move",(lx-12,ly))
+        fingers("End")
+        assert fake.mouse_down.call_count==4
+        click("更多")
+        click("铺满画面")
+        page.get_by_role("button",name="轻触恢复工具").wait_for(timeout=7500)
+        page.wait_for_timeout(380)
+        assert session.idle and not pad.is_visible() and not page.locator(".rf-dock").is_visible()
+        assert arrow.is_visible() and not mouse_box.count()
+        preview("idle")
+        page.touchscreen.tap(160,420)
+        pad.wait_for(timeout=2000)
+        page.wait_for_timeout(350)
+        assert not session.idle and host_cursor==at_rest and fake.mouse_down.call_count==4
+        fingers("Start",(350,410))
+        fingers("Move",(40,410))
+        fingers("End")
+        page.get_by_text("找回指针",exact=True).wait_for(timeout=7500)
+        preview("idle-outside")
+        page.touchscreen.tap(160,420)
+        pad.wait_for(timeout=2000)
+        aligned()
+        assert host_cursor==at_rest and fake.mouse_down.call_count==4
+        click("更多")
+        page.get_by_text("画面约",exact=False).wait_for()
+        preview("more-tools")
+        click("省流模式")
+        page.wait_for_timeout(400)
+        assert session.track.profile=="economy"
+        click("更多")
+        click("省流模式")
+        click("更多")
+        click("适应屏幕")
         # Host-side cursor changes, including an application repositioning the
         # pointer, must move the one visible control, not leave a second dot.
         host_cursor[:]=[635,356]
@@ -441,6 +505,13 @@ def check():
         page.wait_for_timeout(280)
         aligned()
         touch_session.detach()
+        # A long media stall can switch routes while retaining the lease.
+        page.locator(".rf-remote-picture video").evaluate("el=>el.pause()")
+        page.get_by_text("画面已过期，暂停输入").wait_for()
+        page.locator(".rf-remote-picture canvas:visible").wait_for(timeout=8500)
+        page.get_by_text("画面已过期，暂停输入").wait_for(state="hidden",timeout=4500)
+        assert remote.access.session is session and session.stream and fake.mouse_down.call_count==4
+        print("Aim, slip cancellation, wake, data saver and same-session media recovery passed")
         print("Floating mouse motion, zoom, pan, host sync, touch buttons and fullscreen passed")
         grant("disconnect")
         wait_closed()
@@ -456,26 +527,25 @@ def check():
         runner._active_runs.pop("pause")
         runner._desktop_run_id=""
         page.reload()
+        page.evaluate("window.nativeFullscreen=Element.prototype.requestFullscreen; Element.prototype.requestFullscreen=undefined")
         page.get_by_text("远程桌面",exact=True).first.click()
-        page.get_by_text("本机已绑定",exact=False).wait_for()
-        connect()
+        pad.wait_for(timeout=18000)
+        assert remote.access.busy
         for width,height in [(320,660),(844,390),(390,844)]:
             page.set_viewport_size({"width":width,"height":height})
             page.wait_for_timeout(150)
             assert page.locator(".rf-remote").evaluate("el=>el.scrollWidth <= el.clientWidth+1 && el.scrollHeight<=el.clientHeight+1")
             aligned()
+            dock=page.locator(".rf-dock").bounding_box()
+            assert dock["width"]<=253 and dock["height"]<=51,dock
+            if width==320:
+                preview("compact-narrow")
             if width==844:
                 preview("connected-wide")
-                # WebView fallback if the browser cannot use native fullscreen.
-                page.locator(".rf-remote").evaluate("el=>el.requestFullscreen=undefined")
-                click("全屏")
-                page.get_by_text("已铺满可用区域",exact=False).wait_for()
-                page.wait_for_timeout(120)
-                page.locator(".rf-tool-notice").wait_for(state="hidden")
+                # WebView fallback fills the stage without native fullscreen.
+                assert page.locator(".rf-remote-stage").bounding_box()["height"]>=389
                 preview("immersive-wide")
-                aligned()
-                click("退出全屏")
-                page.locator(".rf-remote").evaluate("el=>delete el.requestFullscreen")
+                page.evaluate("() => {Element.prototype.requestFullscreen=window.nativeFullscreen}")
                 page.evaluate("""() => {
                     screen.orientation.lock=async value=>{window.orientationRequest=value}
                     screen.orientation.unlock=()=>{window.orientationRequest='auto'}
@@ -483,9 +553,12 @@ def check():
                 click("更多")
                 click("横屏显示")
                 page.wait_for_function("window.orientationRequest==='landscape'")
-                click("退出全屏")
+                click("更多")
+                click("自动旋转")
                 page.wait_for_function("window.orientationRequest==='auto'")
                 page.evaluate("delete screen.orientation.lock;delete screen.orientation.unlock")
+        click("更多")
+        click("适应屏幕")
         box=page.locator(".rf-remote-picture").bounding_box()
         preview('connected')
         click("键盘")
@@ -513,6 +586,24 @@ def check():
         click("输入")
         page.wait_for_timeout(200)
         assert fake._send_unicode_char.call_count==2
+        fake.reset_mock()
+        click("复制 Ctrl+C")
+        click("粘贴 Ctrl+V")
+        click("Ctrl")
+        click("Shift")
+        preview("keyboard-chord")
+        click("S")
+        click("Ctrl")
+        click("更多按键")
+        click("F5")
+        click("更多按键")
+        field.press("Control+c")
+        page.wait_for_timeout(250)
+        assert [c.args[0] for c in fake.key_down.call_args_list]==[
+            "ctrl","c","ctrl","v","ctrl","shift","s","ctrl","f5","ctrl","c"],fake.mock_calls
+        assert [c.args[0] for c in fake.key_up.call_args_list]==[
+            "c","ctrl","v","ctrl","s","shift","ctrl","f5","ctrl","c","ctrl"]
+        assert not fake._send_unicode_char.called
         click("收起键盘")
         page.set_viewport_size({"width":390,"height":844})
         page.wait_for_timeout(180)
@@ -539,6 +630,8 @@ def check():
         }""")
         def profile(name):
             for _ in range(95):
+                if page.locator(".rf-wake").is_visible():
+                    click("轻触恢复工具")
                 if remote.access.session and remote.access.session.track.profile==name:
                     return
                 page.wait_for_timeout(100)
@@ -564,6 +657,8 @@ def check():
         page.locator(".rf-remote-picture video").evaluate("el=>el.pause()")
         page.get_by_text("画面已过期，暂停输入").wait_for()
         assert page.get_by_role("button",name="左键",exact=True).is_disabled()
+        page.wait_for_timeout(2800)
+        assert remote.access.busy and not remote.access.session.pointer.held
         page.locator(".rf-remote-picture video").evaluate("el=>el.play()")
         page.get_by_text("画面已过期，暂停输入").wait_for(state="hidden")
         page.mouse.up()
@@ -573,6 +668,13 @@ def check():
         page.mouse.down()
         page.wait_for_timeout(300)
         assert fake.mouse_down.call_count==4
+        page.context.set_offline(True)
+        page.get_by_text("画面已过期，暂停输入").wait_for()
+        page.wait_for_timeout(950)
+        assert not remote.access.session.pointer.held
+        page.context.set_offline(False)
+        page.get_by_text("画面已过期，暂停输入").wait_for(state="hidden")
+        assert remote.access.busy and fake.mouse_down.call_count==4
         page.context.set_offline(True)
         wait_closed()
         page.mouse.up()
@@ -606,12 +708,12 @@ def check():
         page.get_by_role("button",name="远程接管",exact=True).wait_for()
         preview("assistance")
         page.get_by_role("button",name="远程接管",exact=True).click()
+        click("使用旧版配对码")
         page.get_by_label("一次性配对码").fill(grant("pair", keyboard=False)["code"])
         connect()
         click("键盘")
         page.get_by_text("电脑未授权键盘输入",exact=False).wait_for()
         assert not page.get_by_label("电脑输入",exact=True).count()
-        click("全屏")
         page.get_by_role("button",name="交还并复查",exact=True).wait_for()
         assert not runner.request_recheck("run","ticket",False)
         click("交还并复查")
@@ -620,6 +722,120 @@ def check():
         assert handle.assist_check.is_set()
         assert page.evaluate("!document.fullscreenElement")
         page.get_by_role("dialog",name="远程桌面").wait_for(state="hidden")
+        runner._active_runs.pop("run")
+        runner._desktop_run_id=""
+        grant("revoke")
+
+        # A new PC QR pairs both services through the worker in a single scan.
+        # Lose the response *after* the server has committed the device key.
+        token=grant("invite")["code"]
+        link=base+"/mobile?name=Demo#pin=123456&desktop=RFD1%3A"+token
+        full=cv2.QRCodeEncoder_create().encode(link)
+        pixels=cv2.resize(full,None,fx=8,fy=8,interpolation=cv2.INTER_NEAREST)
+        camera="data:image/png;base64,"+base64.b64encode(cv2.imencode(".png",pixels)[1]).decode()
+        page.evaluate("""() => {
+            const screen=document.createElement('canvas')
+            screen.width=720; screen.height=640
+            const ctx=screen.getContext('2d')
+            ctx.fillStyle='#162f55';ctx.fillRect(0,0,720,640)
+            const stream=screen.captureStream(20)
+            Object.defineProperty(navigator,'mediaDevices',{value:{getUserMedia:async()=>stream}})
+            Object.defineProperty(window,'BarcodeDetector',{value:undefined})
+            window.camera=stream
+            window.drawCode=async src=>{
+                const img=new Image()
+                img.src=src
+                await img.decode()
+                ctx.fillStyle='#fff';ctx.fillRect(125,85,470,470)
+                ctx.drawImage(img,150,110,420,420)
+            }
+        }""")
+        calls=[]
+        def accepted_but_lost(route):
+            calls.append("pair")
+            assert route.fetch().ok
+            route.abort()
+        page.route("**/api/remote/pair",accepted_but_lost)
+        click("扫一扫")
+        page.locator(".rf-scan-window[data-active=true]").wait_for()
+        preview("scanner-open")
+        with page.expect_navigation(timeout=16000):
+            page.evaluate("src=>window.drawCode(src)",camera)
+        assert calls==["pair"] and remote.access.status()["paired"] and not remote.access.busy
+        assert token not in page.evaluate("JSON.stringify(localStorage)")
+        page.unroute("**/api/remote/pair")
+
+        # Simulate ICE yielding no working path after a signed, successful
+        # offer. Fallback must reuse the pending lease, never start a second one.
+        page.evaluate("""() => {
+            RTCPeerConnection.prototype.setRemoteDescription=async()=>{}
+        }""")
+        with page.expect_response("**/api/remote/offer"):
+            page.get_by_text("远程桌面",exact=True).first.click()
+        negotiating=remote.access.session
+        page.locator(".rf-remote-picture canvas:visible").wait_for(timeout=14000)
+        assert remote.access.session is negotiating and negotiating.stream
+        click("更多")
+        click("断开连接")
+        wait_closed()
+        page.get_by_role("dialog",name="远程桌面").wait_for(state="hidden")
+        # Block WebRTC to exercise real encrypted WebSocket and HTTP fallback
+        # with the same device. No external tunnel, actual input or screen.
+        packet_sizes=[]
+        def measure(ws):
+            if ws.url.endswith("/remote/stream"):
+                ws.on("framereceived",lambda data:packet_sizes.append(len(data)))
+        page.on("websocket",measure)
+        for use_socket in (True,False):
+            page.evaluate("""blocked => {
+                window.RTCPeerConnection=undefined
+                if(blocked){
+                    const Native=window.WebSocket
+                    window.WebSocket=class extends Native{
+                        constructor(url,...rest){
+                            if(url.endsWith('/remote/stream'))throw Error('blocked')
+                            super(url,...rest)
+                        }
+                    }
+                }
+            }""",not use_socket)
+            page.get_by_text("远程桌面",exact=True).first.click()
+            page.locator(".rf-remote-picture canvas:visible").wait_for(timeout=12000)
+            pad.wait_for()
+            stream=remote.access.session.stream
+            assert stream and stream.socket==use_socket
+            page.wait_for_timeout(500)
+            assert stream.ack>=2 and bool(stream.received)==use_socket,(stream.received,stream.ack)
+            # HTTPS acknowledgments travel on the polls, without a separate
+            # input request until the user actually issues an input command.
+            if use_socket and sample is not None:
+                assert min(packet_sizes)<512<max(packet_sizes),packet_sizes
+                print("Static fixture, encrypted WS bytes (full, unchanged):",max(packet_sizes),min(packet_sizes))
+            click("更多")
+            click("省流模式")
+            page.wait_for_timeout(450)
+            assert stream.session.track.profile=="economy"
+            click("更多")
+            click("省流模式")
+            fake.reset_mock()
+            click("键盘")
+            click("复制 Ctrl+C")
+            page.wait_for_timeout(450)
+            assert [c.args[0] for c in fake.key_down.call_args_list]==["ctrl","c"],fake.mock_calls
+            assert stream.received
+            click("收起键盘")
+            click("更多")
+            click("断开连接")
+            wait_closed()
+            page.get_by_role("dialog",name="远程桌面").wait_for(state="hidden")
+        print("One-scan pairing, lost response recovery and encrypted WS/HTTP control passed")
+        grant("revoke")
+        # Browser QR launch consumes and removes the fragment before requests.
+        token=grant("invite")["code"]
+        page.goto(base+"/mobile?name=Demo#pin=123456&desktop=RFD1%3A"+token)
+        page.get_by_text("已绑定电脑，可直接使用远程桌面").wait_for()
+        assert remote.access.status()["paired"] and not remote.access.busy
+        assert "#" not in page.url and token not in page.evaluate("JSON.stringify(localStorage)")
         # The PIN is sent only after a successful health probe. Retry a
         # transient tunnel error, but do not retry a rejected PIN.
         calls=[]

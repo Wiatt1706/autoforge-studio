@@ -1,13 +1,13 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import { useEffect, useRef, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
-import { BellRing, Check, ChevronDown, Copy, ExternalLink, Globe2, Keyboard, Link2, LoaderCircle, RefreshCw,
+import { BellRing, Check, ChevronDown, ExternalLink, Globe2, Keyboard, Link2, LoaderCircle, RefreshCw,
   Monitor, MousePointer2, QrCode, ScanLine, Settings2, ShieldCheck, Smartphone, Wifi, X } from 'lucide-react'
 import { api } from '../api/client'
 import { localShare, type ShareStatus } from '../api/remote'
 import { t } from '../locale'
 import type { MobileInfo } from '../types'
-import { buildUniversalPairingLink, desktopQr } from '../utils/pairing'
+import { buildUniversalPairingLink } from '../utils/pairing'
 import './desktop-share.css'
 
 type Props = {
@@ -32,12 +32,12 @@ export function DesktopShare({initial,close,settings,refresh,test}:Props) {
   const [info,setInfo]=useState(initial)
   const [share,setShare]=useState<ShareStatus>()
   const [direct,setDirect]=useState(true)
-  const [keyboard,setKeyboard]=useState(false)
+  const [keyboard,setKeyboard]=useState(true)
   const [working,setWorking]=useState('')
   const [error,setError]=useState('')
   const [syncError,setSyncError]=useState('')
   const [copied,setCopied]=useState('')
-  const [showCode,setShowCode]=useState(false)
+  const [workspace,setWorkspace]=useState(false)
   const [manual,setManual]=useState(false)
   const [lan,setLan]=useState(false)
   const [retry,setRetry]=useState(0)
@@ -56,7 +56,6 @@ export function DesktopShare({initial,close,settings,refresh,test}:Props) {
         else if(state.pairing||state.busy)delay=1800
         setInfo(network)
         setShare(prev=>({...state,code:state.pairing?prev?.code:undefined}))
-        if(!state.pairing)setShowCode(false)
         setSyncError('')
       }catch(e:any){
         if(!closed)setSyncError(e.status===403?
@@ -72,41 +71,49 @@ export function DesktopShare({initial,close,settings,refresh,test}:Props) {
   const live=!!share?.busy
   const pending=!!share?.pairing
   const locked=pending || paired || live
-  const activeCode=showCode && pending ? share?.code : undefined
+  const activeCode=pending ? share?.code : undefined
   const tunnel=info.tunnel
   const online=!!info.access_mode && info.access_mode!=='lan'
   const progress=!!tunnel?.enabled&&!tunnel.ready
   const localUrl=info.lan_url || (!online?info.mobile_url:'')
-  const useLan=!!localUrl && (lan||(!online&&!progress))
-  const waiting=!activeCode&&!useLan&&!online&&progress
-  const endpoint=buildUniversalPairingLink(useLan?localUrl:info.mobile_url,info.device_name)
+  const useLan=!!localUrl && lan
+  const needTunnel=!useLan&&!online&&!progress
+  const waiting=!useLan&&!online&&progress
+  const endpoint=!share || waiting || needTunnel || (!activeCode&&!paired&&!workspace) ? '' :
+    buildUniversalPairingLink(useLan?localUrl:info.mobile_url,info.device_name,activeCode)
   const host=info.device_name || info.primary_ip || t('当前电脑','This PC')
-  const stateLabel=live?t('共享中','Sharing'):paired?t('已绑定','Paired'):pending?t('等待配对','Pairing'):
+  const stateLabel=live?t('共享中','Sharing'):paired?t('已绑定','Paired'):pending&&waiting?t('等待网络','Waiting for network'):pending?t('等待扫码','Waiting'):
     share?t('未绑定','Unpaired'):t('检查中','Checking')
   const networkTitle=info.access_mode==='cloud_relay'?t('云中继','Cloud relay'):
     info.access_mode==='tunnel'?t('公网穿透','Tunnel'):info.access_mode==='custom_public'?t('固定域名','Custom URL'):
-    t('局域网','Local network')
+    useLan?t('局域网','Local network'):t('跨网连接','Remote')
   const phase=tunnel?.phase
-  const phaseText=phase==='retrying'?t('正在重连','Reconnecting') :
+  const limited=tunnel?.rate_limited && phase==='retrying'
+  const phaseText=limited?t('临时域名申请受限','Rate limited'):phase==='retrying'?t('正在重连','Reconnecting') :
     phase==='registering'?t('正在连接公网节点','Connecting to edge'):
     phase==='verifying'?t('正在验证公网地址','Verifying address'):
     phase==='rechecking'?t('正在复查原地址','Rechecking address'):t('正在启动穿透','Starting tunnel')
-  const canCheck=phase==='verifying'||phase==='retrying'||phase==='rechecking'
+  const canCheck=!limited&&(phase==='verifying'||phase==='retrying'||phase==='rechecking')
   const diagnostic=tunnel?.error || (info.relay?.running&&!info.relay.connected?info.relay.error:'')
-  async function perform(key:'pair'|'disconnect'|'revoke'|'network'|'test'|'check'){
+  async function perform(key:'invite'|'permissions'|'disconnect'|'revoke'|'network'|'test'|'check',rights?:{keyboard:boolean;direct:boolean;shortcuts?:boolean}){
     setWorking(key)
     setError('')
     try {
       if(key==='network'||key==='check'){
         const res=await (key==='check'?api.tunnelCheck():tunnel?.enabled?api.tunnelStop():api.tunnelStart())
-        if(key==='network')setLan(false)
+        if(key==='network')setLan(!!tunnel?.enabled)
         setInfo(res.mobile_info)
       } else if(key==='test'){
         await test()
       } else {
-        const state=await localShare(key,locked?share!.keyboard:keyboard,locked?share!.direct:direct)
+        if(key==='invite'&&needTunnel){
+          const res=await api.tunnelStart()
+          setInfo(res.mobile_info)
+        }
+        const state=await localShare(key,rights?.keyboard??keyboard,rights?.direct??direct,share?.binding,rights?.shortcuts)
         setShare(state)
-        setShowCode(!!state.code)
+        setWorkspace(false)
+        if(key==='invite'&&!info.pin_enabled)setInfo(await api.mobileInfo(AbortSignal.timeout(8000)))
         refresh()
       }
     } catch(e:any){
@@ -134,57 +141,59 @@ export function DesktopShare({initial,close,settings,refresh,test}:Props) {
         <div className="rp-scroll">
           <div className="rp-grid">
             <div className="rp-scan">
-              <h3>{activeCode||paired?<ScanLine size={17}/>:<span className="rp-step">1</span>}
-                {activeCode?t('扫描桌面授权码','Scan for control'):t('扫码连接电脑','Scan to connect')}</h3>
-              {!activeCode && localUrl && (online||progress)?
-                <div className="rp-routes" role="group" aria-label={t('选择二维码网络','Connection route')}>
-                  <button aria-pressed={useLan} onClick={()=>setLan(true)}><Wifi size={14}/>{t('同一 Wi-Fi','Wi-Fi')}</button>
-                  <button aria-pressed={!useLan} onClick={()=>setLan(false)}><Globe2 size={14}/>{t('跨网','Remote')}</button>
-                </div>:
-                <p>{activeCode?t('使用已连接手机的「扫一扫」','Scan with the connected phone'):
-                  t('同一 Wi-Fi 下，用移动工作台扫一扫','Scan on the same Wi-Fi')}</p>}
-              <div className="rp-qr">
-                {waiting?<div className="rp-wait" role="status"><LoaderCircle size={26}/><strong>{phaseText}</strong>
-                  <small>{t('连接成功后会显示二维码','The QR will appear when ready')}</small></div>:
-                <QRCodeSVG size={165} level="M" fgColor="#122143"
-                  title={activeCode?t('远程桌面授权二维码','Desktop access QR'):t('电脑连接二维码','Connection QR')}
-                  value={activeCode?desktopQr(activeCode):endpoint}/>}
+              <h3><ScanLine size={17}/>{t('扫码连接电脑','Scan to connect')}</h3>
+              <div className="rp-routes" role="group" aria-label={t('选择二维码网络','Connection route')}>
+                <button aria-pressed={!useLan} onClick={()=>setLan(false)}><Globe2 size={14}/>{t('跨网','Remote')}</button>
+                <button aria-pressed={useLan} disabled={!localUrl} onClick={()=>setLan(true)}><Wifi size={14}/>{t('同一 Wi-Fi','Wi-Fi')}</button>
               </div>
-              {pending && share?.code ? <button className="rp-link" onClick={()=>setShowCode(!showCode)}>
-                <QrCode size={15}/>{activeCode?t('切换到电脑连接码','Show connection QR'):t('切换到桌面授权码','Show control QR')}</button> :
-                <button className="rp-link" disabled={waiting} onClick={()=>copy('url',endpoint)}>
-                  {copied==='url'?<Check size={15}/>:<Link2 size={15}/>}{copied==='url'?t('已复制','Copied'):t('复制配对链接','Copy pairing link')}</button>}
-              <small>{waiting?t('也可切换到同一 Wi-Fi','Or switch to Wi-Fi'):activeCode?t('仅限本人扫码 · 5 分钟内有效','Private · valid for 5 minutes'):
-                t('连接信息含访问口令，请勿转发','Contains your PIN. Keep it private.')}</small>
+              <div className="rp-qr">
+                {endpoint ? <QRCodeSVG size={182} level="M" fgColor="#122143"
+                  title={t('电脑连接二维码','Connection QR')} value={endpoint}/> :
+                  <div className="rp-wait" role="status">
+                    {waiting||working==='invite'?<LoaderCircle className="rp-spin"/>:<QrCode/>}
+                    <strong>{waiting?phaseText:working==='invite'?t('正在准备…','Preparing…'):
+                      needTunnel?t('跨网连接','Remote access'):t('准备连接','Ready to pair')}</strong>
+                    <small>{waiting&&limited?t((tunnel?.retry_in||0)+' 秒后自动重试','Retry in '+(tunnel?.retry_in||0)+'s'):waiting?t('验证通过后即可扫码','Waiting for a verified address'):
+                      needTunnel?t('支持 4G、5G 和异地 Wi-Fi','Enable the tunnel for cellular access'):
+                      t('确认权限后生成二维码','Choose access and create a QR')}</small>
+                  </div>}
+              </div>
+              <button className="rp-link" disabled={!endpoint} onClick={()=>copy('url',endpoint)}>
+                {copied==='url'?<Check size={15}/>:<Link2 size={15}/>}{copied==='url'?t('已复制','Copied'):t('复制连接链接','Copy link')}</button>
+              <small>{waiting?t('公网地址就绪后可扫码','Scan once the address is ready'):activeCode?t('5 分钟内有效 · 仅限本人扫码','Private · valid for 5 minutes'):
+                paired?t('仅更新地址，保留原手机权限','Update the address on your paired device'):
+                workspace?t('仅连接工作台 · 请勿转发','Workspace only · keep private'):
+                t('手机打开「扫一扫」即可连接','Use Scan in the mobile app')}</small>
             </div>
             <section className="rp-access">
-              <div className="rp-line"><h3>{!paired&&<span className="rp-step">2</span>}{t('远程桌面','Remote desktop')}</h3>
+              <div className="rp-line"><h3>{t('远程桌面','Remote desktop')}</h3>
                 <span className="rp-status" data-active={live||paired} data-wait={pending}>{stateLabel}</span></div>
               <p>{paired?t('绑定设备','Paired device')+' · '+share!.binding.slice(-6)+' · '+t('撤销后可更换手机','Revoke to change phones'):
-                t('手机连上后，再授权查看和操作主屏幕。重启后仍有效。','After connecting, grant control of your main display. Access persists after restart.')}</p>
+                t('扫码一次即可绑定工作台并授权主屏幕控制，重启后仍有效。','One scan pairs your workspace and grants access to the main display, even after restart.')}</p>
               <div className="rp-rights">
                 <Permission icon={MousePointer2} title={t('主动控制','Direct access')}
                   hint={(locked?share?.direct:direct)?t('可随时连接，也可响应流程协助','Connect at any time or assist a run'):t('仅在流程请求协助时接管','Only assist a paused run')}
-                  on={locked?!!share?.direct:direct} change={setDirect} locked={locked || !!working}/>
+                  on={locked?!!share?.direct:direct} change={v=>paired?perform('permissions',{direct:v,keyboard:!!share?.keyboard,shortcuts:!!share?.shortcuts}):setDirect(v)} locked={pending || live || !!working}/>
                 <Permission icon={Keyboard} title={t('键盘输入','Keyboard')}
-                  hint={locked && share?.keyboard && !share.shortcuts ? t('仅基础按键，重新配对可开通快捷键','Basic keys only. Pair again for shortcuts.') :
+                  hint={paired && share?.keyboard && !share.shortcuts ? t('原授权仅支持文字和基础按键','Basic keys only') :
                     t('文字和 Win、Ctrl、Shift、Alt 组合键','Text and Win, Ctrl, Shift, Alt shortcuts')}
-                  on={locked?!!share?.keyboard:keyboard} change={setKeyboard} locked={locked || !!working}/>
+                  on={locked?!!share?.keyboard:keyboard} change={v=>paired?perform('permissions',{keyboard:v,direct:!!share?.direct}):setKeyboard(v)} locked={pending || live || !!working}/>
               </div>
               <div className="rp-controls">
-                {pending && share?.code && <div className="rp-secret">
-                  <code>{share.code.match(/.{4}/g)?.join(' ')}</code>
-                  <button aria-label={t('复制配对码','Copy pairing code')} onClick={()=>copy('code',share.code!)}>
-                    {copied==='code'?<Check size={15}/>:<Copy size={15}/>}</button></div>}
+                {paired&&!live&&share?.keyboard&&!share.shortcuts&&
+                  <button className="rp-neutral" disabled={!!working} onClick={()=>perform('permissions',{keyboard:true,direct:share.direct})}>
+                    {t('为已绑定手机开启组合键','Allow shortcuts on this phone')}</button>}
                 {syncError?<button className="rp-neutral" onClick={()=>setRetry(v=>v+1)}>{t('重新检查','Retry')}</button>:
-                  !info.pin_enabled&&!locked?<button className="rp-primary" onClick={settings}>{t('先设置手机访问口令','Set a mobile PIN')}</button>:
                   <div className="rp-row">
-                    {!live&&!paired&&<button disabled={!share||!!working} className="rp-primary" onClick={()=>perform('pair')}>
-                      <QrCode size={16}/>{pending?t('重新生成','Regenerate'):t('生成配对码','Generate pairing code')}</button>}
+                    {!live&&!paired&&<button disabled={!share||!!working||(waiting&&!!activeCode)} className="rp-primary" onClick={()=>perform('invite')}>
+                      <QrCode size={16}/>{waiting&&activeCode?t('等待公网地址','Waiting for URL'):needTunnel?t('开启跨网并生成二维码','Enable tunnel and create QR'):pending?t('刷新二维码','Refresh QR'):t('生成连接二维码','Create connection QR')}</button>}
                     {live&&<button disabled={!!working} className="rp-primary" onClick={()=>perform('disconnect')}>{t('断开本次连接','Disconnect')}</button>}
                     {locked&&<button disabled={!!working} className="rp-neutral" onClick={()=>perform('revoke')}>
-                      {pending?t('取消配对','Cancel pairing'):t('撤销授权','Revoke access')}</button>}
+                      {pending?t('取消授权','Cancel'):t('撤销授权','Revoke access')}</button>}
                   </div>}
+                {!locked&&info.pin_enabled&&!needTunnel&&!waiting&&
+                  <button className="rp-link" disabled={!!working} onClick={()=>setWorkspace(!workspace)}>
+                    {workspace?t('收起工作台二维码','Hide workspace QR'):t('仅连接工作台，不授权桌面','Connect workspace only')}</button>}
                 <small className="rp-safety"><ShieldCheck size={14}/>{share?.hotkey?
                   t('急停并撤销','Stop and revoke')+' · '+share.hotkey.replace(/\+/g,' + ').toUpperCase():
                   t('仅绑定自己的手机，可随时撤销','Pair only your own phone. Revoke anytime.')}</small>
@@ -195,20 +204,19 @@ export function DesktopShare({initial,close,settings,refresh,test}:Props) {
           <div className="rp-network" data-online={online}>
             {progress?<LoaderCircle className="rp-spin" size={18}/>:online?<Globe2 size={18}/>:<Wifi size={18}/>}
             <div><strong>{progress&&!online?t('公网穿透','Tunnel'):networkTitle}</strong><small>{progress||phase==='rechecking'?phaseText:online?
-              (share?.turn?t('视频中继可用','TURN configured'):t('未配置视频中继，跨网画面可能受限','No TURN configured. Video may be limited.')):
-              t('请连接同一网络','Use the same Wi-Fi')}</small></div>
+              (share?.turn?t('视频中继可用','TURN configured'):t('支持加密兼容通道','Encrypted fallback available')):
+              useLan?t('请连接同一网络','Use the same Wi-Fi'):t('首次开启后随电脑服务启动，可随时关闭','Starts with Studio once enabled')}</small></div>
             <button className="rp-link" disabled={!!working} onClick={()=>perform('network')}>
               {working==='network'?t('处理中…','Updating…'):tunnel?.enabled?t('关闭穿透','Disable tunnel'):t('开启 4G/5G 穿透','Enable tunnel')}</button>
             <button aria-label={t('网络详情','Network details')} className="rp-icon" aria-expanded={manual} onClick={()=>setManual(!manual)}><ChevronDown size={16}/></button>
           </div>
           {diagnostic && <div role="status" className="rp-warning rp-diagnostic"><span>{diagnostic}
-            {!!tunnel?.retry_in&&' · '+t(tunnel.retry_in+' 秒后重试','Retry in '+tunnel.retry_in+'s')}</span>
+            {!limited&&!!tunnel?.retry_in&&' · '+t(tunnel.retry_in+' 秒后重试','Retry in '+tunnel.retry_in+'s')}</span>
+            {limited&&waiting&&localUrl&&<button onClick={()=>setLan(true)}>{t('改用同一 Wi-Fi','Use Wi-Fi')}</button>}
             {canCheck&&<button disabled={!!working} onClick={()=>perform('check')}><RefreshCw size={14}/>{t('立即重试','Retry now')}</button>}</div>}
           {manual && <div className="rp-more">
-            {!waiting&&<input readOnly aria-label={t('配对链接','Connection URL')} onFocus={e=>e.target.select()} value={endpoint}/>}
-            {online&&info.lan_url&&<button className="rp-link" onClick={()=>copy('lan',info.lan_url!)}>
-              {copied==='lan'?t('已复制','Copied'):t('复制局域网链接','Copy LAN link')}</button>}
-            <p>{share?.turn?t('已配置 TURN 视频中继','TURN configured'):t('未配置 TURN 视频中继，部分蜂窝网络可能无法显示画面。','No TURN. Video may fail on cellular.')}</p>
+            {endpoint&&<input readOnly aria-label={t('配对链接','Connection URL')} onFocus={e=>e.target.select()} value={endpoint}/>}
+            <p>{share?.turn?t('已配置 TURN 视频中继','TURN configured'):t('未配置 TURN，跨网使用兼容通道。配置 TURN 可提升帧率。','Configure TURN for higher frame rates.')}</p>
             {phase==='ready'&&tunnel&&<p>{t('公网回连正常','Verified public URL')} · {tunnel.protocol} {tunnel.public_url.includes('.trycloudflare.com')&&t(' · 临时域名重连后可能变化',' · Temporary address may change')}</p>}
           </div>}
         </div>

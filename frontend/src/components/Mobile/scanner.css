@@ -1,0 +1,41 @@
+.rf-scanner {
+  position:fixed;inset:0;z-index:200;display:flex;flex-direction:column;overflow:auto;overscroll-behavior:contain;
+  padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  background:radial-gradient(ellipse at 50% 26%,#dceaff,transparent 62%),#f4f7fc;
+  color:#152446;font:14px/1.5 Inter,"Segoe UI","Microsoft YaHei UI",sans-serif
+}
+.rf-scanner button,.rf-scanner header {display:flex;align-items:center;gap:9px;font-weight:600}
+.rf-scanner header {flex:none;padding:12px 16px 6px 22px;font-size:16px}
+.rf-scanner svg {color:#345be3;flex:none}
+.rf-scanner button {min-height:46px;justify-content:center;background:#fff;border-radius:15px;box-shadow:0 4px 15px #3757940d}
+.rf-scanner button:active {background:#e3edff}
+.rf-scanner header button {width:44px;margin-left:auto}
+.rf-scanner header button svg {color:#344665}
+.rf-scanner main {margin:auto;padding:24px 16px 9vh;text-align:center}
+.rf-scan-window {
+  position:relative;margin:auto;width:min(78vw,41dvh,350px);aspect-ratio:1;
+  border-radius:32px;overflow:hidden;background:#e2ebfe;box-shadow:0 0 0 7px #ffffffdc,0 18px 50px #143f8a25
+}
+.rf-scan-window video,.rf-scan-window>div {position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.rf-scan-window>div {display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;color:#405883}
+.rf-scan-window button {padding-inline:18px}
+.rf-scan-window i {position:absolute;inset:8% auto auto 8%;width:12%;aspect-ratio:1;
+  border:solid white;border-width:4px 0 0 4px;border-radius:12px 0 0;filter:drop-shadow(0 1px 4px #1741ad80)}
+.rf-scan-window i:nth-of-type(2) {left:auto;right:8%;transform:rotate(90deg)}
+.rf-scan-window i:nth-of-type(3) {top:auto;bottom:8%;transform:rotate(-90deg)}
+.rf-scan-window i:nth-of-type(4) {inset:auto 8% 8% auto;transform:rotate(180deg)}
+@media(prefers-reduced-motion:no-preference){
+ .rf-scan-window span {position:absolute;inset:0 9%;height:2px;background:linear-gradient(90deg,transparent,#92dfff,#fff,#92dfff,transparent);
+   box-shadow:0 0 9px #2063ff;animation:rf-sweep 2.4s ease-in-out infinite alternate}
+ @keyframes rf-sweep {from{top:16%}to{top:84%}}
+}
+.rf-scanner h2 {font-size:23px;font-weight:650;margin:34px 0 6px}
+.rf-scanner p {color:#5b7090;font-size:13px;max-width:320px;margin:auto}
+.rf-scanner section>div {display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:26px auto 0;width:min(88vw,340px)}
+.rf-scanner section button {height:50px}
+@media(orientation:landscape) and (min-width:550px) {
+ .rf-scanner main {display:flex;gap:6vw;align-items:center;padding-block:16px 30px}
+ .rf-scan-window {width:min(38vw,62dvh,355px)}
+ .rf-scanner h2 {margin-top:0}
+ .rf-scanner section>div {width:min(46vw,340px)}
+}

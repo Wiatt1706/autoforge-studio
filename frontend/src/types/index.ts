@@ -295,6 +295,7 @@ export interface MobileInfo {
     phase: string
     protocol: string
     retry_in?: number
+    rate_limited?: boolean
     running: boolean
     public_url: string
     cloudflared_installed: boolean

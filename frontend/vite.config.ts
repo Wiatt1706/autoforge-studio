@@ -12,7 +12,7 @@ export default defineConfig({
     port: 5173,
     proxy: {
       // The desktop API verifies that the browser Origin matches Host, including Vite's port.
-      '/api': { target: `http://127.0.0.1:${backendPort}`, changeOrigin: false },
+      '/api': { target: `http://127.0.0.1:${backendPort}`, changeOrigin: false, ws: true },
       '/media': `http://127.0.0.1:${backendPort}`,
       '/ws': {
         target: `ws://127.0.0.1:${backendPort}`,
