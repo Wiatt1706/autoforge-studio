@@ -13,7 +13,7 @@ on:
       notes:
         description: "Release changelog summary"
         required: false
-        default: "Runfold Studio 双端正式发行版（Windows 安装包 + Android 伴侣 APK）"
+        default: "Runfold Studio 双端正式发行版（Windows 安装包 + Android 移动工作台 APK）"
 
 permissions:
   contents: write
@@ -87,7 +87,11 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path packaging\bin | Out-Null
           $out = "packaging\bin\cloudflared.exe"
-          Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" -OutFile $out -UseBasicParsing
+          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/cloudflare/cloudflared/releases/latest"
+          $asset = $release.assets | Where-Object { $_.name -eq 'cloudflared-windows-amd64.exe' }
+          if ($asset.digest -notmatch '^sha256:[0-9a-f]{64}$') { throw 'Missing official cloudflared SHA-256' }
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $out -UseBasicParsing
+          if ("sha256:$((Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash)" -ne $asset.digest) { throw 'cloudflared checksum mismatch' }
           if ((Get-Item $out).Length -lt 5000000) { throw "Downloaded cloudflared.exe looks invalid!" }
           Write-Host "Bundled cloudflared.exe ($((Get-Item $out).Length) bytes)"
 
@@ -102,7 +106,7 @@ jobs:
           if (-not (Test-Path "dist\AutoForgeStudio\_internal\vcruntime140.dll")) { throw "Bundled vcruntime140.dll missing in _internal!" }
           $report = (Join-Path $PWD "selftest.txt")
           if (Test-Path $report) { Remove-Item $report -Force }
-          $p = Start-Process -FilePath $exe -ArgumentList "--self-test", "--self-test-out", $report -Wait -PassThru
+          $p = Start-Process -FilePath $exe -ArgumentList "--self-test", "--self-test-out", $report -WindowStyle Hidden -Wait -PassThru
           if (Test-Path $report) { Get-Content $report -Raw | Write-Host }
           if ($p.ExitCode -ne 0) { throw "AutoForgeStudio.exe --self-test failed with code $($p.ExitCode)" }
           Remove-Item $report -Force -ErrorAction SilentlyContinue
@@ -245,7 +249,7 @@ jobs:
             echo "ERROR: No release APK produced!"
             exit 1
           fi
-          APK_OUT="dist-release/AutoForge-Companion-${VER}.apk"
+          APK_OUT="dist-release/Runfold-Mobile-${VER}.apk"
           cp "$APK_SRC" "$APK_OUT"
 
           # Verify APK contains bundled web SPA & is validly signed for real Android installation
@@ -264,7 +268,7 @@ jobs:
         with:
           name: android-apk
           path: |
-            dist-release/AutoForge-Companion-*.apk
+            dist-release/Runfold-Mobile-*.apk
             dist-release/android.sha256
             dist-release/android.size
 
@@ -308,7 +312,7 @@ jobs:
           assets_dir = Path("release-assets")
 
           win_name = f"AutoForge-Studio-Setup-{ver}.exe"
-          apk_name = f"AutoForge-Companion-{ver}.apk"
+          apk_name = f"Runfold-Mobile-{ver}.apk"
           win_sha = (assets_dir / "windows.sha256").read_text().strip()
           win_size = int((assets_dir / "windows.size").read_text().strip() or "0")
           apk_sha = (assets_dir / "android.sha256").read_text().strip()
@@ -323,7 +327,7 @@ jobs:
               except Exception:
                   notes = ""
           if not notes:
-              notes = f"Runfold Studio v{ver} 双端正式发布（Windows 安装包 + Android 伴侣 APK）。"
+              notes = f"Runfold Studio v{ver} 双端正式发布（Windows 安装包 + Android 移动工作台 APK）。"
 
           manifest = {
               "version": ver,
@@ -359,5 +363,5 @@ jobs:
           body_path: release-assets/RELEASE_NOTES.md
           files: |
             release-assets/AutoForge-Studio-Setup-*.exe
-            release-assets/AutoForge-Companion-*.apk
+            release-assets/Runfold-Mobile-*.apk
             release-assets/latest.json

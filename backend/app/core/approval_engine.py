@@ -31,16 +31,27 @@ class ApprovalManager:
         if self._broadcaster:
             self._broadcaster.emit(evt, data)
 
-    def _send_push_notification(self, approval: dict[str, Any], override_url: str = "") -> None:
+    def notify_assistance(self, message: str) -> None:
+        # No workflow data, access link, PIN, desktop screenshot or session token.
+        self._send_push_notification({"title": "流程等待协助", "prompt": message}, assistance=True)
+
+    def _send_push_notification(self, approval: dict[str, Any], override_url: str = "", *, assistance: bool = False) -> None:
         cfg = db.get_global_config()
         url = (override_url or cfg.notify_webhook_url or "").strip()
         if not url:
             return
         wtype = cfg.notify_webhook_type or "generic"
-        from app.core.tunnel_engine import tunnel_manager
-        mobile_link, _ = tunnel_manager.get_best_mobile_url()
-        title = f"Runfold 待审批：{approval['title']}"
-        body = f"流程「{approval['workflow_name']}」需要你的处理：{approval.get('prompt') or approval['title']}\n客户端地址：{mobile_link}"
+        if assistance:
+            mobile_link = ""
+            title = "Runfold · 流程等待协助"
+            body = f"{approval['prompt']}。请打开移动工作台查看。"
+        else:
+            from app.core.tunnel_engine import tunnel_manager
+            from app.core.relay_client import relay_client
+            # Keep the pairing PIN out of third-party notification history.
+            mobile_link = (relay_client.get_mobile_url() or tunnel_manager.get_best_mobile_url()[0]).split("?", 1)[0]
+            title = f"Runfold 待审批：{approval['title']}"
+            body = f"流程「{approval['workflow_name']}」需要你的处理：{approval.get('prompt') or approval['title']}\n客户端地址：{mobile_link}"
 
         def _send():
             try:
@@ -59,7 +70,7 @@ class ApprovalManager:
                         client.post(
                             url,
                             json={
-                                "event": "approval_created",
+                                "event": "assist_created" if assistance else "approval_created",
                                 "title": title,
                                 "body": body,
                                 "mobile_url": mobile_link,

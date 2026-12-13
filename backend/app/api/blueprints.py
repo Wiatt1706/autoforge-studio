@@ -20,7 +20,7 @@ STANDARD_BLUEPRINTS: list[dict[str, Any]] = [
         "capabilities": ["CDP 网页接管", "加密凭据库", "远程截图反馈", "DOM 校验"],
         "highlights": [
             "零明文密码：登录凭据直接引用 {{secret.demo_web_password}} 本地 Fernet 加密库",
-            "远程人机闭环：截图仅发送关键局部区域到手机伴侣端，回复后自动反写输入框",
+            "远程人机闭环：截图仅发送关键局部区域到移动工作台，回复后自动反写输入框",
             "断点容错：登录完成后自动提取页面元素文本校验结果，失败自动截屏留证",
         ],
         "usage_tips": [
@@ -630,7 +630,7 @@ record = {
 }
 ctx.vars["collected_record"] = record
 
-# 4. 可选：推送到手机伴侣端人工复核后再写入数据池
+# 4. 可选：推送到移动工作台人工复核后再写入数据池
 approved = True
 if NEED_MOBILE_CONFIRM:
     ctx.log("📱 挂起等待手机客户端复核确认...")

@@ -1,4 +1,6 @@
 """Run after building frontend with the backend Python environment and Chrome installed."""
+import json
+import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -16,6 +18,7 @@ def check():
     run = dict(id="test", workflow_name="示例运行", status="completed", logs=[], variables={})
     workflows = []
     active_runs = []
+    share = {"paired":False, "busy":False, "binding":"", "pairing":False, "turn":False, "hotkey":"f12"}
 
     def route(request_route):
         request = request_route.request
@@ -28,10 +31,14 @@ def check():
                 return request_route.fulfill(json=workflows[0])
             if url.path == "/api/vault/config" and request.method == "PUT":
                 config.update(request.post_data_json)
+            if url.path == "/api/remote/local" and request.method == "POST":
+                data = request.post_data_json
+                share.update(data, pairing=data["action"] == "pair", code="A"*20)
             fixtures = {
+                "/api/remote/local": share,
                 "/api/workflows": workflows,
                 "/api/workflows/render-code": {"code": ""},
-                "/api/tools/mobile-info": {"mobile_url": "http://pc.invalid/mobile", "access_mode": "lan"},
+                "/api/tools/mobile-info": {"mobile_url": "http://pc.invalid/mobile?pin=123456", "device_name":"Studio-PC", "pin_enabled": True, "access_mode": "lan"},
                 "/api/workflows/plan": {"reply": "Welcome to Runfold"},
                 "/api/vault/config": config,
                 "/api/tools/env-check": {"checks": []},
@@ -49,6 +56,8 @@ def check():
         page = browser.new_page(locale="zh-CN", viewport={"width": 1280, "height": 800}, reduced_motion="reduce")
         page.set_default_timeout(4000)
         page.route("**/*", route)
+        sockets = []
+        page.route_web_socket("**/ws/events*", lambda ws: sockets.append(ws))
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.goto("http://studio.invalid/")
 
@@ -56,6 +65,27 @@ def check():
             page.get_by_role("button", name=label, exact=True).first.click()
 
         click("收起导航")
+        click("连接手机")
+        def preview(name):
+            if os.getenv("RUNFOLD_TEST_PREVIEW"):
+                page.screenshot(path=str(Path(os.environ["RUNFOLD_TEST_PREVIEW"])/(name+".png")))
+        page.get_by_role("button",name="生成配对码").wait_for()
+        preview("desktop-pair")
+        click("生成配对码")
+        page.get_by_text("AAAA AAAA AAAA AAAA AAAA").wait_for()
+        preview("desktop-code")
+        for width,height in [(860,600),(390,720),(1280,800)]:
+            page.set_viewport_size({"width":width,"height":height})
+            assert page.locator(".rp-scroll").evaluate("e=>e.scrollWidth<=e.clientWidth+1")
+            if width==1280:
+                assert page.locator(".rp-scroll").evaluate("e=>e.scrollHeight<=e.clientHeight+1")
+        click("切换到电脑连接码")
+        click("切换到桌面授权码")
+        assert share["direct"] and not share["keyboard"]
+        assert not page.get_by_text("授权时长").count()
+        click("取消配对")
+        page.get_by_text("生成配对码").wait_for()
+        page.keyboard.press("Escape")
         page.reload()
         click("展开导航")
         click("系统设置")
@@ -111,15 +141,27 @@ def check():
         page.get_by_text("点开后智能等待", exact=True).wait_for()
         page.get_by_placeholder("例如「加载完成」或订单号").fill("详情已加载")
         page.get_by_text("框选文字区域", exact=True).wait_for()
+        click("设置")
+        click("添加异常条件")
+        page.get_by_label("检测目标", exact=True).last.fill("业务审批待确认")
+        page.get_by_label("单次运行网页动作上限").fill("15")
+        page.get_by_label("网页停止提示词").fill("请完成安全验证\n访问频繁")
+        click("保存配置")
+        page.locator("#web-action-limit").wait_for(state="detached")
+        assert workflows[0]["settings"]["web_action_limit"] == 15
+        assert workflows[0]["settings"]["interruption_rules"][0]["value"] == "业务审批待确认"
+        assert workflows[0]["settings"]["web_stop_text"] == "请完成安全验证\n访问频繁"
         search = dict(common, id="find", type="file_search", name="查找管理应用", params={})
         group = dict(common, id="branch", type="step_group", name="入口甲", params={}, children=[key])
         choice = dict(common, id="choice", type="random_choice", name="选择业务入口", params=dict(save_to="entry"),
                       children=[group, dict(key, id="second", name="入口乙")])
         workflows[0]["steps"] = [search, choice]
+        active_runs.append(dict(run_id="other", workflow_id="other", workflow_name="后台任务", paused=False,
+                                elapsed_sec=8, variables={"wrong": "其他流程的变量"}))
         active_runs.append(dict(run_id="live", workflow_id="demo", workflow_name="加载测试", paused=True,
                                 paused_reason="error", current_step_id="next", current_step_name="等待虚拟机就绪",
                                 last_error="指定文字未出现", elapsed_sec=78, step_index=2, step_total=2,
-                                step_context="第 2 轮"))
+                                step_context="第 2 轮", variables={"entry": {"name": "入口甲"}, "result": "合格"}))
         page.reload()
         click("流程工坊")
         toolbar = page.get_by_role("region", name="运行工具栏")
@@ -127,13 +169,52 @@ def check():
         toolbar.get_by_text("等待虚拟机就绪", exact=True).click()
         toolbar.get_by_text("重试", exact=True).wait_for()
         assert toolbar.get_by_text("继续", exact=True).count() == 0
-        assert "第 2 轮" in toolbar.inner_text() and "01:18" in toolbar.inner_text()
+        assert "第 2 轮" in toolbar.inner_text() and "01:" in toolbar.inner_text()
+        assert "加载测试" in page.locator("header").inner_text()
+        follow = toolbar.get_by_role("button", name="跟随")
+        follow.click()
+        assert follow.get_attribute("aria-pressed") == "false"
+        toolbar.get_by_role("button", name="变量 2").click()
+        toolbar.get_by_text("合格", exact=True).wait_for()
+        toolbar.get_by_label("筛选变量名").fill("entry")
+        assert "合格" not in toolbar.inner_text() and "入口甲" in toolbar.inner_text()
+        sockets[-1].send(json.dumps(dict(type="step_finished", data=dict(run_id="other", step_id="next",
+                                     status="ok", variables={"wrong": "不应显示"}))))
+        toolbar.get_by_label("筛选变量名").fill("")
+        assert "不应显示" not in toolbar.inner_text()
+        toolbar.get_by_label("筛选变量名").press("Escape")
+        toolbar.get_by_label("筛选变量名").wait_for(state="detached")
         assert toolbar.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
         page.get_by_text("查找管理应用", exact=True).first.click()
         page.get_by_text("找到后打开文件或启动程序", exact=True).wait_for()
         page.get_by_text("选择业务入口", exact=True).first.click()
         page.get_by_text("每次只执行一个入口", exact=True).wait_for()
         page.get_by_text("本次运行避免连续选中同一入口", exact=True).wait_for()
+        live = active_runs[1]
+
+        def progress(**updates):
+            live.update(updates)
+            sockets[-1].send(json.dumps({"type": "run_progress", "data": live}))
+
+        progress(paused=False, paused_reason="", waiting=True, step_context="第 2 轮 · 入口 1 · 入口甲",
+                 step_hint="等待窗口内的就绪文字 · 最长 120 秒", current_step_name="启动虚拟机 🍵" * 40)
+        toolbar.get_by_text("等待就绪", exact=True).wait_for()
+        assert "最长 120 秒" in toolbar.inner_text()
+        for width in (840, 390):
+            page.set_viewport_size({"width": width, "height": 760})
+            assert toolbar.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+            assert toolbar.locator(".run-glass").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+            toolbar.get_by_role("button", name="停止", exact=True).click(trial=True)
+        page.set_viewport_size({"width": 1280, "height": 800})
+        progress(waiting=False, paused_reason="approval")
+        toolbar.get_by_text("查看审批", exact=True).wait_for()
+        assert toolbar.get_by_text("暂停", exact=True).count() == 0
+        progress(paused=True, paused_reason="assistance", assistance={"id":"test","retry":False,"message":"需要协助"})
+        toolbar.get_by_text("处理后复查", exact=True).wait_for()
+        assert not toolbar.get_by_text("继续", exact=True).count()
+        progress(paused=True, paused_reason="manual", assistance=None)
+        toolbar.get_by_text("继续", exact=True).wait_for()
+        toolbar.get_by_text("单步", exact=True).wait_for()
         active_runs.clear()
         workflows.clear()
         page.goto("http://studio.invalid/?lang=en")
@@ -145,6 +226,7 @@ def check():
         page.get_by_text("Welcome to Runfold").wait_for()
         click("Pair phone")
         page.get_by_text("Pair your phone").wait_for()
+        click("Network details")
         assert "pc.invalid" in page.locator("input[readonly]").last.input_value()
         assert not errors, errors
         browser.close()

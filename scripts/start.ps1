@@ -1,11 +1,29 @@
 ﻿param(
-    [int]$Port = 18766,
+    [Parameter(Position=0)]
+    [ValidateSet("start","dev","restart","stop","dev-stop","dev-restart","admin","tray","static")]
+    [string]$Action = "start",
+    [Alias("BackendPort")][ValidateRange(1,65535)][int]$Port = 18766,
+    [ValidateRange(1,65535)][int]$FrontendPort = 5173,
     [switch]$NoBrowser,
     [switch]$Tray,
     [switch]$Admin,
-    [switch]$AppWindow = $true
+    [switch]$AppWindow = $true,
+    [switch]$Restart,
+    [switch]$Stop,
+    [switch]$BackendOnly,
+    [switch]$FrontendOnly,
+    [switch]$NoReload
 )
 
+$Admin = $Admin -or $Action -eq "admin"
+$Tray = $Tray -or $Action -eq "tray"
+$Stop = $Stop -or $Action -in @("stop","dev-stop")
+$Restart = $Restart -or $Action -in @("restart","dev-restart")
+$static = $Tray -or $Action -eq "static"
+if ($Stop -and $Restart) { throw "不能同时停止和重启" }
+if ($BackendOnly -and $FrontendOnly) { throw "请选择一个服务" }
+if ($static -and ($Restart -or $Stop -or $FrontendOnly -or $BackendOnly)) { throw "静态和托盘模式不支持开发服务参数" }
+if (!$static -and $Port -eq $FrontendPort) { throw "前后端端口不能相同" }
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $BackendDir = Join-Path $Root "backend"
@@ -16,7 +34,11 @@ $VenvPythonW = Join-Path $VenvDir "Scripts\pythonw.exe"
 if ($Admin) {
     $isAdm = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     if (-not $isAdm) {
-        Start-Process powershell -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Port $Port"
+        $options = @($Action, "-Port", $Port, "-FrontendPort", $FrontendPort)
+        foreach ($key in "NoBrowser","Tray","Restart","Stop","BackendOnly","FrontendOnly","NoReload") {
+            if (Get-Variable -Name $key -ValueOnly) { $options += "-$key" }
+        }
+        Start-Process powershell -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" $options"
         exit 0
     }
 }
@@ -43,7 +65,8 @@ function Find-SystemPython {
     throw "未检测到可用的 Python 3.10+ 环境。推荐直接下载官网免安装 Windows .exe 安装包，或安装 Python 3.10~3.14 后重试。"
 }
 
-if (-not (Test-Path $VenvPython)) {
+function Initialize-Backend {
+    if (Test-Path $VenvPython) { return }
     $SysPy = Find-SystemPython
     $PyVer = (& $SysPy -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}')")
     Write-Host "[Runfold] 使用 Python $PyVer 初始化独立虚拟环境..." -ForegroundColor Cyan
@@ -60,7 +83,7 @@ if (-not (Test-Path $VenvPython)) {
             "apscheduler>=3.10.4", "croniter>=3.0.3", "mss>=9.0.1", "pillow>=11.0.0",
             "numpy", "opencv-python>=4.10.0", "uiautomation>=2.0.20", "pynput>=1.7.7",
             "playwright>=1.49.0", "httpx>=0.27.2", "cryptography>=43.0.0",
-            "psutil>=6.0.0", "python-multipart>=0.0.12"
+            "psutil>=6.0.0", "python-multipart>=0.0.12", "aiortc>=1.14,<2"
         )
         & $VenvPython -m pip install --prefer-binary @corePkgs
         if ($LASTEXITCODE -ne 0) { throw "核心依赖安装失败，请检查网络连接或使用官网 .exe 免配置安装包。" }
@@ -69,11 +92,229 @@ if (-not (Test-Path $VenvPython)) {
     }
 }
 
+function Resolve-NodeExe {
+    # 优先使用 PATH 中可用的、版本 >= 18 的 node；否则扫描 nvm 目录挑选最高版本
+    $cmd = Get-Command node -ErrorAction SilentlyContinue
+    if ($cmd) {
+        $ver = (& $cmd.Source --version) 2>$null
+        if ($ver -match '^v(\d+)' -and [int]$Matches[1] -ge 18) { return $cmd.Source }
+    }
+    $roots = @($env:NVM_HOME, "$env:APPDATA\nvm", "$env:ProgramFiles\nvm", "D:\shenbo\Setup\nvm") |
+        Where-Object { $_ -and (Test-Path $_) }
+    $best = $null
+    $bestMajor = 0
+    foreach ($r in $roots) {
+        foreach ($d in (Get-ChildItem $r -Directory -ErrorAction SilentlyContinue)) {
+            $exe = Join-Path $d.FullName "node.exe"
+            if (Test-Path $exe) {
+                $v = (& $exe --version) 2>$null
+                if ($v -match '^v(\d+)') {
+                    $m = [int]$Matches[1]
+                    if ($m -ge 18 -and $m -gt $bestMajor) { $best = $exe; $bestMajor = $m }
+                }
+            }
+        }
+    }
+    return $best
+}
+
+function Test-Listening([int]$Number) {
+    return [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners().Port -contains $Number
+}
+
+$RunDir = Join-Path $Root ".runfold"
+$FrontendDir = Join-Path $Root "frontend"
+$Vite = Join-Path $FrontendDir "node_modules\vite\bin\vite.js"
+
+function Get-ManagedProcess($Service) {
+    if (!(Test-Path $Service.State)) { return }
+    $record = Get-Content -LiteralPath $Service.State -Raw -Encoding UTF8 | ConvertFrom-Json
+    $proc = Get-Process -Id $record.id -ErrorAction SilentlyContinue
+    if (!$proc -or $proc.StartTime.ToUniversalTime().Ticks -ne $record.created) { return }
+    $info = Get-CimInstance Win32_Process -Filter "ProcessId=$($proc.Id)"
+    $markers = @($Service.Marker)
+    if ($Service.Name -eq "backend") {
+        $markers = @((Join-Path $PSScriptRoot "_api_watch.py"), "--app-dir `"$BackendDir`"")
+    }
+    if (!$info -or !$info.CommandLine -or !($markers | Where-Object { $info.CommandLine.Contains($_) }) -or
+        $info.CommandLine -notmatch ("--port " + $Service.Port + "( |$)")) {
+        throw "无法确认 $($Service.Name) 进程归属，已取消操作。请检查权限和 $($Service.State)"
+    }
+    return $proc
+}
+
+function Get-LegacyBackend($Service) {
+    # Older launchers did not write state. Verify the listener AND its venv
+    # launcher before replacing it. Another checkout may serve the same API.
+    $listeners = @(Get-NetTCPConnection -LocalPort $Service.Port -State Listen -ErrorAction SilentlyContinue)
+    if ($listeners.Count -ne 1) { return }
+    $owner = Get-CimInstance Win32_Process -Filter "ProcessId=$($listeners[0].OwningProcess)"
+    if (!$owner -or $owner.Name -ne "python.exe") { return }
+    $suffix = " -m uvicorn main:app --host 0.0.0.0 --port $($Service.Port)"
+    if ($owner.CommandLine -notin @("`"$($owner.ExecutablePath)`"$suffix", "$($owner.ExecutablePath)$suffix")) { return }
+    $launcher = Get-CimInstance Win32_Process -Filter "ProcessId=$($owner.ParentProcessId)"
+    if (!$launcher -or $launcher.ExecutablePath -ne $VenvPython -or
+        $launcher.CreationDate -gt $owner.CreationDate -or
+        $launcher.CommandLine -notin @("`"$VenvPython`"$suffix", "$VenvPython$suffix")) { return }
+    $proc = Get-Process -Id $launcher.ProcessId -ErrorAction SilentlyContinue
+    if (!$proc) { return }
+    try {
+        $health = Invoke-RestMethod -Uri $Service.Probe -UseBasicParsing -TimeoutSec 3
+        if ($health.engine -ne "Runfold Studio" -or $health.port -ne $Service.Port -or $health.is_frozen) { return }
+    } catch { return }
+    return $proc
+}
+
+function Get-ServiceTree($Process) {
+    if ($Process.HasExited) { return }
+    $Process
+    # Only follow the venv launcher, Uvicorn worker and Vite's esbuild helper.
+    # Browsers and other applications opened by workflows must survive a restart.
+    $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($Process.Id)" |
+        Where-Object { ($_.Name -eq "python.exe" -and $_.CommandLine -match "uvicorn main:app|_api_watch\.py|multiprocessing\.spawn") -or
+                       ($_.Name -eq "esbuild.exe" -and $_.CommandLine -match "--service=") } |
+        ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue })
+    foreach ($child in $children) { Get-ServiceTree $child }
+}
+
+function Stop-ServiceProcess($Process) {
+    # Snapshot before closing the venv launcher: its console can exit with it.
+    $tree = @(Get-ServiceTree $Process)
+    foreach ($item in $tree) {
+        if (!$item.HasExited) {
+            try { $item.Kill() } catch { if (!$item.HasExited) { throw } }
+            if (!$item.WaitForExit(5000)) { throw "进程 $($item.Id) 未退出" }
+        }
+    }
+}
+
+function Wait-Ready($Service) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(60)
+    while (!$Service.Process.HasExited -and [DateTime]::UtcNow -lt $deadline) {
+        try {
+            $response = Invoke-WebRequest -Uri $Service.Probe -UseBasicParsing -TimeoutSec 2
+            if ($Service.Name -eq "frontend") {
+                if ($response.Content -match "/@vite/client") { return }
+            } elseif (($response.Content | ConvertFrom-Json).engine -eq "Runfold Studio") { return }
+        } catch {}
+        Start-Sleep -Milliseconds 300
+    }
+    throw "$($Service.Name) 未就绪，请检查 $($Service.Log) 或执行 restart"
+}
+
+function Invoke-Development {
+    $services = @()
+    $url = "http://127.0.0.1:$Port"
+    if (!$FrontendOnly) {
+        $env:AUTOFORGE_PORT = "$Port"
+        $env:AUTOFORGE_VITE_PORT = if (!$BackendOnly) { "$FrontendPort" }
+        $marker = Join-Path $PSScriptRoot "_api_watch.py"
+        $arguments = "`"$marker`" --port $Port"
+        if ($NoReload) {
+            $marker = "--app-dir `"$BackendDir`""
+            $arguments = "-m uvicorn main:app $marker --host 0.0.0.0 --port $Port"
+        }
+        $services += @{
+            Name="backend"; Port=$Port; Dir=$BackendDir; Exe=$VenvPython; Peer=$env:AUTOFORGE_VITE_PORT
+            Args=$arguments; Marker=$marker; Probe="$url/api/health"
+        }
+    }
+    if (!$BackendOnly) {
+        $env:VITE_BACKEND_PORT = "$Port"
+        $url = "http://127.0.0.1:$FrontendPort"
+        $services += @{
+            Name="frontend"; Port=$FrontendPort; Dir=$FrontendDir; Marker=$Vite; Peer=$env:VITE_BACKEND_PORT
+            Args="`"$Vite`" --port $FrontendPort --strictPort"; Probe="$url/"
+        }
+    }
+    foreach ($svc in $services) {
+        $prefix = Join-Path $RunDir "$($svc.Name)-$($svc.Port)"
+        $svc.State = "$prefix.json"
+        $svc.Log = "$prefix.err.log"
+        $svc.Output = "$prefix.out.log"
+        $svc.Process = Get-ManagedProcess $svc
+        if ($Stop) { continue }
+        if (!$svc.Process -and $svc.Name -eq "backend" -and (Test-Listening $svc.Port)) {
+            $svc.Process = Get-LegacyBackend $svc
+            $svc.Legacy = [bool]$svc.Process
+        }
+        if (!$svc.Process -and (Test-Listening $svc.Port)) {
+            throw "端口 $($svc.Port) 被其他服务占用。请先关闭旧服务或指定 -Port 和 -FrontendPort，未结束任何进程。"
+        }
+        if ($svc.Process -and !$Restart -and !$svc.Legacy) {
+            $saved = Get-Content $svc.State -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($saved.args -ne $svc.Args -or $saved.peer -ne $svc.Peer) {
+                throw "运行配置不同，请使用 restart 切换配置。"
+            }
+        }
+    }
+    if (!$Stop) {
+        if (!$FrontendOnly) { Initialize-Backend }
+        if (!$BackendOnly) {
+            $node = Resolve-NodeExe
+            if (!$node) { throw "需要 Node.js 18+" }
+            $services[-1].Exe = $node
+            $env:Path = "$(Split-Path $node);$env:Path"
+            if (!(Test-Path $Vite)) {
+                Push-Location $FrontendDir
+                try {
+                    & pnpm.cmd install --frozen-lockfile
+                    if ($LASTEXITCODE -ne 0) { throw "前端依赖安装失败" }
+                } finally { Pop-Location }
+            }
+        }
+    }
+    foreach ($svc in $services) {
+        if ($svc.Process -and ($Stop -or $Restart -or $svc.Legacy)) {
+            if ($svc.Legacy) {
+                $active = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/runs/active" -UseBasicParsing -TimeoutSec 3
+                if ($active) { throw "旧版工作台仍在执行任务，请等待任务结束后再启动开发环境。" }
+                Write-Host "已确认旧版后端属于当前项目，正在切换到开发模式..."
+            }
+            Stop-ServiceProcess $svc.Process
+            $svc.Process = $null
+            for ($i=0; $i -lt 50 -and (Test-Listening $svc.Port); $i++) { Start-Sleep -Milliseconds 200 }
+            if (Test-Listening $svc.Port) { throw "端口 $($svc.Port) 未释放，请检查占用进程。" }
+        }
+    }
+    if ($Stop) { Write-Host "所选开发服务已停止（仅管理本项目启动的实例）"; return }
+    $started = @()
+    try {
+        foreach ($svc in $services) {
+            if (!$svc.Process) {
+                $svc.Process = Start-Process -FilePath $svc.Exe -ArgumentList $svc.Args -WorkingDirectory $svc.Dir -WindowStyle Hidden -PassThru -RedirectStandardError $svc.Log -RedirectStandardOutput $svc.Output
+                $started += $svc.Process
+                @{ id=$svc.Process.Id; created=$svc.Process.StartTime.ToUniversalTime().Ticks
+                   args=$svc.Args; peer=$svc.Peer } |
+                    ConvertTo-Json | Set-Content -LiteralPath $svc.State -Encoding UTF8
+            } else { Write-Host "复用 $($svc.Name)" }
+            Wait-Ready $svc
+            Write-Host "$($svc.Name) 已就绪，PID $($svc.Process.Id)，端口 $($svc.Port)"
+        }
+    } catch {
+        foreach ($proc in $started) { Stop-ServiceProcess $proc }
+        throw
+    }
+    Write-Host "Runfold Studio $url  日志 $RunDir"
+    if (!$NoBrowser -and !$BackendOnly) { Start-Process $url }
+}
+
+if (!$static) {
+    [IO.Directory]::CreateDirectory($RunDir) | Out-Null
+    try {
+        $lock = [IO.File]::Open((Join-Path $RunDir "dev.lock"), "OpenOrCreate", "ReadWrite", "None")
+    } catch [IO.IOException] { throw "另一个启动或停止操作正在执行，请稍后重试。" }
+    try { Invoke-Development } finally { $lock.Dispose() }
+    exit 0
+}
+
+Initialize-Backend
 $env:AUTOFORGE_VITE_PORT = $null
 & (Join-Path $PSScriptRoot "ensure-frontend.ps1")
 $env:AUTOFORGE_PORT = "$Port"
 $Url = "http://127.0.0.1:$Port"
 
+if ($Tray -and (Test-Listening $Port)) { throw "端口 $Port 已被占用，请先停止现有服务" }
 if ($Tray) {
     $entry = Join-Path $BackendDir "desktop_entry.py"
     $exe = if (Test-Path $VenvPythonW) { $VenvPythonW } else { $VenvPython }
@@ -83,7 +324,7 @@ if ($Tray) {
 
 # Reuse a running Studio service. Never terminate an unrelated port owner.
 $reuseStudio = $false
-if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) {
+if (Test-Listening $Port) {
     try {
         $health = Invoke-RestMethod -Uri "$Url/api/health" -TimeoutSec 3 -UseBasicParsing
         $reuseStudio = $health.engine -eq "Runfold Studio"

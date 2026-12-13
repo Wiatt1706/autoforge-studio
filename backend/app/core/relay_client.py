@@ -13,6 +13,7 @@ from urllib.parse import urlencode, urlparse
 import httpx
 
 from app.config import SERVER_PORT
+from app.core.mobile_events import MobileOutbox
 from app.database import db
 
 
@@ -52,6 +53,7 @@ class CloudRelayClient:
         self._stop_ev = threading.Event()
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._ws: Any = None
+        self._events: MobileOutbox | None = None
         self._connected = False
         self._relay_ws_url = ""
         self._relay_http_base = ""
@@ -59,6 +61,23 @@ class CloudRelayClient:
         self._device_name = ""
         self._last_error = ""
         self._connected_at = 0.0
+        self._turn: dict = {}
+
+    def media_server(self) -> dict | None:
+        with self._lock:
+            if (self._connected and self._relay_ws_url.startswith("wss://")
+                    and self._turn.get("expires", 0) > time.time() + 60):
+                return {k: self._turn[k] for k in ("urls", "username", "credential")}
+        return None
+
+    @staticmethod
+    def _parse_turn(data: Any) -> dict:
+        if (isinstance(data, dict) and type(data.get("expires")) is int
+                and isinstance(data.get("urls"), list) and 0 < len(data["urls"]) <= 8
+                and all(isinstance(u, str) and u.startswith(("turn:", "turns:")) for u in data["urls"])
+                and all(isinstance(data.get(k), str) and data[k] for k in ("username", "credential"))):
+            return data
+        return {}
 
     def status(self) -> dict[str, Any]:
         dev_id, dev_name = ensure_device_identity()
@@ -66,7 +85,7 @@ class CloudRelayClient:
         with self._lock:
             public_base = f"{self._relay_http_base}/d/{dev_id}" if (self._connected and self._relay_http_base) else ""
             pin = (cfg.mobile_pin or "").strip()
-            mobile_url = f"{public_base}/mobile" + (f"?pin={pin}" if pin else "") if public_base else ""
+            mobile_url = f"{public_base}/mobile" + ("?" + urlencode({"pin":pin}) if pin else "") if public_base else ""
             return {
                 "running": bool(self._thread and self._thread.is_alive() and not self._stop_ev.is_set()),
                 "connected": self._connected,
@@ -84,6 +103,7 @@ class CloudRelayClient:
         return st["mobile_url"] if st["connected"] and st["mobile_url"] else None
 
     def start(self, relay_url: Optional[str] = None, secret: Optional[str] = None) -> dict[str, Any]:
+        dev_id, dev_name = ensure_device_identity()
         cfg = db.get_global_config()
         target_url = (relay_url if relay_url is not None else cfg.cloud_relay_url or "").strip().rstrip("/")
         if not target_url:
@@ -98,7 +118,6 @@ class CloudRelayClient:
         if not target_url.endswith("/ws/device"):
             target_url = target_url + "/ws/device"
 
-        dev_id, dev_name = ensure_device_identity()
         # Auto-generate 6-digit PIN when exposing to cloud relay for security!
         changed = False
         if cfg.cloud_relay_url != target_url:
@@ -113,9 +132,9 @@ class CloudRelayClient:
         if changed:
             db.save_global_config(cfg)
 
-        self.stop()
         with self._lock:
-            self._stop_ev.clear()
+            self._stop_locked()
+            self._stop_ev = threading.Event()
             self._relay_ws_url = target_url
             self._relay_http_base = _ws_to_http_base(target_url)
             self._device_id = dev_id
@@ -123,100 +142,128 @@ class CloudRelayClient:
             self._last_error = ""
             self._thread = threading.Thread(
                 target=self._run_loop,
-                args=(target_url, dev_id, dev_name, cfg.cloud_relay_secret or ""),
+                args=(target_url, dev_id, dev_name, cfg.cloud_relay_secret or "", self._stop_ev),
                 daemon=True,
                 name="AutoForgeCloudRelay",
             )
             self._thread.start()
 
-        # Wait briefly (up to 2.5s) to report immediate handshake state cleanly
-        deadline = time.time() + 2.5
-        while time.time() < deadline:
-            if self._connected or self._last_error:
-                break
-            time.sleep(0.08)
         return self.status()
 
     def stop(self) -> dict[str, Any]:
+        with self._lock:
+            self._stop_locked()
+        return self.status()
+
+    def _stop_locked(self) -> None:
         self._stop_ev.set()
         loop = self._loop
         ws = self._ws
-        if loop and ws:
+        if loop and ws and not loop.is_closed():
             try:
-                asyncio.run_coroutine_threadsafe(ws.close(), loop)
+                loop.call_soon_threadsafe(lambda: asyncio.create_task(ws.close()))
             except Exception:
                 pass
-        with self._lock:
-            self._connected = False
-            self._ws = None
-        return self.status()
+        self._connected = False
+        self._ws = self._loop = None
+        self._events = None
+        self._turn = {}
+        self._last_error = ""
 
     def forward_event(self, event_type: str, payload: dict[str, Any]) -> None:
-        loop = self._loop
-        ws = self._ws
-        if not self._connected or not loop or not ws:
-            return
-        frame = json.dumps({"type": "event", "payload": {"type": event_type, "data": payload}}, ensure_ascii=False, default=str)
-        try:
-            asyncio.run_coroutine_threadsafe(ws.send(frame), loop)
-        except Exception:
-            pass
+        events = self._events
+        if self._connected and events:
+            events.post(event_type, payload)
 
-    def _run_loop(self, base_ws_url: str, dev_id: str, dev_name: str, secret: str) -> None:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        self._loop = loop
-        try:
-            loop.run_until_complete(self._connect_forever(base_ws_url, dev_id, dev_name, secret))
-        finally:
-            self._loop = None
-            loop.close()
+    def _run_loop(self, *args) -> None:
+        asyncio.run(self._connect_forever(*args))
 
-    async def _connect_forever(self, base_ws_url: str, dev_id: str, dev_name: str, secret: str) -> None:
+    async def _connect_forever(self, base_ws_url: str, dev_id: str, dev_name: str, secret: str,
+                               stop: threading.Event) -> None:
         import websockets
 
-        qs = urlencode({"name": dev_name, **({"secret": secret} if secret else {})})
+        qs = urlencode({"name": dev_name})
         full_ws = f"{base_ws_url}/{dev_id}?{qs}"
+        headers = {"X-Runfold-Relay-Key": secret} if secret else None
 
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{SERVER_PORT}", timeout=30.0, trust_env=False) as http_client:
-            while not self._stop_ev.is_set():
+            delay = 1
+            while not stop.is_set():
+                events = None
                 try:
-                    async with websockets.connect(full_ws, ping_interval=20, ping_timeout=15, max_size=16 * 1024 * 1024) as ws:
+                    async with websockets.connect(full_ws, additional_headers=headers, open_timeout=10,
+                                                  ping_interval=20, ping_timeout=15, max_size=16 * 1024 * 1024) as ws:
                         with self._lock:
+                            if stop.is_set():
+                                return
+                            self._loop = asyncio.get_running_loop()
                             self._ws = ws
+                        registration = json.loads(await asyncio.wait_for(ws.recv(), 10))
+                        if registration.get("type") != "registered" or registration.get("device_id") != dev_id:
+                            raise ValueError("registration")
+                        with self._lock:
+                            if stop.is_set():
+                                return
+                            self._turn = self._parse_turn(registration.get("turn"))
+                            events = MobileOutbox(ws.send, ws.close, relayed=True)
+                            self._events = events
                             self._connected = True
                             self._connected_at = time.time()
                             self._last_error = ""
-
-                        async for raw in ws:
-                            if self._stop_ev.is_set():
+                        delay = 1
+                        refresh = time.monotonic() + 300
+                        while not stop.is_set():
+                            if time.monotonic() >= refresh:
+                                await ws.send('{"type":"ping"}')
+                                refresh = time.monotonic() + 300
+                            try:
+                                raw = await asyncio.wait_for(ws.recv(), timeout=60)
+                            except asyncio.TimeoutError:
+                                continue
+                            if stop.is_set():
                                 break
                             try:
                                 msg = json.loads(raw)
                             except Exception:
                                 continue
-                            if msg.get("type") == "http_req":
+                            if msg.get("type") == "pong":
+                                with self._lock:
+                                    if not stop.is_set():
+                                        self._turn = self._parse_turn(msg.get("turn"))
+                            elif msg.get("type") == "http_req":
                                 asyncio.create_task(self._handle_http_req(ws, http_client, msg))
                 except Exception as e:
                     with self._lock:
-                        self._connected = False
-                        self._ws = None
-                        self._last_error = str(e)[:140]
-                    if self._stop_ev.is_set():
-                        break
-                    await asyncio.sleep(3.0)
+                        if stop.is_set():
+                            return
+                        if isinstance(e, ValueError):
+                            self._last_error = "设备注册未通过，请检查中继版本和设备标识"
+                        elif "403" in str(e) or "4403" in str(e):
+                            self._last_error = "中继认证失败，请检查中继密钥和服务版本"
+                        else:
+                            self._last_error = "中继连接中断，请检查地址、网络或代理，正在重连"
                 finally:
                     with self._lock:
-                        self._connected = False
-                        self._ws = None
+                        if not stop.is_set():
+                            self._connected = False
+                            self._turn = {}
+                            self._ws = None
+                            self._events = None
+                    if events:
+                        await events.close()
+                await asyncio.to_thread(stop.wait, delay)
+                delay = min(30, delay * 2)
 
     async def _handle_http_req(self, ws: Any, client: httpx.AsyncClient, msg: dict[str, Any]) -> None:
         req_id = msg.get("req_id", "")
         method = str(msg.get("method", "GET")).upper()
         path = str(msg.get("path", "/"))
+        if not path.startswith("/") or path.startswith("//") or "\\" in path:
+            return
         query = str(msg.get("query", ""))
         url = f"{path}?{query}" if query else path
         headers = dict(msg.get("headers") or {})
+        headers["X-Runfold-Relayed"] = "1"
         body_b64 = msg.get("body_b64") or ""
         body = base64.b64decode(body_b64) if body_b64 else b""
 

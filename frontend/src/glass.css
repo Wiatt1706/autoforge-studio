@@ -61,10 +61,8 @@
 .plan li:before {counter-increment:item;content:counter(item);position:absolute;left:0;font-size:12px;width:22px;text-align:center;border-radius:7px;background:#e1ebff;color:#2542be}
 .plan li span {margin-left:12px;color:#526183}
 .companion {background-image:linear-gradient(#ffffff40,#f4f7fbe8 72%),url('../public/optics.svg')}
-.companion .overview {background:linear-gradient(130deg,#ffffffb0,#ffffff42);padding-top:20px}
-.companion .overview>div,.companion main>div.bg-white {background:#ffffffb5;backdrop-filter:blur(24px);border:1px solid #fff}
+.companion main>div.bg-white {background:#ffffffb5;backdrop-filter:blur(24px);border:1px solid #fff}
 .companion>nav {margin-bottom:max(10px,env(safe-area-inset-bottom));width:min(94%,640px);border-radius:24px;padding:6px}
-.companion .overview h1 {letter-spacing:-.035em;font-size:24px}
 .companion main>div.bg-white {border-radius:22px;box-shadow:0 10px 26px #3757940c}
 .record-strip {background:linear-gradient(110deg,#f8fafff2,#dbe9ffdf);border-bottom:1px solid #ccdafa}
 @media(max-width:600px){
@@ -76,4 +74,67 @@
   .welcome p {font-size:13px}
   .chat[data-started=true] {padding-block:10px}
   .chat-top {min-height:38px}
+}
+
+/* The editor can lose width to either side panel independently of the viewport. */
+.run-strip {
+  --ink:#234bc9; --accent:#4166ee; --wash:228 237 255;
+  container:runstrip / inline-size;
+  flex:none;
+  padding:8px 12px;
+  background:linear-gradient(115deg, #eef4ff, #f7faff88 60%, #e7f2ff);
+  border-bottom:1px solid #dce5f4;
+}
+.run-strip[data-tone=waiting] { --ink:#6940b5; --accent:#8857df; --wash:238 231 255 }
+.run-strip[data-tone=paused] { --ink:#914806; --accent:#d7801a; --wash:255 241 214 }
+.run-strip[data-tone=error] { --ink:#b42336; --accent:#de4252; --wash:255 231 234 }
+.run-glass {
+  position:relative;
+  border:1px solid #fffffff2;
+  border-radius:15px;
+  overflow:hidden;
+  padding:10px 12px 12px;
+  background:linear-gradient(110deg,rgb(var(--wash) / .62),#ffffffbd 38%,#ffffff9c);
+  backdrop-filter:blur(24px) saturate(145%);
+  box-shadow:0 3px 12px #29466d0c, 0 0 0 1px #3952770c, inset 0 1px #fff;
+}
+.run-line { display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:12px; align-items:center }
+.run-status {
+  display:inline-flex;
+  align-items:center;
+  flex:none;
+  gap:5px;
+  padding:6px 9px;
+  border-radius:9px;
+  background:rgb(var(--wash));
+  color:var(--ink);
+  font-size:12px;
+  font-weight:650;
+}
+.run-controls { display:flex; align-items:center; flex-wrap:wrap; gap:5px }
+.run-controls button { border-radius:9px; height:30px }
+.run-message {
+  color:var(--ink);
+  background:rgb(var(--wash) / .65);
+  border-radius:8px;
+  margin-top:8px;
+  padding:6px 10px;
+  max-height:70px;
+  overflow:auto;
+  overflow-wrap:anywhere;
+  white-space:pre-wrap;
+  user-select:text;
+  font-size:12px;
+}
+.run-track { position:absolute; inset:auto 0 0; height:3px; background:#dbe5f3a8 }
+.run-track div { height:100%; background:var(--accent); transition:width .2s ease-out }
+@container runstrip (max-width: 780px) {
+  .run-line { grid-template-columns:minmax(0,1fr) auto; gap:8px }
+  .run-controls { grid-column:1/-1 }
+}
+@container runstrip (max-width: 490px) {
+  .run-controls button { font-size:11px; padding-inline:7px; gap:4px }
+  .run-controls > span { display:none }
+  .run-glass { padding:8px 8px 10px }
+  .run-status { padding:5px 7px }
 }

@@ -1,4 +1,5 @@
 # Python & virtual environments
+.runfold/
 backend/.venv/
 **/__pycache__/
 *.pyc

@@ -1,0 +1,341 @@
+"""Offline tunnel and relay regressions. Never launch a real tunnel or use a real phone."""
+import asyncio
+import io
+import json
+import os
+from pathlib import Path
+import runpy
+import socket
+import sqlite3
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import AsyncMock, Mock, patch
+
+import httpx
+import uvicorn
+from fastapi import HTTPException, Request, Response
+from fastapi.testclient import TestClient
+
+from app.core import tunnel_engine as tunnel
+from app.core.relay_client import CloudRelayClient
+from app.core.mobile_events import MobileOutbox
+from app.models import DataPoolCreate, GlobalConfig
+from app.api import runs
+from app.database import Database
+
+
+class PhoneSnapshotTests(unittest.TestCase):
+    def test_launcher_does_not_send_scripts_secrets_or_step_payload(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        # sqlite's transaction context does not close handles on Windows.
+        connect = sqlite3.connect
+        def open_test_db(*args, **kwargs):
+            connection = connect(*args, **kwargs)
+            self.addCleanup(connection.close)
+            return connection
+        self.enterContext(patch("app.database.sqlite3.connect", side_effect=open_test_db))
+        with patch("app.database.DB_PATH",root/"db.sqlite"), patch("app.database.SECRET_KEY_PATH",root/".key"):
+            store = Database()
+            with store._connect() as conn:
+                conn.execute("""INSERT INTO workflows
+                  (id,name,description,steps_json,script_code,variables_json,webhook_token,created_at,updated_at)
+                  VALUES(?,?,?,?,?,?,?,?,?)""",("wf_demo_phone","Daily","Test",
+                  json.dumps([{"type":"log_message","params":{"text":"sensitive"*5000}}]),
+                  "secret-code","{}","secret-token","2025","2025"))
+            with patch.object(runs,"db",store), patch.object(runs.runner,"active_runs_info",return_value=[
+                    {"run_id":"r","assistance":{"id":"t1"},"step_states":{"key":"private-step"}}]):
+                response=Response()
+                snapshot=runs.mobile_snapshot(response, "workers")
+                row=next(x for x in snapshot["workflows"] if x["id"]=="wf_demo_phone")
+                self.assertEqual(row,{"id":"wf_demo_phone","name":"Daily","description":"Test","step_count":1})
+                self.assertEqual(snapshot["stats"]["active_runs"],[{"run_id":"r","assistance":{"id":"t1"}}])
+                self.assertIn("no-store",response.headers["cache-control"])
+                inbox=runs.mobile_snapshot(response)
+                self.assertNotIn("workflows",inbox)
+                self.assertNotIn("pools",inbox)
+                self.assertNotIn("queue",inbox["stats"])
+                self.assertLess(len(json.dumps(row)),150)
+                pid = store.create_pool(DataPoolCreate(name="jobs"))["id"]
+                pushed = store.push_pool_items(pid, [str(i) + "x"*500 for i in range(43)], summary=True)
+                self.assertNotIn("items", pushed["pool"])
+                first = runs.mobile_snapshot(response, "pools", pid)["pool"]
+                last = runs.mobile_snapshot(response, "pools", pid, 100)["pool"]
+                self.assertEqual((first["pages"], last["page"]), (2, 2))
+                self.assertEqual((len(first["items"]), len(last["items"])), (40, 3))
+                self.assertEqual(len(first["items"][0]["raw_text"]), 200)
+                self.assertNotIn("value", first["items"][0])
+                self.assertEqual(len(store.get_pool(pid)["items"]), 43)
+                self.assertNotIn("items", store.reset_pool_items(pid, summary=True))
+
+    def test_only_selected_pool_fetched(self):
+        with patch.object(runs,"db") as store, patch.object(runs.runner,"active_runs_info",return_value=[]):
+            store.get_stats.return_value = {}
+            store.get_pool.return_value = {"id":"A"}
+            self.assertEqual(runs.mobile_snapshot(Response(),"pools","A")["pool"],{"id":"A"})
+            store.list_pools.assert_not_called()
+            store.list_approvals.assert_not_called()
+            store.mobile_workflows.assert_not_called()
+
+
+class TunnelTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg = GlobalConfig(mobile_pin="123456")
+        self.enterContext(patch.object(tunnel.db,"get_global_config",return_value=self.cfg))
+        self.enterContext(patch.object(tunnel.db,"save_global_config"))
+        self.enterContext(patch.object(tunnel,"get_lan_ips",return_value=["192.168.1.20"]))
+        self.enterContext(patch.object(tunnel,"find_cloudflared",return_value="test.exe"))
+        self.manager = tunnel.TunnelManager()
+        self.addCleanup(self.manager.stop,False)
+        self.proc = Mock()
+        self.proc.poll.return_value = None
+        self.proc.stdout = io.StringIO("https://example.trycloudflare.com\nRegistered tunnel connection protocol=quic\n")
+        self.popen = self.enterContext(patch.object(tunnel.subprocess,"Popen",return_value=self.proc))
+
+    def until(self,phase):
+        for _ in range(150):
+            if self.manager.status()["phase"] == phase:
+                return
+            time.sleep(.01)
+        self.fail(str(self.manager.status()))
+
+    def test_wait_for_registration_then_probe_and_ignore_old_reader(self):
+        checking = threading.Event()
+        def probe(url):
+            return url.startswith("http://127.") or checking.wait(2)
+        self.enterContext(patch.object(tunnel,"_reachable",side_effect=probe))
+        self.manager.start()
+        self.manager.start()
+        self.until("verifying")
+        self.assertEqual(self.manager.get_best_mobile_url()[1],"lan")
+        self.assertFalse(self.manager.status()["ready"])
+        checking.set()
+        self.until("ready")
+        self.assertEqual(self.manager.status()["protocol"],"quic")
+        self.assertEqual(self.manager.get_best_mobile_url()[1],"tunnel")
+        self.popen.assert_called_once()
+        self.manager.stop()
+        self.proc.stdout = io.StringIO("Registered tunnel connection\n")
+        self.manager._watch_stream(self.proc,"https://wrong.example",threading.Event())
+        self.assertFalse(self.manager.status()["public_url"])
+        self.assertFalse(self.cfg.auto_start_tunnel)
+        self.proc.terminate.assert_called_once()
+
+    def test_hung_quick_url_is_not_ready_and_is_terminated(self):
+        self.enterContext(patch.object(tunnel,"_reachable",return_value=True))
+        self.proc.stdout = io.StringIO("https://example.trycloudflare.com\nERR DNS lookup failed\n")
+        self.manager.start(timeout_sec=.05)
+        self.until("retrying")
+        self.assertIn("DNS",self.manager.status()["error"])
+        self.assertFalse(self.manager.status()["ready"])
+        self.proc.terminate.assert_called_once()
+        self.assertEqual(self.manager.get_best_mobile_url()[1],"lan")
+
+    def test_offline_on_boot_retries_and_can_be_stopped(self):
+        self.cfg.auto_start_tunnel = True
+        self.enterContext(patch.object(tunnel,"_reachable",return_value=False))
+        self.manager.restore_on_boot()
+        self.until("retrying")
+        self.assertTrue(self.manager.status()["enabled"])
+        self.manager.stop()
+        self.assertFalse(self.manager.status()["enabled"])
+        self.popen.assert_not_called()
+
+    def test_fixed_token_does_not_override_explicit_stop(self):
+        self.cfg.cloudflare_tunnel_token = "secret"
+        self.cfg.public_base_url = "https://desktop.example"
+        self.manager.restore_on_boot()
+        self.assertFalse(self.manager.status()["enabled"])
+        self.assertEqual(self.manager.get_best_mobile_url()[1],"lan")
+        self.enterContext(patch.object(tunnel,"_reachable",return_value=True))
+        self.manager.start()
+        self.until("ready")
+        self.assertNotIn("secret",self.popen.call_args.args[0])
+        self.assertEqual(self.popen.call_args.kwargs["env"]["TUNNEL_TOKEN"],"secret")
+        self.assertEqual(self.manager.status()["public_url"],self.cfg.public_base_url)
+
+    def test_probe_rejects_other_pc_and_html_success(self):
+        with patch.object(tunnel.httpx,"get") as get:
+            response = get.return_value
+            response.status_code = 200
+            response.json.return_value = {"instance":"other"}
+            self.assertFalse(tunnel._reachable("https://example.test"))
+            response.json.return_value = {"instance":tunnel.PROBE_ID}
+            self.assertTrue(tunnel._reachable("https://example.test"))
+            response.json.side_effect = ValueError()
+            self.assertFalse(tunnel._reachable("https://example.test"))
+
+
+class DeliveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_slow_direct_subscriber_does_not_block_or_spawn_a_task_per_event(self):
+        ready, blocked, sent = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        output = []
+        async def write(frame):
+            blocked.set()
+            await ready.wait()
+            output.append(json.loads(frame)["type"])
+            if output[-1] == "assist_created":
+                sent.set()
+
+        disconnect = AsyncMock()
+        feed = MobileOutbox(write, disconnect)
+        self.addAsyncCleanup(feed.close)
+        feed.post("recorder_finished", {"steps":["private"]})
+        feed.post("run_started", {})
+        await asyncio.wait_for(blocked.wait(), 2)
+        def burst():
+            for i in range(5000):
+                feed.post("run_log", {"message":str(i)})
+            feed.post("assist_created", {"run_id":"r"})
+        await asyncio.to_thread(burst)
+        self.assertLessEqual(len(feed._pending), feed.CAPACITY)
+        ready.set()
+        await asyncio.wait_for(sent.wait(), 2)
+        self.assertEqual(output, ["run_started"] + ["run_log"] * 24 + ["assist_created"])
+        disconnect.assert_not_called()
+
+    async def test_old_backlog_is_replaced_with_snapshot_request_and_latest_event(self):
+        feed = MobileOutbox(AsyncMock(), AsyncMock(), relayed=True)
+        self.addAsyncCleanup(feed.close)
+        for i in range(feed.CAPACITY + 1):
+            feed.post("queue_updated", {"value":i})
+        remaining = [json.loads(msg)["payload"] for msg in feed._pending]
+        self.assertEqual(remaining, [{"type":"sync_required", "data":{}},
+                                     {"type":"queue_updated", "data":{"value":feed.CAPACITY}}])
+        await feed.close()
+        feed.post("approval_created", {})
+        self.assertFalse(feed._pending)
+
+
+class RelayTests(unittest.TestCase):
+    def test_direct_mobile_subscription_checks_pin_and_detaches_hook(self):
+        from main import ws_events, broadcaster
+        from fastapi import FastAPI, WebSocketDisconnect
+        api = FastAPI()
+        api.websocket("/ws/events")(ws_events)
+        config = GlobalConfig(mobile_pin="123456")
+        before = len(broadcaster._hooks)
+        with patch.object(tunnel.db, "get_global_config", return_value=config), TestClient(api) as client:
+            with client.websocket_connect("/ws/events?client=mobile&pin=123456",
+                                          headers={"X-Forwarded-For":"mobile"}) as ws:
+                self.assertEqual(ws.receive_json()["type"], "hello")
+                ws.send_text("ping")
+                self.assertEqual(ws.receive_json()["type"], "pong")
+                broadcaster.emit("assist_changed", {"run_id":"demo"})
+                self.assertEqual(ws.receive_json()["type"], "assist_changed")
+                config.mobile_pin = "654321"
+                ws.send_text("ping")
+                with self.assertRaises(WebSocketDisconnect) as close:
+                    ws.receive_json()
+                self.assertEqual(close.exception.code, 4401)
+        self.assertEqual(len(broadcaster._hooks), before)
+
+    def test_slow_mobile_queue_preserves_assistance_and_bounds_backlog(self):
+        path=Path(__file__).resolve().parent.parent / "cloud-relay" / "server.py"
+        feed=runpy.run_path(str(path))["MobileFeed"](Mock())
+        for _ in range(5000):
+            feed.enqueue("trace","run_log")
+        self.assertEqual(feed.queue.qsize(),24)
+        feed.enqueue("notify","assist_created")
+        self.assertEqual(feed.queue.qsize(),25)
+        for _ in range(8):
+            feed.enqueue("change","pool_updated")
+        self.assertEqual(feed.queue.qsize(),2)
+        self.assertEqual(json.loads(feed.queue.get_nowait())["type"],"sync_required")
+
+    def test_loopback_device_registration_http_forwarding_and_stop(self):
+        # The test hub and fake PC API share an ephemeral loopback listener.
+        path = Path(__file__).resolve().parent.parent / "cloud-relay" / "server.py"
+        with patch.dict(os.environ,{"AUTOFORGE_RELAY_SECRET":"test-key","NO_PROXY":"127.0.0.1",
+                                   "no_proxy":"127.0.0.1"}):
+            hub = runpy.run_path(str(path))["app"]
+
+            @hub.get("/api/runs/stats")
+            def stats(request:Request):
+                if request.headers.get("x-autoforge-pin") != "246810":
+                    raise HTTPException(401,"invalid")
+                return {"relayed":request.headers.get("x-runfold-relayed")}
+
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1",0))
+                port = sock.getsockname()[1]
+                server = uvicorn.Server(uvicorn.Config(hub,log_level="error",lifespan="off"))
+                thread = threading.Thread(target=server.run,kwargs={"sockets":[sock]},daemon=True)
+                thread.start()
+                relay = CloudRelayClient()
+                cfg = GlobalConfig(device_id="pc_test",device_name="Test",mobile_pin="246810",
+                                   cloud_relay_url=f"ws://127.0.0.1:{port}/ws/device",cloud_relay_secret="test-key")
+                try:
+                    with patch("app.core.relay_client.SERVER_PORT",port), patch.object(
+                            tunnel.db,"get_global_config",return_value=cfg):
+                        for _ in range(200):
+                            if server.started:
+                                break
+                            time.sleep(.01)
+                        self.assertTrue(server.started)
+                        relay.start()
+                        for _ in range(300):
+                            if relay.status()["connected"]:
+                                break
+                            time.sleep(.01)
+                        state = relay.status()
+                        self.assertTrue(state["connected"],state["error"])
+                        url = state["public_device_base"] + "/api/runs/stats"
+                        self.assertEqual(httpx.get(url,trust_env=False).status_code,401)
+                        res = httpx.get(url,headers={"X-AutoForge-Pin":"246810"},trust_env=False)
+                        self.assertEqual(res.json(),{"relayed":"1"})
+                        from websockets.sync.client import connect
+                        from websockets.exceptions import ConnectionClosed
+                        stream=state["public_device_base"].replace("http://","ws://")+"/ws/events?pin=246810&client=mobile"
+                        with connect(stream,open_timeout=5) as phone:
+                            self.assertEqual(json.loads(phone.recv(timeout=4))["type"],"hello")
+                            phone.send("ping")
+                            self.assertEqual(json.loads(phone.recv(timeout=4))["type"],"pong")
+                            relay.forward_event("assist_created",{"run_id":"example"})
+                            self.assertEqual(json.loads(phone.recv(timeout=4))["type"],"assist_created")
+                            self.assertFalse(relay.stop()["connected"])
+                            with self.assertRaises(ConnectionClosed):
+                                phone.recv(timeout=5)
+                        relay._thread.join(timeout=4)
+                        self.assertFalse(relay._thread.is_alive())
+                finally:
+                    with relay._lock:
+                        relay._stop_locked()
+                    server.should_exit = True
+                    thread.join(timeout=5)
+
+    def test_turn_credentials_from_authenticated_hub(self):
+        path = Path(__file__).resolve().parent.parent / "cloud-relay" / "server.py"
+        with patch.dict(os.environ,{"AUTOFORGE_RELAY_SECRET":"relay-test","RUNFOLD_TURN_SECRET":"example-signing-secret",
+                                   "RUNFOLD_TURN_URLS":"turns:turn.example:443?transport=tcp"}):
+            hub = runpy.run_path(str(path))
+            with TestClient(hub["app"]) as client:
+                with client.websocket_connect("/ws/device/pc_test",headers={"x-runfold-relay-key":"relay-test"}) as ws:
+                    reg = ws.receive_json()
+                    self.assertEqual(reg["type"],"registered")
+                    self.assertNotIn("example-signing-secret",json.dumps(reg))
+                    ws.send_json({"type":"ping"})
+                    self.assertIn("turn",ws.receive_json())
+            relay = CloudRelayClient()
+            relay._connected = True
+            relay._turn = relay._parse_turn(reg["turn"])
+            self.assertIsNone(relay.media_server())
+            relay._relay_ws_url = "wss://relay.example/ws/device"
+            self.assertEqual(relay.media_server()["urls"],reg["turn"]["urls"])
+            relay._turn["expires"] = 0
+            self.assertIsNone(relay.media_server())
+
+    def test_ws_handshake_without_registration_is_not_online(self):
+        relay = CloudRelayClient()
+        stop = threading.Event()
+        async def recv():
+            self.assertFalse(relay._connected)
+            stop.set()
+            return '{"type":"registered","device_id":"other"}'
+        with patch("websockets.connect") as connect:
+            connect.return_value.__aenter__ = AsyncMock(return_value=Mock(recv=recv))
+            connect.return_value.__aexit__ = AsyncMock(return_value=False)
+            asyncio.run(relay._connect_forever("wss://relay.example/ws/device","pc_test","PC","key",stop))
+            self.assertFalse(relay._connected)
+            self.assertNotIn("secret=",connect.call_args.args[0])

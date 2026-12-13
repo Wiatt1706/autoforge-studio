@@ -121,12 +121,12 @@ def delete_pool(pool_id: str):
 
 
 @router.post("/{pool_id}/push")
-def push_items(pool_id: str, req: DataPoolPushRequest):
+def push_items(pool_id: str, req: DataPoolPushRequest, summary: bool = False):
     items = list(req.items or [])
     if req.bulk_text:
         items.extend(_parse_bulk_text(req.bulk_text, parse_json_lines=req.parse_json_lines))
     try:
-        res = db.push_pool_items(pool_id, items)
+        res = db.push_pool_items(pool_id, items, summary=summary)
         broadcaster.emit("pool_updated", {"pool_id": res["pool"]["id"], "name": res["pool"]["name"]})
         return res
     except KeyError as e:
@@ -144,8 +144,8 @@ def pop_item(pool_id: str):
 
 
 @router.post("/{pool_id}/reset")
-def reset_pool(pool_id: str):
-    pool = db.reset_pool_items(pool_id)
+def reset_pool(pool_id: str, summary: bool = False):
+    pool = db.reset_pool_items(pool_id, summary=summary)
     broadcaster.emit("pool_updated", {"pool_id": pool_id})
     return pool
 

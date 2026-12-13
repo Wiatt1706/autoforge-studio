@@ -41,7 +41,7 @@ def delete_approval(approval_id: str):
 
 @router.post("/test-demo")
 def create_demo_approval():
-    """Creates a realistic mock captcha approval card so the user can test their Mobile Companion App instantly!"""
+    """Creates a realistic mock captcha approval card so the user can test their Runfold Mobile instantly!"""
     import time
     from PIL import Image, ImageDraw, ImageFont
 

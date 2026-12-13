@@ -1043,7 +1043,7 @@ class HumanInterventionGuard:
                 if now < self._grace_until:
                     return True
                 flags = int(getattr(data, "flags", 0))
-                extra = int(getattr(data, "dwExtraInfo", 0))
+                extra = int(getattr(data, "dwExtraInfo", 0) or 0)
                 if (flags & LLMHF_INJECTED) or extra == AUTOFORGE_SYNTHETIC_TAG:
                     return True
                 pt = getattr(data, "pt", None)
@@ -1070,7 +1070,7 @@ class HumanInterventionGuard:
                 if time.monotonic() < self._grace_until:
                     return True
                 flags = int(getattr(data, "flags", 0))
-                extra = int(getattr(data, "dwExtraInfo", 0))
+                extra = int(getattr(data, "dwExtraInfo", 0) or 0)
                 vk = int(getattr(data, "vkCode", 0))
                 if (flags & LLKHF_INJECTED) or extra == AUTOFORGE_SYNTHETIC_TAG:
                     return True

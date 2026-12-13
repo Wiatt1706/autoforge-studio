@@ -1,6 +1,6 @@
-# Runfold 伴侣原生 App 工程（Capacitor Android / iOS）
+# Runfold 移动工作台 工程（Capacitor Android / iOS）
 
-本工程直接复用 `frontend/dist` 的毛玻璃伴侣端界面，通过 **Capacitor 6** 封装为可公开分发安装的原生 **Android `.apk` / iOS `.ipa`**。
+本工程直接复用 `frontend/dist` 的毛玻璃移动工作台界面，通过 **Capacitor 6** 封装为可公开分发安装的原生 **Android `.apk` / iOS `.ipa`**。
 
 ## 原生解锁能力
 - **原生系统强提醒通知**：集成 `@capacitor/local-notifications` 与 `@capacitor/push-notifications`，PC 端触发区域截图协助时支持锁屏横幅弹窗 + 铃声震动；

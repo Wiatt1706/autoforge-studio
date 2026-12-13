@@ -434,8 +434,8 @@ export const SettingsModal: React.FC<Props> = ({
 
                   <div className="p-3.5 rounded-xl bg-[#fafafa] border border-[#e4e4e7] flex items-center justify-between gap-3">
                     <div>
-                      <div className="text-xs font-medium text-[#18181b]">自动恢复远程连接</div>
-                      <div className="text-[11px] text-[#71717a] mt-0.5">重启、网络恢复或唤醒后自动重连</div>
+                      <div className="text-xs font-medium text-[#18181b]">开启公网穿透并自动恢复</div>
+                      <div className="text-[11px] text-[#71717a] mt-0.5">保存后生效，重启、网络恢复或唤醒后自动重连</div>
                     </div>
                     <Switch
                       checked={Boolean(cfg.auto_start_tunnel)}

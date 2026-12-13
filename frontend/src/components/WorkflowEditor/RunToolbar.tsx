@@ -1,5 +1,9 @@
-import { useState } from 'react'
-import { CircleDot, Crosshair, Pause, Play, RotateCcw, SkipForward, Square, StepForward } from 'lucide-react'
+import { checkRun } from '../../api/remote'
+import { useEffect, useState } from 'react'
+import {
+  AlertCircle, CheckCircle2, CircleDot, Clock3, Crosshair, Hourglass, LocateFixed, Pause,
+  Play, RotateCcw, Search, SkipForward, Square, StepForward, Variable, X,
+} from 'lucide-react'
 import { api } from '../../api/client'
 import { cn } from '../../lib/utils'
 import { t as tr } from '../../locale'
@@ -8,33 +12,80 @@ import { Button } from '../ui/button'
 
 type Props = {
   run: ActiveRunInfo
-  variables: Record<string, unknown>
+  follow: boolean
+  setFollow: (enabled: boolean) => void
+  openApprovals: () => void
   dirty: boolean
   save: () => Promise<unknown>
   locate: (stepId: string) => void
   notify: (msg: string, level: 'error' | 'success') => void
 }
 
-export function RunToolbar({ run, variables, dirty, save, locate, notify }: Props) {
+function RunClock({ elapsed }: { elapsed: number }) {
+  const [seconds, setSeconds] = useState(Math.floor(elapsed))
+  useEffect(() => {
+    const start = performance.now() - elapsed * 1000
+    const update = () => setSeconds(Math.floor((performance.now() - start) / 1000))
+    update()
+    const timer = window.setInterval(update, 250)
+    return () => window.clearInterval(timer)
+  }, [elapsed])
+  return <span className="inline-flex shrink-0 items-center gap-1 font-mono text-xs tabular-nums text-slate-600"
+    title={tr('本次运行耗时', 'Elapsed time')}>
+    <Clock3 size={13} />
+    {[Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0')).join(':')}
+  </span>
+}
+
+function Variables({ values, close }: { values: Record<string, unknown>, close: () => void }) {
+  const [filter, setFilter] = useState('')
+  const entries = Object.entries(values).filter(([key]) => key.toLowerCase().includes(filter.trim().toLowerCase()))
+  return <div className="mt-2 rounded-xl border border-white bg-white/70 p-2 shadow-sm"
+    onKeyDown={event => {
+      if (event.key === 'Escape') {
+        event.stopPropagation()
+        close()
+      }
+    }}>
+    <div className="flex items-center gap-2 px-1 text-xs text-slate-500">
+      <Search size={14} />
+      <input className="min-w-0 flex-1 bg-transparent py-1 text-slate-800 outline-none"
+        aria-label={tr('筛选变量名', 'Filter variable names')} placeholder={tr('筛选变量名', 'Filter variable names')}
+        value={filter} onChange={e => setFilter(e.target.value)} />
+      <Button size="iconSm" variant="ghost" onClick={close} aria-label={tr('关闭变量', 'Close variables')}><X size={14} /></Button>
+    </div>
+    <dl className="max-h-36 select-text overflow-auto overscroll-contain break-all font-mono text-xs">
+      {entries.map(([key, value]) => <div key={key} className="grid grid-cols-[minmax(5rem,26%)_1fr] gap-3 border-t border-slate-200/70 px-1 py-1.5">
+        <dt className="font-semibold text-blue-700">{key}</dt>
+        <dd className="whitespace-pre-wrap text-slate-700">{typeof value === 'string' ? value || '""' : JSON.stringify(value, null, 2)}</dd>
+      </div>)}
+    </dl>
+    {!entries.length && <p className="p-2 text-center text-xs text-slate-500">{filter ? tr('没有匹配的变量', 'No matching variables') : tr('当前没有变量', 'No variables yet')}</p>}
+  </div>
+}
+
+export function RunToolbar({ run, follow, setFollow, openApprovals, dirty, save, locate, notify }: Props) {
+  const variables = run.variables ?? {}
   const [showVars, setShowVars] = useState(false)
   const [busy, setBusy] = useState(false)
   const [stopping, setStopping] = useState(false)
   const reason = run.paused_reason
   const error = reason === 'error'
-  const approval = reason === 'approval'
+  const assist = run.assistance
+  const approval = reason === 'approval' || !!assist
   const canSkip = error || reason === 'breakpoint' || reason === 'step_over'
-  const status = error ? tr('执行出错', 'Failed') : approval ? tr('等待审批', 'Approval pending')
+  const status = assist ? tr('等待协助','Assistance') : error ? tr('执行出错', 'Failed') : approval ? tr('等待审批', 'Approval pending')
     : reason === 'human_intervention' ? tr('人工介入', 'Manual input')
     : reason === 'breakpoint' ? tr('断点暂停', 'Breakpoint')
     : reason === 'step_over' ? tr('单步暂停', 'Stepping')
     : run.paused ? tr('已暂停', 'Paused') : run.waiting ? tr('等待就绪', 'Waiting') : tr('运行中', 'Running')
   const name = run.current_step_name || tr('准备执行', 'Starting')
   const progress = run.step_total ? Math.min(100, (run.step_index || 0) * 100 / run.step_total) : 0
-  const seconds = Math.floor(run.elapsed_sec || 0)
-  const time = [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0')).join(':')
+  const tone = error ? 'error' : run.paused || approval ? 'paused' : run.waiting ? 'waiting' : 'running'
+  const StatusIcon = error ? AlertCircle : approval ? CheckCircle2 : run.paused ? Pause : run.waiting ? Hourglass : Play
   const description = [
-    run.step_total && tr('步骤 ', 'Step ') + run.step_index + '/' + run.step_total,
-    run.step_context, time,
+    run.step_total && tr('步骤 ', 'Step ') + (run.step_index ?? 0) + '/' + run.step_total,
+    run.step_context, run.waiting && !run.paused && run.step_hint,
   ].filter(Boolean).join('  ·  ')
   const blocked = busy || stopping
 
@@ -55,47 +106,63 @@ export function RunToolbar({ run, variables, dirty, save, locate, notify }: Prop
     }
   }
 
-  return <section aria-label={tr('运行工具栏', 'Run controls')}
-    className="relative shrink-0 border-b border-slate-200/80 bg-white/75 px-3 py-2.5 shadow-sm backdrop-blur-xl">
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-      <button type="button" disabled={!run.current_step_id} onClick={() => run.current_step_id && locate(run.current_step_id)}
-        title={tr('定位当前步骤', 'Locate step') + ' · ' + name}
-        className="flex min-w-0 flex-1 basis-56 items-center gap-2 rounded-lg text-left enabled:hover:bg-slate-100/70">
-        <span className={cn('shrink-0 rounded-lg px-2 py-1 text-xs font-semibold',
-          error ? 'bg-red-50 text-red-700' : run.paused || approval ? 'bg-amber-50 text-amber-800'
-            : run.waiting ? 'bg-violet-50 text-violet-700' : 'bg-blue-50 text-blue-700')}>{status}</span>
-        <span className="min-w-0">
-          <span className="flex items-center gap-1 text-xs font-semibold text-slate-900">
-            <span className="truncate">{name}</span><Crosshair className="size-3 shrink-0 text-slate-400" />
+  return <section aria-label={tr('运行工具栏', 'Run controls')} data-tone={tone} className="run-strip">
+    <div className="run-glass">
+      <div className="run-line">
+        <button type="button" disabled={!run.current_step_id} onClick={() => run.current_step_id && locate(run.current_step_id)}
+          title={tr('定位当前步骤', 'Locate step') + ' · ' + name + '\n' + description}
+          className="flex min-w-0 items-center gap-2.5 rounded-lg text-left enabled:hover:bg-white/60">
+          <span className="run-status" role="status"><StatusIcon size={13} strokeWidth={2.4} />{status}</span>
+          <span className="min-w-0">
+            <span className="flex items-center gap-1.5 text-[13px] font-semibold text-slate-900">
+              <bdi className="truncate">{name}</bdi><Crosshair className="size-3.5 shrink-0 text-slate-400" />
+            </span>
+            {description && <span className="block truncate text-[11.5px] tabular-nums text-slate-600" title={description}>{description}</span>}
           </span>
-          <span className="block truncate text-[11px] tabular-nums text-slate-500" title={description}>{description}</span>
-        </span>
-      </button>
-      <div className="flex flex-wrap items-center gap-1">
-        {!approval && (error
-          ? <Button size="xs" variant="brand" disabled={blocked} onClick={() => send(api.retryStepRun)}>
-              <RotateCcw size={13} />{dirty ? tr('保存并重试', 'Save and retry') : tr('重试', 'Retry')}
-            </Button>
-          : run.paused
-            ? <Button size="xs" variant="brand" disabled={blocked} onClick={() => send(api.resumeRun)}><Play size={13} />{tr('继续', 'Resume')}</Button>
-            : <Button size="xs" variant="tonalBlue" disabled={blocked} onClick={() => send(api.pauseRun)}><Pause size={13} />{tr('暂停', 'Pause')}</Button>)}
-        {run.paused && !error && !approval && <Button size="xs" variant="outline" disabled={blocked}
-          onClick={() => send(api.stepOverRun)}><StepForward size={13} />{tr('单步', 'Step')}</Button>}
-        {canSkip && <Button size="xs" variant="outline" disabled={blocked}
-          onClick={() => send(api.skipStepRun)}><SkipForward size={13} />{tr('跳过本步', 'Skip step')}</Button>}
-        {run.paused && !approval && <Button size="xs" variant="outline" disabled={blocked}
-          onClick={() => send(api.takeoverRecordRun)}><CircleDot size={13} />{tr('接管续录', 'Take over')}</Button>}
-        <Button size="xs" variant="ghost" aria-expanded={showVars} onClick={() => setShowVars(v => !v)}>
-          {tr('变量', 'Variables')} ({Object.keys(variables).length})
-        </Button>
-        <Button size="xs" variant="destructive" disabled={stopping} onClick={() => send(api.stopRun)}>
-          <Square size={12} className="fill-current" />{tr('停止', 'Stop')}
-        </Button>
+        </button>
+        <RunClock elapsed={run.elapsed_sec || 0} />
+        <div className="run-controls">
+          <Button size="xs" variant="ghost" aria-pressed={follow} onClick={() => setFollow(!follow)}
+            title={tr('自动滚动到正在执行的步骤', 'Scroll to the running step')}
+            className={cn('px-2', follow && 'bg-blue-100/70 text-blue-700 hover:bg-blue-100')}>
+            <LocateFixed size={14} />{tr('跟随', 'Follow')}
+          </Button>
+          <Button size="xs" variant="ghost" aria-expanded={showVars} onClick={() => setShowVars(!showVars)}
+            className={cn('px-2', showVars && 'bg-blue-100/70 text-blue-700')}>
+            <Variable size={15} />{tr('变量', 'Variables')} {Object.keys(variables).length}
+          </Button>
+          <span className="mx-1 h-4 border-l border-slate-300/80" />
+          {assist && <Button size="xs" variant="brand" disabled={blocked} onClick={()=>send(()=>checkRun(run))}>
+            {assist.retry?'确认重试':'处理后复查'}</Button>}
+          {approval && !assist && <Button size="xs" variant="brand" onClick={async () => {
+            if (!dirty || await save()) openApprovals()
+          }}>{tr('查看审批', 'Review')}</Button>}
+          {!approval && (error
+            ? <Button size="xs" variant="brand" disabled={blocked} onClick={() => send(api.retryStepRun)}>
+                <RotateCcw size={13} />{dirty ? tr('保存并重试', 'Save and retry') : tr('重试', 'Retry')}
+              </Button>
+            : run.paused
+              ? <Button size="xs" variant="brand" disabled={blocked} onClick={() => send(api.resumeRun)}><Play size={13} />{tr('继续', 'Resume')}</Button>
+              : <Button size="xs" variant="tonalBlue" disabled={blocked} onClick={() => send(api.pauseRun)}><Pause size={13} />{tr('暂停', 'Pause')}</Button>)}
+          {run.paused && !error && !approval && <Button size="xs" variant="outline" disabled={blocked}
+            onClick={() => send(api.stepOverRun)}><StepForward size={13} />{tr('单步', 'Step')}</Button>}
+          {canSkip && <Button size="xs" variant="outline" disabled={blocked}
+            onClick={() => send(api.skipStepRun)}><SkipForward size={13} />{tr('跳过本步', 'Skip step')}</Button>}
+          {run.paused && !approval && <Button size="xs" variant="outline" disabled={blocked}
+            onClick={() => send(api.takeoverRecordRun)}><CircleDot size={13} />{tr('接管续录', 'Take over')}</Button>}
+          <Button size="xs" variant="destructive" disabled={stopping} onClick={() => send(api.stopRun)}>
+            <Square size={12} className="fill-current" />{stopping ? tr('停止中', 'Stopping') : tr('停止', 'Stop')}
+          </Button>
+        </div>
+      </div>
+      {assist && <div className="run-message" role="status">{assist.message} · 可在移动工作台接管</div>}
+      {(error || reason === 'human_intervention') && run.last_error &&
+        <div className="run-message" role={error ? 'alert' : 'status'}>{run.last_error}</div>}
+      {showVars && <Variables values={variables} close={() => setShowVars(false)} />}
+      <div className="run-track" role="progressbar" aria-label={tr('顶层步骤位置', 'Top-level step')}
+        aria-valuenow={run.step_index} aria-valuemax={run.step_total || 1}>
+        <div style={{ width: progress + '%' }} />
       </div>
     </div>
-    {error && run.last_error && <div className="mt-1 max-h-16 overflow-auto break-words text-xs text-red-700">{run.last_error}</div>}
-    {showVars && <pre className="mt-2 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-slate-50 p-2 text-[11px] text-blue-700">{JSON.stringify(variables, null, 2)}</pre>}
-    <div className={cn('absolute bottom-0 left-0 h-0.5 transition-[width]', error ? 'bg-red-500' : run.paused || approval ? 'bg-amber-500' : 'bg-blue-500')}
-      style={{ width: progress + '%' }} />
   </section>
 }

@@ -1,0 +1,231 @@
+"""Local opt-in and input state for an attended, single-controller desktop share."""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import math
+import secrets
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from app.config import DATA_DIR
+from app.database import VaultCipher
+from app.core.input_engine import InputEngine
+
+
+def signature(key: str, *parts: str) -> str:
+    return hmac.new(key.encode(), "\n".join(parts).encode(), hashlib.sha256).hexdigest()
+
+
+class DesktopAccess:
+    """One paired phone. Only an unused pairing code and challenges expire."""
+
+    def __init__(self, path: Path | None = None) -> None:
+        self.lock = threading.RLock()
+        self._path = path
+        self._cipher = VaultCipher() if path else None
+        self._key = ""
+        self._code = ""
+        self.binding = ""
+        self.direct = False
+        self._expires = 0.0
+        self._nonces: dict[str, float] = {}
+        self.keyboard = False
+        self.session: Any = None
+        if path and path.exists():
+            try:
+                saved = json.loads(self._cipher.decrypt(path.read_text("ascii")))
+                if len(saved["key"]) == 64 and saved["binding"]:
+                    self.binding = saved["binding"]
+                    self.keyboard = saved["keyboard"] is True
+                    self.direct = saved["direct"] is True
+                    self._key = saved["key"]
+            except (OSError, ValueError, KeyError, TypeError):
+                pass  # Damaged or unreadable grants never authorize a session.
+
+    @property
+    def busy(self) -> bool:
+        return self.session is not None
+
+    def status(self) -> dict:
+        with self.lock:
+            return {"pairing": bool(self._code and self._expires > time.monotonic()),
+                    "paired": bool(self._key), "busy": self.busy, "binding": self.binding,
+                    "keyboard": self.keyboard, "direct": self.direct}
+
+    def enable(self, *, keyboard: bool = False, direct: bool = True) -> str:
+        with self.lock:
+            if self.busy or self._key:
+                raise RuntimeError("请先撤销已绑定手机的权限")
+            self._nonces.clear()
+            self.keyboard = keyboard
+            self.direct = direct
+            self._code = "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(20))
+            self._expires = time.monotonic() + 300
+            return self._code
+
+    def pair(self, nonce: str, client: str, proof: str) -> tuple[str, str]:
+        with self.lock:
+            now = time.monotonic()
+            if (now >= min(self._nonces.pop(nonce, 0), self._expires) or not self._code
+                    or not hmac.compare_digest(signature(self._code, nonce, "pair", client), proof)):
+                raise PermissionError("一次性配对码无效或已失效，请在电脑上重新生成")
+            key = signature(self._code, nonce, "device", client)
+            binding = secrets.token_hex(16)
+            if self._path:
+                data = json.dumps(dict(key=key, binding=binding, keyboard=self.keyboard, direct=self.direct))
+                temp = self._path.with_suffix(".tmp")
+                temp.write_text(self._cipher.encrypt(data), encoding="ascii")
+                temp.replace(self._path)
+            self.binding, self._key = binding, key
+            self._code = ""
+            self._nonces.clear()
+            return binding, signature(key, nonce, "paired", binding)
+
+    def disconnect(self) -> None:
+        with self.lock:
+            session = self.session
+        if session:
+            session.end()
+
+    def revoke(self) -> None:
+        with self.lock:
+            self._key = ""
+            self._code = self.binding = ""
+            self.direct = False
+            self._expires = 0
+            self.keyboard = False
+            self._nonces.clear()
+            try:
+                if self._path:
+                    self._path.unlink(missing_ok=True)
+            finally:
+                self.disconnect()
+
+    def challenge(self) -> str:
+        with self.lock:
+            now = time.monotonic()
+            if not self._key and (not self._code or now >= self._expires):
+                raise PermissionError("请先在电脑「连接手机」中生成一次性配对码")
+            self._nonces = {n: d for n, d in self._nonces.items() if d > now}
+            if len(self._nonces) >= 32:
+                raise RuntimeError("请求过于频繁，请稍后再试")
+            nonce = secrets.token_urlsafe(24)
+            self._nonces[nonce] = now + 45
+            return nonce
+
+    def verify(self, nonce: str, proof: str, *parts: str, consume: bool = True) -> str:
+        with self.lock:
+            until = self._nonces.get(nonce, 0)
+            if consume:
+                self._nonces.pop(nonce, None)
+            if (time.monotonic() >= until or not self._key
+                    or not proof.isascii() or not hmac.compare_digest(signature(self._key, nonce, *parts), proof)):
+                raise PermissionError("设备校验失败，请检查绑定状态后重连")
+            return self._key
+
+    def valid(self, key: str) -> bool:
+        with self.lock:
+            return bool(key) and key == self._key
+
+
+access = DesktopAccess(DATA_DIR / ".remote-device")
+
+
+class Pointer:
+    """Apply absolute samples, never resurrect a cancelled or finished gesture."""
+
+    def __init__(self, width: int, height: int, engine: Any = None, keyboard: bool = False) -> None:
+        self.engine = engine or InputEngine(human_like=False)
+        self.width, self.height = width, height
+        self.keyboard = keyboard
+        self.seq = -1
+        self.gesture = -1
+        self.held = ""
+        self.lock = threading.RLock()
+        self.closed = False
+        self.last_hold = 0.0
+        self.hold_seq = -1
+
+    def _release(self) -> None:
+        if self.held:
+            self.engine.mouse_up(self.held)
+            self.held = ""
+
+    def close(self) -> None:
+        with self.lock:
+            self.closed = True
+            self._release()
+
+    def expire(self, now: float) -> bool:
+        with self.lock:
+            if self.held and now - self.last_hold > .8:
+                self.close()
+                return True
+            return False
+
+    def release_late(self, data: dict) -> None:
+        """A delayed release may lift this button, never move it or end another gesture."""
+        with self.lock:
+            if (data.get("op") in ("cancel", "up") and type(data.get("gesture")) is int
+                    and data["gesture"] == self.gesture and self.held):
+                self._release()
+
+    def apply(self, data: dict, moves: bool = False) -> None:
+        op, seq, gesture = data.get("op"), data.get("seq"), data.get("gesture")
+        if type(seq) is not int or type(gesture) is not int or moves != (op == "move"):
+            return
+        with self.lock:
+            if self.closed or gesture < self.gesture:
+                return
+            # Reliable holds and unordered motion can cross in flight. Moving
+            # the pointer must neither discard a fresh hold nor extend it.
+            if op == "hold":
+                if self.held and gesture == self.gesture and seq > self.hold_seq:
+                    self.hold_seq = seq
+                    self.last_hold = time.monotonic()
+                return
+            if seq <= self.seq:
+                return
+            if op == "cancel":
+                self._release()
+                self.seq, self.gesture = seq, gesture
+                return
+            if op == "key" and self.keyboard and not self.held:
+                key = data.get("key")
+                if key in ("enter", "tab", "backspace", "esc"):
+                    self.engine.key_down(key)
+                    self.engine.key_up(key)
+                elif isinstance(key, str) and len(key) == 1 and key.isprintable():
+                    self.engine._send_unicode_char(key)
+                self.seq = seq
+                return
+            if op not in {"move", "up", "down", "scroll"}:
+                return
+            if op == "down":
+                if self.held or gesture <= self.gesture:
+                    return
+            elif op == "scroll":
+                if self.held or data.get("amount") not in (-1, 1):
+                    return
+            elif gesture != self.gesture or not self.held:
+                return
+            u, v = data.get("x"), data.get("y")
+            if not all(type(x) in (float, int) and 0 <= x <= 1 and math.isfinite(x) for x in (u, v)):
+                self._release()
+                return
+            self.engine.move_to(round(u * (self.width - 1)), round(v * (self.height - 1)))
+            self.seq = seq
+            if op == "down":
+                self.gesture = gesture
+                self.hold_seq = seq
+                self.last_hold = time.monotonic()
+                self.held = "right" if data.get("right") is True else "left"
+                self.engine.mouse_down(self.held)
+            elif op == "up":
+                self._release()
+            elif op == "scroll":
+                self.engine.scroll(clicks=int(data["amount"]), smooth=False)

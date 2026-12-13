@@ -4,6 +4,10 @@ export interface ParsedPairing {
   name: string
 }
 
+// Control codes never go in a navigation URL, saved host or pairing link.
+export const desktopQr = (code:string) => 'RFD1:' + code
+export const readDesktopQr = (text:string) => /^RFD1:([A-HJ-NP-Z2-9]{20})$/.exec(text.trim())?.[1]
+
 function normalizeHostUrl(raw: string): string {
   let s = raw.trim()
   if (!s) return ''
@@ -29,7 +33,7 @@ function normalizeHostUrl(raw: string): string {
  */
 export function parsePairingString(input: string, fallbackName = ''): ParsedPairing | null {
   const text = (input || '').trim()
-  if (!text) return null
+  if (!text || /^RFD1:/i.test(text)) return null
 
   // 1. Compact AF1 token
   if (/^AF1:/i.test(text)) {

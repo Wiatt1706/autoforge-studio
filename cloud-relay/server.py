@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
+import hmac
 import json
 import os
 import time
@@ -42,6 +44,51 @@ app.add_middleware(
 )
 
 
+class MobileFeed:
+    """Keep a slow cellular client out of the PC's HTTP reply loop."""
+    def __init__(self, ws: WebSocket):
+        self.ws = ws
+        self.queue: asyncio.Queue[str] = asyncio.Queue(maxsize=32)
+
+    def enqueue(self, frame: str, kind: str):
+        # Logs are best effort. Reserve room for assistance and state changes.
+        if kind == "run_log" and (self.queue.qsize() >= 24 or len(frame) > 8192):
+            return
+        if self.queue.full() or len(frame) > 65536:
+            while not self.queue.empty():
+                self.queue.get_nowait()
+            self.queue.put_nowait('{"type":"sync_required"}')
+            if len(frame) > 65536:
+                return
+        self.queue.put_nowait(frame)
+
+    async def send_loop(self):
+        while True:
+            frame = await self.queue.get()
+            await asyncio.wait_for(self.ws.send_text(frame), timeout=5)
+
+    async def receive_loop(self):
+        while True:
+            if await self.ws.receive_text() == "ping":
+                self.enqueue('{"type":"pong"}', "pong")
+
+    async def serve(self):
+        tasks = [asyncio.create_task(self.send_loop()), asyncio.create_task(self.receive_loop())]
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await self.close()
+
+    async def close(self):
+        try:
+            await asyncio.wait_for(self.ws.close(code=1012), timeout=2)
+        except (RuntimeError, OSError, asyncio.TimeoutError, WebSocketDisconnect):
+            pass
+
+
 @dataclass
 class ConnectedDevice:
     device_id: str
@@ -50,10 +97,24 @@ class ConnectedDevice:
     connected_at: float = field(default_factory=time.time)
     last_seen: float = field(default_factory=time.time)
     pending: dict[str, asyncio.Future] = field(default_factory=dict)
-    mobile_clients: set[WebSocket] = field(default_factory=set)
+    mobile_clients: set[MobileFeed] = field(default_factory=set)
 
 
 DEVICES: dict[str, ConnectedDevice] = {}
+
+
+def turn_config(device_id: str) -> dict:
+    """Only registered PCs receive temporary media credentials. Never send the shared secret."""
+    secret = os.getenv("RUNFOLD_TURN_SECRET", "").strip()
+    urls = [s.strip() for s in os.getenv("RUNFOLD_TURN_URLS", "").split(",")
+            if s.strip().startswith(("turn:", "turns:"))]
+    if not (RELAY_SECRET and secret and urls):
+        return {}
+    expires = int(time.time()) + 900
+    user = f"{expires}:{hashlib.sha256(device_id.encode()).hexdigest()[:16]}"
+    digest = hmac.new(secret.encode(), user.encode(), hashlib.sha1).digest()
+    return {"expires": expires, "urls": urls, "username": user,
+            "credential": base64.b64encode(digest).decode("ascii")}
 
 
 @app.get("/health")
@@ -82,7 +143,8 @@ def device_status(device_id: str):
 
 @app.websocket("/ws/device/{device_id}")
 async def ws_device_tunnel(websocket: WebSocket, device_id: str):
-    if RELAY_SECRET and (websocket.query_params.get("secret") or "") != RELAY_SECRET:
+    supplied = websocket.headers.get("x-runfold-relay-key") or websocket.query_params.get("secret") or ""
+    if RELAY_SECRET and not hmac.compare_digest(supplied.encode(), RELAY_SECRET.encode()):
         await websocket.close(code=4403, reason="Invalid relay secret")
         return
 
@@ -100,7 +162,7 @@ async def ws_device_tunnel(websocket: WebSocket, device_id: str):
     DEVICES[device_id] = dev
 
     try:
-        await websocket.send_text(json.dumps({"type": "registered", "device_id": device_id}))
+        await websocket.send_text(json.dumps({"type": "registered", "device_id": device_id, "turn": turn_config(device_id)}))
         while True:
             raw = await websocket.receive_text()
             dev.last_seen = time.time()
@@ -108,7 +170,7 @@ async def ws_device_tunnel(websocket: WebSocket, device_id: str):
             mtype = msg.get("type")
 
             if mtype == "ping":
-                await websocket.send_text(json.dumps({"type": "pong", "ts": time.time()}))
+                await websocket.send_text(json.dumps({"type": "pong", "ts": time.time(), "turn": turn_config(device_id)}))
             elif mtype == "http_res":
                 req_id = msg.get("req_id")
                 fut = dev.pending.pop(req_id, None)
@@ -116,15 +178,11 @@ async def ws_device_tunnel(websocket: WebSocket, device_id: str):
                     fut.set_result(msg)
             elif mtype == "event":
                 # Broadcast PC real-time telemetry / approval alerts to subscribed mobile apps!
-                payload_text = json.dumps(msg.get("payload") or {}, ensure_ascii=False)
-                dead: list[WebSocket] = []
-                for mws in list(dev.mobile_clients):
-                    try:
-                        await mws.send_text(payload_text)
-                    except Exception:
-                        dead.append(mws)
-                for mws in dead:
-                    dev.mobile_clients.discard(mws)
+                payload = msg.get("payload")
+                if dev.mobile_clients and isinstance(payload, dict):
+                    payload_text = json.dumps(payload, ensure_ascii=False)
+                    for feed in dev.mobile_clients:
+                        feed.enqueue(payload_text, payload.get("type", ""))
     except WebSocketDisconnect:
         pass
     except Exception:
@@ -136,6 +194,9 @@ async def ws_device_tunnel(websocket: WebSocket, device_id: str):
             if not fut.done():
                 fut.set_exception(RuntimeError("PC device disconnected"))
         dev.pending.clear()
+        # A socket tied to the old registration cannot receive events from
+        # the replacement PC. Make clients reconnect and authenticate again.
+        await asyncio.gather(*(feed.close() for feed in list(dev.mobile_clients)), return_exceptions=True)
 
 
 @app.websocket("/d/{device_id}/ws/events")
@@ -157,7 +218,7 @@ async def ws_mobile_events(websocket: WebSocket, device_id: str):
             body=b"",
             timeout=10.0,
         )
-        if int(probe.get("status", 500)) == 401:
+        if not 200 <= int(probe.get("status", 500)) < 300:
             await websocket.close(code=4401, reason="Invalid PIN")
             return
     except Exception:
@@ -165,14 +226,17 @@ async def ws_mobile_events(websocket: WebSocket, device_id: str):
         return
 
     await websocket.accept()
-    dev.mobile_clients.add(websocket)
+    feed = MobileFeed(websocket)
+    if DEVICES.get(device_id) is not dev:
+        await feed.close()
+        return
+    dev.mobile_clients.add(feed)
+    if websocket.query_params.get("client") == "mobile":
+        feed.enqueue('{"type":"hello","heartbeat":true}', "hello")
     try:
-        while True:
-            await websocket.receive_text()
-    except WebSocketDisconnect:
-        pass
+        await feed.serve()
     finally:
-        dev.mobile_clients.discard(websocket)
+        dev.mobile_clients.discard(feed)
 
 
 async def _proxy_to_device(

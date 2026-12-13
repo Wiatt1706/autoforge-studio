@@ -35,7 +35,7 @@ import type {
   WorkflowStep,
 } from '../types'
 
-async function req<T>(url: string, init?: RequestInit): Promise<T> {
+export async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const pin = getStoredPin()
   const base = resolveApiBase()
   const fullUrl = url.startsWith('http') ? url : `${base}${url}`
@@ -120,9 +120,9 @@ export const api = {
   updateParamPreset: (id: string, data: Partial<ParamPreset>) =>
     req<ParamPreset>(`/api/param-presets/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteParamPreset: (id: string) => req<{ ok: boolean }>(`/api/param-presets/${id}`, { method: 'DELETE' }),
-  runWorkflow: (id: string, opts: RunOptions = {}) =>
+  runWorkflow: (id: string, opts: RunOptions = {}, signal?:AbortSignal) =>
     req<{ run_id: string }>(`/api/workflows/${id}/run`, {
-      method: 'POST',
+      method: 'POST', signal,
       body: JSON.stringify(opts),
     }),
   toPython: (id: string) => req<{ code: string }>(`/api/workflows/${id}/to-python`, { method: 'POST' }),
@@ -187,8 +187,9 @@ export const api = {
       click_norm_x?: number
       click_norm_y?: number
       extra_vars?: Record<string, any>
-    }
-  ) => req<ApprovalItem>(`/api/approvals/${id}/resolve`, { method: 'POST', body: JSON.stringify(payload) }),
+    },
+    signal?:AbortSignal
+  ) => req<ApprovalItem>(`/api/approvals/${id}/resolve`, { method: 'POST', body: JSON.stringify(payload), signal }),
   deleteApproval: (id: string) => req<{ ok: boolean }>(`/api/approvals/${id}`, { method: 'DELETE' }),
   createDemoApproval: () => req<ApprovalItem>('/api/approvals/test-demo', { method: 'POST' }),
 
@@ -202,13 +203,15 @@ export const api = {
   updatePool: (id: string, data: { name?: string; description?: string; mode?: string }) =>
     req<DataPool>(`/api/pools/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(data) }),
   deletePool: (id: string) => req<{ ok: boolean }>(`/api/pools/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  pushPoolItems: (id: string, payload: { items?: any[]; bulk_text?: string; parse_json_lines?: boolean }) =>
-    req<{ added: number; pool: DataPool }>(`/api/pools/${encodeURIComponent(id)}/push`, {
-      method: 'POST',
+  pushPoolItems: (id: string, payload: { items?: any[]; bulk_text?: string; parse_json_lines?: boolean },
+                  options?:{summary?:boolean;signal?:AbortSignal}) =>
+    req<{ added: number; pool: DataPool }>(`/api/pools/${encodeURIComponent(id)}/push`+(options?.summary?'?summary=true':''), {
+      method: 'POST', signal:options?.signal,
       body: JSON.stringify(payload),
     }),
   popPoolItem: (id: string) => req<{ empty: boolean; item: any }>(`/api/pools/${encodeURIComponent(id)}/pop`, { method: 'POST' }),
-  resetPool: (id: string) => req<DataPool>(`/api/pools/${encodeURIComponent(id)}/reset`, { method: 'POST' }),
+  resetPool: (id: string, options?:{summary?:boolean;signal?:AbortSignal}) =>
+    req<DataPool>(`/api/pools/${encodeURIComponent(id)}/reset`+(options?.summary?'?summary=true':''), {method:'POST',signal:options?.signal}),
   clearPoolConsumed: (id: string) => req<DataPool>(`/api/pools/${encodeURIComponent(id)}/clear-consumed`, { method: 'POST' }),
   deletePoolItem: (itemId: string) => req<{ ok: boolean }>(`/api/pools/items/${itemId}`, { method: 'DELETE' }),
 
@@ -436,9 +439,12 @@ export const api = {
   allowLanFirewall: () => req<{ ok: boolean; detail: string }>('/api/tools/firewall/allow-lan', { method: 'POST' }),
 }
 
-export function createEventSocket(onEvent: (evt: { type: string; data: any }) => void): WebSocket {
+export function createEventSocket(onEvent: (evt: { type: string; data: any; heartbeat?: boolean }) => void, mobile=false): WebSocket {
   const pin = getStoredPin()
-  const qs = pin ? `?pin=${encodeURIComponent(pin)}` : ''
+  const query = new URLSearchParams()
+  if(pin) query.set('pin',pin)
+  if(mobile) query.set('client','mobile')
+  const qs = query.toString() ? '?'+query : ''
   const base = resolveApiBase()
   let wsUrl = ''
   if (base.startsWith('http://') || base.startsWith('https://')) {

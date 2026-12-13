@@ -689,6 +689,9 @@ class ActionRecorder:
                 return self.status()
             if self._pending_save:
                 raise RuntimeError("上一段录制尚未保存，请先重试保存或放弃录制")
+            from app.core.remote import access
+            if access.busy:
+                raise RuntimeError("手机正在接管，结束远程控制后才能录制")
             self._step_count = 0
             self._session_id = new_id("rec")
             self._gap_ids.clear()

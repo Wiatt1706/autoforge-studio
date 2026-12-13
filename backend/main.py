@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api import approvals, blueprints, pools, presets, runs, schedules, tools, updates, vault, webhooks, workflows
+from app.api import remote
 from app.config import (
     APP_VERSION,
     APPROVALS_DIR,
@@ -27,6 +28,7 @@ from app.core.input_engine import ensure_dpi_aware
 from app.core.overlay_tools import toolbox_manager
 from app.core.recorder import recorder, stitch_recording
 from app.core.relay_client import ensure_device_identity, relay_client
+from app.core.mobile_events import MobileOutbox
 from app.core.runner import broadcaster
 from app.core.scheduler import schedule_manager
 from app.core.tunnel_engine import tunnel_manager
@@ -84,6 +86,7 @@ async def lifespan(_app: FastAPI):
     except Exception:
         pass
     yield
+    remote.access.disconnect()
     relay_client.stop()
     hotkey_manager.stop()
     schedule_manager.shutdown()
@@ -112,10 +115,16 @@ async def lan_pin_guard(request: Request, call_next):
     )
     if is_protected:
         client_host = request.client.host if request.client else "127.0.0.1"
-        is_proxied_remote = bool(request.headers.get("cf-connecting-ip") or request.headers.get("x-forwarded-for"))
+        is_proxied_remote = any(k in request.headers for k in ("cf-connecting-ip", "x-forwarded-for", "x-runfold-relayed"))
         is_remote = is_proxied_remote or (client_host not in ("127.0.0.1", "::1", "localhost", "testclient"))
         if is_remote:
             pin = (db.get_global_config().mobile_pin or "").strip()
+            if is_proxied_remote and not pin:
+                return JSONResponse(status_code=403, content={"detail":"公网访问需要先在电脑上设置手机口令"})
+            if path.rstrip("/") in {"/api/vault/config", "/api/tools/tunnel/start",
+                                    "/api/tools/tunnel/stop", "/api/tools/relay/connect",
+                                    "/api/tools/relay/disconnect", "/api/tools/mobile-info"}:
+                return JSONResponse(status_code=403, content={"detail":"请在电脑本机管理网络与配对设置"})
             if not pin and path.rstrip("/") == "/api/workflows/plan":
                 return JSONResponse(status_code=403, content={"detail": "请先在电脑端设置手机访问口令"})
             if pin:
@@ -136,6 +145,7 @@ app.add_middleware(
 
 
 app.include_router(workflows.router)
+app.include_router(remote.router)
 app.include_router(schedules.router)
 app.include_router(tools.router)
 app.include_router(updates.router)
@@ -151,6 +161,12 @@ app.mount("/media/templates", StaticFiles(directory=str(TEMPLATES_DIR)), name="t
 app.mount("/media/screenshots", StaticFiles(directory=str(SCREENSHOTS_DIR)), name="screenshots")
 app.mount("/media/approvals", StaticFiles(directory=str(APPROVALS_DIR)), name="approvals")
 app.mount("/media/thumbnails", StaticFiles(directory=str(THUMBNAILS_DIR)), name="thumbnails")
+
+
+@app.get("/api/health/tunnel")
+def tunnel_probe():
+    from app.core.tunnel_engine import PROBE_ID
+    return JSONResponse({"instance": PROBE_ID}, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/health")
@@ -179,18 +195,46 @@ async def ws_events(websocket: WebSocket):
     is_remote = is_proxied_remote or (client_host not in ("127.0.0.1", "::1", "localhost", "testclient"))
     if is_remote:
         pin = (db.get_global_config().mobile_pin or "").strip()
-        if pin and (websocket.query_params.get("pin") or "") != pin:
+        if (is_proxied_remote and not pin) or (pin and (websocket.query_params.get("pin") or "") != pin):
             await websocket.close(code=4401)
             return
     await websocket.accept()
-    broadcaster.add(websocket)
+    feed = None
     try:
+        if websocket.query_params.get("client") == "mobile":
+            await websocket.send_json({"type":"hello", "heartbeat":True})
+            feed = MobileOutbox(websocket.send_text, lambda: websocket.close(code=1012))
+            broadcaster.add_hook(feed.post)
+        else:
+            broadcaster.add(websocket)
         while True:
-            await websocket.receive_text()
+            if is_remote:
+                try:
+                    message = await asyncio.wait_for(websocket.receive_text(), timeout=15)
+                except asyncio.TimeoutError:
+                    message = ""
+                if message in ("", "ping"):
+                    config = await asyncio.to_thread(db.get_global_config)
+                    if (config.mobile_pin or "").strip() != pin:
+                        await websocket.close(code=4401)
+                        break
+            else:
+                message = await websocket.receive_text()
+            if message == "ping":
+                if feed:
+                    feed.post("pong", {})
+                else:
+                    await websocket.send_json({"type":"pong"})
     except WebSocketDisconnect:
-        broadcaster.remove(websocket)
+        pass
     except Exception:
-        broadcaster.remove(websocket)
+        logging.debug("事件连接已关闭", exc_info=True)
+    finally:
+        if feed:
+            broadcaster.remove_hook(feed.post)
+            await feed.close()
+        else:
+            broadcaster.remove(websocket)
 
 
 mount_frontend(app, FRONTEND_DIST_DIR, frozen=IS_FROZEN)

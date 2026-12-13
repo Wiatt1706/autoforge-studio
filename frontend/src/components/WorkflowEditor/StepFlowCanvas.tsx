@@ -45,6 +45,7 @@ interface StepFlowCanvasProps {
   selectedStepId: string | null
   hoveredCodeStepId?: string | null
   activeRunningStepId?: string | null
+  followRun?: boolean
   scrollToStepTick?: number
   stepStates: Record<string, StepExecState>
   diagnostics?: DiagnosticIssue[]
@@ -115,6 +116,7 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
   selectedStepId,
   hoveredCodeStepId,
   activeRunningStepId,
+  followRun = true,
   scrollToStepTick = 0,
   collapsedIds,
   setCollapsedIds,
@@ -287,17 +289,17 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
   }
 
   useEffect(() => {
-    if (activeRunningStepId) revealAncestors(activeRunningStepId)
-  }, [activeRunningStepId])
+    if (followRun && activeRunningStepId) revealAncestors(activeRunningStepId)
+  }, [activeRunningStepId, followRun])
 
   // Auto-scroll active running step into view
   useEffect(() => {
-    if (!activeRunningStepId) return
+    if (!followRun || !activeRunningStepId) return
     const container = scrollContainerRef.current
     if (!container) return
     const el = container.querySelector<HTMLElement>(`[data-step-id="${CSS.escape(activeRunningStepId)}"]`)
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-  }, [activeRunningStepId, collapsedIds])
+  }, [activeRunningStepId, collapsedIds, followRun])
 
   // 新增/选中的步骤若落在可视区外（窗口较小、或追加到末尾超出底部），自动滚动到可见位置
   useEffect(() => {

@@ -61,6 +61,16 @@ if "--self-test" in sys.argv:
         from app.core.vision_engine import _get_ocr
         import main as server_main
         from fastapi.testclient import TestClient
+        from app.core import remote_media, tunnel_engine
+        import websockets
+
+        assert callable(websockets.connect) and callable(remote_media.Session)
+        if IS_FROZEN:
+            import subprocess
+            connector = tunnel_engine.find_cloudflared()
+            assert connector, "Missing bundled tunnel connector"
+            subprocess.run([connector, "--version"], check=True, timeout=10,
+                           capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
 
         assert (FRONTEND_DIST_DIR / "index.html").is_file(), f"Missing bundled frontend at {FRONTEND_DIST_DIR}"
         assert DATA_DIR.is_dir(), f"Data dir not created: {DATA_DIR}"
@@ -68,6 +78,7 @@ if "--self-test" in sys.argv:
         assert ocr is not None, "RapidOCR failed to initialize in frozen bundle"
         client = TestClient(server_main.app)
         r_health = client.get("/api/health")
+        assert client.get("/api/health/tunnel").json() == {"instance": tunnel_engine.PROBE_ID}
         assert r_health.status_code == 200 and r_health.json().get("version") == APP_VERSION, r_health.text
         r_spa = client.get("/")
         assert r_spa.status_code == 200 and "Runfold" in r_spa.text, f"SPA failed: {r_spa.status_code}"
@@ -271,7 +282,7 @@ def main() -> None:
                 menu = user32.CreatePopupMenu()
                 user32.AppendMenuW(menu, MF_STRING, ID_OPEN_STUDIO, f"打开 Runfold 工作台 (v{APP_VERSION})")
                 user32.AppendMenuW(menu, MF_STRING, ID_OPEN_TOOLBOX, "弹出桌面悬浮调试小工具")
-                user32.AppendMenuW(menu, MF_STRING, ID_OPEN_MOBILE, "预览手机伴侣端")
+                user32.AppendMenuW(menu, MF_STRING, ID_OPEN_MOBILE, "预览移动工作台")
                 user32.AppendMenuW(menu, MF_STRING, ID_OPEN_DATA, "打开用户数据目录 (流程与日志)")
                 user32.AppendMenuW(menu, MF_STRING, ID_CHECK_UPDATE, "检查软件更新...")
                 user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)

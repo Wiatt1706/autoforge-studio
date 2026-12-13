@@ -4,6 +4,7 @@ import json
 import os
 import random
 import re
+import secrets
 import threading
 import time
 import traceback
@@ -12,6 +13,7 @@ from typing import Any, Callable, Optional
 from app.config import SERVER_PORT, THUMBNAILS_DIR
 from app.core.ai_bridge import AIBridge
 from app.core.approval_engine import approval_manager
+from app.core.assistance import observe
 from app.core.list_filter import describe_filter, eval_filter, normalize_filter, split_items
 from app.core.input_engine import (
     HumanInterventionGuard,
@@ -24,6 +26,7 @@ from app.core.input_engine import (
     set_clipboard_text,
 )
 from app.core.overlay_tools import RuntimeHUDProcess
+from app.core.runtime_display import display_text
 from app.core.readiness import poll_until, wait_for_patch, wait_for_screen
 from app.core.recorder import recorder
 from app.core.code_sync import python_to_steps
@@ -41,7 +44,7 @@ from app.core.window_engine import (
     wait_window,
 )
 from app.database import db, utc_now_iso
-from app.models import Workflow, WorkflowSettings, WorkflowStep
+from app.models import ScreenCondition, Workflow, WorkflowSettings, WorkflowStep
 
 
 class StopRequestedError(Exception):
@@ -78,6 +81,10 @@ class EventBroadcaster:
     def add_hook(self, fn: Callable[[str, dict[str, Any]], None]) -> None:
         if fn not in self._hooks:
             self._hooks.append(fn)
+
+    def remove_hook(self, fn: Callable[[str, dict[str, Any]], None]) -> None:
+        if fn in self._hooks:
+            self._hooks.remove(fn)
 
     def add(self, ws: Any) -> None:
         self._clients.add(ws)
@@ -317,6 +324,18 @@ def _find_step_by_id(steps: list[WorkflowStep], step_id: str) -> Optional[Workfl
     return None
 
 
+def _wait_hint(step: WorkflowStep) -> str:
+    # Never echo the OCR target on the screen being scanned.
+    p = step.params
+    if step.type == "loop_list" or (step.type == "wait" and p.get("smart_wait")):
+        kind = "窗口内的就绪文字" if p.get("ready_window_title") else "就绪文字"
+        if not p.get("ready_text"):
+            kind = "界面就绪"
+        return f"等待{kind} · 最长 {_safe_int(p.get('max_wait_ms'), 10000) / 1000:g} 秒"
+    return {"window_wait": "等待窗口状态变化", "image_wait": "等待目标图像",
+            "web_wait": "等待网页元素"}.get(step.type, "")
+
+
 class ActiveRunHandle:
     """Live runtime controller supporting Breakpoints, Step-Over, Pause-On-Error, and Live Retry."""
 
@@ -344,11 +363,16 @@ class ActiveRunHandle:
         self.step_over_once = False
         self.debug_action: str = "continue"  # continue | step_over | retry | skip
         self.paused_reason: str = ""  # "" | "manual" | "breakpoint" | "step_over" | "error" | "approval" | "human_intervention"
+        self.assistance: Optional[dict[str, Any]] = None
+        self.assist_check = threading.Event()
+        self.manual_assist = False
         self.current_step_id: str = ""
         self.current_step_name: str = ""
         self.step_index: int = 0
         self.step_total: int = 0
         self.hud_context = ""
+        self.step_hint = ""
+        self.entry_path: list[str] = []
         self.waiting = False
         self.last_error: str = ""
         self.step_states: dict[str, dict[str, Any]] = {}
@@ -364,21 +388,28 @@ class ActiveRunHandle:
     def _progress_str(self) -> str:
         return f"{self.step_index}/{self.step_total}" if self.step_total > 0 else ""
 
-    def refresh_hud(self, *, detail: str = "", reason: str = "") -> None:
+    def refresh_hud(self, *, detail: str = "", reason: str = "", publish: bool = True) -> None:
         if reason:
             self.waiting = reason == "waiting"
-        if not self.hud:
-            return
-        status = self.paused_reason or ("waiting" if self.waiting else "running")
-        self.hud.update(
-            self.current_step_name or "准备执行", self._progress_str(),
-            paused=not self.pause_event.is_set(), reason=status,
-            step_id=self.current_step_id, context=self.hud_context, detail=detail,
-        )
+        if publish:
+            broadcaster.emit("run_progress", {"run_id": self.run_id, **self.step_progress()})
+        if self.hud:
+            status = self.paused_reason or ("waiting" if self.waiting else "running")
+            self.hud.update(
+                self.current_step_name or "准备执行", self._progress_str(),
+                paused=bool(self.assistance) or not self.pause_event.is_set(), reason=status,
+                step_id=self.current_step_id, context=self.hud_context, detail=detail or self.step_hint,
+            )
 
     def step_progress(self) -> dict[str, Any]:
-        return {"step_index": self.step_index, "step_total": self.step_total,
-                "step_context": self.hud_context, "waiting": self.waiting}
+        return {
+            "current_step_id": self.current_step_id, "current_step_name": self.current_step_name,
+            "step_index": self.step_index, "step_total": self.step_total,
+            "step_context": self.hud_context, "step_hint": self.step_hint, "waiting": self.waiting,
+            "paused": bool(self.assistance) or not self.pause_event.is_set(), "paused_reason": self.paused_reason,
+            "assistance": self.assistance,
+            "last_error": self.last_error if self.paused_reason in ("error", "human_intervention") else "",
+        }
 
     def check_stop(self) -> None:
         if self.takeover_record_requested:
@@ -401,7 +432,7 @@ class ActiveRunHandle:
         """Suspend execution in-place while keeping live browser & variables intact until user Resume / Step / Retry / Skip / Takeover / Stop."""
         self.paused_reason = reason
         self.current_step_id = step_id
-        self.current_step_name = step_name
+        self.current_step_name = display_text(step_name)
         self.last_error = error_msg
         if vars_snapshot is not None:
             self.live_vars = dict(vars_snapshot)
@@ -440,7 +471,7 @@ class ActiveRunHandle:
 
     def request_human_pause(self, detail: str = "检测到人工操作键鼠") -> None:
         """Triggered immediately by HumanInterventionGuard when user physically touches mouse/keyboard."""
-        if not self.pause_event.is_set() or self.stop_event.is_set() or self.takeover_record_requested:
+        if self.paused_reason or not self.pause_event.is_set() or self.stop_event.is_set() or self.takeover_record_requested:
             return
         self.paused_reason = "human_intervention"
         self.last_error = detail
@@ -572,6 +603,8 @@ def classify_workflow_concurrency(workflow: Workflow) -> str:
     Classify whether a workflow requires exclusive physical desktop mouse/keyboard access
     ('exclusive_desktop') or can safely execute concurrently in the background ('parallel_background').
     """
+    if workflow.settings.interruption_rules or workflow.settings.assist_on_error:
+        return "exclusive_desktop"
     mode = getattr(workflow.settings, "concurrency_mode", "auto") or "auto"
     if mode in ("exclusive_desktop", "parallel_background"):
         return mode
@@ -588,7 +621,7 @@ def classify_workflow_concurrency(workflow: Workflow) -> str:
         for s in steps:
             if not s.enabled:
                 continue
-            if s.type in _DESKTOP_STEP_TYPES:
+            if s.type in _DESKTOP_STEP_TYPES or s.params.get("completion_check"):
                 return True
             if s.type == "file_search" and s.params.get("open_result"):
                 return True
@@ -667,6 +700,50 @@ class WorkflowRunner:
         self._desktop_queue: list[QueuedJob] = []
         self._background_queue: list[QueuedJob] = []
         self._enqueue_seq: int = 0
+        self._remote_end: Optional[Callable[[], None]] = None
+        self._remote_run = ""
+        self._testing = 0
+
+    def claim_remote(self, run_id: str, ticket: str, end: Callable[[], None], *, direct: bool = True) -> None:
+        """Reserve the desktop before negotiating media. Only a parked worker can lend it."""
+        with self._lock:
+            if self._remote_end or self._testing or recorder.is_recording:
+                raise RuntimeError("电脑正在被控制、试跑或录制")
+            if run_id:
+                h = self._active_runs.get(run_id)
+                if (not h or not h.assistance or h.assistance["id"] != ticket
+                        or h.assist_check.is_set() or h.stop_event.is_set()):
+                    raise RuntimeError("协助已结束或正在复查")
+                if h.assistance.get("manual") and not direct:
+                    raise RuntimeError("电脑未授权主动控制")
+            if self._desktop_run_id and self._desktop_run_id != run_id:
+                raise RuntimeError("电脑正在执行任务，请等待任务结束或发出协助请求")
+            if run_id:
+                h.assistance["expires_at"] = None
+            self._remote_run, self._remote_end = run_id, end
+
+    def release_remote(self, end: Callable[[], None]) -> None:
+        with self._lock:
+            if self._remote_end is end:
+                self._remote_end, self._remote_run = None, ""
+                self._dispatch_next_locked()
+
+    def request_recheck(self, run_id: str, ticket: str, retry: bool) -> bool:
+        with self._lock:
+            h = self._active_runs.get(run_id)
+            if (not h or not h.assistance or h.assistance["id"] != ticket or self._remote_end
+                    or h.assistance["retry"] != retry or h.assist_check.is_set()):
+                return False
+            h.assist_check.set()
+            return True
+
+    def request_assist(self, run_id: str) -> bool:
+        with self._lock:
+            h = self._active_runs.get(run_id)
+            if not h or self._desktop_run_id != run_id or h.paused_reason or h.stop_event.is_set():
+                return False
+            h.manual_assist = True
+            return True
 
     def _max_bg_workers(self) -> int:
         try:
@@ -683,7 +760,7 @@ class WorkflowRunner:
                 key=lambda j: (0 if j.lane == "exclusive_desktop" else 1, j.priority, j.seq),
             )
             return {
-                "desktop_busy": self._desktop_run_id is not None,
+                "desktop_busy": self._desktop_run_id is not None or bool(self._remote_end),
                 "desktop_run_id": self._desktop_run_id,
                 "desktop_workflow_name": desktop_run.workflow_name if desktop_run else "",
                 "background_running": len(self._background_run_ids),
@@ -709,14 +786,9 @@ class WorkflowRunner:
                 {
                     "run_id": h.run_id,
                     "workflow_id": h.workflow_id,
-                    "workflow_name": h.workflow_name,
+                    "workflow_name": display_text(h.workflow_name),
                     "lane": self._run_lanes.get(h.run_id, "exclusive_desktop"),
-                    "paused": not h.pause_event.is_set(),
-                    "paused_reason": h.paused_reason,
-                    "current_step_id": h.current_step_id,
-                    "current_step_name": h.current_step_name,
                     **h.step_progress(),
-                    "last_error": h.last_error,
                     "debug_mode": h.debug_mode,
                     "step_states": h.step_states,
                     "variables": h.live_vars,
@@ -737,7 +809,7 @@ class WorkflowRunner:
 
     def is_desktop_busy(self) -> bool:
         with self._lock:
-            return self._desktop_run_id is not None
+            return self._desktop_run_id is not None or bool(self._remote_end)
 
     def _get(self, run_id: str) -> Optional[ActiveRunHandle]:
         with self._lock:
@@ -774,6 +846,9 @@ class WorkflowRunner:
         h = self._get(run_id)
         if h:
             h.stop()
+            with self._lock:
+                if self._remote_run == run_id and self._remote_end:
+                    self._remote_end()
             return True
         return False
 
@@ -786,14 +861,14 @@ class WorkflowRunner:
 
     def resume_run(self, run_id: str) -> bool:
         h = self._get(run_id)
-        if h and h.paused_reason not in ("error", "approval"):
+        if h and h.paused_reason not in ("error", "approval", "assistance"):
             h.resume()
             return True
         return False
 
     def step_over_run(self, run_id: str) -> bool:
         h = self._get(run_id)
-        if h and h.paused_reason not in ("error", "approval"):
+        if h and h.paused_reason not in ("error", "approval", "assistance"):
             h.step_over()
             return True
         return False
@@ -814,7 +889,7 @@ class WorkflowRunner:
 
     def takeover_record_run(self, run_id: str) -> bool:
         h = self._get(run_id)
-        if h:
+        if h and not h.assistance:
             return h.request_takeover_record()
         return False
 
@@ -827,7 +902,13 @@ class WorkflowRunner:
         return True
 
     def stop_all(self) -> int:
+        from app.core.remote import access
         with self._lock:
+            try:
+                access.revoke()
+            except OSError:
+                import logging
+                logging.getLogger(__name__).exception("无法删除本机绑定文件，请检查目录权限")
             count = len(self._active_runs) + len(self._desktop_queue) + len(self._background_queue)
             for h in self._active_runs.values():
                 h.stop()
@@ -874,7 +955,7 @@ class WorkflowRunner:
         t.start()
 
     def _dispatch_next_locked(self) -> None:
-        if self._desktop_run_id is None and self._desktop_queue:
+        if not self._remote_end and self._desktop_run_id is None and self._desktop_queue:
             self._desktop_queue.sort(key=lambda j: (j.priority, j.seq))
             nxt = self._desktop_queue.pop(0)
             db.add_run_log(nxt.run_id, "info", "桌面执行资源已释放，排队任务开始接力运行")
@@ -911,7 +992,7 @@ class WorkflowRunner:
         conflict_policy = on_conflict or getattr(workflow.settings, "on_conflict", "queue")
 
         with self._lock:
-            desktop_busy = lane == "exclusive_desktop" and self._desktop_run_id is not None
+            desktop_busy = lane == "exclusive_desktop" and (self._desktop_run_id is not None or bool(self._remote_end))
             bg_busy = lane == "parallel_background" and len(self._background_run_ids) >= self._max_bg_workers()
 
             if (desktop_busy or bg_busy) and conflict_policy == "skip":
@@ -963,6 +1044,17 @@ class WorkflowRunner:
         return run_id
 
     def test_single_step(self, step: WorkflowStep, variables: dict[str, Any], settings: WorkflowSettings) -> dict[str, Any]:
+        with self._lock:
+            if self._remote_end:
+                return {"ok": False, "error": "请先结束远程控制"}
+            self._testing += 1
+        try:
+            return self._test_single_step(step, variables, settings)
+        finally:
+            with self._lock:
+                self._testing -= 1
+
+    def _test_single_step(self, step: WorkflowStep, variables: dict[str, Any], settings: WorkflowSettings) -> dict[str, Any]:
         global_vars, secrets_map = db.get_all_vars_and_secrets()
         merged = {**global_vars, **variables}
         logs: list[dict[str, str]] = []
@@ -989,8 +1081,10 @@ class WorkflowRunner:
         ctx = ExecutionContext("debug_step", merged, secrets_map, inp, vis, uia, web, ai, _log, dummy_stop)
         t0 = time.perf_counter()
         try:
+            self._check_screen(step, ctx, settings, None, before=True)
             res = self._execute_step_core(step, ctx, settings, handle=None, depth=0)
-            web.check_access(flush=True)
+            web.check_access(flush=True, stop_text=settings.web_stop_text)
+            self._check_screen(step, ctx, settings, None)
             return {
                 "ok": True,
                 "duration_ms": int((time.perf_counter() - t0) * 1000),
@@ -1086,7 +1180,7 @@ class WorkflowRunner:
         MAX_SUB_WORKFLOW_DEPTH = 12
 
         def _make_sub_caller(parent_ctx_holder: list[ExecutionContext], base_depth: int,
-                             web_interval: int) -> Callable[..., dict[str, Any]]:
+                             parent_settings: WorkflowSettings) -> Callable[..., dict[str, Any]]:
             def call_sub_workflow(sub_id: str, sub_vars: dict[str, Any], save_to: str = "") -> dict[str, Any]:
                 parent_ctx = parent_ctx_holder[0]
                 sub_wf = db.get_workflow(sub_id)
@@ -1138,9 +1232,7 @@ class WorkflowRunner:
 
                 child_holder: list[ExecutionContext] = []
                 child_depth = base_depth + 1
-                child_settings = sub_wf.settings.model_copy(update={
-                    "web_action_interval_ms": max(web_interval, sub_wf.settings.web_action_interval_ms)
-                })
+                child_settings = sub_wf.settings.with_parent_web_limits(parent_settings)
                 sub_ctx = ExecutionContext(
                     run_id,
                     merged_sub,
@@ -1152,7 +1244,7 @@ class WorkflowRunner:
                     ai,
                     lambda m, lvl="info": emit_log(m, lvl),
                     handle.check_stop,
-                    _make_sub_caller(child_holder, child_depth, child_settings.web_action_interval_ms),
+                    _make_sub_caller(child_holder, child_depth, child_settings),
                     workflow_id=sub_wf.id,
                     workflow_name=sub_wf.name,
                     card_stack=parent_ctx._card_stack,
@@ -1229,7 +1321,7 @@ class WorkflowRunner:
             ai,
             lambda m, lvl="info": emit_log(m, lvl),
             handle.check_stop,
-            _make_sub_caller(root_ctx_holder, 0, settings.web_action_interval_ms),
+            _make_sub_caller(root_ctx_holder, 0, settings),
             workflow_id=workflow.id,
             workflow_name=workflow.name,
             call_stack=[workflow.id],
@@ -1246,8 +1338,9 @@ class WorkflowRunner:
         try:
             unified_steps = self._resolve_unified_steps(workflow)
             if not unified_steps and (workflow.script_code or "").strip():
-                if handle.hud:
-                    handle.hud.update("运行 Python 代码...", "1/1")
+                handle.step_index = handle.step_total = 1
+                handle.current_step_name = "运行 Python 代码"
+                handle.refresh_hud(reason="running")
                 db.update_run(run_id, current_step="Python 代码")
                 self._exec_python_code(workflow.script_code, ctx)
                 completed_count = 1
@@ -1417,6 +1510,118 @@ class WorkflowRunner:
                 return parsed
         return []
 
+    def _check_screen(self, step: WorkflowStep, ctx: ExecutionContext, settings: WorkflowSettings,
+                      handle: Optional[ActiveRunHandle], *, before: bool = False, failed: bool = False) -> None:
+        raw = step.params.get("completion_check")
+        rules = settings.interruption_rules
+        manual = bool(handle and handle.manual_assist)
+        if not (rules or raw or failed or manual):
+            return
+        try:
+            expected = ScreenCondition.model_validate(raw) if raw else None
+            if expected and not expected.value.strip():
+                raise ValueError("请填写步骤完成条件")
+            if any(not rule.value.strip() for rule in rules):
+                raise ValueError("请填写流程异常条件")
+            timeout = max(0, min(120, int(raw.get("timeout_sec", 15)))) if raw else 0
+            if before:
+                expected = None
+                if not rules and not manual:
+                    return
+        except (TypeError, ValueError) as exc:
+            raise StopRequestedError("检查条件配置无效，请检查步骤和流程设置") from exc
+        retry = failed and expected is None
+        interval = .8 if any(r and r.kind == "screen_text" for r in [*rules, expected]) else .22
+        deadline = time.monotonic() + timeout
+        expires = None
+        ticket = secrets.token_urlsafe(16)
+        stable = 0
+        try:
+            while True:
+                if handle:
+                    handle.check_stop()
+                ctx.web.check_access(flush=True, stop_text=settings.web_stop_text)
+                try:
+                    result = observe(ctx, rules, expected)
+                except (WebAccessRestricted, StopRequestedError, TakeoverRecordError):
+                    raise
+                except Exception:
+                    result = "unknown"
+                now = time.monotonic()
+                if expires is not None and now >= expires:
+                    raise StopRequestedError("人工协助超时，未执行后续步骤")
+                if result == "ready" and not ((manual or failed) and expires is None):
+                    stable += 1
+                    if stable >= 2 or (not expected and expires is None):
+                        return
+                    ctx.sleep(interval)
+                    continue
+                stable = 0
+                if result == "pending" and now < deadline and not failed and not manual:
+                    ctx.sleep(min(interval, deadline - now))
+                    continue
+                reason = {"blocked": "检测到需要处理的弹窗或提示", "pending": "尚未检测到步骤完成标记",
+                          "unknown": "无法确认检测目标，请核对窗口和页面",
+                          "ready": "手机申请接管，已停在步骤边界" if manual and not failed else "步骤执行异常"}[result]
+                if not handle:
+                    raise StopRequestedError(reason)
+                first = expires is None
+                if first:
+                    expires = now + (settings.assist_timeout_sec or float("inf"))
+                else:
+                    # An acknowledgment delayed by a handover belongs only to
+                    # the previous check, even if the same popup is still open.
+                    ticket = secrets.token_urlsafe(16)
+                with self._lock:
+                    handle.manual_assist = False
+                    handle.assist_check.clear()
+                    handle.current_step_id, handle.current_step_name = step.id, display_text(step.name)
+                    handle.paused_reason = "assistance"
+                    handle.step_states[step.id] = {"status": "paused", "reason": "assistance"}
+                    handle.assistance = {"id": ticket, "message": reason, "retry": retry, "manual": manual,
+                                         "expires_at": time.time() + expires - now if settings.assist_timeout_sec else None}
+                handle.refresh_hud(detail=reason)
+                if first:
+                    broadcaster.emit("assist_created", {"run_id": handle.run_id, "message": reason})
+                    try:
+                        approval_manager.notify_assistance(reason)
+                    except Exception:
+                        pass  # optional external notification must never cause a replay
+                else:
+                    broadcaster.emit("assist_changed", {"run_id": handle.run_id})
+                # Keep the worker alive, but do not share the general debugger's resume event.
+                while True:
+                    checked = handle.assist_check.wait(.15)
+                    handle.check_stop()
+                    with self._lock:
+                        if self._remote_run == handle.run_id and self._remote_end:
+                            continue
+                        # Only unanswered requests have a deadline. After a handoff
+                        # allow a fresh response window even for a long session.
+                        if settings.assist_timeout_sec and handle.assistance["expires_at"] is None:
+                            expires = time.monotonic() + settings.assist_timeout_sec
+                            handle.assistance["expires_at"] = time.time() + settings.assist_timeout_sec
+                        if checked:
+                            break
+                        if time.monotonic() >= expires:
+                            handle.assistance = None
+                            handle.paused_reason = ""
+                            raise StopRequestedError("人工协助超时，未执行后续步骤")
+                    ctx.web.check_access(flush=True, stop_text=settings.web_stop_text)
+                deadline = min(expires, time.monotonic() + 2)
+        finally:
+            if handle and handle.assistance and handle.assistance["id"] == ticket:
+                with self._lock:
+                    handle.assistance = None
+                    handle.assist_check.clear()
+                    handle.paused_reason = ""
+                    if self._remote_run == handle.run_id and self._remote_end:
+                        self._remote_end()
+                if handle.human_guard:
+                    handle.human_guard.arm_grace(.75)
+                handle.refresh_hud()
+                broadcaster.emit("assist_changed", {"run_id": handle.run_id})
+
     def _run_steps_list(
         self,
         steps: list[WorkflowStep],
@@ -1439,6 +1644,8 @@ class WorkflowRunner:
                 continue
 
             if handle:
+                handle.step_hint = ""
+                handle.waiting = False
                 if depth == 0:
                     handle.step_index, handle.step_total = idx, total
                     handle.hud_context = ""
@@ -1446,7 +1653,8 @@ class WorkflowRunner:
                     loop_path = " / ".join(str(frame.values["loop_index"] + 1)
                                            for frame in getattr(ctx, "_loop_frames", ())
                                            if isinstance(frame.values.get("loop_index"), int))
-                    handle.hud_context = (f"第 {loop_path} 轮   ·   " if loop_path else "") + f"子步骤 {idx}/{total}"
+                    parts = [f"第 {loop_path} 轮" if loop_path else "", *handle.entry_path, f"子步骤 {idx}/{total}"]
+                    handle.hud_context = "   ·   ".join(filter(None, parts))
 
             # Interactive Breakpoint or Step-Over Pause BEFORE running step!
             if handle and (step.breakpoint or handle.step_over_once):
@@ -1465,20 +1673,19 @@ class WorkflowRunner:
                 if handle:
                     handle.check_stop()
                     handle.current_step_id = live_step.id
-                    handle.current_step_name = live_step.name
+                    handle.current_step_name = display_text(live_step.name) or live_step.type
                     handle.step_states[live_step.id] = {"status": "running"}
                     if depth == 0:
                         db.update_run(handle.run_id, current_step=live_step.name, completed_steps=completed)
-                    waiting = live_step.type in ("window_wait", "image_wait", "web_wait") or (
-                        live_step.type == "wait" and live_step.params.get("smart_wait")
-                    )
-                    handle.refresh_hud(reason="waiting" if waiting else "running")
+                    handle.step_hint = _wait_hint(live_step)
+                    handle.live_vars = dict(ctx.vars)
+                    handle.refresh_hud(reason="waiting" if handle.step_hint else "running", publish=False)
                     broadcaster.emit(
                         "step_started",
                         {
                             "run_id": handle.run_id,
                             "step_id": live_step.id,
-                            "step_name": live_step.name,
+                            "step_name": handle.current_step_name,
                             "index": idx,
                             "total": total,
                             **handle.step_progress(),
@@ -1489,8 +1696,10 @@ class WorkflowRunner:
                 if live_step.delay_before_ms > 0:
                     ctx.sleep(live_step.delay_before_ms / 1000.0)
 
-                attempts = max(1, int(live_step.retry_count) + 1)
+                checked = bool(live_step.params.get("completion_check"))
+                attempts = 1 if checked or settings.assist_on_error else max(1, int(live_step.retry_count) + 1)
                 last_err: Optional[Exception] = None
+                interrupted = False
                 step_t0 = time.perf_counter()
                 res: Any = None
 
@@ -1508,7 +1717,8 @@ class WorkflowRunner:
                         next_enabled = None
                         if live_step.type == "wait":
                             next_enabled = next((steps[j] for j in range(idx, len(steps)) if steps[j].enabled), None)
-                        ctx.web.check_access()
+                        ctx.web.check_access(stop_text=settings.web_stop_text)
+                        self._check_screen(live_step, ctx, settings, handle, before=True)
                         res = self._execute_step_core(
                             live_step,
                             ctx,
@@ -1519,7 +1729,11 @@ class WorkflowRunner:
                             workflow_id=workflow_id,
                             next_step=next_enabled,
                         )
-                        ctx.web.check_access(flush=live_step.type in ("web_click", "web_input", "web_select", "web_scroll"))
+                        ctx.web.check_access(
+                            flush=live_step.type in ("web_click", "web_input", "web_select", "web_scroll"),
+                            stop_text=settings.web_stop_text,
+                        )
+                        self._check_screen(live_step, ctx, settings, handle)
                         last_err = None
                         step_ms = int((time.perf_counter() - step_t0) * 1000)
                         emit_log(f"✓ 完成「{live_step.name}」({step_ms}ms)", "success", live_step.id, live_step.name)
@@ -1543,17 +1757,39 @@ class WorkflowRunner:
                     except Exception as e:
                         last_err = e
                         try:
-                            ctx.web.check_access()
+                            if not isinstance(e, WebAccessRestricted):
+                                ctx.web.check_access(stop_text=settings.web_stop_text)
                         except WebAccessRestricted as restricted:
                             last_err = restricted
                         if isinstance(last_err, WebAccessRestricted):
                             break
+                        if handle and settings.interruption_rules and not checked and not settings.assist_on_error:
+                            try:
+                                interrupted = observe(ctx, settings.interruption_rules, None) != "ready"
+                            except (WebAccessRestricted, StopRequestedError, TakeoverRecordError):
+                                raise
+                            except Exception:
+                                interrupted = True
+                            if interrupted:
+                                break
                         if attempt < attempts:
                             emit_log(f"步骤「{live_step.name}」失败，{live_step.retry_interval_ms}ms 后重试: {e}", "warn", live_step.id, live_step.name)
                             ctx.sleep(max(0.1, live_step.retry_interval_ms / 1000.0))
 
                 if last_err is None:
                     break  # Step succeeded!
+
+                if isinstance(last_err, WebAccessRestricted):
+                    raise last_err
+                if handle and (checked or settings.assist_on_error or interrupted) and live_step.type != "human_approval":
+                    # A timeout may follow a successful submit. Do not implicitly replay it.
+                    emit_log("执行结果待核对，已暂停自动重试", "warn", live_step.id, live_step.name)
+                    self._check_screen(live_step, ctx, settings, handle, failed=True)
+                    if not checked:
+                        continue  # only an explicit retry request can take this path
+                    handle.step_states[live_step.id] = {"status": "ok"}
+                    broadcaster.emit("step_finished", {"run_id": handle.run_id, "step_id": live_step.id, "status": "ok"})
+                    break
 
                 # Step failed — handle debug pause_on_error first!
                 if handle:
@@ -1568,9 +1804,6 @@ class WorkflowRunner:
                             "variables": ctx.vars,
                         },
                     )
-
-                if isinstance(last_err, WebAccessRestricted):
-                    raise last_err
 
                 if handle and handle.pause_on_error and live_step.on_error == "fail":
                     emit_log(
@@ -1656,6 +1889,11 @@ class WorkflowRunner:
             **ctx.vars,
         }
         return eval(expr, env, env)
+
+    @staticmethod
+    def _reserve_web_action(ctx: ExecutionContext, settings: WorkflowSettings) -> None:
+        ctx.web.wait_for_action_slot(settings.web_action_interval_ms, ctx.sleep,
+                                     limit=settings.web_action_limit, stop_text=settings.web_stop_text)
 
     def _execute_step_core(
         self,
@@ -2008,7 +2246,7 @@ class WorkflowRunner:
         if t in ("web_goto", "web_click", "web_input", "web_select", "web_scroll", "web_eval_js", "http_request") or (
             t == "web_switch_tab" and p.get("new_url")
         ):
-            ctx.web.wait_for_action_slot(settings.web_action_interval_ms, ctx.sleep)
+            self._reserve_web_action(ctx, settings)
 
         if t == "web_connect":
             res = ctx.web.connect(
@@ -2287,7 +2525,13 @@ class WorkflowRunner:
                 children = [child]
                 result = {"index": selected, "name": child.name}
                 log_fn(f"随机选中第 {selected} 个入口「{child.name}」", "info", step.id, step.name)
-            self._run_steps_list(children, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
+            if handle and t == "random_choice":
+                handle.entry_path.append(f"入口 {selected} · {display_text(child.name)}")
+            try:
+                self._run_steps_list(children, ctx, settings, handle, log_fn, depth + 1, workflow_id=workflow_id)
+            finally:
+                if handle and t == "random_choice":
+                    handle.entry_path.pop()
             return result
 
         if t == "wait":
@@ -2720,9 +2964,11 @@ class WorkflowRunner:
             _sync_loop_frame(ctx)
             if handle:
                 handle.current_step_id = step.id
-                handle.current_step_name = step.name
+                handle.current_step_name = display_text(step.name) or step.type
                 handle.hud_context = f"第 {processed + failed_items + 1} 项   ·   已完成 {processed}   ·   失败 {failed_items}"
-                handle.refresh_hud(reason="waiting" if smart_click and click_before else "running")
+                handle.step_hint = _wait_hint(step) if smart_click and click_before else ""
+                handle.live_vars = dict(ctx.vars)
+                handle.refresh_hud(reason="waiting" if handle.step_hint else "running")
             if click_before and source_mode != "web_cards":
                 _after_desktop_click()
             if not step.children:
@@ -2977,7 +3223,7 @@ class WorkflowRunner:
                 if mode not in ("close_new_tab", "browser_back"):
                     return
                 if mode == "browser_back":
-                    ctx.web.wait_for_action_slot(settings.web_action_interval_ms, ctx.sleep)
+                    self._reserve_web_action(ctx, settings)
                 ctx.web.return_to_list_page(list_page, return_mode=mode)
                 ctx.sleep(0.35)
 
@@ -3047,7 +3293,7 @@ class WorkflowRunner:
                         empty_scrolls += 1
                         epoch += 1
                         log_fn(f"当前屏卡片已全部处理，对齐滚动加载更多（第 {empty_scrolls}/2 次）...", "info", step.id, step.name)
-                        ctx.web.wait_for_action_slot(settings.web_action_interval_ms, ctx.sleep)
+                        self._reserve_web_action(ctx, settings)
                         moved = ctx.web.scroll_list_aligned(selector=selector, delta_y=scroll_delta_y)
                         ctx.sleep(scroll_wait_ms / 1000.0)
                         if not moved and empty_scrolls >= 2:
@@ -3061,7 +3307,7 @@ class WorkflowRunner:
 
                 # Resolve the live element right before acting (guards against DOM re-render drift).
                 if click_before:
-                    ctx.web.wait_for_action_slot(settings.web_action_interval_ms, ctx.sleep)
+                    self._reserve_web_action(ctx, settings)
                 live = _resolve_web_target(target)
                 if live is None:
                     failed_items += 1
@@ -3103,7 +3349,7 @@ class WorkflowRunner:
                         ctx.web.click_nth(selector, live.get("dom_index", live["index"]), uid=live.get("uid", ""), inner=click_inner)
                         if after_click_wait_ms > 0:
                             ctx.sleep(after_click_wait_ms / 1000.0)
-                        ctx.web.check_access(flush=True)
+                        ctx.web.check_access(flush=True, stop_text=settings.web_stop_text)
                     else:
                         # In-card mode: center card cleanly in viewport without opening detail page!
                         fresh_r = ctx.web.center_nth(selector, live.get("dom_index", live["index"]), uid=live.get("uid", ""))
@@ -3127,7 +3373,7 @@ class WorkflowRunner:
                 except (StopRequestedError, SkipRemainingError, TakeoverRecordError, WebAccessRestricted, ValueError):
                     raise
                 except Exception as item_err:
-                    ctx.web.check_access()
+                    ctx.web.check_access(stop_text=settings.web_stop_text)
                     if on_item_error == "continue_item":
                         failed_items += 1
                         log_fn(f"⚠ 第 {ctx.vars['card_index']} 张卡片处理异常，已自动跳过继续下一张：{item_err}", "warn", step.id, step.name)

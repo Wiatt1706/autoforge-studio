@@ -405,23 +405,11 @@
 .companion > header button { min-height: 42px; }
 .companion > header button.w-9 { width: 42px; border-radius: 50%; background: white; }
 .companion > nav { box-shadow: 0 -1px 0 #102e2510; border-radius: 22px 22px 0 0; }
-.overview {
-  padding: 22px 20px 12px;
-  border-radius: 24px;
-  color: #172349;
-}
-.overview > span { font: 600 10px system-ui; letter-spacing: .14em; }
-.overview h1 { margin: 5px 0 24px; font-weight: 650; font-size: clamp(20px,5vw,26px); }
-.overview > div { background: #ffffffea; padding: 12px 0; margin-inline: -8px; border-radius: 15px; }
-.overview button { color: #4b5c79; font-size: 12px; }
-.overview button + button { border-left: 1px solid #dbe2ef; }
-.overview strong { display: block; font-size: 21px; font-variant-numeric: tabular-nums; color: #172349; }
 @media (max-width: 480px) {
   .companion input, .companion textarea, .pair-screen input { font-size: 16px; }
   .companion > header { padding-inline: 12px; }
   .companion > header button:first-child { gap: 6px; }
   .companion > header button:first-child > div > div { overflow: hidden; white-space: nowrap; }
-  .companion > header button[title*="管理与切换"] { display: none; }
   .pair-screen > div:first-child { padding: 20px; }
 
 }

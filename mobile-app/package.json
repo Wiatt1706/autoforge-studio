@@ -1,8 +1,8 @@
 {
   "name": "autoforge-mobile-app",
-  "version": "2.9.0",
+  "version": "2.10.0",
   "private": true,
-  "description": "AutoForge Companion Native Android/iOS App powered by Capacitor",
+  "description": "Runfold Mobile Native Android/iOS App powered by Capacitor",
   "scripts": {
     "build:web": "cd ../frontend && pnpm run build",
     "sync": "cap sync",

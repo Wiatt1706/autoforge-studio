@@ -39,6 +39,35 @@ class RuntimeToolbarTests(unittest.TestCase):
         self.assertEqual(len(messages), 1)
         self.assertEqual(ui._hud_text(messages[0]["step"]), text.replace("\n", " "))
 
+    def test_display_text_does_not_rewrite_source_or_lose_unicode(self):
+        title = "等待虚拟机就绪"
+        self.assertEqual(ui._hud_text(title.encode().decode("latin1")), title)
+        self.assertEqual(ui._hud_text("等待".encode().decode("gb18030")), "等待")
+        self.assertEqual(ui._hud_text("读\u200b取\ufeff\x00\u202e\n甲🍵 日本語 e\u0301"), "读取 甲🍵 日本語 é")
+        self.assertEqual(ui._hud_text("A\ud800B"), "AB")
+        raw = json.dumps({"step": title}, ensure_ascii=False)
+        for codec in ("utf-8-sig", "gbk"):
+            self.assertEqual(list(ui._hud_messages([raw.encode(codec)])), [{"step": title}])
+
+    @patch("app.core.runner.db")
+    @patch("app.core.runner.broadcaster")
+    def test_nested_entry_context_and_wait_hint_match_toolbar(self, *_):
+        handle = ActiveRunHandle("run", "wf", "流程")
+        handle.hud = Mock()
+        ctx = ExecutionContext("run", {}, {}, Mock(), Mock(), Mock(), Mock(), Mock(), Mock(), Mock())
+        ctx.sleep = Mock()
+        wait = WorkflowStep(type="web_wait", name="网页\n就绪")
+        group = WorkflowStep(type="step_group", name="订单查询", children=[wait])
+        choice = WorkflowStep(type="random_choice", children=[group])
+        WorkflowRunner()._run_steps_list([choice], ctx, WorkflowSettings(default_delay_ms=0), handle, Mock())
+        state = handle.step_progress()
+        self.assertTrue(state["waiting"])
+        self.assertIn("入口 1 · 订单查询", state["step_context"])
+        self.assertEqual(state["current_step_name"], "网页 就绪")
+        self.assertEqual(state["step_hint"], handle.hud.update.call_args.kwargs["detail"])
+        self.assertEqual(wait.name, "网页\n就绪")
+        self.assertFalse(handle.entry_path)
+
     @patch("app.core.runner.db")
     @patch("app.core.runner.broadcaster")
     def test_nested_progress_and_action_guards(self, *_):
@@ -100,7 +129,12 @@ class RuntimeToolbarTests(unittest.TestCase):
             show("waiting", "等待就绪")
             self.assertTrue(any("第 3 轮" in t for t in labels(root)))
             self.assertTrue(any(t.startswith("正在启动") and t.endswith("…") for t in labels(root)))
+            buttons["更多"].command()
+            self.assertEqual(buttons["精简"].canvas.winfo_manager(), "pack")
+            buttons["精简"].command()
+            self.assertEqual(buttons["更多"]._state_cfg["text"], "展开")
             show("error", "执行出错", True)
+            self.assertEqual(buttons["更多"]._state_cfg["text"], "收起")
             self.assertIn("未找到指定文字", labels(root))
             self.assertEqual(buttons["暂停"]._state_cfg["text"], "重试")
             self.assertEqual(buttons["跳过本步"].canvas.winfo_manager(), "pack")

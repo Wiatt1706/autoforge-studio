@@ -9,7 +9,7 @@ const Client = clientRoute.mobile
 
 // Resolve pairing before the first API request, even under StrictMode.
 if (clientRoute.mobile) {
-  document.title = t('Runfold · 手机伴侣','Runfold Companion')
+  document.title = t('Runfold 移动工作台','Runfold Mobile')
   const manifest = document.createElement('link')
   manifest.rel = 'manifest'
   manifest.href = 'manifest.json'

@@ -4,7 +4,6 @@ import { switchLanguage, t } from './locale'
 import './studio.css'
 import { StudioNavigation, destinations, groups, useNavigation, type StudioTab } from './components/StudioNavigation'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { QRCodeSVG } from 'qrcode.react'
 import {
   Workflow as WorkflowIcon,
   Terminal,
@@ -16,11 +15,7 @@ import {
   Play,
   Trash2,
   Smartphone,
-  Copy,
-  Check,
   X,
-  ExternalLink,
-  BellRing,
   Search,
   Sparkles,
   Chrome,
@@ -48,7 +43,8 @@ import type {
 import { DashboardView } from './components/Dashboard/DashboardView'
 import { SettingsModal, SECTIONS, type SettingsSection } from './components/SettingsModal'
 import { APP_VERSION } from './constants/release'
-import { buildUniversalPairingLink } from './utils/pairing'
+import { DesktopShare } from './components/DesktopShare'
+import { checkRun, localShare } from './api/remote'
 
 const WorkflowWorkbench = React.lazy(() => import('./components/WorkflowEditor/WorkflowWorkbench').then(m => ({ default: m.WorkflowWorkbench })))
 const ScreenToolsView = React.lazy(() => import('./components/ScreenTools/ScreenToolsView').then(m => ({ default: m.ScreenToolsView })))
@@ -90,7 +86,7 @@ export default function DesktopStudioApp() {
   const [envInfo, setEnvInfo] = useState<{ mode: string; port?: number } | null>(null)
   const [deviceId, setDeviceId] = useState<string>('')
   const [stepStates, setStepStates] = useState<Record<string, StepExecState>>({})
-  const [liveVars, setLiveVars] = useState<Record<string, any>>({})
+  const [finishedWorkflowId, setFinishedWorkflowId] = useState('')
   const [recorderTick, setRecorderTick] = useState(0)
   const [liveLogs, setLiveLogs] = useState<RunLogEntry[]>([])
   const [consoleOpen, setConsoleOpen] = useState(false)
@@ -99,10 +95,10 @@ export default function DesktopStudioApp() {
 
   // Mobile QR Pairing Modal
   const [showMobileModal, setShowMobileModal] = useState(false)
+  const [sharing, setSharing] = useState(false)
+  const refreshShare = () => { void localShare().then(s=>setSharing(s.busy)).catch(()=>{}) }
+  useEffect(()=>{refreshShare()},[])
   const [mobileInfo, setMobileInfo] = useState<MobileInfo | null>(null)
-  const [tunnelBusy, setTunnelBusy] = useState(false)
-  const [copiedUrl, setCopiedUrl] = useState(false)
-
   // Command palette & Ctrl+, Settings Modal
   const [cmdOpen, setCmdOpen] = useState(false)
   const [cmdQuery, setCmdQuery] = useState('')
@@ -162,9 +158,6 @@ export default function DesktopStudioApp() {
       setApprovals(aprs)
       setPools(pls)
       if (!selectedWorkflowId && wfs.length > 0) setSelectedWorkflowId(wfs[0].id)
-      const ar = st.active_runs?.[0]
-      if (ar?.step_states) setStepStates(ar.step_states)
-      if (ar?.variables) setLiveVars(ar.variables)
     } catch {
       // backend might be starting
     }
@@ -201,9 +194,6 @@ export default function DesktopStudioApp() {
         .getStats()
         .then((st) => {
           setStats(st)
-          const ar = st.active_runs?.[0]
-          if (ar?.step_states) setStepStates(ar.step_states)
-          if (ar?.variables) setLiveVars(ar.variables)
         })
         .catch(() => {})
     }, 2500)
@@ -243,7 +233,6 @@ export default function DesktopStudioApp() {
   }, [cmdOpen])
 
   const openMobileModal = async () => {
-    setCopiedUrl(false)
     try {
       const info = await api.mobileInfo()
       if (!info.mobile_url) throw new Error('Missing pairing URL')
@@ -278,42 +267,37 @@ export default function DesktopStudioApp() {
 
     const connect = () => {
       ws = createEventSocket((evt) => {
-        if (evt.type === 'run_started') {
+        if (evt.type === 'remote_changed') {
+          setSharing(evt.data.busy)
+        } else if (evt.type === 'run_started') {
           setConsoleOpen(true)
-          setStepStates({})
           setSelectedRunId(evt.data.run_id)
           refreshAll()
-        } else if (evt.type === 'step_started') {
-          const { run_id, step_name, step_id, step_index, step_total, step_context, waiting } = evt.data
-          setStats(prev => prev?.active_runs?.some(run => run.run_id === run_id) ? {
+        } else if (['run_progress', 'step_started', 'step_finished', 'debug_paused'].includes(evt.type)) {
+          const data = evt.data
+          const { run_id, step_id, variables } = data
+          const state: StepExecState | null = evt.type === 'step_started' ? { status: 'running' }
+            : evt.type === 'step_finished' ? { status: data.status, duration_ms: data.duration_ms, error: data.error }
+            : evt.type === 'debug_paused' ? { status: data.reason === 'error' ? 'error_paused' : 'paused',
+                reason: data.reason, error: data.error } : null
+          // Multiple background runs may have the same template step IDs.
+          setStats(prev => !prev?.active_runs ? prev : {
             ...prev,
-            active_runs: prev.active_runs.map(run => run.run_id !== run_id ? run : {
-              ...run, current_step_id: step_id, current_step_name: step_name,
-              step_index, step_total, step_context, waiting,
+            active_runs: prev.active_runs.map(run => {
+              if (run.run_id !== run_id) return run
+              const update = evt.type === 'run_progress' || evt.type === 'step_started' ? {
+                current_step_id: data.current_step_id ?? step_id,
+                current_step_name: data.current_step_name ?? data.step_name,
+                step_index: data.step_index, step_total: data.step_total,
+                step_context: data.step_context, step_hint: data.step_hint, waiting: data.waiting,
+                paused: data.paused ?? false, paused_reason: data.paused_reason, last_error: data.last_error,
+                assistance: data.assistance,
+              } : {}
+              return { ...run, ...update, variables: variables ?? run.variables,
+                step_states: state ? { ...run.step_states, [step_id]: state } : run.step_states }
             }),
-          } : prev)
-          setStepStates((prev) => ({ ...prev, [evt.data.step_id]: { status: 'running' } }))
-          if (evt.data.variables) setLiveVars(evt.data.variables)
-        } else if (evt.type === 'step_finished') {
-          setStepStates((prev) => ({
-            ...prev,
-            [evt.data.step_id]: {
-              status: evt.data.status === 'ok' ? 'ok' : 'error',
-              duration_ms: evt.data.duration_ms,
-              error: evt.data.error,
-            },
-          }))
-          if (evt.data.variables) setLiveVars(evt.data.variables)
-        } else if (evt.type === 'debug_paused') {
-          setStepStates((prev) => ({
-            ...prev,
-            [evt.data.step_id]: {
-              status: evt.data.reason === 'error' ? 'error_paused' : 'paused',
-              reason: evt.data.reason,
-              error: evt.data.error,
-            },
-          }))
-          if (evt.data.variables) setLiveVars(evt.data.variables)
+          })
+          if (evt.type !== 'debug_paused') return
           refreshAll()
           notify(
             evt.data.reason === 'error'
@@ -327,11 +311,12 @@ export default function DesktopStudioApp() {
           setLiveLogs((prev) => [...prev.slice(-300), evt.data])
         } else if (evt.type === 'run_finished') {
           if (evt.data.step_states) {
+            setFinishedWorkflowId(evt.data.workflow_id)
             if (evt.data.status === 'stopped') {
               // 手动停止：清掉耗时/进度，恢复画布原样；仅保留异常步骤标记，便于定位
-              setStepStates((prev) =>
+              setStepStates(
                 Object.fromEntries(
-                  Object.entries(prev).filter(([, v]) => v.status === 'error' || v.status === 'error_paused')
+                  Object.entries(evt.data.step_states as Record<string, StepExecState>).filter(([, v]) => v.status === 'error' || v.status === 'error_paused')
                 )
               )
             } else {
@@ -382,6 +367,8 @@ export default function DesktopStudioApp() {
   }, [notify, refreshAll])
 
   const activeRuns = stats?.active_runs || []
+  const editorRun = activeRuns.find(run => run.workflow_id === selectedWorkflowId)
+  const headerRun = (activeTab === 'editor' && editorRun) || activeRuns[0]
   const pendingApprovals = stats?.pending_approvals || approvals.filter((a) => a.status === 'pending').length
 
   const quickStartRecording = async () => {
@@ -558,24 +545,31 @@ export default function DesktopStudioApp() {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 min-h-0">
+        {sharing && <div className="flex items-center justify-center gap-4 bg-blue-700 text-white py-2 text-xs">
+          手机正在控制主屏幕 · Ctrl + Shift + F12 急停
+          <button className="rounded-full bg-white px-3 py-1 text-blue-800" onClick={()=>localShare('disconnect').then(refreshShare).catch(e=>notify(e.message,'error'))}>断开本次连接</button>
+        </div>}
         {/* Top Global Header Bar — Structured Architectural Divider + Minimalist Icon Utility Rail */}
         <header className="h-14 shrink-0 px-2 sm:px-4 bg-white border-b border-slate-200 flex items-center justify-between gap-1 sm:gap-4">
           <div className="flex items-center gap-1 sm:gap-3 min-w-0">
             {navigation.trigger}
-            {activeRuns.length > 0 ? (
+            {headerRun ? (
               <div className="flex items-center gap-2 min-w-0">
                 <div className="flex min-w-0 items-center gap-2 px-3 py-1.5 rounded-full bg-[#e8f0fe] border border-[#c2e7ff] text-xs">
-                  <span className={`w-2 h-2 rounded-full ${activeRuns[0].paused ? 'bg-[#f9ab00]' : 'bg-[#365ce5] animate-pulse'}`} />
+                  <span className={`w-2 h-2 rounded-full ${headerRun.paused ? 'bg-[#f9ab00]' : 'bg-[#365ce5] animate-pulse'}`} />
                   <span className="text-[#174ea6] font-medium truncate min-w-0 max-w-xs">
-                    {activeRuns[0].paused ? '已暂停 · ' : '执行中 · '}
-                    {activeRuns[0].workflow_name}
+                    {headerRun.assistance ? '等待协助 · ' : headerRun.paused_reason === 'approval' ? '等待审批 · ' : headerRun.paused_reason === 'error' ? '执行出错 · '
+                      : headerRun.paused ? '已暂停 · ' : headerRun.waiting ? '等待就绪 · ' : '执行中 · '}
+                    {headerRun.workflow_name}
                   </span>
-                  {!['error', 'approval'].includes(activeRuns[0].paused_reason || '') && <button
-                    onClick={() => (activeRuns[0].paused ? api.resumeRun(activeRuns[0].run_id) : api.pauseRun(activeRuns[0].run_id))}
+                  {headerRun.assistance && <button className="whitespace-nowrap text-blue-700" title={headerRun.assistance.message}
+                    onClick={()=>checkRun(headerRun).catch(e=>notify(e.message,'error'))}>{headerRun.assistance.retry?'确认重试':'处理后复查'}</button>}
+                  {!['error', 'approval','assistance'].includes(headerRun.paused_reason || '') && <button
+                    onClick={() => (headerRun.paused ? api.resumeRun(headerRun.run_id) : api.pauseRun(headerRun.run_id))}
                     className="p-0.5 rounded hover:bg-[#d2e3fc] text-[#1967d2]"
-                    title={activeRuns[0].paused ? '继续执行' : '暂停'}
+                    title={headerRun.paused ? '继续执行' : '暂停'}
                   >
-                    {activeRuns[0].paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                    {headerRun.paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
                   </button>}
                 </div>
                 {(stats?.queue?.queued_count || 0) > 0 && (
@@ -714,10 +708,10 @@ export default function DesktopStudioApp() {
               <WorkflowWorkbench
                 workflows={workflows}
                 selectedId={selectedWorkflowId}
-                activeRun={activeRuns.find(run => run.workflow_id === selectedWorkflowId) || null}
-                stepStates={stepStates}
+                activeRun={editorRun || null}
+                stepStates={editorRun ? editorRun.step_states || {} : selectedWorkflowId === finishedWorkflowId ? stepStates : {}}
                 onClearRunStates={() => setStepStates({})}
-                liveVars={liveVars}
+                onOpenApprovals={() => setActiveTab('approvals')}
                 recorderTick={recorderTick}
                 onSelect={setSelectedWorkflowId}
                 onRefresh={refreshAll}
@@ -993,161 +987,10 @@ export default function DesktopStudioApp() {
         </div>
       )}
 
-      {/* Mobile Companion App QR Pairing Modal */}
-      {showMobileModal && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setShowMobileModal(false)}
-        >
-          <div className="w-full max-w-lg max-h-[90dvh] overflow-y-auto bg-white rounded-2xl border border-[#e4e4e7] shadow-2xl p-4 sm:p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-xl bg-[#f5f3ff] border border-[#ddd6fe] flex items-center justify-center">
-                  <Smartphone className="w-4 h-4 text-[#7c3aed]" />
-                </div>
-                <div>
-                  <div className="text-sm font-semibold text-[#18181b]">{t('连接手机伴侣客户端','Pair your phone')}</div>
-                  <div className="text-[11px] text-[#71717a]">{t('支持局域网直连与 4G/5G 公网加密穿透','Connect over Wi-Fi or an HTTPS tunnel')}</div>
-                </div>
-              </div>
-              <button onClick={() => setShowMobileModal(false)} className="af-btn-ghost p-1.5">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div
-              className={`p-3.5 rounded-xl border space-y-2 ${
-                mobileInfo?.access_mode === 'tunnel' || mobileInfo?.access_mode === 'custom_public'
-                  ? 'bg-[#f0fdf4] border-[#bbf7d0]'
-                  : 'bg-[#fafafa] border-[#e4e4e7]'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold text-[#18181b]">
-                    {mobileInfo?.access_mode === 'cloud_relay'
-                      ? `${t('云中继已连接','Cloud relay connected')} · ${mobileInfo.device_id}`
-                      : mobileInfo?.access_mode === 'tunnel'
-                      ? t('公网 4G/5G HTTPS 穿透已开启','HTTPS tunnel active')
-                      : mobileInfo?.access_mode === 'custom_public'
-                      ? t('已绑定固定公网域名','Custom domain connected')
-                      : t('当前仅限同一 Wi-Fi 局域网访问','Same Wi-Fi network only')}
-                  </div>
-                  <div className="text-[11px] text-[#52525b] mt-0.5">
-                    {mobileInfo?.access_mode === 'cloud_relay' || mobileInfo?.access_mode === 'tunnel'
-                      ? `PIN · ${mobileInfo.mobile_pin}`
-                      : t('点击开启 4G/5G 穿透（已内置免安装组件，开启后关机重启自动恢复）；配置固定 Token 可永久固定域名','Enable the tunnel for remote access. It restarts automatically with your PC.')}
-                  </div>
-                </div>
-                {mobileInfo?.tunnel?.running ? (
-                  <Button
-                    variant="destructive"
-                    size="sm"
-                    disabled={tunnelBusy}
-                    onClick={async () => {
-                      setTunnelBusy(true)
-                      try {
-                        const res = await api.tunnelStop()
-                        setMobileInfo(res.mobile_info)
-                        notify(t('已关闭公网穿透','Tunnel disabled'), 'info')
-                      } catch (e: any) {
-                        notify(e.message, 'error')
-                      } finally {
-                        setTunnelBusy(false)
-                      }
-                    }}
-                    className="shrink-0"
-                  >
-                    {t('关闭穿透','Disable tunnel')}
-                  </Button>
-                ) : (
-                  <Button
-                    variant="brand"
-                    size="sm"
-                    disabled={tunnelBusy}
-                    onClick={async () => {
-                      setTunnelBusy(true)
-                      notify('正在建立 Cloudflare 公网 HTTPS 隧道（约 3~5 秒）...', 'info')
-                      try {
-                        const res = await api.tunnelStart()
-                        setMobileInfo(res.mobile_info)
-                        notify('4G/5G 公网穿透已就绪，手机扫码直连', 'success')
-                      } catch (e: any) {
-                        notify(`开启穿透失败: ${e.message}`, 'error')
-                      } finally {
-                        setTunnelBusy(false)
-                      }
-                    }}
-                    className="shrink-0"
-                  >
-                    {tunnelBusy ? t('连接中...','Connecting…') : t('开启 4G/5G 穿透','Enable tunnel')}
-                  </Button>
-                )}
-              </div>
-            </div>
-
-            <div className="flex justify-center py-1">
-              <div className="p-3.5 bg-white rounded-2xl border border-[#e4e4e7] shadow-sm">
-                <QRCodeSVG
-                  value={buildUniversalPairingLink(mobileInfo?.mobile_url || `${window.location.origin}/mobile`, mobileInfo?.device_name)}
-                  size={188}
-                  level="M"
-                />
-              </div>
-            </div>
-
-            <div className="space-y-2.5">
-              <Button
-                variant="brand"
-                onClick={async () => {
-                  const link = buildUniversalPairingLink(mobileInfo?.mobile_url || `${window.location.origin}/mobile`, mobileInfo?.device_name)
-                  try {
-                    await navigator.clipboard.writeText(link)
-                  } catch {
-                    notify(t('无法访问剪贴板，请手动复制下方链接。','Clipboard unavailable. Copy the link below manually.'), 'warn')
-                    return
-                  }
-                  setCopiedUrl(true)
-                  notify(t('已复制配对口令，手机端一键粘贴即可秒连！','Pairing link copied.'), 'success')
-                  setTimeout(() => setCopiedUrl(false), 2200)
-                }}
-                className="w-full h-10 text-xs font-semibold"
-              >
-                {copiedUrl ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                {copiedUrl ? t('已复制配对链接（发到手机直接粘贴即可）','Pairing link copied') : t('一键复制配对链接（含安全口令 · 手机粘贴即连）','Copy pairing link with PIN')}
-              </Button>
-              <input
-                readOnly
-                className="af-input font-mono text-[11px] text-[#2542be]"
-                value={buildUniversalPairingLink(mobileInfo?.mobile_url || `${window.location.origin}/mobile`, mobileInfo?.device_name)}
-              />
-              {mobileInfo?.lan_url && mobileInfo.access_mode !== 'lan' && (
-                <div className="text-[11px] text-[#71717a] font-mono">{t('局域网直连：','Local network · ')}{mobileInfo.lan_url}</div>
-              )}
-              <div className="text-[11px] text-[#52525b] leading-relaxed">
-                {t('用 Runfold 手机伴侣扫码或粘贴链接。配对链接包含访问口令，请勿转发。','Scan the code or paste the link in Runfold Companion. The link contains your PIN. Keep it private.')}
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between gap-2 pt-3 border-t border-[#e4e4e7]">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={async () => {
-                  await api.createDemoApproval()
-                  await refreshAll()
-                  notify(t('已推送一条模拟截图协助到手机端','Test request sent'), 'success')
-                }}
-              >
-                <BellRing className="w-3.5 h-3.5 text-[#7c3aed]" /> {t('发送模拟协助测试','Test request')}
-              </Button>
-              <a href="/mobile" target="_blank" rel="noreferrer" className="af-btn-primary text-xs">
-                <ExternalLink className="w-3.5 h-3.5" /> {t('本机预览手机端','Preview on PC')}
-              </a>
-            </div>
-          </div>
-        </div>
-      )}
+      {showMobileModal && mobileInfo && <DesktopShare initial={mobileInfo}
+        close={()=>setShowMobileModal(false)} refresh={refreshShare}
+        settings={()=>{setShowMobileModal(false);openSettings('network')}}
+        test={async()=>{await api.createDemoApproval();await refreshAll();notify(t('已发送模拟协助请求','Test request sent'),'success')}}/>}
 
       {/* Google Material 3 Light Toast Stack */}
       <div className="fixed bottom-5 right-5 z-[90] space-y-2 max-w-[min(384px,90vw)] pointer-events-none">

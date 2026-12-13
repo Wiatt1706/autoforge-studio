@@ -1,6 +1,6 @@
 from __future__ import annotations
-from typing import Optional
-from fastapi import APIRouter, HTTPException
+from typing import Literal, Optional
+from fastapi import APIRouter, HTTPException, Response
 
 from app.core.runner import runner
 from app.database import db
@@ -30,6 +30,38 @@ def get_stats():
         "active_runs": runner.active_runs_info(),
         "queue": runner.queue_snapshot(),
     }
+
+
+@router.get("/mobile")
+def mobile_snapshot(response: Response, view: Literal["approvals", "workers", "pools", "monitor"] = "approvals",
+                    pool_id: str = "", pool_page: int = 1):
+    """One bounded read per sync. Only return data needed by the current view."""
+    response.headers["Cache-Control"] = "private, no-store"
+    stats = db.get_stats()
+    fields = ("run_id", "workflow_id", "workflow_name", "lane", "paused", "paused_reason",
+              "current_step_name", "current_step_id", "assistance")
+    stats["active_runs"] = [{k: run[k] for k in fields if k in run} for run in runner.active_runs_info()]
+    result = {"stats": stats}
+    if view == "approvals":
+        # History only displays the title, time and response. Avoid returning
+        # previous screenshots, image metadata or input values from other steps.
+        history = 0
+        approvals = []
+        for item in db.list_approvals(limit=60):
+            if item["status"] == "pending":
+                approvals.append(item)
+            elif history < 15:
+                history += 1
+                approvals.append({k: item.get(k) for k in ("id","title","status","resolved_at","response_text")})
+        result["approvals"] = approvals
+    elif view == "workers":
+        result["workflows"] = db.mobile_workflows()
+    elif view == "pools":
+        if pool_id:
+            result["pool"] = db.get_pool(pool_id, mobile_page=pool_page)
+        else:
+            result["pools"] = db.list_pools()
+    return result
 
 
 @router.post("/stop-all")

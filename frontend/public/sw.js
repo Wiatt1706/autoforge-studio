@@ -1,4 +1,4 @@
-// Runfold Companion Service Worker — PWA installability & OS notification click focus
+// Runfold Mobile Service Worker — PWA installability & OS notification click focus
 self.addEventListener('install', (event) => {
   self.skipWaiting()
 })
@@ -25,7 +25,7 @@ self.addEventListener('notificationclick', (event) => {
 })
 
 self.addEventListener('push', (event) => {
-  let payload = self.navigator.language?.startsWith('zh') ? { title: 'Runfold 远程协助提醒', body: 'PC 端有新的截图反馈等待处理' } : { title: 'Runfold Companion', body: 'A workflow needs your input.' }
+  let payload = self.navigator.language?.startsWith('zh') ? { title: 'Runfold 远程协助提醒', body: 'PC 端有新的截图反馈等待处理' } : { title: 'Runfold Mobile', body: 'A workflow needs your input.' }
   try {
     if (event.data) payload = Object.assign(payload, event.data.json())
   } catch {

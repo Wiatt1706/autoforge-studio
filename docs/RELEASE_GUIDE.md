@@ -15,12 +15,12 @@
    git commit -m "feat: AutoForge Studio v2.2.0 dual-platform release & auto-updater"
    git remote add origin https://github.com/Wiatt1706/autoforge-studio.git
    git push -u origin main
-   git tag -a v2.2.0 -m "AutoForge Studio v2.2.0 首个双端正式发行版（Windows Setup.exe + Android 伴侣 APK + 双端自动更新）"
+   git tag -a v2.2.0 -m "AutoForge Studio v2.2.0 首个双端正式发行版（Windows Setup.exe + Android 移动工作台 APK + 双端自动更新）"
    git push origin v2.2.0
    ```
 3. 打开 GitHub 仓库的 **Actions** 页面，等待约 6~10 分钟，流水线会自动产出：
    - `AutoForge-Studio-Setup-2.2.0.exe`（Windows 双击安装版）
-   - `AutoForge-Companion-2.2.0.apk`（Android 真机可安装伴侣 App）
+   - `Runfold-Mobile-2.2.0.apk`（Android 真机可安装移动工作台）
    - `latest.json`（供官网、电脑端、手机端自动检查更新）
 
 ---
@@ -57,5 +57,5 @@ keytool -genkey -v -keystore autoforge-release.keystore -alias autoforge -keyalg
 
 ## 四、确保手机真机 100% 可用的两种连接方式
 
-1. **局域网模式（免费、零部署）**：手机与电脑连同一个 Wi-Fi → 在电脑端点击右上角「手机伴侣」复制链接（如 `http://192.168.1.3:18765/mobile?pin=xxxxxx`）→ 打开手机 APK 粘贴并点击 **「测试连通并绑定电脑」** 即可。
-2. **4G/5G 远程连私有机**：将本仓库 `cloud-relay/` 目录用 Docker 部署到任意带公网地址的服务器或云容器（如 Render / 腾讯云轻量），在桌面端「系统与凭据」填入中继地址即可实现跨网 4G/5G 秒连。
+1. **局域网模式（免费、零部署）**：手机与电脑连同一个 Wi-Fi → 在电脑端点击右上角「连接手机」复制链接（如 `http://192.168.1.3:18765/mobile?pin=xxxxxx`）→ 打开手机 APK 粘贴并点击 **「测试连通并绑定电脑」** 即可。
+2. **4G/5G 远程连接**。部署带认证的 WSS 云中继和 TURN 服务，在电脑端「远程与通知」填入中继地址和密钥。发版前按[远程桌面说明](REMOTE_DESKTOP.md)分别验证工作台连接和视频中继。

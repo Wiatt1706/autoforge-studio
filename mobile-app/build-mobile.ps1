@@ -1,8 +1,8 @@
-﻿# AutoForge Companion 原生 Android / iOS App 一键同步脚本
+﻿# Runfold Mobile 原生 Android / iOS App 一键同步脚本
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 
-Write-Host "1/3 正在构建前端伴侣端产物..." -ForegroundColor Cyan
+Write-Host "1/3 正在构建前端移动工作台产物..." -ForegroundColor Cyan
 Set-Location "$root\frontend"
 pnpm run build
 

@@ -1,10 +1,22 @@
+export interface ScreenCondition {
+  kind: 'web_visible' | 'web_text' | 'window' | 'screen_text' | 'screen_image'
+  value: string
+  window?: string
+  timeout_sec?: number
+}
+
 export interface WorkflowSettings {
+  interruption_rules?: ScreenCondition[]
+  assist_timeout_sec?: number
+  assist_on_error?: boolean
   human_like: boolean
   mouse_speed: number
   human_level?: 'off' | 'low' | 'medium' | 'high'
   stealth_level?: 'off' | 'balanced' | 'strict'
   default_delay_ms: number
   web_action_interval_ms?: number
+  web_action_limit?: number
+  web_stop_text?: string
   screenshot_on_error: boolean
   show_hud: boolean
   failsafe_corner: boolean
@@ -182,6 +194,7 @@ export interface WorkflowDiagnosis {
 }
 
 export interface ActiveRunInfo {
+  assistance?: { id: string; message: string; expires_at: number | null; retry: boolean; manual?: boolean } | null
   run_id: string
   workflow_id: string
   workflow_name: string
@@ -193,6 +206,7 @@ export interface ActiveRunInfo {
   step_index?: number
   step_total?: number
   step_context?: string
+  step_hint?: string
   waiting?: boolean
   last_error?: string
   debug_mode?: boolean
@@ -276,6 +290,10 @@ export interface MobileInfo {
   device_id?: string
   device_name?: string
   tunnel?: {
+    enabled: boolean
+    ready: boolean
+    phase: string
+    protocol: string
     running: boolean
     public_url: string
     cloudflared_installed: boolean

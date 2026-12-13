@@ -15,7 +15,7 @@ Runfold Studio — Modern Anti-Aliased Canvas Floating UI (Zero Retro Win32 Widg
                   OCR Click + Image Click.
     4. 用变量   : Live extracted results + Data Pools + Encrypted Secrets with seamless
                   instant paste & record.
-    5. 手机协助 : Send cropped region live to Mobile Companion App and write back.
+    5. 手机协助 : Send cropped region live to Runfold Mobile and write back.
 """
 from __future__ import annotations
 
@@ -31,6 +31,7 @@ from typing import Any, Callable, Optional
 from PIL import Image, ImageDraw, ImageTk
 
 from app.core.input_engine import ensure_dpi_aware
+from app.core.runtime_display import display_text as _hud_text
 
 # ---- shadcn Daylight + Google Workspace Palette ----
 C_BG = "#F5F8FF"
@@ -992,7 +993,13 @@ def _hud_stream():
 def _hud_messages(stream):
     for raw in stream:
         if isinstance(raw, bytes):
-            raw = raw.decode("utf-8", errors="replace")
+            try:
+                raw = raw.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                try:
+                    raw = raw.decode("gb18030")
+                except UnicodeDecodeError:
+                    continue  # Keep the last good status on a broken frame.
         if raw.strip() == "__CLOSE__":
             break
         try:
@@ -1003,12 +1010,9 @@ def _hud_messages(stream):
             yield msg
 
 
-def _hud_text(value: Any) -> str:
-    # Keep multi-line step names and exception messages from resizing the bar.
-    return " ".join(str(value or "").replace("\x00", "").split())
-
-
 def _fit_hud_text(font: Any, text: str, width: int) -> str:
+    if width < font.measure("…"):
+        return ""
     if font.measure(text) <= width:
         return text
     lo, hi = 0, len(text)
@@ -1039,9 +1043,44 @@ def main_hud_light(workflow_name: str, api_base: str, run_id: str) -> None:
     def px(size):
         return round(size * scale)
 
-    body_font = tkfont.Font(family=UI_FONT, size=-px(14), weight="bold")
-    small = tkfont.Font(family=UI_FONT, size=-px(11))
-    badge_font = tkfont.Font(family=UI_FONT, size=-px(12), weight="bold")
+    # The strip uses Chinese captions even on English Windows installations.
+    families = set(tkfont.families(root))
+    face = next((f for f in ("Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC",
+                              "DengXian", "SimSun") if f in families), UI_FONT)
+    body_font = tkfont.Font(family=face, size=-px(14), weight="bold")
+    small = tkfont.Font(family=face, size=-px(12))
+    badge_font = tkfont.Font(family=face, size=-px(12), weight="bold")
+    if run_id == "remote-desktop":
+        # An independent, always-visible exit even when Studio is minimized.
+        root.title("Runfold 远程桌面")
+        root.configure(highlightthickness=1, highlightbackground=C_BORDER_STRONG)
+        tk.Label(root, text="●  手机正在控制主屏幕", font=badge_font, bg=C_BG,
+                 fg=C_BLUE_INK, padx=px(12), pady=px(8)).pack(side="left")
+        tk.Button(root, text="断开并撤销", font=badge_font, bg=C_RED_TINT, fg=C_RED_INK,
+                  relief="flat", command=root.quit, padx=px(8)).pack(side="left", padx=(0, px(6)))
+        root.update_idletasks()
+        root.geometry(f"+{max(0, sw-root.winfo_reqwidth()-px(16))}+{px(12)}")
+        _apply_google_light_glass(root, no_activate=True)
+        ended = threading.Event()
+
+        def listen_for_exit():
+            try:
+                for _ in _hud_messages(_hud_stream()):
+                    pass
+            finally:
+                ended.set()
+
+        def check_connection():
+            if ended.is_set():
+                root.quit()
+            else:
+                root.after(300, check_connection)
+
+        threading.Thread(target=listen_for_exit, daemon=True).start()
+        check_connection()
+        root.mainloop()
+        root.destroy()
+        return
     http = _LocalHttp(api_base)
     latest = deque(maxlen=1)
     replies = deque()
@@ -1049,12 +1088,15 @@ def main_hud_light(workflow_name: str, api_base: str, run_id: str) -> None:
     start = time.monotonic()
     current = {"step": "准备执行", "reason": "running"}
     expanded = False
+    compact = False
     notice = ""
     notice_until = 0.0
     last_style = None
 
     outer = tk.Frame(root, bg=C_BG, highlightbackground=C_BORDER_STRONG, highlightthickness=1)
     outer.pack(fill="both", expand=True)
+    rail = tk.Frame(outer, bg=C_BLUE, width=px(4))
+    rail.pack(side="left", fill="y")
     bar = tk.Frame(outer, bg=C_BG, padx=px(12), pady=px(9))
     bar.pack(fill="x")
     grip = tk.Canvas(bar, width=px(10), height=px(24), bg=C_BG, highlightthickness=0)
@@ -1075,14 +1117,18 @@ def main_hud_light(workflow_name: str, api_base: str, run_id: str) -> None:
     meta.pack(anchor="w", pady=(px(3), 0))
 
     actions = tk.Frame(bar, bg=C_BG)
-    actions.pack(side="right")
+    actions.pack(side="right", before=info)
     timer = tk.Label(actions, bg=C_BG, fg=C_SEC, font=(MONO_FONT, -px(13), "bold"), width=6, padx=0)
     timer.pack(side="left")
-    tk.Frame(actions, bg=C_BORDER, width=1, height=px(24)).pack(side="left", padx=(px(7), px(4)))
+    divider = tk.Frame(actions, bg=C_BORDER, width=1, height=px(24))
+    divider.pack(side="left", padx=(px(7), px(4)))
     progress = tk.Canvas(outer, height=px(3), bg=C_BORDER, highlightthickness=0)
     progress.pack(side="bottom", fill="x")
 
     drawer = tk.Frame(outer, bg=C_BG, padx=px(14), pady=px(7))
+    tk.Frame(drawer, bg=C_BORDER, height=1).pack(fill="x", pady=(0, px(7)))
+    full_name = tk.Label(drawer, anchor="w", justify="left", fg=C_INK, bg=C_BG, font=small, padx=0)
+    full_name.pack(fill="x")
     detail = tk.Label(drawer, anchor="w", justify="left", fg=C_SEC, bg=C_BG, font=small, padx=0)
     detail.pack(fill="x", pady=(0, px(7)))
     tools = tk.Frame(drawer, bg=C_BG)
@@ -1098,7 +1144,7 @@ def main_hud_light(workflow_name: str, api_base: str, run_id: str) -> None:
                                           root.winfo_width(), root.winfo_height(), sw, sh)
             root.geometry(f"+{x}+{y}")
 
-    for widget in (bar, info, grip, badge, heading, title, meta, timer, detail):
+    for widget in (bar, info, grip, badge, heading, title, meta, timer, full_name, detail):
         widget.configure(cursor="fleur")
         widget.bind("<Button-1>", begin)
         widget.bind("<B1-Motion>", move)
@@ -1121,14 +1167,24 @@ def main_hud_light(workflow_name: str, api_base: str, run_id: str) -> None:
         threading.Thread(target=request, daemon=True).start()
 
     def toggle():
-        nonlocal expanded
-        expanded = not expanded
+        nonlocal expanded, compact
+        if compact:
+            compact = False
+        else:
+            expanded = not expanded
         render()
+
+    def minimize():
+        nonlocal expanded, compact
+        expanded, compact = False, True
+        render()
+
+    grip.bind("<Double-Button-1>", lambda _: toggle() if compact else minimize())
 
     def primary_action():
         if current.get("reason") == "error":
             send("retry-step")
-        elif current.get("reason") == "approval":
+        elif current.get("reason") in ("approval", "assistance"):
             send("restore-studio")
         else:
             send("resume" if current.get("paused") else "pause")
@@ -1149,11 +1205,13 @@ def main_hud_light(workflow_name: str, api_base: str, run_id: str) -> None:
     step = button(tools, "单步", lambda: send("step-over"), fg=C_BLUE_INK, border=C_BLUE_BORDER, bg=C_BLUE_TINT)
     skip = button(tools, "跳过本步", lambda: send("skip-step"), fg=C_AMBER_INK, border=C_AMBER_BORDER, bg=C_AMBER_TINT)
     takeover = button(tools, "接管续录", lambda: send("takeover-record"), fg=C_INK, border=C_BORDER)
-    hint = tk.Label(tools, text="F12  紧急停止", font=small, bg=C_BG, fg=C_MUTED)
+    mini = button(tools, "精简", minimize, fg=C_SEC, border=C_BORDER)
+    mini.pack(side="right")
+    hint = tk.Label(tools, text="F12  紧急停止", font=small, bg=C_BG, fg=C_MUTED, padx=px(9))
     hint.pack(side="right")
 
     root.update_idletasks()
-    width = min(sw - 28, px(682))
+    width = min(sw - 28, px(716))
     root.geometry(f"{width}x{px(66)}+{(sw - width)//2}+12")
     hwnd = _apply_google_light_glass(root, alpha=0.95, no_activate=True)
     if hwnd:
@@ -1165,13 +1223,13 @@ def main_hud_light(workflow_name: str, api_base: str, run_id: str) -> None:
             pass
 
     def render():
-        nonlocal last_style
+        nonlocal last_style, width
         reason = current.get("reason") or ("manual" if current.get("paused") else "running")
         paused = bool(current.get("paused"))
         status = {
             "error": "执行出错", "manual": "已暂停", "human_intervention": "人工介入",
             "breakpoint": "断点暂停", "step_over": "单步暂停", "approval": "等待审批",
-            "waiting": "等待就绪",
+            "waiting": "等待就绪", "assistance": "等待协助",
         }.get(reason, "已暂停" if paused else "运行中")
         ink, tint, accent = (C_BLUE_INK, C_SUB, C_BLUE)
         if reason == "error":
@@ -1181,26 +1239,35 @@ def main_hud_light(workflow_name: str, api_base: str, run_id: str) -> None:
         elif reason == "waiting":
             ink, tint, accent = C_VIOLET_INK, C_VIOLET_TINT, "#8B5CF6"
 
-        style = (reason, paused, expanded)
+        style = (reason, paused, expanded, compact)
         if style != last_style:
             last_style = style
             badge.configure(text=status, fg=ink, bg=tint)
-            more.configure_style(text="收起" if expanded else "更多")
+            rail.configure(bg=accent)
+            more.configure_style(text="展开" if compact else "收起" if expanded else "更多")
+            if compact:
+                meta.pack_forget()
+                timer.pack_forget()
+            else:
+                meta.pack(anchor="w", pady=(px(3), 0))
+                timer.pack(side="left", before=divider)
+            width = min(sw - 28, px(490 if compact else 716))
             caption, icon = ("继续", "play") if paused else ("暂停", "pause")
             if reason == "error":
                 caption, icon = "重试", "undo"
-            elif reason == "approval":
+            elif reason in ("approval", "assistance"):
                 caption, icon = "主窗", ""
             primary.configure_style(text=caption, icon=icon)
             for control in (studio, step, skip, takeover):
                 control.pack_forget()
             if reason in ("error", "breakpoint", "step_over"):
                 skip.pack(side="left", padx=(0, px(6)))
-            if reason not in ("approval", "error"):
+            if paused and reason not in ("approval", "error", "assistance"):
                 step.pack(side="left", padx=(0, px(6)))
-            if reason != "approval":
+            if paused and reason not in ("approval", "assistance"):
                 takeover.pack(side="left", padx=(0, px(6)))
-            studio.pack(side="left")
+            if reason not in ("approval", "assistance"):
+                studio.pack(side="left")
             if expanded:
                 drawer.pack(fill="x")
             else:
@@ -1212,7 +1279,8 @@ def main_hud_light(workflow_name: str, api_base: str, run_id: str) -> None:
         title.configure(text=_fit_hud_text(body_font, text, budget - badge.winfo_reqwidth() - px(8)))
         prog = _hud_text(current.get("progress"))
         context = _hud_text(current.get("context"))
-        parts = [f"步骤 {prog}" if prog else "", context, _hud_text(workflow_name)]
+        note = _hud_text(current.get("detail"))
+        parts = [f"步骤 {prog}" if prog else "", note if reason == "waiting" else "", context, _hud_text(workflow_name)]
         subtitle = notice or "   ·   ".join(part for part in parts if part)
         meta.configure(text=_fit_hud_text(small, subtitle, budget), fg=C_RED_INK if notice else C_MUTED)
         fraction = 0
@@ -1222,13 +1290,15 @@ def main_hud_light(workflow_name: str, api_base: str, run_id: str) -> None:
         progress.delete("all")
         progress.create_rectangle(0, 0, round(width * fraction), px(3), fill=accent, outline="")
         if expanded:
-            note = _hud_text(current.get("detail"))
-            detail.configure(text=_fit_hud_text(small, note or text, width - px(36)),
+            wrap = width - px(42)
+            full_name.configure(text=_fit_hud_text(small, text, wrap * 2), wraplength=wrap)
+            detail.configure(text=_fit_hud_text(small, note or subtitle, wrap * 3), wraplength=wrap,
                              fg=ink if note else C_SEC)
         root.update_idletasks()
         height = outer.winfo_reqheight()
-        if height != root.winfo_height():
-            x, y, _ = _snap_window_coords(root.winfo_x(), root.winfo_y(), width, height, sw, sh)
+        if height != root.winfo_height() or width != root.winfo_width():
+            x = root.winfo_x() + (root.winfo_width() - width) // 2
+            x, y, _ = _snap_window_coords(x, root.winfo_y(), width, height, sw, sh)
             root.geometry(f"{width}x{height}+{x}+{y}")
 
     def receive():
@@ -1239,7 +1309,7 @@ def main_hud_light(workflow_name: str, api_base: str, run_id: str) -> None:
             latest.append(None)
 
     def tick():
-        nonlocal current, expanded, notice, notice_until
+        nonlocal current, expanded, compact, notice, notice_until
         now = time.monotonic()
         dirty = False
         if latest:
@@ -1248,13 +1318,14 @@ def main_hud_light(workflow_name: str, api_base: str, run_id: str) -> None:
                 root.quit()
                 return
             if msg.get("reason") == "error" and current.get("reason") != "error":
-                expanded = True
+                expanded, compact = True, False
             current = msg
             dirty = True
         while replies:
             action, ok = replies.popleft()
             pending.discard(action)
             if not ok:
+                compact = False
                 notice, notice_until = "操作未完成，请检查运行状态后重试", now + 3
                 dirty = True
         if notice and now >= notice_until:
@@ -3958,11 +4029,18 @@ def main_recorder_pill_light(api_base: str) -> None:
 
             threading.Thread(target=_fetch, daemon=True).start()
         if not state["stopping"]:
-            root.after(450, poll_status)
+            state["poll_timer"] = root.after(450, poll_status)
 
-    root.after(300, poll_status)
-    root.mainloop()
-    http.close()
+    state["poll_timer"] = root.after(300, poll_status)
+    try:
+        root.mainloop()
+    finally:
+        state["stopping"] = True
+        try:
+            root.after_cancel(state["poll_timer"])
+        except (tk.TclError, ValueError):
+            pass
+        http.close()
     try:
         root.destroy()
     except Exception:

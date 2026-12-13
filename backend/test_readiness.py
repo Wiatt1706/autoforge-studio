@@ -180,6 +180,55 @@ class ReadinessTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "就绪文字"):
             self.smart(WorkflowStep(type="uia_click"), ready_text="{{missing}}")
 
+    def test_action_limit_is_shared_across_retries_and_iterations(self):
+        self.settings.web_action_limit = 2
+        self.ctx.http = Mock()
+        self.ctx.http.request.side_effect = [TimeoutError(), {"status": 200, "data": {}}]
+        attempt = WorkflowStep(type="http_request", retry_count=3, on_error="continue")
+        with self.assertRaisesRegex(WebAccessRestricted, "上限"):
+            self.execute(WorkflowStep(type="loop", params={"times": 4}, children=[attempt],
+                                      retry_count=2, on_error="continue"), WorkflowStep(type="key_press"))
+        self.assertEqual(self.ctx.http.request.call_count, 2)
+        self.ctx._input_engine.key_press.assert_not_called()
+
+    def test_child_inherits_stricter_web_settings(self):
+        parent = WorkflowSettings(web_action_limit=3, web_action_interval_ms=1000, web_stop_text="暂停服务")
+        child = WorkflowSettings(web_action_limit=5, web_action_interval_ms=500, web_stop_text="需要验证")
+        effective = child.with_parent_web_limits(parent)
+        self.assertEqual(effective.web_action_interval_ms, 1000)
+        self.assertEqual(effective.web_action_limit, 3)
+        self.assertEqual(effective.web_stop_text.splitlines(), ["暂停服务", "需要验证"])
+        self.assertEqual(parent.with_parent_web_limits(WorkflowSettings()).web_action_limit, 3)
+        self.assertEqual(WorkflowSettings().with_parent_web_limits(child).web_action_limit, 5)
+
+    def test_stop_text_on_successful_page_blocks_later_steps_and_retries(self):
+        self.settings.web_stop_text = "  需要验证  \n\n访问受限"
+        page = self.ctx.web._page = Mock()
+        page.is_closed.return_value = False
+        page.goto.return_value.status = 200
+        page.evaluate.side_effect = lambda *args: 2 if page.goto.called else -1
+        goto = WorkflowStep(type="web_goto", params={"url": "example.test"}, retry_count=2)
+        with self.assertRaisesRegex(WebAccessRestricted, "第 3 条"):
+            self.execute(WorkflowStep(type="loop", params={"times": 2}, children=[goto],
+                                      on_error="continue"), WorkflowStep(type="key_press"))
+        self.assertEqual(page.evaluate.call_args.args[-1], ["需要验证", "", "访问受限"])
+        page.goto.assert_called_once()
+        self.ctx._input_engine.key_press.assert_not_called()
+
+    def test_stop_text_checked_before_acting_on_late_tab(self):
+        web = self.ctx.web
+        old = web._page = Mock()
+        old.is_closed.return_value = False
+        old.evaluate.return_value = -1
+        web.wait_for_action_slot(0, self.ctx.sleep, stop_text="请完成验证")
+        popup = Mock()
+        popup.is_closed.return_value = False
+        popup.evaluate.return_value = 0
+        web._page_events.append(popup)
+        with self.assertRaisesRegex(WebAccessRestricted, "停止提示词"):
+            web.press_key("Enter")
+        popup.keyboard.press.assert_not_called()
+
     def test_http_refusal_skips_retries(self):
         self.ctx.http = Mock()
         self.ctx.http.request.return_value = {"status": 403, "data": {}}

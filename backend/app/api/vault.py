@@ -82,6 +82,13 @@ def get_config():
 
 @router.put("/config")
 def save_config(cfg: GlobalConfig):
+    prior = db.get_global_config()
+    if prior.mobile_pin != cfg.mobile_pin:
+        from app.core.remote import access
+        try:
+            access.revoke()
+        except OSError as exc:
+            raise HTTPException(500, "无法撤销原绑定，请检查电脑数据目录写入权限") from exc
     saved = db.save_global_config(cfg)
     hotkey_manager.reload()
     # Apply network persistence immediately when user saves relay / fixed tunnel settings
@@ -90,12 +97,21 @@ def save_config(cfg: GlobalConfig):
         from app.core.tunnel_engine import tunnel_manager
         from app.config import SERVER_PORT
 
-        if (saved.cloud_relay_url or "").strip():
-            relay_client.start()
-        if (saved.cloudflare_tunnel_token or "").strip() or saved.auto_start_tunnel:
+        pin_rotated = prior.mobile_pin != saved.mobile_pin and relay_client.status()["running"]
+        if pin_rotated or not saved.mobile_pin or (prior.cloud_relay_url, prior.cloud_relay_secret, prior.device_id, prior.device_name) != (
+                saved.cloud_relay_url, saved.cloud_relay_secret, saved.device_id, saved.device_name):
+            if saved.cloud_relay_url.strip():
+                relay_client.start()
+            else:
+                relay_client.stop()
+        if (prior.cloudflare_tunnel_token, prior.public_base_url) != (
+                saved.cloudflare_tunnel_token, saved.public_base_url) or not saved.auto_start_tunnel:
+            tunnel_manager.stop(persist=False)
+        if saved.auto_start_tunnel:
             tunnel_manager.restore_on_boot(port=SERVER_PORT)
-    except Exception:
-        pass
+        saved = db.get_global_config()
+    except Exception as exc:
+        raise HTTPException(500, "设置已保存，远程连接更新失败，请在「连接手机」查看状态") from exc
     d = saved.model_dump()
     if d.get("ai_api_key"):
         d["ai_api_key"] = "••••" + d["ai_api_key"][-4:] if len(d["ai_api_key"]) > 6 else "••••••"

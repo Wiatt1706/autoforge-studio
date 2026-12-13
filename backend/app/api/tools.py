@@ -571,7 +571,7 @@ def recorder_commit_extract(req: RecorderCommitExtractReq):
 def recorder_live_approval(req: RecorderLiveApprovalReq):
     """
     Execute a REAL Mobile Client approval roundtrip mid-recording!
-    1. Captures cropped region/screen -> pushes to Mobile Companion App immediately
+    1. Captures cropped region/screen -> pushes to Runfold Mobile immediately
     2. Waits until user submits feedback on phone (or cancels)
     3. Writes feedback right into the exact target (target_x, target_y) input box (or clicks returned point!)
     4. Inserts the reusable `human_approval` step into the active recording!

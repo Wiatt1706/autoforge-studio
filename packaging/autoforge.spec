@@ -34,6 +34,9 @@ hiddenimports = [
     "uvicorn.lifespan.on",
     "uvicorn.lifespan.off",
     "websockets",
+    "websockets.asyncio",
+    "websockets.asyncio.client",
+    "websockets.asyncio.server",
     "websockets.legacy",
     "websockets.legacy.server",
     "websockets.legacy.client",
@@ -82,7 +85,7 @@ if FRONTEND_DIST.is_dir():
 if ICON_PATH.is_file():
     datas.append((str(ICON_PATH), "."))
 
-# Bundle cloudflared.exe for zero-dependency out-of-the-box 4G/5G remote access on ANY clean PC!
+# Include the verified connector even on PCs without a system installation.
 if CLOUDFLARED_BIN.is_file():
     binaries.append((str(CLOUDFLARED_BIN), "bin"))
 
@@ -101,7 +104,7 @@ for _dll_name in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msv
             break
 
 # Collect RapidOCR (both modern unified `rapidocr` and legacy `rapidocr_onnxruntime`) + ONNX Runtime
-for pkg_name in ("rapidocr", "rapidocr_onnxruntime", "onnxruntime"):
+for pkg_name in ("rapidocr", "rapidocr_onnxruntime", "onnxruntime", "aiortc", "av", "pylibsrtp", "aioice"):
     try:
         d, b, h = collect_all(pkg_name)
         datas += d

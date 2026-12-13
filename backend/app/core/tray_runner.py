@@ -118,7 +118,7 @@ def main() -> None:
                 menu = user32.CreatePopupMenu()
                 user32.AppendMenuW(menu, MF_STRING, ID_OPEN_STUDIO, "打开 Runfold 控制台")
                 user32.AppendMenuW(menu, MF_STRING, ID_OPEN_TOOLBOX, "弹出桌面悬浮调试小工具")
-                user32.AppendMenuW(menu, MF_STRING, ID_OPEN_MOBILE, "预览手机伴侣端")
+                user32.AppendMenuW(menu, MF_STRING, ID_OPEN_MOBILE, "预览移动工作台")
                 user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
                 user32.AppendMenuW(menu, MF_STRING, ID_STOP_ALL, "紧急停止全部任务 (F12)")
                 user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)

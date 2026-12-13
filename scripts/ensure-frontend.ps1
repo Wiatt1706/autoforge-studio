@@ -10,7 +10,7 @@ try {
             return
         }
     }
-    Write-Host '[AutoForge] 正在构建工作台和手机伴侣…' -ForegroundColor Cyan
+    Write-Host '[AutoForge] 正在构建工作台和移动工作台…' -ForegroundColor Cyan
     if (-not (Get-Command pnpm.cmd -ErrorAction SilentlyContinue)) {
         throw '首次构建或更新前端需要 Node.js 和 pnpm，请安装后重新启动。'
     }

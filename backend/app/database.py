@@ -457,6 +457,18 @@ class Database:
             rows = conn.execute("SELECT * FROM workflows ORDER BY updated_at DESC").fetchall()
             return [self._row_to_workflow(r) for r in rows]
 
+    def mobile_workflows(self) -> list[dict[str, Any]]:
+        # The phone only needs a launcher list. Do not hydrate every WorkflowStep
+        # or transfer script bodies, variables, webhook tokens and input defaults.
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("""
+                SELECT id, name, substr(coalesce(description,''), 1, 200) AS description,
+                    CASE WHEN json_valid(steps_json) THEN json_array_length(steps_json)
+                         ELSE 0 END AS step_count
+                FROM workflows ORDER BY updated_at DESC
+            """)
+            return [dict(row) for row in rows]
+
     def get_workflow(self, workflow_id: str) -> Optional[Workflow]:
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT * FROM workflows WHERE id = ?", (workflow_id,)).fetchone()
@@ -904,7 +916,8 @@ class Database:
             rows = conn.execute("SELECT * FROM data_pools ORDER BY updated_at DESC").fetchall()
             return [self._pool_summary(conn, r) for r in rows]
 
-    def get_pool(self, pool_id_or_name: str, include_items: bool = True) -> Optional[dict[str, Any]]:
+    def get_pool(self, pool_id_or_name: str, include_items: bool = True, *,
+                 mobile_page: int | None = None) -> Optional[dict[str, Any]]:
         with self._lock, self._connect() as conn:
             row = conn.execute(
                 "SELECT * FROM data_pools WHERE id = ? OR name = ?",
@@ -913,6 +926,18 @@ class Database:
             if not row:
                 return None
             d = self._pool_summary(conn, row)
+            if mobile_page is not None:
+                size = 40
+                pages = max(1, (d["total_count"] + size - 1) // size)
+                page = max(1, min(pages, mobile_page))
+                # The mobile list only renders a single-line preview per item.
+                items = conn.execute("""
+                    SELECT id, status, substr(raw_text, 1, 200) AS raw_text
+                    FROM data_pool_items WHERE pool_id = ?
+                    ORDER BY CASE WHEN status='available' THEN 0 ELSE 1 END, seq ASC
+                    LIMIT ? OFFSET ?
+                """, (row["id"], size, (page - 1) * size))
+                return {**d, "items": [dict(item) for item in items], "page": page, "pages": pages}
             if include_items:
                 items = conn.execute(
                     "SELECT * FROM data_pool_items WHERE pool_id = ? ORDER BY CASE WHEN status='available' THEN 0 ELSE 1 END, seq ASC",
@@ -971,7 +996,7 @@ class Database:
             cur = conn.execute("DELETE FROM data_pools WHERE id = ? OR name = ?", (pool_id, pool_id))
             return cur.rowcount > 0
 
-    def push_pool_items(self, pool_id_or_name: str, items: list[Any]) -> dict[str, Any]:
+    def push_pool_items(self, pool_id_or_name: str, items: list[Any], *, summary: bool = False) -> dict[str, Any]:
         now = utc_now_iso()
         with self._lock, self._connect() as conn:
             row = conn.execute(
@@ -997,7 +1022,7 @@ class Database:
                 )
                 added += 1
             conn.execute("UPDATE data_pools SET updated_at = ? WHERE id = ?", (now, pid))
-        pool = self.get_pool(pool_id_or_name)
+        pool = self.get_pool(pool_id_or_name, include_items=not summary)
         return {"added": added, "pool": pool}
 
     def pop_pool_item(self, pool_id_or_name: str, run_id: str = "") -> Optional[dict[str, Any]]:
@@ -1059,14 +1084,14 @@ class Database:
                     "mode": mode,
                 }
 
-    def reset_pool_items(self, pool_id: str) -> dict[str, Any]:
+    def reset_pool_items(self, pool_id: str, *, summary: bool = False) -> dict[str, Any]:
         with self._lock, self._connect() as conn:
             conn.execute(
                 "UPDATE data_pool_items SET status = 'available', consumed_at = NULL, consumed_by_run_id = NULL WHERE pool_id = ?",
                 (pool_id,),
             )
             conn.execute("UPDATE data_pools SET cycle_cursor = 0, updated_at = ? WHERE id = ?", (utc_now_iso(), pool_id))
-        return self.get_pool(pool_id) or {}
+        return self.get_pool(pool_id, include_items=not summary) or {}
 
     def clear_consumed_items(self, pool_id: str) -> dict[str, Any]:
         with self._lock, self._connect() as conn:

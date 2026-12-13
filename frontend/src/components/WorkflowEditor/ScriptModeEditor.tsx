@@ -37,6 +37,7 @@ interface Props {
   selectedStepId?: string | null
   hoveredStepId?: string | null
   activeRunningStepId?: string | null
+  followRun?: boolean
   stepStates?: Record<string, StepExecState>
   focusStepTick?: number
   compactToolbar?: boolean
@@ -98,6 +99,7 @@ export const ScriptModeEditor: React.FC<Props> = ({
   selectedStepId = null,
   hoveredStepId = null,
   activeRunningStepId = null,
+  followRun = true,
   stepStates = {},
   focusStepTick = 0,
   compactToolbar = false,
@@ -248,13 +250,13 @@ export const ScriptModeEditor: React.FC<Props> = ({
 
   // Auto-reveal running step in Code / Split view
   useEffect(() => {
-    if (!editorReady || !activeRunningStepId) return
+    if (!followRun || !editorReady || !activeRunningStepId) return
     const ed = editorRef.current
     const r = rangesRef.current.get(activeRunningStepId)
     if (ed && r) {
       ed.revealLineInCenterIfOutsideViewport(r.headerLine, 0)
     }
-  }, [activeRunningStepId, editorReady])
+  }, [activeRunningStepId, editorReady, followRun])
 
   const handleBeforeMount = (monaco: Monaco) => {
     if (!themeRegistered) {

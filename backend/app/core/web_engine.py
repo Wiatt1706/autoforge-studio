@@ -1204,9 +1204,11 @@ LIST_HIGHLIGHT_JS = r"""
 class WebAccessRestricted(RuntimeError):
     """An explicit refusal must not be retried by a step or an enclosing loop."""
 
-    def __init__(self, status: int) -> None:
-        detail = "请求过于频繁" if status == 429 else "访问被拒绝"
-        super().__init__(f"HTTP {status} {detail}，已停止本次运行。请人工检查访问权限和平台限额。")
+    def __init__(self, status: int | str) -> None:
+        if isinstance(status, int):
+            detail = "请求过于频繁" if status == 429 else "访问被拒绝"
+            status = f"HTTP {status} {detail}"
+        super().__init__(f"{status}，已停止本次运行。请人工检查访问权限和平台限额。")
 
 
 class WebSession:
@@ -1247,17 +1249,21 @@ class WebSession:
         self._connection_key = None
         self._restricted_status: Optional[int] = None
         self._last_action_at: Optional[float] = None
+        self._action_count = 0
+        self._stop_text = ""
 
-    def wait_for_action_slot(self, interval_ms: int, sleep: Callable[[float], None]) -> None:
-        """Space action starts within a single run. Include work done since the last start."""
+    def wait_for_action_slot(self, interval_ms: int, sleep: Callable[[float], None], *,
+                             limit: int = 0, stop_text: str = "") -> None:
+        """Count attempts across loops, retries and subflows sharing this session."""
         self._check_stop()
-        if interval_ms <= 0:
-            return
-        if self._last_action_at is not None:
+        if limit and self._action_count >= limit:
+            raise WebAccessRestricted(f"本次运行已达到网页动作上限（{limit} 次）")
+        if interval_ms > 0 and self._last_action_at is not None:
             remaining = self._last_action_at + interval_ms / 1000 - time.monotonic()
             if remaining > 0:
                 sleep(remaining)
-            self.check_access(flush=True)
+        self.check_access(flush=True, stop_text=stop_text)
+        self._action_count += 1
         self._last_action_at = time.monotonic()
 
     @property
@@ -1292,7 +1298,11 @@ class WebSession:
             # A detached frame or service-worker request has no usable page identity.
             return
 
-    def check_access(self, *, flush: bool = False) -> None:
+    def check_access(self, *, flush: bool = False, stop_text: Optional[str] = None) -> None:
+        # Remember the current workflow's phrases for implicit connections and late tabs.
+        # Internal stop polls without stop_text only check the latched network response.
+        if stop_text is not None:
+            self._stop_text = stop_text
         if flush and not self._restricted_status and self._page and not self._page.is_closed():
             # Sync Playwright delivers pending responses on the next protocol call.
             try:
@@ -1302,6 +1312,24 @@ class WebSession:
                     raise
         if self._restricted_status:
             raise WebAccessRestricted(self._restricted_status)
+        if not stop_text or not self._page or self._page.is_closed():
+            return
+        phrases = [line.strip() for line in stop_text.splitlines()]
+        if not any(phrases):
+            return
+        # Keep page content in the browser. Only a match index crosses the boundary.
+        try:
+            hit = self._page.evaluate(r"""phrases => {
+                const normalize = s => s.replace(/\s+/g, '').toLowerCase()
+                const text = normalize(document.body?.innerText || '')
+                return phrases.findIndex(p => normalize(p) && text.includes(normalize(p)))
+            }""", phrases)
+        except Exception as exc:
+            raise WebAccessRestricted("无法检查当前页面的停止提示词") from exc
+        if self._restricted_status:
+            raise WebAccessRestricted(self._restricted_status)
+        if hit >= 0:
+            raise WebAccessRestricted(f"当前页面命中第 {hit + 1} 条停止提示词")
 
     def connect(
         self,
@@ -1475,6 +1503,7 @@ class WebSession:
 
     def _ensure_page(self) -> Any:
         self._check_stop()
+        previous = self._page
         if self._page is None:
             self.connect(**self._connection)
         elif self._page.is_closed():
@@ -1493,6 +1522,8 @@ class WebSession:
                     self._page.bring_to_front()
             except Exception:
                 pass
+        if self._page is not previous:
+            self.check_access(stop_text=self._stop_text)
         return self._page
 
     @staticmethod

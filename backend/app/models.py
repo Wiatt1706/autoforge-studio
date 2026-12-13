@@ -9,6 +9,12 @@ def new_id(prefix: str = "") -> str:
     return f"{prefix}_{uid}" if prefix else uid
 
 
+class ScreenCondition(BaseModel):
+    kind: Literal["web_visible", "web_text", "window", "screen_text", "screen_image"]
+    value: str = Field(max_length=1024)
+    window: str = Field(default="", max_length=200)
+
+
 class WorkflowSettings(BaseModel):
     human_like: bool = True
     mouse_speed: float = 1.0  # 0.3 slow -> 3.0 fast; <=0 means instant
@@ -18,6 +24,11 @@ class WorkflowSettings(BaseModel):
     stealth_level: Literal["off", "balanced", "strict"] = "balanced"
     default_delay_ms: int = 120
     web_action_interval_ms: int = Field(default=0, ge=0)
+    web_action_limit: int = Field(default=0, ge=0)
+    web_stop_text: str = ""
+    interruption_rules: list[ScreenCondition] = Field(default_factory=list, max_length=12)
+    assist_timeout_sec: int = Field(default=180, ge=0, le=3600)
+    assist_on_error: bool = False
     screenshot_on_error: bool = True
     show_hud: bool = True
     failsafe_corner: bool = False
@@ -32,6 +43,17 @@ class WorkflowSettings(BaseModel):
     on_conflict: Literal["queue", "skip"] = "queue"
     # Smart Adaptive Pacing (auto-condense redundant human daydreaming while patiently waiting for slow loading!)
     smart_pacing: bool = True
+
+    def with_parent_web_limits(self, parent: WorkflowSettings) -> WorkflowSettings:
+        limits = (parent.web_action_limit, self.web_action_limit)
+        return self.model_copy(update={
+            "web_action_interval_ms": max(parent.web_action_interval_ms, self.web_action_interval_ms),
+            "web_action_limit": min((n for n in limits if n), default=0),
+            "web_stop_text": "\n".join(filter(None, (parent.web_stop_text, self.web_stop_text))),
+            "interruption_rules": [*parent.interruption_rules, *self.interruption_rules],
+            "assist_on_error": parent.assist_on_error or self.assist_on_error,
+            "assist_timeout_sec": min(filter(bool, [parent.assist_timeout_sec, self.assist_timeout_sec]), default=0),
+        })
 
 
 class WorkflowStep(BaseModel):
@@ -183,11 +205,11 @@ class GlobalConfig(BaseModel):
     default_human_like: bool = True
     default_mouse_speed: float = 1.0
     default_show_hud: bool = True
-    # Mobile Companion App, Public Tunnel & Push Notifications
+    # Runfold Mobile, Public Tunnel & Push Notifications
     mobile_pin: str = ""
     public_base_url: str = ""  # Optional fixed public domain (FRP / Cloudflare named tunnel / Tailscale)
     auto_start_tunnel: bool = False  # Persist 4G/5G public tunnel across PC reboots & sleep/wake
-    cloudflare_tunnel_token: str = ""  # Optional free Cloudflare Named Tunnel token for a 100% permanent domain
+    cloudflare_tunnel_token: str = ""  # Optional Cloudflare named tunnel token
     notify_webhook_url: str = ""
     notify_webhook_type: Literal["generic", "bark", "feishu", "dingtalk", "wecom", "ntfy"] = "generic"
     # Multi-task Concurrency & Multi-user Cloud Relay Hub

@@ -133,10 +133,10 @@ def check_system_environment() -> dict[str, Any]:
         {
             "key": "network_persist",
             "label": "远程网络持久化策略",
-            "ok": bool(cfg.auto_start_tunnel or (cfg.cloudflare_tunnel_token or "").strip() or (cfg.cloud_relay_url or "").strip()),
+            "ok": bool(cfg.auto_start_tunnel or (cfg.cloud_relay_url or "").strip()),
             "detail": (
-                "固定隧道 Token 已配置（重启域名永不变）"
-                if (cfg.cloudflare_tunnel_token or "").strip()
+                "已启用固定隧道自动恢复"
+                if cfg.auto_start_tunnel and (cfg.cloudflare_tunnel_token or "").strip()
                 else (
                     "云端中继已绑定（重启自动重连）"
                     if (cfg.cloud_relay_url or "").strip()

@@ -3,11 +3,14 @@ import jsQR from 'jsqr'
 import { Camera, Image as ImageIcon, X } from 'lucide-react'
 
 interface Props {
+  control?: boolean
   onDecoded: (text: string) => void
   onClose: () => void
 }
 
-export const QrScannerModal: React.FC<Props> = ({ onDecoded, onClose }) => {
+export const QrScannerModal: React.FC<Props> = ({ onDecoded, onClose, control=false }) => {
+  const decoded = useRef(onDecoded)
+  decoded.current = onDecoded
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const fileRef = useRef<HTMLInputElement | null>(null)
@@ -52,7 +55,7 @@ export const QrScannerModal: React.FC<Props> = ({ onDecoded, onClose }) => {
       if (code?.data) {
         active = false
         stopStream()
-        onDecoded(code.data)
+        decoded.current(code.data)
       }
     }
 
@@ -73,7 +76,7 @@ export const QrScannerModal: React.FC<Props> = ({ onDecoded, onClose }) => {
         if (videoRef.current) {
           videoRef.current.srcObject = stream
           await videoRef.current.play().catch(() => {})
-          setStatus('将电脑端「手机伴侣」二维码置于框内自动识别')
+          setStatus(control?'请扫描电脑生成的远程桌面授权码':'请扫描电脑「连接手机」里的连接码')
           rafId = requestAnimationFrame(scanLoop)
         }
       } catch (e: any) {
@@ -86,7 +89,7 @@ export const QrScannerModal: React.FC<Props> = ({ onDecoded, onClose }) => {
       active = false
       stopStream()
     }
-  }, [onDecoded])
+  }, [control])
 
   const decodeFromImage = async (file: File) => {
     setCamError('')
@@ -126,9 +129,9 @@ export const QrScannerModal: React.FC<Props> = ({ onDecoded, onClose }) => {
     <div className="af-dark-surface fixed inset-0 z-[60] bg-black/90 backdrop-blur-xl flex flex-col">
       <div className="px-4 py-3.5 flex items-center justify-between border-b border-white/10">
         <div className="flex items-center gap-2 text-sm font-semibold text-white">
-          <Camera className="w-4 h-4 text-sky-400" /> 扫一扫配对电脑
+          <Camera className="w-4 h-4 text-sky-400" /> {control?'扫描桌面授权码':'扫码连接电脑'}
         </div>
-        <button onClick={onClose} className="af-btn-ghost p-1.5 text-slate-300">
+        <button aria-label="关闭扫码" onClick={onClose} className="af-btn-ghost p-1.5 text-slate-300">
           <X className="w-5 h-5" />
         </button>
       </div>
@@ -172,7 +175,7 @@ export const QrScannerModal: React.FC<Props> = ({ onDecoded, onClose }) => {
             <ImageIcon className="w-4 h-4 text-sky-400" /> 从相册选二维码
           </button>
           <button onClick={onClose} className="af-btn-ghost py-2.5 text-xs justify-center border border-white/10">
-            返回粘贴配对码
+            {control?'手动输入配对码':'粘贴连接链接'}
           </button>
         </div>
       </div>

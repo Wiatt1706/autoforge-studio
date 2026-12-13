@@ -27,7 +27,7 @@ def mount_frontend(app: FastAPI, directory: Path, *, frozen: bool) -> None:
         if request.url.path == "/mobile/":
             return RedirectResponse(f"/mobile{query}")
         if not index.is_file():
-            raise HTTPException(503, "前端尚未构建，请运行 scripts/start.ps1")
+            raise HTTPException(503, "前端尚未构建，请在 frontend 目录运行 pnpm run build")
         return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
     # StaticFiles confines file lookups to dist and gives missing chunks a real 404.

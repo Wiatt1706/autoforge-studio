@@ -1,3 +1,4 @@
+import { WorkflowChecks } from './ScreenChecks'
 import { ScanEye } from 'lucide-react'
 import { t as tr } from '../../locale'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -63,6 +64,7 @@ import {
   deleteStepInTree,
   duplicateStepInTree,
   findStepInTree,
+  findStepBreadcrumb,
   findStepLocation,
   findCommonSelectionList,
   insertStepAtLocation,
@@ -92,7 +94,7 @@ interface Props {
   activeRun: ActiveRunInfo | null
   stepStates: Record<string, StepExecState>
   onClearRunStates?: () => void
-  liveVars: Record<string, any>
+  onOpenApprovals: () => void
   recorderTick: number
   onSelect: (id: string) => void
   onRefresh: () => Promise<void>
@@ -140,7 +142,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   selectedId,
   activeRun,
   stepStates,
-  liveVars,
+  onOpenApprovals,
   onClearRunStates,
   recorderTick,
   onSelect,
@@ -201,6 +203,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   const [codeFocusTick, setCodeFocusTick] = useState(0)
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set())
   const [flowScrollTick, setFlowScrollTick] = useState(0)
+  const [followRun, setFollowRun] = useState(true)
 
   const codeSyncTimerRef = useRef<any>(null)
   const stepsToCodeTimerRef = useRef<any>(null)
@@ -2021,6 +2024,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
               <Button variant="secondary" size="sm" onClick={() => handleSave()} disabled={saving} className="ml-0.5">
                 {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} {tr('保存','Save')}
               </Button>
+              {!isCurrentWfRunning && <>
               <Button
                 variant="outline"
                 size="sm"
@@ -2032,6 +2036,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
               <Button variant="brand" size="sm" onClick={() => launchRun({})}>
                 <Play className="w-3.5 h-3.5 fill-current" /> {tr('运行', 'Run')}
               </Button>
+              </>}
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button variant="ghost" size="iconSm" onClick={() => setShowInspector((v) => !v)}>
@@ -2045,9 +2050,17 @@ export const WorkflowWorkbench: React.FC<Props> = ({
 
           {/* Live Interactive Debugger Control Ribbon */}
           {isCurrentWfRunning && activeRun && (
-            <RunToolbar key={activeRun.run_id} run={activeRun} variables={liveVars}
-              dirty={dirty} save={handleSave} notify={onNotify}
+            <RunToolbar key={activeRun.run_id} run={activeRun} openApprovals={onOpenApprovals}
+              dirty={dirty || codeDirty} save={handleSave} notify={onNotify}
+              follow={followRun} setFollow={setFollowRun}
               locate={id => {
+                const path = findStepBreadcrumb(draft.steps, id)
+                if (viewMode !== 'steps' || window.innerWidth < 1280) setShowInspector(false)
+                if (path) setCollapsedIds(prev => {
+                  const next = new Set(prev)
+                  path.slice(0, -1).forEach(({ step }) => next.delete(step.id))
+                  return next
+                })
                 setSelectedStepId(id)
                 setFlowScrollTick(t => t + 1)
                 setCodeFocusTick(t => t + 1)
@@ -2066,16 +2079,17 @@ export const WorkflowWorkbench: React.FC<Props> = ({
           )}
 
           {/* Unified Recording & Flow Action Bar */}
-          <div className="record-strip px-4 py-2 bg-[#fafbfd] border-b border-[#e5e7ef] space-y-2">
+          <div className={cn('record-strip px-4 py-2 bg-[#fafbfd] border-b border-[#e5e7ef] space-y-2',
+            isCurrentWfRunning && !activeRun?.paused && !recording && !packMode && 'hidden')}>
             <div className="flex items-center gap-2 flex-wrap">
-              <Button
+              {(!isCurrentWfRunning || recording) && <Button
                 variant={recording ? 'record' : 'recordSoft'}
                 size="sm"
                 onClick={() => toggleRecording(false)}
               >
                 {recording ? <Square className="w-3.5 h-3.5 fill-current" /> : <CircleDot className="w-3.5 h-3.5" />}
                 {recording ? (recSaveFailed ? tr('重试保存', 'Retry save') : tr('完成并保存', 'Finish and save')) : tr('开始录制', 'Record')}
-              </Button>
+              </Button>}
 
               {recording && (
                 <>
@@ -2095,7 +2109,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
               )}
 
               {!recording && <Button variant="outline" size="sm" onClick={onInspect}><ScanEye size={14}/>{tr("拾取工具","Inspector")}</Button>}
-              {!recording && draft.steps.length > 0 && (
+              {!isCurrentWfRunning && !recording && draft.steps.length > 0 && (
                 <Button
                   variant="tonalBlue"
                   size="sm"
@@ -2112,7 +2126,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 </Button>
               )}
 
-              {viewMode !== 'code' && !recording && !packMode && (
+              {!isCurrentWfRunning && viewMode !== 'code' && !recording && !packMode && (
                 <WorkflowAssistant key={draft.id} target={selectedStep?.name}
                   editor={{
                     steps: draft.steps,
@@ -2217,7 +2231,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 </Popover>
               )}
 
-              <Popover>
+              {!isCurrentWfRunning && <Popover>
                 <PopoverTrigger asChild>
                   <Button variant="ghost" size="sm" className="ml-auto">
                     <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -2271,7 +2285,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                     </details>
                   </div>
                 </PopoverContent>
-              </Popover>
+              </Popover>}
 
               <span className="text-[11px] font-mono text-[#94a3b8] tabular-nums hidden sm:inline">
                 {totalStepCount} {tr('步','steps')}
@@ -2411,7 +2425,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                       allWorkflows={workflows}
                       selectedStepId={selectedStepId}
                       hoveredCodeStepId={viewMode === 'split' ? hoveredCodeStepId : null}
-                      activeRunningStepId={activeRunningStepId}
+                      activeRunningStepId={activeRunningStepId} followRun={followRun}
                       scrollToStepTick={flowScrollTick}
                       stepStates={stepStates}
                       diagnostics={diag?.issues || []}
@@ -2452,7 +2466,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                         stepCount={totalStepCount}
                         selectedStepId={selectedStepId}
                         hoveredStepId={viewMode === 'split' ? hoveredFlowStepId : null}
-                        activeRunningStepId={activeRunningStepId}
+                        activeRunningStepId={activeRunningStepId} followRun={followRun}
                         stepStates={stepStates}
                         focusStepTick={codeFocusTick}
                         compactToolbar={viewMode === 'split'}
@@ -2502,14 +2516,16 @@ export const WorkflowWorkbench: React.FC<Props> = ({
               <>
                 <div
                   className={cn(
-                    'fixed inset-0 z-30 bg-slate-900/15 backdrop-blur-[1px]',
+                    isCurrentWfRunning ? 'absolute' : 'fixed',
+                    'inset-0 z-30 bg-slate-900/15 backdrop-blur-[1px]',
                     viewMode === 'steps' && 'xl:hidden'
                   )}
                   onClick={() => setShowInspector(false)}
                 />
                 <div
                   className={cn(
-                    'fixed right-0 top-14 bottom-0 z-40 max-w-[92vw] shrink-0 border-l border-[#e5e7ef] bg-white shadow-2xl flex flex-col',
+                    isCurrentWfRunning ? 'absolute top-0 max-w-[92%]' : 'fixed top-14 max-w-[92vw]',
+                    'right-0 bottom-0 z-40 shrink-0 border-l border-[#e5e7ef] bg-white shadow-2xl flex flex-col',
                     // `relative` (not `static`) so the drag handle anchors to the panel itself
                     viewMode === 'steps' && 'xl:relative xl:top-0 xl:right-auto xl:bottom-auto xl:z-auto xl:shadow-none'
                   )}
@@ -2760,12 +2776,28 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                   </Button>
                 </div>
                 <div>
-                  <label className="af-label" htmlFor="web-action-interval">网页动作最小间隔 (ms)</label>
+                  <WorkflowChecks settings={draft.settings} change={settings=>patchDraft({settings})}/>
+                  <label className="af-label mt-3" htmlFor="web-action-interval">网页动作最小间隔 (ms)</label>
                   <input id="web-action-interval" type="number" min={0} step={1} className="af-input font-mono text-xs"
                     value={draft.settings.web_action_interval_ms ?? 0}
                     onChange={e => patchDraft({ settings: { ...draft.settings,
                       web_action_interval_ms: Math.max(0, Math.round(Number(e.target.value))) } })}/>
-                  <p className="mt-1 text-[11px] text-slate-500">按平台允许的频率设置，0 表示不额外等待。按本次运行中相邻动作开始时间计算，包含加载耗时。单个动作可能发出多个请求。</p>
+                  <p className="mt-1 text-[11px] text-slate-500">按平台允许的频率设置，0 表示不额外等待。按相邻动作开始时间计算，包含加载耗时。</p>
+                </div>
+                <div>
+                  <label className="af-label" htmlFor="web-action-limit">单次运行网页动作上限</label>
+                  <input id="web-action-limit" type="number" min={0} step={1} className="af-input font-mono text-xs"
+                    value={draft.settings.web_action_limit ?? 0}
+                    onChange={e => patchDraft({ settings: { ...draft.settings,
+                      web_action_limit: Math.max(0, Math.round(Number(e.target.value))) } })}/>
+                  <p className="mt-1 text-[11px] text-slate-500">0 表示不限。网页操作和 HTTP 请求步骤共用次数，含循环、重试与子流程。单个动作可能发出多个请求。</p>
+                </div>
+                <div>
+                  <label className="af-label" htmlFor="web-stop-text">网页停止提示词</label>
+                  <textarea id="web-stop-text" rows={3} className="af-input text-xs"
+                    placeholder={'请完成安全验证\n访问过于频繁'} value={draft.settings.web_stop_text || ''}
+                    onChange={e => patchDraft({ settings: { ...draft.settings, web_stop_text: e.target.value } })}/>
+                  <p className="mt-1 text-[11px] text-slate-500">每行一条，留空关闭。步骤间检查当前网页正文，命中任一条即停止本次运行，不自动重试。请使用完整提示，避免误匹配。图片和内嵌页面可能无法识别。</p>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>

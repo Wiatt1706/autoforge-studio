@@ -27,12 +27,12 @@ import {
   QrCode,
   ClipboardPaste,
   ChevronDown,
+  ChevronRight,
+  ArrowUpRight,
 } from 'lucide-react'
 import {
   api,
-  createEventSocket,
   getActiveHost,
-  getStoredPin,
   listSavedHosts,
   resolveMediaUrl,
   SavedPCHost,
@@ -53,23 +53,31 @@ import {
   getDismissedVersion,
   type MobileUpdateInfo,
 } from '../../utils/appUpdater'
-import { parsePairingString } from '../../utils/pairing'
+import { parsePairingString, readDesktopQr } from '../../utils/pairing'
 import { QrScannerModal } from './QrScannerModal'
+import { DeviceArt } from './DeviceArt'
+import { RemoteDesktop } from './RemoteDesktop'
+import { useMobileSync, type Launcher, type PoolPreview } from './useMobileSync'
+import { checkRun } from '../../api/remote'
+import type { ActiveRunInfo } from '../../types'
 import { RunfoldIcon } from '../ui/BrandIcons'
-import type { ApprovalItem, DashboardStats, DataPool, RunLogEntry, Workflow } from '../../types'
+import type { ApprovalItem, DashboardStats, DataPool, RunLogEntry } from '../../types'
 
 export const MobileApp: React.FC = () => {
   const [tab, setTab] = useState<'approvals' | 'pools' | 'workers' | 'monitor'>('approvals')
   const [pinLocked, setPinLocked] = useState(false)
+  const [remote, setRemote] = useState<{run?:ActiveRunInfo;code?:string}|null>(null)
   const [pinInput, setPinInput] = useState('')
   const [pinError, setPinError] = useState<string | null>(null)
   const [pinSubmitting, setPinSubmitting] = useState(false)
-  const [wsOnline, setWsOnline] = useState(false)
 
   const [approvals, setApprovals] = useState<ApprovalItem[]>([])
   const [pools, setPools] = useState<DataPool[]>([])
-  const [activePool, setActivePool] = useState<DataPool | null>(null)
-  const [workflows, setWorkflows] = useState<Workflow[]>([])
+  const [activePool, setActivePool] = useState<PoolPreview | null>(null)
+  const [poolPage,setPoolPage]=useState(1)
+  const outstanding=React.useRef(new Set<string>())
+  const [sending,setSending]=useState(new Set<string>())
+  const [workflows, setWorkflows] = useState<Launcher[]>([])
   const [stats, setStats] = useState<DashboardStats | null>(null)
   const [logs, setLogs] = useState<RunLogEntry[]>([])
 
@@ -139,78 +147,37 @@ export const MobileApp: React.FC = () => {
     return () => clearTimeout(updT)
   }, [runMobileUpdateCheck])
 
-  const refreshAll = useCallback(async (): Promise<boolean> => {
-    if (needsInitialHost) return false
-    try {
-      const [aprs, pls, wfs, st] = await Promise.all([
-        api.listApprovals(),
-        api.listPools(),
-        api.listWorkflows(),
-        api.getStats(),
-      ])
+  const {online,httpOk,events,lastSync,syncing,failed,refreshAll}=useMobileSync({
+    enabled:!needsInitialHost, suspended:!!remote, view:tab, poolId:tab==='pools'?activePool?.id:undefined,
+    poolPage:tab==='pools'&&activePool?poolPage:undefined,
+    apply(data){
       setPinLocked(false)
       setPinError(null)
-      setApprovals(aprs)
-      setPools(pls)
-      setWorkflows(wfs)
-      setStats(st)
-      if (activePool) {
-        const fresh = await api.getPool(activePool.id).catch(() => null)
-        if (fresh) setActivePool(fresh)
+      setStats(data.stats)
+      if(data.approvals)setApprovals(data.approvals)
+      if(data.pools)setPools(data.pools)
+      if(data.workflows)setWorkflows(data.workflows)
+      if(data.pool!==undefined){
+        setActivePool(data.pool)
+        if(data.pool?.page && data.pool.page!==poolPage)setPoolPage(data.pool.page)
       }
-      return true
-    } catch (e: any) {
-      if (e?.pinRequired || e?.status === 401) {
-        setPinLocked(true)
+    },
+    onPin:()=>{setRemote(null);setPinLocked(true)},
+    onAlert(type,data){
+      if(type==='assist_created'){
+        triggerUrgentNotification('Runfold · 流程已暂停',data.message)
+      }else{
+        triggerUrgentNotification('Runfold 远程协助：'+data.title,data.prompt||'电脑流程正在等待你处理')
+        showToast('新远程协助：'+data.title,true)
       }
-      return false
-    }
-  }, [activePool?.id, needsInitialHost])
-
-  useEffect(() => {
-    if (needsInitialHost) return
-    refreshAll()
-    const t = setInterval(refreshAll, 6000)
-    return () => clearInterval(t)
-  }, [needsInitialHost])
-
-  // Real-time WebSocket push (vibrate phone on new captcha/approval!)
-  useEffect(() => {
-    if (needsInitialHost) return
-    let ws: WebSocket | null = null
-    let timer: any = null
-    const connect = () => {
-      ws = createEventSocket((evt) => {
-        if (evt.type === 'approval_created') {
-          triggerUrgentNotification(
-            `Runfold 远程协助：${evt.data.title}`,
-            evt.data.prompt || 'PC 端流程正在等待你查看截图并反馈'
-          )
-          showToast(`新远程协助：${evt.data.title}`, true)
-          setTab('approvals')
-          refreshAll()
-        } else if (evt.type === 'approval_resolved' || evt.type === 'pool_updated' || evt.type === 'run_finished' || evt.type === 'run_started' || evt.type === 'queue_updated') {
-          refreshAll()
-        } else if (evt.type === 'run_log') {
-          setLogs((prev) => [...prev.slice(-120), evt.data])
-        }
-      })
-      ws.onopen = () => setWsOnline(true)
-      ws.onclose = () => {
-        setWsOnline(false)
-        timer = setTimeout(connect, 2500)
-      }
-      ws.onerror = () => ws?.close()
-    }
-    connect()
-    return () => {
-      clearTimeout(timer)
-      if (ws) {
-        ws.onopen = ws.onclose = ws.onerror = ws.onmessage = null
-        ws.close()
-      }
-    }
-  }, [refreshAll, showToast, needsInitialHost])
+      setTab('approvals')
+    },
+    onLogs:batch=>setLogs(prev=>[...prev,...batch].slice(-120)),
+  })
+  const wsOnline=online&&httpOk
+  const connectionLabel=pinLocked?tr('待验证 PIN','PIN required'):
+    !online?tr('网络已断开','Offline'):!httpOk?(failed||lastSync?tr('正在重连','Reconnecting…'):tr('正在连接','Connecting…')):
+    events?tr('电脑在线','PC connected'):tr('轮询同步','Polling')
 
   const handleVerifyPin = async () => {
     const clean = pinInput.trim()
@@ -266,9 +233,32 @@ export const MobileApp: React.FC = () => {
   const pendingApprovals = approvals.filter((a) => a.status === 'pending')
   const historyApprovals = approvals.filter((a) => a.status !== 'pending').slice(0, 15)
   const activeRuns = stats?.active_runs || []
+  const assists=activeRuns.filter(run=>run.assistance)
+  const desktopJob=activeRuns.find(run=>run.lane==='exclusive_desktop')
+  function openDesktop() {
+    setRemote({run:desktopJob})
+  }
 
-  const submitApproval = async (apr: ApprovalItem, approved: boolean, choice = '') => {
+  async function submitOnce(key:string, action:(signal:AbortSignal)=>Promise<void>){
+    if(!wsOnline||outstanding.current.has(key))return
+    outstanding.current.add(key)
+    setSending(new Set(outstanding.current))
+    const ctrl=new AbortController()
+    const timeout=setTimeout(()=>ctrl.abort(),15000)
     try {
+      await action(ctrl.signal)
+    } catch(e:any){
+      const uncertain=!e.status || e.status>=500
+      showToast(uncertain?tr('未收到确认，请先核对电脑状态，避免重复提交。','No confirmation. Check the PC before retrying.'):e.message,false)
+    } finally {
+      clearTimeout(timeout)
+      await refreshAll()
+      outstanding.current.delete(key)
+      setSending(new Set(outstanding.current))
+    }
+  }
+  const submitApproval = (apr: ApprovalItem, approved: boolean, choice = '') =>
+    submitOnce('approval:'+apr.id, async signal=>{
       const pt = clickPts[apr.id]
       await api.resolveApproval(apr.id, {
         approved,
@@ -276,34 +266,18 @@ export const MobileApp: React.FC = () => {
         choice,
         click_norm_x: pt?.x,
         click_norm_y: pt?.y,
-      })
-      showToast(approved ? '✅ 已回传，PC 端流程继续执行！' : '已拒绝并通知服务端', approved)
+      },signal)
+      showToast(approved ? '已提交，电脑将继续处理' : '已拒绝并通知电脑', approved)
       setCodeInputs((p) => ({ ...p, [apr.id]: '' }))
-      await refreshAll()
-    } catch (e: any) {
-      showToast(e.message, false)
-    }
-  }
+    })
 
-  const openPool = async (id: string) => {
-    try {
-      setActivePool(await api.getPool(id))
-    } catch (e: any) {
-      showToast(e.message, false)
-    }
-  }
-
-  const pushToActivePool = async () => {
+  const pushToActivePool = () => {
     if (!activePool || !pushText.trim()) return
-    try {
-      const res = await api.pushPoolItems(activePool.id, { bulk_text: pushText, parse_json_lines: true })
+    void submitOnce('pool',async signal=>{
+      const res = await api.pushPoolItems(activePool.id, { bulk_text: pushText, parse_json_lines: true },{summary:true,signal})
       setPushText('')
-      setActivePool(res.pool)
-      await refreshAll()
-      showToast(`已成功追加 ${res.added} 条配置！`, true)
-    } catch (e: any) {
-      showToast(e.message, false)
-    }
+      showToast(`已追加 ${res.added} 条配置`, true)
+    })
   }
 
   const currentHostObj = hosts.find((h) => h.id === activeHostId) || null
@@ -318,6 +292,10 @@ export const MobileApp: React.FC = () => {
   }
 
   const connectWithRawString = async (rawStr: string, verifyFirst = true, overrideName = '', overridePin = '') => {
+    if(readDesktopQr(rawStr)){
+      setHostTestMsg({ok:false,text:'这是桌面授权码。请在电脑上切换到「电脑连接码」后再扫描。'})
+      return
+    }
     const parsed = parsePairingString(rawStr, overrideName)
     if (!parsed) {
       setHostTestMsg({ ok: false, text: '未能识别配对内容，请扫描电脑端二维码或粘贴完整配对链接。' })
@@ -330,16 +308,28 @@ export const MobileApp: React.FC = () => {
       setTestingHost(true)
       try {
         const ctrl = new AbortController()
-        const t = setTimeout(() => ctrl.abort(), 5000)
-        const resp = await fetch(`${parsed.baseUrl}/api/health`, { signal: ctrl.signal })
-        clearTimeout(t)
+        const t = setTimeout(() => ctrl.abort(), 12000)
+        const resp = await fetch(`${parsed.baseUrl}/api/health`, { signal: ctrl.signal, redirect:'error', cache:'no-store' })
+          .finally(()=>clearTimeout(t))
         if (!resp.ok) {
           setHostTestMsg({ ok: false, text: `电脑端返回异常 (HTTP ${resp.status})，请确认地址是否正确` })
           setTestingHost(false)
           return
         }
         const h = await resp.json().catch(() => ({}))
-        setHostTestMsg({ ok: true, text: `连接成功！已识别 ${h.engine || 'Runfold'} v${h.version || ''}` })
+        if(h.status!=='ok' || !/^(Runfold|AutoForge)/i.test(h.engine||'')) {
+          setHostTestMsg({ok:false,text:'这个地址没有返回 Runfold 状态，请重新扫描电脑上的最新二维码'})
+          return
+        }
+        const verified=await fetch(`${parsed.baseUrl}/api/runs/stats`,{
+          signal:AbortSignal.timeout(10000), redirect:'error', cache:'no-store',
+          headers:finalPin?{'X-AutoForge-Pin':finalPin}:{},
+        })
+        if(!verified.ok) {
+          setHostTestMsg({ok:false,text:[401,403].includes(verified.status)?'已连上电脑，请核对手机访问口令':'电脑在线，任务服务暂时不可用，请稍后重试'})
+          return
+        }
+        setHostTestMsg({ ok: true, text: `连接成功！已识别 ${h.engine} v${h.version || ''}` })
       } catch {
         setHostTestMsg({
           ok: false,
@@ -412,11 +402,12 @@ export const MobileApp: React.FC = () => {
     return (
       <div className="pair-screen h-[100dvh] overflow-y-auto w-screen bg-[#f4f6fb] text-[#18181b] flex flex-col p-5">
         <div className="w-full max-w-md m-auto rounded-[28px] bg-white shadow-[0_16px_48px_-12px_rgba(15,23,42,0.1)] p-7 space-y-6">
+          <DeviceArt/>
           <div className="flex items-center gap-3.5">
             <RunfoldIcon className="w-12 h-12 shrink-0 drop-shadow-sm" />
             <div>
               <h1 className="text-[17px] font-semibold text-[#18181b] tracking-tight">{tr('Runfold · 连接电脑', 'Connect a PC')}</h1>
-              <p className="text-xs text-[#71717a] mt-0.5">{tr('在电脑工作台打开「手机伴侣」', 'Open the phone menu in Runfold.')}</p>
+              <p className="text-xs text-[#71717a] mt-0.5">{tr('在电脑工作台打开「连接手机」', 'Open the phone menu in Runfold.')}</p>
             </div>
           </div>
 
@@ -566,7 +557,7 @@ export const MobileApp: React.FC = () => {
             onClose={() => setShowQrScanner(false)}
             onDecoded={(decoded) => {
               setShowQrScanner(false)
-              setHostUrl(decoded)
+              if(!readDesktopQr(decoded))setHostUrl(decoded)
               connectWithRawString(decoded, true)
             }}
           />
@@ -575,7 +566,7 @@ export const MobileApp: React.FC = () => {
         {showUpdateModal && mobileUpdate && (
           <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setShowUpdateModal(false)}>
             <div className="w-full max-w-sm rounded-3xl border border-slate-200 bg-white shadow-2xl p-5 space-y-3" onClick={(e) => e.stopPropagation()}>
-              <div className="text-sm font-semibold text-[#202124]">发现新版伴侣 App v{mobileUpdate.latestVersion}</div>
+              <div className="text-sm font-semibold text-[#202124]">发现新版 Runfold 移动工作台 v{mobileUpdate.latestVersion}</div>
               <pre className="text-xs text-[#3c4043] whitespace-pre-wrap font-sans leading-relaxed max-h-40 overflow-y-auto m-0">
                 {mobileUpdate.notes?.trim() || '包含连接体验升级、稳定性提升与问题修复。'}
               </pre>
@@ -594,9 +585,11 @@ export const MobileApp: React.FC = () => {
 
   return (
     <div className="companion h-[100dvh] w-screen bg-[#f4f6fb] text-[#18181b] flex flex-col overflow-hidden">
+      {remote && !pinLocked && <RemoteDesktop host={currentHostObj?.name || '当前电脑'} run={remote.run} initialCode={remote.code} exit={()=>setRemote(null)}
+        paused={()=>{setRemote(null); showToast('已申请接管，等待当前动作结束')}}/>}
       {/* Mobile Top App Bar — Airy iOS / Google Luxury Glass */}
       <header className="shrink-0 px-4 pt-3.5 pb-3 bg-white/85 backdrop-blur-xl shadow-[0_1px_0_rgba(15,23,42,0.04)] flex items-center justify-between gap-2">
-        <button onClick={() => setShowHostDrawer(true)} className="flex items-center gap-3 text-left min-w-0">
+        <button onClick={() => setShowHostDrawer(true)} aria-label={tr('管理电脑','Manage PCs')} className="flex items-center gap-3 text-left min-w-0">
           <RunfoldIcon className="w-9 h-9 shrink-0 drop-shadow-sm" />
           <div className="min-w-0">
             <div className="text-[14px] font-semibold text-[#18181b] leading-none truncate">
@@ -605,24 +598,14 @@ export const MobileApp: React.FC = () => {
             <div className="text-[11px] font-mono mt-1.5 flex items-center gap-1.5 text-[#71717a]">
               <span
                 className={`w-1.5 h-1.5 rounded-full ${
-                  pinLocked ? 'bg-[#d97706]' : wsOnline ? 'bg-[#16a34a]' : 'bg-[#dc2626]'
+                  pinLocked || (httpOk&&!events) ? 'bg-[#d97706]' : wsOnline ? 'bg-[#16a34a]' : 'bg-[#dc2626]'
                 }`}
               />
-              {pinLocked ? tr('待验证 PIN · 切换主机', 'PIN required') : wsOnline ? tr('已连 PC · 切换主机', 'PC connected') : tr('重连中 · 切换主机', 'Reconnecting…')}
+              {connectionLabel} · {tr('切换','Switch')}
             </div>
           </div>
         </button>
         <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            onClick={enableStrongAlerts}
-            className={`w-9 h-9 rounded-xl flex items-center justify-center transition ${alertsEnabled ? 'text-[#16a34a] bg-[#f0fdf4]' : 'text-[#b45309] bg-[#fffbeb]'}`}
-            title="开启强提醒声音与系统通知"
-          >
-            <Volume2 className="w-4 h-4" />
-          </button>
-          <button onClick={() => setShowHostDrawer(true)} className="w-9 h-9 rounded-xl bg-[#f4f5f7] hover:bg-[#e5e7eb] flex items-center justify-center transition" title="管理与切换多台电脑主机">
-            <Server className="w-4 h-4 text-[#365ce5]" />
-          </button>
           {activeRuns.length > 0 && (
             <button
               onClick={async () => {
@@ -636,8 +619,8 @@ export const MobileApp: React.FC = () => {
             </button>
           )}
           <button onClick={switchLanguage} className="text-xs px-1 font-semibold">{tr('EN','中文')}</button>
-          <button aria-label={tr('刷新','Refresh')} onClick={refreshAll} className="w-9 h-9 rounded-xl bg-[#f4f5f7] hover:bg-[#e5e7eb] flex items-center justify-center transition">
-            <RefreshCw className="w-4 h-4 text-[#52525b]" />
+          <button aria-label={tr('刷新','Refresh')} disabled={syncing||!online} aria-busy={syncing} onClick={refreshAll} className="w-9 h-9 rounded-xl bg-[#f4f5f7] hover:bg-[#e5e7eb] flex items-center justify-center transition">
+            <RefreshCw className={syncing?'w-4 h-4 animate-spin':'w-4 h-4 text-[#52525b]'} />
           </button>
         </div>
       </header>
@@ -649,6 +632,12 @@ export const MobileApp: React.FC = () => {
         </div>
       )}
 
+      {!pinLocked&&!remote&&(!online||failed||(!httpOk&&lastSync>0))&&
+        <div className="rf-link-warning" role="status">
+          <span>{!online?tr('网络已断开','No network'):lastSync?tr('正在恢复连接','Reconnecting'):tr('暂未连上电脑，正在重试','PC unavailable. Retrying…')}
+            {lastSync>0?' · '+tr('上次同步 ','Last sync ')+new Date(lastSync).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'}):''}</span>
+          <button onClick={refreshAll} disabled={syncing||!online}>{tr('重试','Retry')}</button>
+        </div>}
       {/* Main Scrollable Content */}
       <main key={tab} className="flex-1 overflow-y-auto px-4 pt-4 pb-6 space-y-4">
         {/* Per-Device Non-Blocking PIN Gate (only gates the currently selected PC, never locks out the whole app) */}
@@ -768,35 +757,49 @@ export const MobileApp: React.FC = () => {
         ) : (
         <>
         {tab === 'approvals' && (
-          <section className="glass overview">
-            <span>{tr('RUNFOLD  /  随行工作台', 'RUNFOLD  /  COMPANION')}</span>
-            <h1>{!wsOnline ? tr('正在连接电脑', 'Connecting to PC') : pendingApprovals.length ? tr('有新的协助请求', 'Review needed') : activeRuns.length ? tr('流程运行中', 'Work in progress') : tr('工作台已就绪', 'Ready to work')}</h1>
-            <div className="grid grid-cols-3">
-              <button onClick={() => setTab('monitor')}>{tr('今日执行', 'Runs today')}<strong>{stats?.today_runs ?? '—'}</strong></button>
-              <button onClick={() => setTab('workers')}>{tr('运行中', 'Active')}<strong>{stats ? activeRuns.length : '—'}</strong></button>
-              <button onClick={() => setTab('pools')}>{tr('数据池', 'Data pools')}<strong>{stats ? pools.length : '—'}</strong></button>
+          <section className="rf-hub">
+            <button className="rf-desktop-entry" type="button" onClick={openDesktop}>
+              <DeviceArt/>
+              <span className="rf-hub-kicker">{tr('移动工作台','RUNFOLD MOBILE')}</span>
+              <strong>{tr('远程桌面','Remote desktop')}</strong>
+              <span className="rf-hub-detail">{desktopJob?.assistance?tr('流程已暂停，等待处理','Waiting for assistance'):desktopJob?tr('桌面流程运行中','Workflow active'):tr('触控、缩放与精细拖动','Touch, zoom and drag')}</span>
+              <span className="rf-hub-action">{desktopJob?.assistance?tr('继续接管','Resume'):desktopJob?tr('申请接管','Request control'):tr('主动控制','Connect')}<ArrowUpRight size={17}/></span>
+            </button>
+            <div className="rf-counters">
+              <button onClick={() => setTab('monitor')}><strong>{stats?.today_runs ?? '—'}</strong>{tr('今日执行', 'Runs today')}</button>
+              <button onClick={() => setTab('workers')}><strong>{stats ? activeRuns.length : '—'}</strong>{tr('运行中', 'Active')}</button>
+              <button onClick={() => setTab('pools')}><strong>{stats?.pools_count ?? '—'}</strong>{tr('数据池', 'Data pools')}</button>
             </div>
           </section>
         )}
         <h2 className="text-base font-semibold">{({approvals:tr('待我协助', 'Inbox'),workers:tr('流程工作站', 'Workflows'),pools:tr('数据池', 'Data pools'),monitor:tr('运行监控', 'Activity')})[tab]}</h2>
         {tab === 'approvals' && (
           <>
-            {pendingApprovals.length === 0 ? (
-              <div className="rounded-3xl bg-white p-10 text-center space-y-2.5 shadow-[0_2px_16px_rgba(15,23,42,0.045)]">
-                <div className="w-12 h-12 rounded-2xl bg-[#f0fdf4] mx-auto flex items-center justify-center">
-                  <CheckCircle2 className="w-6 h-6 text-[#16a34a]" />
-                </div>
-                <div className="text-[15px] font-semibold text-[#18181b]">{wsOnline ? tr('暂无待办', 'All caught up') : tr('等待同步', 'Waiting for sync')}</div>
-                <p className="text-xs text-[#71717a] leading-relaxed text-balance">{tr('需要核对画面或填写内容时，电脑会发来截图。', 'When a workflow needs your input, you’ll see it here.')}</p>
-                <button className="rounded-full bg-blue-50 text-blue-700 text-sm font-semibold px-5 py-3" onClick={() => wsOnline ? setTab('workers') : setShowHostDrawer(true)}>
-                  {wsOnline ? tr('查看流程', 'View workflows') : tr('管理连接', 'Manage connection')}
-                </button>
+            {assists.map(run=><div key={run.run_id} className="rf-request">
+              <div className="rf-request-tag"><BellRing size={15}/>{run.assistance?.manual?'主动接管':'流程协助'}</div>
+              <h3>{run.workflow_name}</h3>
+              <p>{[run.current_step_name,run.assistance?.message].filter(Boolean).join(' · ')}</p>
+              <div className="flex flex-wrap gap-2">
+                <button className="af-btn-primary text-xs min-h-11" onClick={()=>setRemote({run})}>远程接管</button>
+                <button className="af-btn-secondary text-xs min-h-11" disabled={!wsOnline||sending.has('check:'+run.run_id)}
+                  onClick={()=>submitOnce('check:'+run.run_id,async signal=>{await checkRun(run,signal)})}>
+                  {run.assistance?.retry?'确认重试':'处理后复查'}</button>
+                <button className="af-btn-ghost text-xs text-red-700 min-h-11" onClick={()=>api.stopRun(run.run_id).then(()=>refreshAll()).catch(e=>showToast(e.message,false))}>停止任务</button>
               </div>
+            </div>)}
+            {pendingApprovals.length+assists.length === 0 ? (
+              <button className="rf-hub-empty" onClick={()=>wsOnline?setTab('workers'):setShowHostDrawer(true)}>
+                <span data-online={wsOnline}>{wsOnline?<CheckCircle2 size={22}/>:<RefreshCw size={20}/>}</span>
+                <div><strong>{wsOnline ? tr('暂无待办', 'All caught up') : tr('等待同步', 'Waiting for sync')}</strong>
+                  <p>{wsOnline?tr('流程需要你处理时，会在这里提醒。','Requests appear here.'):tr('请检查电脑连接','Check your connection')}</p></div>
+                <ChevronRight size={17}/>
+              </button>
             ) : (
               pendingApprovals.map((apr) => {
                 const pt = clickPts[apr.id]
                 return (
-                  <div key={apr.id} className="rounded-2xl bg-white border border-[#ddd6fe] shadow-sm p-4 space-y-3">
+                  <fieldset key={apr.id} disabled={!wsOnline||sending.has('approval:'+apr.id)}
+                    className="min-w-0 rounded-2xl bg-white border border-[#ddd6fe] shadow-sm p-4 space-y-3 disabled:opacity-60">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5">
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#dc2626] text-white af-on-color animate-pulse">{tr('待反馈', 'Pending')}</span>
@@ -873,11 +876,23 @@ export const MobileApp: React.FC = () => {
                         </button>
                       </div>
                     )}
-                  </div>
+                  </fieldset>
                 )
               })
             )}
 
+            <h2 className="font-semibold">{tr('常用操作','Shortcuts')}</h2>
+            <div className="rf-quick-actions">
+              <button type="button" onClick={()=>{setHostTestMsg(null);setShowQrScanner(true)}}>
+                <span><QrCode size={20}/></span>{tr('扫一扫','Scan code')}
+              </button>
+              <button type="button" onClick={()=>setShowHostDrawer(true)}>
+                <span><Server size={20}/></span>{tr('管理电脑','Computers')}
+              </button>
+              <button type="button" onClick={enableStrongAlerts}>
+                <span><Volume2 size={20}/></span>{alertsEnabled?tr('测试提醒','Test alerts'):tr('开启提醒','Allow alerts')}
+              </button>
+            </div>
             {historyApprovals.length > 0 && (
               <div className="space-y-2 pt-2">
                 <div className="text-xs font-semibold text-slate-500">最近已处理 ({historyApprovals.length})</div>
@@ -901,14 +916,13 @@ export const MobileApp: React.FC = () => {
             {activePool ? (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <button onClick={() => setActivePool(null)} className="text-xs text-cyan-400 font-medium">{tr('← 返回全部数据池', '← All pools')}</button>
+                  <button disabled={sending.has('pool')} onClick={() => {setActivePool(null);setPoolPage(1);setPushText('')}} className="text-xs text-blue-700 font-medium min-h-11">{tr('← 返回全部数据池', '← All pools')}</button>
                   <button
-                    onClick={async () => {
-                      const reset = await api.resetPool(activePool.id)
-                      setActivePool(reset)
-                      await refreshAll()
+                    disabled={!wsOnline||sending.has('pool')}
+                    onClick={()=>submitOnce('pool',async signal=>{
+                      await api.resetPool(activePool.id,{summary:true,signal})
                       showToast('已复原全部条目为可用', true)
-                    }}
+                    })}
                     className="af-btn-secondary text-xs py-1 px-2.5"
                   >
                     <RotateCcw className="w-3.5 h-3.5" /> {tr('复原已用', 'Reset used items')}
@@ -925,13 +939,21 @@ export const MobileApp: React.FC = () => {
                     className="af-input font-mono text-xs"
                     placeholder={"直接粘贴新配置（每行一条，或 JSON 对象）\n点击下方按钮立即入池供 PC 端消费"}
                     value={pushText}
+                    disabled={sending.has('pool')}
                     onChange={(e) => setPushText(e.target.value)}
                   />
-                  <button onClick={pushToActivePool} disabled={!pushText.trim()} className="af-btn-primary w-full py-2.5 text-sm">
+                  <button onClick={pushToActivePool} disabled={!wsOnline||sending.has('pool')||!pushText.trim()} className="af-btn-primary w-full py-2.5 text-sm">
                     <Plus className="w-4 h-4" /> 立即补充入池
                   </button>
                 </div>
 
+                {activePool.pages && activePool.pages>1 && <div className="flex items-center justify-between text-xs">
+                  <button className="af-btn-secondary min-h-11" disabled={!wsOnline||poolPage<=1} onClick={()=>setPoolPage(poolPage-1)}>{tr('上一页','Previous')}</button>
+                  <span className="text-slate-500 tabular-nums">{poolPage} / {activePool.pages}</span>
+                  <button className="af-btn-secondary min-h-11" disabled={!wsOnline||poolPage>=activePool.pages} onClick={()=>setPoolPage(poolPage+1)}>{tr('下一页','Next')}</button>
+                </div>}
+                {!activePool.items||activePool.page && activePool.page!==poolPage ?
+                  <p role="status" className="text-center text-xs text-slate-500">{wsOnline?tr('正在加载条目…','Loading…'):tr('等待同步','Waiting for sync')}</p>:
                 <div className="space-y-1.5">
                   {(activePool.items || []).map((it) => (
                     <div
@@ -946,13 +968,13 @@ export const MobileApp: React.FC = () => {
                       </span>
                     </div>
                   ))}
-                </div>
+                </div>}
               </div>
             ) : (
               <div className="space-y-3">
                 <div className="text-xs text-[#71717a]">{tr('点击任意数据池，随时在手机上补充新的账号、兑换码或待处理任务', 'Select a pool to add more items.')}</div>
                 {pools.map((pl) => (
-                  <div key={pl.id} onClick={() => openPool(pl.id)} className="rounded-2xl bg-white shadow-[0_2px_16px_rgba(15,23,42,0.045)] p-4 active:scale-[0.99] transition cursor-pointer space-y-2">
+                  <div key={pl.id} onClick={() => {setActivePool(pl);setPoolPage(1);setPushText('')}} className="rounded-2xl bg-white shadow-[0_2px_16px_rgba(15,23,42,0.045)] p-4 active:scale-[0.99] transition cursor-pointer space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="text-sm font-bold text-[#18181b]">{pl.name}</span>
                       <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#ebf1ff] text-[#2542be] border border-[#c2d3ff]">
@@ -982,28 +1004,24 @@ export const MobileApp: React.FC = () => {
             <WorkflowAssistant mobile key={activeHostId} target={getActiveHost()?.name || tr('当前电脑', 'Current PC')}
               onApply={async (plan) => {
                 const created = await api.createWorkflow({ name: plan.name, steps: plan.steps })
-                setWorkflows(prev => [created, ...prev.filter(w => w.id !== created.id)])
+                setWorkflows(prev => [{...created,step_count:created.steps.length}, ...prev.filter(w => w.id !== created.id)])
                 showToast('流程已保存，确认后可点启动', true)
               }} />
             {workflows.map((wf) => (
               <div key={wf.id} className="rounded-2xl bg-white shadow-[0_2px_16px_rgba(15,23,42,0.045)] p-4 flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <div className="text-sm font-semibold text-[#18181b] truncate">{wf.name}</div>
-                  <div className="text-xs text-[#71717a] mt-0.5 truncate">{wf.description || `${wf.steps.length} 步骤`}</div>
+                  <div className="text-xs text-[#71717a] mt-0.5 truncate">{wf.description || `${wf.step_count} 步骤`}</div>
                 </div>
                 <button
-                  onClick={async () => {
-                    try {
-                      await api.runWorkflow(wf.id)
-                      showToast(`已远程唤醒 PC 执行「${wf.name}」`, true)
-                      refreshAll()
-                    } catch (e: any) {
-                      showToast(e.message, false)
-                    }
-                  }}
+                  disabled={!wsOnline||sending.has('run:'+wf.id)}
+                  onClick={()=>submitOnce('run:'+wf.id,async signal=>{
+                    await api.runWorkflow(wf.id,{},signal)
+                    showToast(`已提交「${wf.name}」`,true)
+                  })}
                   className="af-btn-primary py-2 px-3.5 text-xs shrink-0"
                 >
-                  <Play className="w-3.5 h-3.5 fill-current" /> {tr('启动', 'Run')}
+                  <Play className="w-3.5 h-3.5 fill-current" /> {sending.has('run:'+wf.id)?tr('提交中…','Sending…'):tr('启动', 'Run')}
                 </button>
               </div>
             ))}
@@ -1150,7 +1168,7 @@ export const MobileApp: React.FC = () => {
 
             <div className="pt-2 border-t border-[#e4e4e7] flex items-center justify-between text-xs">
               <span className="font-mono text-[#71717a]">
-                {tr('伴侣版本','Companion')} v{APP_VERSION}
+                {tr('移动工作台版本','Runfold Mobile')} v{APP_VERSION}
                 {mobileUpdate?.hasUpdate ? ` → 新版 v${mobileUpdate.latestVersion}` : ''}
               </span>
               <button
@@ -1171,8 +1189,15 @@ export const MobileApp: React.FC = () => {
           onClose={() => setShowQrScanner(false)}
           onDecoded={(decoded) => {
             setShowQrScanner(false)
-            setHostUrl(decoded)
-            connectWithRawString(decoded, true)
+            const code = readDesktopQr(decoded)
+            if(code && !pinLocked){
+              setShowHostDrawer(false)
+              setRemote({run:desktopJob,code})
+              return
+            }
+            if(!code)setHostUrl(decoded)
+            if(!pinLocked)setShowHostDrawer(true)
+            void connectWithRawString(decoded, true)
           }}
         />
       )}
@@ -1193,7 +1218,7 @@ export const MobileApp: React.FC = () => {
                   <Download className="w-4 h-4 text-[#2542be]" />
                 </div>
                 <div>
-                  <div className="text-sm font-semibold text-[#18181b]">发现新版伴侣 App</div>
+                  <div className="text-sm font-semibold text-[#18181b]">发现新版 Runfold 移动工作台</div>
                   <div className="text-[11px] font-mono text-[#2542be]">
                     v{mobileUpdate.currentVersion} → v{mobileUpdate.latestVersion}
                     {mobileUpdate.apkSizeBytes > 0 ? ` · ${(mobileUpdate.apkSizeBytes / (1024 * 1024)).toFixed(1)}MB` : ''}
@@ -1242,7 +1267,7 @@ export const MobileApp: React.FC = () => {
       {/* Bottom Native App Navigation Bar — Airy iOS Frosted Glass */}
       <nav className="shrink-0 bg-white/90 backdrop-blur-2xl shadow-[0_-4px_24px_rgba(15,23,42,0.06)] grid grid-cols-4 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
         {[
-          { id: 'approvals', label: tr('协助', 'Inbox'), icon: BellRing, badge: pendingApprovals.length },
+          { id: 'approvals', label: tr('协助', 'Inbox'), icon: BellRing, badge: (stats?.pending_approvals ?? pendingApprovals.length)+assists.length },
           { id: 'pools', label: tr('数据池', 'Data pools'), icon: Database, badge: 0 },
           { id: 'workers', label: tr('工作站', 'Workflows'), icon: Cpu, badge: activeRuns.length },
           { id: 'monitor', label: tr('监控', 'Activity'), icon: Terminal, badge: 0 },

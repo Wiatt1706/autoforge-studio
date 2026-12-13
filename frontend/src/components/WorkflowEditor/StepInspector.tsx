@@ -1,3 +1,4 @@
+import { StepCheck } from './ScreenChecks'
 import { t as tr } from '../../locale'
 import React, { useEffect, useRef, useState } from 'react'
 import Editor from '@monaco-editor/react'
@@ -1434,6 +1435,8 @@ export const StepInspector: React.FC<Props> = ({
           </div>
         )}
 
+        {step.type !== 'human_approval' && <StepCheck rule={p.completion_check} web={step.type.startsWith('web_')} cdp={workflow.settings.cdp_url}
+          change={rule=>updateParam('completion_check',rule)}/>}
         {/* Click Visual Thumbnail Preview */}
         {step.thumbnail && (
           <div className="p-2.5 rounded-xl bg-[#f8fafd] border border-slate-200 flex items-center gap-3">
@@ -2356,6 +2359,8 @@ export const StepInspector: React.FC<Props> = ({
               {step.children.filter(c => c.enabled).length < 2 && <p className="mt-2 text-amber-700">请添加至少两个可用入口才能随机切换。</p>}
             </div>
             <label className="flex items-center justify-between text-xs">本次运行避免连续选中同一入口<Switch checked={p.avoid_repeat !== false} onCheckedChange={v => updateParam('avoid_repeat', v)} /></label>
+            {p.avoid_repeat !== false && step.children.filter(child => child.enabled).length === 2 &&
+              <p className="text-xs text-slate-500">两个入口时，首次随机选择，之后交替执行。关闭上方开关可让每轮独立抽取，允许连续重复。</p>}
             <div><label className="af-label">选中结果存入变量（可留空）</label><input className="af-input font-mono text-xs" value={p.save_to ?? 'entry'} onChange={e => updateParam('save_to', e.target.value)} /></div>
             {p.save_to && <p className="text-xs text-slate-500">可引用 <code>{'{{' + p.save_to + '.name}}'}</code> 和 <code>{'{{' + p.save_to + '.index}}'}</code></p>}
           </div>
