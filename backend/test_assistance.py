@@ -347,13 +347,14 @@ class RemoteTests(unittest.TestCase):
     def test_text_is_scoped_bounded_and_applied_once(self):
         engine = Mock()
         msg = dict(op="text", text="文A😀", seq=1, gesture=0)
-        Pointer(100,100,engine).apply(msg)
+        self.assertFalse(Pointer(100,100,engine).reserve_text(msg))
         p = Pointer(100,100,engine,keyboard=True)
-        p.apply(msg)
-        p.apply(msg)
-        p.apply(dict(msg,seq=2,text="a"*129))
-        p.apply(dict(msg,seq=3,text="a\n"))
-        self.assertEqual([c.args[0] for c in engine._send_unicode_char.call_args_list],list("文A😀"))
+        self.assertTrue(p.reserve_text(msg))
+        self.assertFalse(p.reserve_text(msg))
+        self.assertFalse(p.reserve_text(dict(msg,seq=2,text="a"*129)))
+        self.assertFalse(p.reserve_text(dict(msg,seq=3,text="a\n")))
+        self.assertFalse(p.reserve_text(dict(msg,seq=4,mode="paste")))
+        self.assertFalse(p.reserve_text(dict(msg,seq=5,mode="other")))
 
     def test_chords_are_atomic_scoped_and_validated(self):
         engine = Mock()
@@ -502,6 +503,178 @@ class RemoteTests(unittest.TestCase):
 
 
 class DesktopStreamTests(unittest.IsolatedAsyncioTestCase):
+    async def test_slow_socket_waits_for_ack_then_pipelines_only_two_ordered_updates(self):
+        import asyncio
+        import json
+        from app.core import remote_stream
+
+        session = Mock(key="a"*64, nonce="b"*32, idle=False, pool=None, loop=asyncio.get_running_loop())
+        session.closed.is_set.return_value = False
+        session.track.profile = "balanced"
+        session.sample.return_value = {"tick": 100}
+        self.enterContext(patch.object(remote_stream.access, "valid", return_value=True))
+        stream = remote_stream.DesktopStream(session)
+        packets = asyncio.Queue()
+        ws = Mock(send_bytes=packets.put, receive_bytes=asyncio.Queue().get)
+        bases = []
+
+        def capture(limit, quality, confirmed, partial, atlas):
+            bases.append(confirmed)
+            return len(bases), b"x" if confirmed else b"x"*40000, (0, 0, 128, 128) if confirmed else None
+
+        stream._capture = capture
+        task = asyncio.create_task(stream.serve(ws))
+        try:
+            await asyncio.wait_for(packets.get(), 1)
+            await asyncio.sleep(.55)
+            self.assertEqual(bases, [None], "no second full frame while the first is in flight")
+            stream.heartbeat(dict(op="alive", frame=1, reuse=True, partial=True, pipeline=True))
+            for expected in (1, 2):
+                packet = await asyncio.wait_for(packets.get(), 1)
+                raw = stream.video.decrypt(packet[:12], packet[12:], None)
+                self.assertEqual(json.loads(raw.split(b"\n", 1)[0])["base"], expected)
+            await asyncio.sleep(.2)
+            self.assertEqual(bases, [None, 1, 2])
+            stream.poll = 1
+            # The HTTP client only saw frame 1. It must get a full repair.
+            await stream.frame()
+            self.assertEqual(bases[-1], None)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    def make_session(self):
+        from app.core import remote_media
+        self.enterContext(patch.object(remote_media, "desktop_size", return_value=(100, 100)))
+        self.enterContext(patch("app.core.remote.InputEngine", return_value=Mock()))
+        session = remote_media.Session("a"*64, "123456", [])
+        self.addCleanup(session.pool.shutdown)
+        self.addAsyncCleanup(session.pc.close)
+        session.nonce = "b"*32
+        session.local_pointer = True
+        return session
+
+    async def test_confirmed_text_dispatch_once_without_blocking_media(self):
+        import asyncio
+        import threading
+        from app.core import remote_media, remote_text
+        self.enterContext(patch.object(remote_media.access, "valid", return_value=True))
+        self.enterContext(patch.object(remote_media, "target_window", return_value=(1, 2)))
+        self.enterContext(patch.object(remote_text, "target_window", return_value=(1, 2)))
+        self.enterContext(patch.object(remote_text, "is_remote_desktop_foreground", return_value=False))
+        session = self.make_session()
+        session.pointer.keyboard = True
+        engine = session.pointer.engine
+        release = threading.Event()
+        engine._send_unicode_char.side_effect = lambda ch: release.wait(.5)
+        session.heartbeat = time.monotonic()
+        msg = dict(op="text", text="文A😀", seq=1, gesture=0, tick=session.sample()["tick"])
+        session.receive(msg, False)
+        session.receive(msg, False)
+        await asyncio.sleep(.03)
+        self.assertEqual(session.sample()["text_ack"], {"seq": 1, "status": "pending"})
+        release.set()
+        await session.text_task
+        self.assertEqual(session.sample()["text_ack"], {"seq": 1, "status": "ok"})
+        session.receive(msg, False)
+        self.assertIsNone(session.text_task)
+        self.assertEqual([c.args[0] for c in engine._send_unicode_char.call_args_list], list("文A😀"))
+        session.receive(dict(msg, seq=2, tick=msg["tick"]-1500), False)
+        self.assertEqual(session.sample()["text_ack"], {"seq": 2, "status": "expired"})
+        self.assertIsNone(session.text_task)
+        self.assertNotIn("文A", str(session.sample()))
+
+    async def test_local_priority_ends_drag_without_ending_session(self):
+        import asyncio
+        from app.core import remote_media
+        self.enterContext(patch.object(remote_media.access, "valid", return_value=True))
+        session = self.make_session()
+        session.heartbeat = time.monotonic()
+        down = dict(op="down", seq=1, gesture=1, tick=session.sample()["tick"], x=1, y=1)
+        session.receive(down, False)
+        session._local_input()
+        await asyncio.sleep(0)
+        session.pointer.engine.mouse_up.assert_called_once_with("left")
+        self.assertTrue(session.sample()["local_busy"])
+        self.assertFalse(session.closed.is_set())
+        session.receive(dict(down, seq=2, gesture=2), False)
+        session.pointer.engine.mouse_down.assert_called_once()
+        session.local_until = time.monotonic()-.01
+        session.receive(dict(down, seq=3, gesture=3, tick=session.sample()["tick"]), False)
+        self.assertEqual(session.pointer.engine.mouse_down.call_count, 2)
+        session.end()
+
+    async def test_remote_viewer_uses_keys_and_only_explicit_paste(self):
+        from app.core import remote_text
+        engine = Mock()
+        self.enterContext(patch.object(remote_text, "target_window", return_value=(1, 2)))
+        self.enterContext(patch.object(remote_text, "is_remote_desktop_foreground", return_value=True))
+        clipboard = self.enterContext(patch.object(remote_text, "set_clipboard_text", return_value=True))
+        user = self.enterContext(patch.object(remote_text, "user32"))
+        user.VkKeyScanW.side_effect = [0x141, 0x31]
+        user.GetKeyState.return_value = 0
+        user.GetClipboardSequenceNumber.return_value = 9
+        self.enterContext(patch.object(remote_text.time, "sleep"))
+        def write(value, mode="auto"):
+            return remote_text.write_text(engine, value, mode, (1, 2), lambda: True)
+        self.assertEqual(write("A1"), "ok")
+        self.assertEqual([c.args[0] for c in engine._send_vk_scancode.call_args_list],
+                         [0xA0, 65, 65, 0xA0, 49, 49])
+        engine._send_unicode_char.assert_not_called()
+        self.assertEqual(write("A中文"), "paste_required")
+        clipboard.assert_not_called()
+        engine.reset_mock()
+        self.assertEqual(write("A中文", "paste"), "ok")
+        clipboard.assert_called_once_with("A中文")
+        self.assertEqual([c.args[0] for c in engine._send_vk_scancode.call_args_list], [0xA2, 86, 86, 0xA2])
+        engine.reset_mock()
+        user.GetClipboardSequenceNumber.side_effect = [9, 10]
+        self.assertEqual(write("中文", "paste"), "clipboard")
+        engine._send_vk_scancode.assert_not_called()
+
+    async def test_lost_channel_releases_drag_and_ignores_late_rtc_input(self):
+        import json
+        session = self.make_session()
+        session.pointer.apply(dict(op="down", seq=1, gesture=1, x=.5, y=.4))
+        session.receive = Mock()
+        channel = session.pc.createDataChannel("control")
+        session._channel(channel)
+        channel.emit("close")
+        channel.emit("message", json.dumps({"op":"down"}))
+        self.assertTrue(session.rtc_lost)
+        session.pointer.engine.mouse_up.assert_called_once_with("left")
+        session.receive.assert_not_called()
+        self.assertFalse(session.closed.is_set())
+
+    async def test_slow_frame_can_reduce_quality_but_not_authorize_late_input(self):
+        from app.core import remote_stream
+        session = self.make_session()
+        stream = remote_stream.DesktopStream(session)
+        stream.sent = 1
+        late = int(time.monotonic()*1000)-900
+        stream.heartbeat(dict(op="alive", tick=late, frame=1, profile="economy"))
+        session.receive(dict(op="down", tick=late, gesture=1, seq=1, x=.1, y=.2), False)
+        self.assertEqual(session.track.profile, "economy")
+        self.assertEqual(session.heartbeat, 0)
+        session.pointer.engine.mouse_down.assert_not_called()
+
+    async def test_focus_change_waits_for_foreground_before_capturing(self):
+        import numpy as np
+        from app.core import remote_media
+        screen = remote_media.Screen()
+        screen.handle = Mock()
+        screen.handle.grab.return_value = np.zeros((8, 8, 4), np.uint8)
+        self.enterContext(patch.object(remote_media, "desktop_size", return_value=(8, 8)))
+        self.enterContext(patch.object(remote_media.time, "sleep"))
+        user = self.enterContext(patch.object(remote_media.ctypes.windll, "user32"))
+        user.GetForegroundWindow.side_effect = [0, 0, 1]
+        self.assertEqual(screen.read((8, 8), 8).width, 8)
+        user.GetForegroundWindow.side_effect = None
+        user.GetForegroundWindow.return_value = 0
+        with self.assertRaises(RuntimeError):
+            screen.read((8, 8), 8)
+        screen.handle.grab.assert_called_once()
+
     async def test_close_while_pacing_never_starts_another_capture(self):
         import asyncio
         from app.core import remote_stream
@@ -529,6 +702,8 @@ class DesktopStreamTests(unittest.IsolatedAsyncioTestCase):
             await remote.stream_frame(req.model_copy(update={"partial": True}))
         with self.assertRaises(remote.HTTPException):
             await remote.stream_frame(req.model_copy(update={"local_pointer": True}))
+        with self.assertRaises(remote.HTTPException):
+            await remote.stream_frame(req.model_copy(update={"atlas": True}))
         stream.heartbeat.assert_not_called()
         self.assertEqual((await remote.stream_frame(req)).body, b"frame")
         with self.assertRaises(remote.HTTPException):
@@ -584,6 +759,23 @@ class DesktopStreamTests(unittest.IsolatedAsyncioTestCase):
         pixels[200:210, 120:140] = 255
         legacy, decoded, _ = await read()
         self.assertNotIn("patch", legacy)
+        self.assertEqual(decoded.shape, pixels.shape)
+        # Two distant edits use a single small JPEG, including a partial
+        # bottom-edge tile. Older clients never opt in to this format.
+        stream.heartbeat({"frame": 5, "reuse": True, "partial": True, "atlas": True})
+        pixels[:40, :40] = 255
+        pixels[-40:, -40:] = 255
+        sparse, packed, delta = await read()
+        self.assertEqual((sparse["base"], sparse["tiles"]), (5, [0, 59]))
+        self.assertEqual(packed.shape, (128, 256, 3))
+        self.assertGreater(packed[20, 20].min(), 240)
+        self.assertGreater(packed[60, 236].min(), 240)
+        self.assertLess(delta, cost // 5)
+        stream.heartbeat({"frame": 6, "reuse": True, "partial": True})
+        pixels[:40, :40] = 0
+        pixels[-40:, -40:] = 0
+        legacy, decoded, _ = await read()
+        self.assertNotIn("tiles", legacy)
         self.assertEqual(decoded.shape, pixels.shape)
 
     async def test_only_confirmed_unchanged_captures_may_reuse_an_image(self):

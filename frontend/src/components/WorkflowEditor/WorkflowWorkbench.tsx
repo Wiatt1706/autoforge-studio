@@ -1,4 +1,5 @@
-import { WorkflowChecks } from './ScreenChecks'
+import { WorkflowSidebar } from './WorkflowSidebar'
+import { WorkflowSettingsModal } from './WorkflowSettingsModal'
 import { ScanEye } from 'lucide-react'
 import { t as tr } from '../../locale'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -6,7 +7,6 @@ import {
   AlertTriangle,
   ArrowLeft,
   Blocks,
-  BookOpenCheck,
   Bug,
   Check,
   CheckCircle2,
@@ -15,18 +15,12 @@ import {
   CircleDot,
   Code2,
   Columns2,
-  Copy,
   Download,
-  Folder,
-  FolderOpen,
-  FolderPlus,
   GitBranch,
   Info,
   Layers,
   Loader2,
   PanelLeft,
-  PanelLeftClose,
-  PanelLeftOpen,
   PanelRight,
   Pause,
   Play,
@@ -35,22 +29,18 @@ import {
   Repeat,
   RotateCcw,
   Save,
-  Search,
   Settings2,
   ShieldAlert,
-  ShieldCheck,
   SlidersHorizontal,
   Square,
   Trash2,
-  Upload,
-  Webhook,
   X,
   XCircle,
   Zap,
 } from 'lucide-react'
 import { api } from '../../api/client'
 import { createNewStep } from '../../constants/actions'
-import type { ActiveRunInfo, StepExecState, Workflow, WorkflowDiagnosis, WorkflowInput, WorkflowOutput, WorkflowStep } from '../../types'
+import type { ActiveRunInfo, StepExecState, Workflow, WorkflowDiagnosis, WorkflowStep } from '../../types'
 import { WorkflowAssistant } from './WorkflowAssistant'
 import { ActionPickerPopover } from './ActionPickerPopover'
 import { RunToolbar } from './RunToolbar'
@@ -59,7 +49,6 @@ import {
   applyDraft,
   collectAllStepIds,
   countAllSteps,
-  countWorkflowReferences,
   deleteManyStepsInTree,
   deleteStepInTree,
   duplicateStepInTree,
@@ -108,35 +97,6 @@ type EditorViewMode = 'steps' | 'split' | 'code'
 
 const MAX_HISTORY = 40
 
-const FOLDERS_KEY = 'af.workflow.folders'
-const FOLDER_MAP_KEY = 'af.workflow.folderMap'
-
-function FolderChip({ label, active, onClick }: { label: string; active?: boolean; onClick: () => void }) {
-  return (
-    <button
-      onClick={onClick}
-      title={label}
-      className={cn(
-        'px-2 h-[22px] max-w-[116px] truncate rounded-md border text-[10.5px] transition',
-        active
-          ? 'bg-[#eff6ff] border-[#bfdbfe] text-[#1d4ed8] font-medium'
-          : 'bg-white border-[#e5e7ef] text-[#475569] hover:border-[#cbd5e1] hover:bg-[#f8fafc]'
-      )}
-    >
-      {label}
-    </button>
-  )
-}
-
-function readLocal<T>(key: string, fallback: T): T {
-  try {
-    const raw = localStorage.getItem(key)
-    return raw ? (JSON.parse(raw) as T) : fallback
-  } catch {
-    return fallback
-  }
-}
-
 export const WorkflowWorkbench: React.FC<Props> = ({
   workflows,
   selectedId,
@@ -161,35 +121,20 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   const syncVersion = useRef(0)
   const [autoSavedAt, setAutoSavedAt] = useState<string>('')
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null)
-  const [wfSearch, setWfSearch] = useState('')
   /** Breadcrumb stack when drilling into a sub-workflow component via "进入编辑" */
   const [parentNavStack, setParentNavStack] = useState<Array<{ id: string; name: string }>>([])
   const [showLeftList, setShowLeftList] = useState(true)
-  const [leftCollapsed, setLeftCollapsed] = useState(false)
   const [leftWidth, setLeftWidth] = useState(240)
   const [inspectorWidth, setInspectorWidth] = useState(378)
-  // Workflow folders are a pure client-side organisation layer (no backend change needed)
-  const [folders, setFolders] = useState<string[]>(() => readLocal< string[] >(FOLDERS_KEY, []))
-  const [wfFolderMap, setWfFolderMap] = useState<Record<string, string>>(() =>
-    readLocal<Record<string, string>>(FOLDER_MAP_KEY, {})
-  )
-  const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => new Set())
-  const [folderPickerWfId, setFolderPickerWfId] = useState<string | null>(null)
-  const [renamingFolder, setRenamingFolder] = useState<string | null>(null)
-  const [dragOverFolder, setDragOverFolder] = useState<string | null>(null)
   const [mobileActions, setMobileActions] = useState(false)
-  const [createMenuOpen, setCreateMenuOpen] = useState(false)
   const [showInspector, setShowInspector] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1280 : true
   )
   const [showSettings, setShowSettings] = useState(false)
   const [varsJsonText, setVarsJsonText] = useState('{}')
-  const [copiedWebhook, setCopiedWebhook] = useState(false)
   const [diag, setDiag] = useState<WorkflowDiagnosis | null>(null)
   const [diagOpen, setDiagOpen] = useState(false)
   const [diagBusy, setDiagBusy] = useState(false)
-  // 环境体检（反检测自检）忙碌态
-  const [detectBusy, setDetectBusy] = useState(false)
 
   // Unified Steps <-> Split <-> Code single-entity synchronized view state
   const [viewMode, setViewMode] = useState<EditorViewMode>('steps')
@@ -881,39 +826,6 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     }
   }
 
-  const handleDuplicate = async (id: string) => {
-    try {
-      const dup = await api.duplicateWorkflow(id)
-      // Keep the copy in the same folder as the source
-      const folder = wfFolderMap[id]
-      if (folder) setWfFolderMap((prev) => ({ ...prev, [dup.id]: folder }))
-      await onRefresh()
-      onSelect(dup.id)
-      onNotify(`已复制为「${dup.name}」`, 'success')
-    } catch (e: any) {
-      onNotify(e.message, 'error')
-    }
-  }
-
-  const handleDelete = async (id: string) => {
-    if (!confirm('确定要永久删除此工作流及其关联的定时计划吗？')) return
-    try {
-      await api.deleteWorkflow(id)
-      // Drop any stale grouping entry for the deleted workflow
-      setWfFolderMap((prev) => {
-        if (!(id in prev)) return prev
-        const next = { ...prev }
-        delete next[id]
-        return next
-      })
-      await onRefresh()
-      setDraft(null)
-      onNotify('工作流已删除', 'info')
-    } catch (e: any) {
-      onNotify(e.message, 'error')
-    }
-  }
-
   const handleExportJson = () => {
     if (!draft) return
     const blob = new Blob([JSON.stringify(draft, null, 2)], { type: 'application/json' })
@@ -1232,141 +1144,6 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   const selectedStep = draft && selectedStepId ? findStepInTree(draft.steps, selectedStepId) : null
   const isCurrentWfRunning = !!(activeRun && draft && activeRun.workflow_id === draft.id)
   const activeRunningStepId = isCurrentWfRunning ? activeRun?.current_step_id || null : null
-  const wfRefCounts = useMemo(() => countWorkflowReferences(workflows), [workflows])
-
-  const filteredWorkflows = workflows.filter((w) => {
-    if (!wfSearch) return true
-    const q = wfSearch.toLowerCase()
-    return w.name.toLowerCase().includes(q) || w.category.toLowerCase().includes(q)
-  })
-
-  // ---- Folder grouping (client-side only, persisted to localStorage) ----
-  useEffect(() => {
-    try {
-      localStorage.setItem(FOLDERS_KEY, JSON.stringify(folders))
-    } catch {
-      /* ignore quota errors */
-    }
-  }, [folders])
-  useEffect(() => {
-    try {
-      localStorage.setItem(FOLDER_MAP_KEY, JSON.stringify(wfFolderMap))
-    } catch {
-      /* ignore quota errors */
-    }
-  }, [wfFolderMap])
-
-  useEffect(() => {
-    if (!folderPickerWfId && !createMenuOpen) return
-    const close = () => {
-      setFolderPickerWfId(null)
-      setCreateMenuOpen(false)
-    }
-    window.addEventListener('click', close)
-    return () => window.removeEventListener('click', close)
-  }, [folderPickerWfId, createMenuOpen])
-
-  const UNGROUPED = '__ungrouped__'
-  const groupedWorkflows = useMemo(() => {
-    const groups = new Map<string, Workflow[]>()
-    folders.forEach((f) => groups.set(f, []))
-    filteredWorkflows.forEach((w) => {
-      const f = wfFolderMap[w.id]
-      const key = f && folders.includes(f) ? f : UNGROUPED
-      const arr = groups.get(key)
-      if (arr) arr.push(w)
-      else groups.set(key, [w])
-    })
-    return Array.from(groups.entries())
-  }, [filteredWorkflows, folders, wfFolderMap])
-
-  const assignWorkflowToFolder = (wfId: string, folder: string) => {
-    setWfFolderMap((prev) => {
-      const next = { ...prev }
-      if (!folder) delete next[wfId]
-      else next[wfId] = folder
-      return next
-    })
-    // Expand the target group so the moved workflow stays visible
-    if (folder) {
-      setCollapsedFolders((prev) => {
-        if (!prev.has(folder)) return prev
-        const next = new Set(prev)
-        next.delete(folder)
-        return next
-      })
-    }
-    setFolderPickerWfId(null)
-  }
-
-  /** Create a new workflow and place it directly into the chosen folder */
-  const createInFolder = async (folder: string) => {
-    setCreateMenuOpen(false)
-    const created = await handleCreateWorkflow(false)
-    if (created && folder) assignWorkflowToFolder(created.id, folder)
-  }
-
-  const nextFolderName = () => {
-    let i = folders.length + 1
-    while (folders.includes(`分组 ${i}`)) i += 1
-    return `分组 ${i}`
-  }
-
-  const createFolder = (opts?: { name?: string; silent?: boolean }) => {
-    const name = opts?.name?.trim() || nextFolderName()
-    if (folders.includes(name)) return name
-    setFolders((prev) => [...prev, name])
-    if (!opts?.silent) setRenamingFolder(name)
-    return name
-  }
-
-  /** Drop a workflow row onto a group header */
-  const handleDropOnFolder = (e: React.DragEvent, folder: string) => {
-    e.preventDefault()
-    setDragOverFolder(null)
-    const wfId = e.dataTransfer.getData('text/plain')
-    if (wfId) assignWorkflowToFolder(wfId, folder === UNGROUPED ? '' : folder)
-  }
-
-  const renameFolder = (from: string, to: string) => {
-    const name = to.trim()
-    setRenamingFolder(null)
-    if (!name || name === from || folders.includes(name)) return
-    setFolders((prev) => prev.map((f) => (f === from ? name : f)))
-    setWfFolderMap((prev) => {
-      const next: Record<string, string> = {}
-      Object.entries(prev).forEach(([id, f]) => {
-        next[id] = f === from ? name : f
-      })
-      return next
-    })
-    setCollapsedFolders((prev) => {
-      if (!prev.has(from)) return prev
-      const next = new Set(prev)
-      next.delete(from)
-      next.add(name)
-      return next
-    })
-  }
-
-  const deleteFolder = (name: string) => {
-    setFolders((prev) => prev.filter((f) => f !== name))
-    setWfFolderMap((prev) => {
-      const next: Record<string, string> = {}
-      Object.entries(prev).forEach(([id, f]) => {
-        if (f !== name) next[id] = f
-      })
-      return next
-    })
-    setCollapsedFolders((prev) => {
-      if (!prev.has(name)) return prev
-      const next = new Set(prev)
-      next.delete(name)
-      return next
-    })
-    if (renamingFolder === name) setRenamingFolder(null)
-  }
-
   /** Drag the left sidebar or the right inspector edge to resize */
   const startPanelResize = (side: 'left' | 'right') => (e: React.MouseEvent) => {
     e.preventDefault()
@@ -1387,7 +1164,6 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     window.addEventListener('mouseup', onUp)
   }
 
-  const webhookUrl = draft ? `${window.location.origin}/api/webhooks/${draft.id}?token=${draft.webhook_token}` : ''
   const totalStepCount = useMemo(() => draft ? countAllSteps(draft.steps) : 0, [draft?.steps])
   const [waitMenu, setWaitMenu] = useState(false)
   const waitPlans = useMemo(() => waitMenu && draft ? [
@@ -1463,417 +1239,16 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     </div>
   )
 
-  const renderWorkflowRow = (w: Workflow) => {
-    const active = draft?.id === w.id
-    const sc = countAllSteps(w.steps)
-    const isComp = w.category === '组件流程' || (w.tags || []).includes('组件')
-    const refCnt = wfRefCounts[w.id] || 0
-    const currentFolder = wfFolderMap[w.id] || ''
-    return (
-      <div
-        key={w.id}
-        draggable
-        onDragStart={(e) => {
-          e.dataTransfer.setData('text/plain', w.id)
-          e.dataTransfer.effectAllowed = 'move'
-        }}
-        onDragEnd={() => setDragOverFolder(null)}
-        onClick={() => {
-          setParentNavStack([])
-          onSelect(w.id)
-        }}
-        className={cn(
-          'group relative px-3 py-2 rounded-xl cursor-pointer transition-all',
-          active
-            ? 'bg-[#eff6ff] text-[#1d4ed8] shadow-[inset_0_0_0_1px_rgba(37,99,235,0.18)]'
-            : 'bg-transparent hover:bg-[#f4f5f8] text-[#27272a]'
-        )}
-      >
-        <div className="flex items-center justify-between gap-1.5">
-          <div className="flex items-center gap-2 min-w-0">
-            {isComp ? (
-              <Blocks className={cn('w-3.5 h-3.5 shrink-0', active ? 'text-[#4338ca]' : 'text-[#6366f1]')} />
-            ) : (
-              <Layers className={cn('w-3.5 h-3.5 shrink-0', active ? 'text-[#2563eb]' : 'text-[#94a3b8]')} />
-            )}
-            <span className="text-[12.5px] font-medium truncate">{w.name}</span>
-          </div>
-          <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
-            <button
-              onClick={(e) => {
-                e.stopPropagation()
-                setFolderPickerWfId((v) => (v === w.id ? null : w.id))
-              }}
-              className={cn(
-                'p-1 rounded hover:bg-white',
-                folderPickerWfId === w.id ? 'text-[#2563eb] bg-white' : 'text-[#64748b] hover:text-[#2563eb]'
-              )}
-              title={tr('移动到分组', 'Move to folder')}
-            >
-              <Folder className="w-3 h-3" />
-            </button>
-            <button
-              onClick={(e) => {
-                e.stopPropagation()
-                handleDuplicate(w.id)
-              }}
-              className="p-1 rounded hover:bg-white text-[#64748b] hover:text-[#18181b]"
-              title={tr('复制', 'Duplicate')}
-            >
-              <Copy className="w-3 h-3" />
-            </button>
-            <button
-              onClick={(e) => {
-                e.stopPropagation()
-                handleDelete(w.id)
-              }}
-              className="p-1 rounded hover:bg-[#fef2f2] text-[#64748b] hover:text-[#dc2626]"
-              title={tr('删除', 'Delete')}
-            >
-              <Trash2 className="w-3 h-3" />
-            </button>
-          </div>
-        </div>
-        <div className="flex items-center justify-between mt-1 pl-5 text-[10.5px] text-[#94a3b8] gap-1">
-          <span className="font-mono tabular-nums">{sc > 0 ? `${sc} ${tr('步','steps')}` : w.script_code?.trim() ? tr('代码流程', 'Script') : tr('0 步', '0 steps')}</span>
-          <div className="flex items-center gap-1">
-            {refCnt > 0 && (
-              <span className="px-1.5 py-0 rounded bg-[#eef2ff] text-[#4338ca] font-mono text-[9.5px]" title={`被 ${refCnt} 个步骤嵌套引用`}>
-                引用×{refCnt}
-              </span>
-            )}
-            {w.hotkey && <span className="font-mono text-[#2563eb]">{w.hotkey}</span>}
-          </div>
-        </div>
-
-        {/* Inline folder picker — expands inside the row so it can never be clipped by the scroll area */}
-        {folderPickerWfId === w.id && (
-          <div className="mt-2 ml-5 flex flex-wrap items-center gap-1" onClick={(e) => e.stopPropagation()}>
-            <FolderChip active={!currentFolder} onClick={() => assignWorkflowToFolder(w.id, '')} label="未分组" />
-            {folders.map((f) => (
-              <FolderChip
-                key={f}
-                active={currentFolder === f}
-                onClick={() => assignWorkflowToFolder(w.id, f)}
-                label={f}
-              />
-            ))}
-            <button
-              onClick={() => {
-                const name = createFolder({ silent: true })
-                assignWorkflowToFolder(w.id, name)
-              }}
-              className="px-1.5 h-[22px] rounded-md border border-dashed border-[#cbd5e1] text-[10.5px] text-[#64748b] hover:border-[#2563eb] hover:text-[#2563eb] transition"
-            >
-              ＋ 新分组
-            </button>
-          </div>
-        )}
-      </div>
-    )
-  }
-
   return (
     <div className="h-full flex min-h-0 bg-[#f6f7fa]">
       <input ref={fileInputRef} type="file" accept=".json" className="hidden" onChange={handleImportJson} />
-      {/* Column 1: Structured Architectural Workflow List */}
-      {showLeftList && (
-        <aside
-          className="hidden lg:flex relative shrink-0 bg-white border-r border-[#e5e7ef] flex-col"
-          style={{ width: leftCollapsed ? 52 : leftWidth }}
-        >
-          {leftCollapsed ? (
-            /* Icon rail */
-            <div className="flex-1 flex flex-col items-center gap-1 py-2.5 min-h-0">
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    onClick={() => setLeftCollapsed(false)}
-                    className="p-1.5 rounded-lg text-[#64748b] hover:bg-[#f4f5f8] hover:text-[#18181b] transition"
-                  >
-                    <PanelLeftOpen className="w-4 h-4" />
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent side="right">{tr('展开流程列表', 'Show workflows')}</TooltipContent>
-              </Tooltip>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    onClick={() => handleCreateWorkflow(false)}
-                    className="p-1.5 rounded-lg text-[#2563eb] hover:bg-[#eff6ff] transition"
-                  >
-                    <Plus className="w-4 h-4" />
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent side="right">{tr('新建流程', 'New workflow')}</TooltipContent>
-              </Tooltip>
-              {onOpenBlueprints && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <button
-                      onClick={onOpenBlueprints}
-                      className="p-1.5 rounded-lg text-[#64748b] hover:bg-[#f4f5f8] hover:text-[#2563eb] transition"
-                    >
-                      <BookOpenCheck className="w-4 h-4" />
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent side="right">从标准案例导入</TooltipContent>
-                </Tooltip>
-              )}
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    onClick={() => fileInputRef.current?.click()}
-                    className="p-1.5 rounded-lg text-[#64748b] hover:bg-[#f4f5f8] hover:text-[#18181b] transition"
-                  >
-                    <Upload className="w-4 h-4" />
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent side="right">导入 JSON 流程</TooltipContent>
-              </Tooltip>
-
-              <div className="w-6 h-px bg-[#eef0f5] my-1" />
-
-              <div className="flex-1 overflow-y-auto w-full px-1.5 space-y-1">
-                {filteredWorkflows.map((w) => {
-                  const active = draft?.id === w.id
-                  const isComp = w.category === '组件流程' || (w.tags || []).includes('组件')
-                  return (
-                    <Tooltip key={w.id}>
-                      <TooltipTrigger asChild>
-                        <button
-                          onClick={() => {
-                            setParentNavStack([])
-                            onSelect(w.id)
-                          }}
-                          className={cn(
-                            'w-full h-8 rounded-lg flex items-center justify-center transition',
-                            active ? 'bg-[#eff6ff] text-[#1d4ed8]' : 'text-[#94a3b8] hover:bg-[#f4f5f8] hover:text-[#18181b]'
-                          )}
-                        >
-                          {isComp ? <Blocks className="w-4 h-4" /> : <Layers className="w-4 h-4" />}
-                        </button>
-                      </TooltipTrigger>
-                      <TooltipContent side="right">{w.name}</TooltipContent>
-                    </Tooltip>
-                  )
-                })}
-              </div>
-            </div>
-          ) : (
-            <>
-              <div className="px-3.5 pt-3.5 pb-3 border-b border-[#f0f1f5] space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-semibold tracking-wider text-[#64748b]">{tr('我的流程','Workflows')} ({workflows.length})</span>
-                  <div className="flex items-center gap-0.5">
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <button
-                          onClick={() => createFolder()}
-                          className="p-1.5 rounded-lg text-[#64748b] hover:bg-[#f4f5f8] hover:text-[#2563eb] transition"
-                        >
-                          <FolderPlus className="w-3.5 h-3.5" />
-                        </button>
-                      </TooltipTrigger>
-                      <TooltipContent>{tr('新建分组', 'New group')}</TooltipContent>
-                    </Tooltip>
-                    {onOpenBlueprints && (
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <button onClick={onOpenBlueprints} className="p-1.5 rounded-lg text-[#64748b] hover:bg-[#f4f5f8] hover:text-[#2563eb] transition">
-                            <BookOpenCheck className="w-3.5 h-3.5" />
-                          </button>
-                        </TooltipTrigger>
-                        <TooltipContent>从标准案例导入</TooltipContent>
-                      </Tooltip>
-                    )}
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <button onClick={() => fileInputRef.current?.click()} className="p-1.5 rounded-lg text-[#64748b] hover:bg-[#f4f5f8] hover:text-[#18181b] transition">
-                          <Upload className="w-3.5 h-3.5" />
-                        </button>
-                      </TooltipTrigger>
-                      <TooltipContent>导入 JSON 流程</TooltipContent>
-                    </Tooltip>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <button onClick={() => setLeftCollapsed(true)} className="p-1.5 rounded-lg text-[#64748b] hover:bg-[#f4f5f8] hover:text-[#18181b] transition">
-                          <PanelLeftClose className="w-3.5 h-3.5" />
-                        </button>
-                      </TooltipTrigger>
-                      <TooltipContent>收缩为图标</TooltipContent>
-                    </Tooltip>
-                  </div>
-                </div>
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-[#94a3b8] absolute left-2.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    className="w-full h-8 pl-8 pr-2.5 rounded-xl bg-[#f4f5f8] border border-transparent focus:border-[#2563eb]/40 focus:bg-white text-xs text-[#18181b] placeholder:text-[#94a3b8] focus:outline-none focus:ring-2 focus:ring-[#2563eb]/12 transition"
-                    placeholder={tr('搜索流程...', 'Find workflow…')}
-                    value={wfSearch}
-                    onChange={(e) => setWfSearch(e.target.value)}
-                  />
-                </div>
-                <div className="relative">
-                  <Button
-                    variant="brand"
-                    size="sm"
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      setCreateMenuOpen((v) => !v)
-                    }}
-                    className="w-full rounded-xl"
-                  >
-                    <Plus className="w-3.5 h-3.5" /> {tr('新建流程', 'New workflow')}
-                  </Button>
-                  {createMenuOpen && (
-                    <div
-                      className="absolute left-0 right-0 z-20 mt-1 rounded-lg border border-[#e5e7ef] bg-white py-1 shadow-lg"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <div className="px-2.5 py-1 text-[10px] text-[#94a3b8]">保存到分组</div>
-                      <button
-                        onClick={() => createInFolder('')}
-                        className="w-full px-2.5 py-1 text-left text-[11.5px] text-[#475569] hover:bg-[#f4f5f8]"
-                      >
-                        未分组
-                      </button>
-                      {folders.map((f) => (
-                        <button
-                          key={f}
-                          onClick={() => createInFolder(f)}
-                          className="w-full px-2.5 py-1 text-left text-[11.5px] text-[#475569] hover:bg-[#f4f5f8] truncate"
-                        >
-                          {f}
-                        </button>
-                      ))}
-                      <div className="my-1 h-px bg-[#eef0f5]" />
-                      <button
-                        onClick={() => {
-                          setCreateMenuOpen(false)
-                          createFolder()
-                        }}
-                        className="w-full px-2.5 py-1 text-left text-[11.5px] text-[#2563eb] hover:bg-[#f4f5f8]"
-                      >
-                        + 新建分组…
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex-1 overflow-y-auto px-2.5 py-2 space-y-1.5">
-                {groupedWorkflows.map(([folder, items]) => {
-                  const isUngrouped = folder === UNGROUPED
-                  if (isUngrouped && items.length === 0) return null
-                  const collapsed = collapsedFolders.has(folder)
-                  const isDropTarget = dragOverFolder === folder
-                  return (
-                    <div key={folder} className="space-y-1">
-                      {(folders.length > 0 || !isUngrouped) && (
-                        <div
-                          onDragOver={(e) => {
-                            e.preventDefault()
-                            e.dataTransfer.dropEffect = 'move'
-                            if (dragOverFolder !== folder) setDragOverFolder(folder)
-                          }}
-                          onDragLeave={(e) => {
-                            if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-                              setDragOverFolder((v) => (v === folder ? null : v))
-                            }
-                          }}
-                          onDrop={(e) => handleDropOnFolder(e, folder)}
-                          className={cn(
-                            'group/folder flex items-center gap-1 px-1.5 py-1 rounded-lg transition-colors',
-                            isDropTarget
-                              ? 'bg-[#eff6ff] ring-1 ring-inset ring-[#bfdbfe]'
-                              : 'hover:bg-[#f4f5f8]'
-                          )}
-                        >
-                          <button
-                            onClick={() =>
-                              setCollapsedFolders((prev) => {
-                                const next = new Set(prev)
-                                if (next.has(folder)) next.delete(folder)
-                                else next.add(folder)
-                                return next
-                              })
-                            }
-                            className="flex items-center gap-1 min-w-0 flex-1 text-left"
-                          >
-                            <ChevronDown
-                              className={cn('w-3 h-3 text-[#94a3b8] shrink-0 transition-transform', collapsed && '-rotate-90')}
-                            />
-                            {collapsed ? (
-                              <Folder className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" />
-                            ) : (
-                              <FolderOpen className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" />
-                            )}
-                            {renamingFolder === folder ? (
-                              <input
-                                autoFocus
-                                defaultValue={folder}
-                                onClick={(e) => e.stopPropagation()}
-                                onBlur={(e) => renameFolder(folder, e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') renameFolder(folder, (e.target as HTMLInputElement).value)
-                                  if (e.key === 'Escape') setRenamingFolder(null)
-                                }}
-                                className="min-w-0 flex-1 h-5 px-1 rounded bg-white border border-[#2563eb]/40 text-[11.5px] text-[#18181b] focus:outline-none"
-                              />
-                            ) : (
-                              <span
-                                onDoubleClick={(e) => {
-                                  e.stopPropagation()
-                                  if (!isUngrouped) setRenamingFolder(folder)
-                                }}
-                                className="text-[11.5px] font-medium text-[#475569] truncate"
-                                title={isUngrouped ? undefined : '双击重命名'}
-                              >
-                                {isUngrouped ? '未分组' : folder}
-                              </span>
-                            )}
-                            <span className="text-[10px] text-[#94a3b8] font-mono tabular-nums shrink-0">{items.length}</span>
-                          </button>
-                          {!isUngrouped && (
-                            <button
-                              onClick={() => deleteFolder(folder)}
-                              className="p-1 rounded opacity-0 group-hover/folder:opacity-100 hover:bg-[#fef2f2] text-[#94a3b8] hover:text-[#dc2626] transition"
-                              title="删除分组（流程回到未分组）"
-                            >
-                              <Trash2 className="w-3 h-3" />
-                            </button>
-                          )}
-                        </div>
-                      )}
-                      {!collapsed && items.length === 0 && (
-                        <div className="ml-2 mr-1 px-2 py-1.5 rounded-lg border border-dashed border-[#e5e7ef] text-[10.5px] text-[#a1a1aa]">
-                          拖拽流程到这里
-                        </div>
-                      )}
-                      {!collapsed && items.map(renderWorkflowRow)}
-                    </div>
-                  )
-                })}
-                {groupedWorkflows.length === 0 && (
-                  <div className="px-2 py-6 text-center text-[11px] text-[#94a3b8]">没有匹配的流程</div>
-                )}
-              </div>
-            </>
-          )}
-
-          {/* Width drag handle, same look as the split resizer */}
-          {!leftCollapsed && (
-            <div
-              onMouseDown={startPanelResize('left')}
-              title="左右拖拽调整列表宽度"
-              className="group/resizer absolute top-0 right-0 bottom-0 w-1.5 cursor-col-resize hover:bg-[#3b82f6]/40 transition-colors flex items-center justify-center z-10"
-            >
-              <span className="w-[3px] h-9 rounded-full bg-transparent group-hover/resizer:bg-[#2563eb] transition-colors" />
-            </div>
-          )}
-        </aside>
-      )}
+      <WorkflowSidebar
+        workflows={workflows} activeId={draft?.id} visible={showLeftList} width={leftWidth}
+        onResize={startPanelResize('left')} onImport={() => fileInputRef.current?.click()}
+        onOpenBlueprints={onOpenBlueprints} onCreate={handleCreateWorkflow} onSelect={onSelect}
+        onNavigate={id => { setParentNavStack([]); onSelect(id) }} onDeleted={() => setDraft(null)}
+        onRefresh={onRefresh} onNotify={onNotify}
+      />
 
       {/* Main Editor Workspace */}
       {!draft ? (
@@ -2589,460 +1964,15 @@ export const WorkflowWorkbench: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Workflow Settings Modal */}
-      {showSettings && draft && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-900/35 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setShowSettings(false)}
-        >
-          <div className="af-modal w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden" onClick={(e) => e.stopPropagation()}>
-            <div className="px-5 py-3.5 border-b border-[#f0f1f5] flex items-center justify-between">
-              <h3 className="text-[15px] font-semibold text-[#18181b]">流程运行参数与触发配置</h3>
-              <button onClick={() => setShowSettings(false)} className="p-1.5 rounded-lg hover:bg-[#f4f5f8] text-[#71717a]">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-5 overflow-y-auto space-y-5 text-sm">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="af-label">分类</label>
-                  <input className="af-input" value={draft.category} onChange={(e) => patchDraft({ category: e.target.value })} />
-                </div>
-                <div>
-                  <label className="af-label">全局启动快捷键（如 ctrl+alt+1）</label>
-                  <input className="af-input font-mono" value={draft.hotkey || ''} onChange={(e) => patchDraft({ hotkey: e.target.value })} />
-                </div>
-              </div>
-              <div>
-                <label className="af-label">流程说明</label>
-                <input className="af-input" value={draft.description} onChange={(e) => patchDraft({ description: e.target.value })} />
-              </div>
-
-              <div className="p-4 rounded-xl bg-[#fafafa] border border-[#e4e4e7] space-y-3.5">
-                <div className="text-xs font-semibold text-[#18181b]">拟真操控与稳定性保护</div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="af-label">鼠标移动速度 ({draft.settings.mouse_speed}x)</label>
-                    <input
-                      type="range"
-                      min={0}
-                      max={3}
-                      step={0.1}
-                      className="w-full accent-[#1a73e8]"
-                      value={draft.settings.mouse_speed}
-                      onChange={(e) => patchDraft({ settings: { ...draft.settings, mouse_speed: Number(e.target.value) } })}
-                    />
-                  </div>
-                  <div>
-                    <label className="af-label">步间默认延迟 (ms)</label>
-                    <input
-                      type="number"
-                      className="af-input font-mono"
-                      value={draft.settings.default_delay_ms}
-                      onChange={(e) => patchDraft({ settings: { ...draft.settings, default_delay_ms: Number(e.target.value) } })}
-                    />
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-1 text-xs">
-                  <label className="flex items-center justify-between gap-2 p-2 rounded-lg bg-white border border-[#e4e4e7]">
-                    <span>贝塞尔拟真轨迹</span>
-                    <Switch
-                      checked={draft.settings.human_like}
-                      onCheckedChange={(v) => patchDraft({ settings: { ...draft.settings, human_like: v } })}
-                    />
-                  </label>
-                  <label className="flex items-center justify-between gap-2 p-2 rounded-lg bg-white border border-[#e4e4e7]">
-                    <span>{tr('录制目标检查与自动等待', 'Recorded targets and auto waits')}</span>
-                    <Switch
-                      checked={draft.settings.smart_pacing !== false}
-                      onCheckedChange={(v) => patchDraft({ settings: { ...draft.settings, smart_pacing: v } })}
-                    />
-                  </label>
-                  <label className="flex items-center justify-between gap-2 p-2 rounded-lg bg-white border border-[#e4e4e7]">
-                    <span>运行监控浮窗</span>
-                    <Switch
-                      checked={draft.settings.show_hud}
-                      onCheckedChange={(v) => patchDraft({ settings: { ...draft.settings, show_hud: v } })}
-                    />
-                  </label>
-                  <label className="flex items-center justify-between gap-2 p-2 rounded-lg bg-white border border-[#e4e4e7]">
-                    <span>失败自动截屏</span>
-                    <Switch
-                      checked={draft.settings.screenshot_on_error}
-                      onCheckedChange={(v) => patchDraft({ settings: { ...draft.settings, screenshot_on_error: v } })}
-                    />
-                  </label>
-                  <label className="flex items-center justify-between gap-2 p-2 rounded-lg bg-white border border-[#e4e4e7]">
-                    <span>左上角急停</span>
-                    <Switch
-                      checked={draft.settings.failsafe_corner}
-                      onCheckedChange={(v) => patchDraft({ settings: { ...draft.settings, failsafe_corner: v } })}
-                    />
-                  </label>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3 pt-1">
-                  <div>
-                    <label className="af-label">默认浏览器模式</label>
-                    <SimpleSelect
-                      className="text-xs"
-                      value={draft.settings.browser_mode}
-                      onValueChange={(v) => patchDraft({ settings: { ...draft.settings, browser_mode: v as any } })}
-                      options={[
-                        { value: 'cdp', label: 'CDP 智能接管本机浏览器' },
-                        { value: 'persistent', label: '独立持久化浏览器' },
-                      ]}
-                    />
-                  </div>
-                  <div>
-                    <label className="af-label">CDP 调试地址</label>
-                    <input
-                      className="af-input font-mono text-xs"
-                      value={draft.settings.cdp_url}
-                      onChange={(e) => patchDraft({ settings: { ...draft.settings, cdp_url: e.target.value } })}
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-3 gap-3 pt-3">
-                  <div>
-                    <label className="af-label">并发通道（防撞车）</label>
-                    <SimpleSelect
-                      className="text-xs"
-                      value={draft.settings.concurrency_mode || 'auto'}
-                      onValueChange={(v) => patchDraft({ settings: { ...draft.settings, concurrency_mode: v as any } })}
-                      options={[
-                        { value: 'auto', label: '智能识别（推荐）' },
-                        { value: 'exclusive_desktop', label: '独占桌面键鼠' },
-                        { value: 'parallel_background', label: '后台安全并发' },
-                      ]}
-                    />
-                  </div>
-                  <div>
-                    <label className="af-label">排队优先级</label>
-                    <SimpleSelect
-                      className="text-xs"
-                      value={String(draft.settings.priority ?? 5)}
-                      onValueChange={(v) => patchDraft({ settings: { ...draft.settings, priority: Number(v) } })}
-                      options={[
-                        { value: '1', label: 'P1 紧急最高优' },
-                        { value: '3', label: 'P3 高优先级' },
-                        { value: '5', label: 'P5 普通（默认）' },
-                        { value: '8', label: 'P8 低优后台' },
-                      ]}
-                    />
-                  </div>
-                  <div>
-                    <label className="af-label">桌面繁忙策略</label>
-                    <SimpleSelect
-                      className="text-xs"
-                      value={draft.settings.on_conflict || 'queue'}
-                      onValueChange={(v) => patchDraft({ settings: { ...draft.settings, on_conflict: v as any } })}
-                      options={[
-                        { value: 'queue', label: '自动排队等待接力' },
-                        { value: 'skip', label: '冲突直接跳过' },
-                      ]}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="p-4 rounded-xl bg-[#fafafa] border border-[#e4e4e7] space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="text-xs font-semibold text-[#18181b]">网页交互与访问保护</div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="text-[11px] h-7"
-                    disabled={detectBusy}
-                    onClick={async () => {
-                      setDetectBusy(true)
-                      try {
-                        const r = await api.detectionReport(draft.settings.cdp_url || 'http://127.0.0.1:9222')
-                        if (!r.risks.length) {
-                          onNotify(`环境体检通过（得分 ${r.score}）：此结果不能保证平台允许自动化访问`, 'success')
-                        } else {
-                          onNotify(`环境体检得分 ${r.score}：${r.risks.slice(0, 2).join('；')}${r.risks.length > 2 ? ` 等 ${r.risks.length} 项` : ''}`, 'warn')
-                        }
-                      } catch (e: any) {
-                        onNotify(`体检失败: ${e.message}`, 'error')
-                      } finally {
-                        setDetectBusy(false)
-                      }
-                    }}
-                  >
-                    {detectBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <ShieldCheck className="w-3 h-3" />} 环境体检
-                  </Button>
-                </div>
-                <div>
-                  <WorkflowChecks settings={draft.settings} change={settings=>patchDraft({settings})}/>
-                  <label className="af-label mt-3" htmlFor="web-action-interval">网页动作最小间隔 (ms)</label>
-                  <input id="web-action-interval" type="number" min={0} step={1} className="af-input font-mono text-xs"
-                    value={draft.settings.web_action_interval_ms ?? 0}
-                    onChange={e => patchDraft({ settings: { ...draft.settings,
-                      web_action_interval_ms: Math.max(0, Math.round(Number(e.target.value))) } })}/>
-                  <p className="mt-1 text-[11px] text-slate-500">按平台允许的频率设置，0 表示不额外等待。按相邻动作开始时间计算，包含加载耗时。</p>
-                </div>
-                <div>
-                  <label className="af-label" htmlFor="web-action-limit">单次运行网页动作上限</label>
-                  <input id="web-action-limit" type="number" min={0} step={1} className="af-input font-mono text-xs"
-                    value={draft.settings.web_action_limit ?? 0}
-                    onChange={e => patchDraft({ settings: { ...draft.settings,
-                      web_action_limit: Math.max(0, Math.round(Number(e.target.value))) } })}/>
-                  <p className="mt-1 text-[11px] text-slate-500">0 表示不限。网页操作和 HTTP 请求步骤共用次数，含循环、重试与子流程。单个动作可能发出多个请求。</p>
-                </div>
-                <div>
-                  <label className="af-label" htmlFor="web-stop-text">网页停止提示词</label>
-                  <textarea id="web-stop-text" rows={3} className="af-input text-xs"
-                    placeholder={'请完成安全验证\n访问过于频繁'} value={draft.settings.web_stop_text || ''}
-                    onChange={e => patchDraft({ settings: { ...draft.settings, web_stop_text: e.target.value } })}/>
-                  <p className="mt-1 text-[11px] text-slate-500">每行一条，留空关闭。步骤间检查当前网页正文，命中任一条即停止本次运行，不自动重试。请使用完整提示，避免误匹配。图片和内嵌页面可能无法识别。</p>
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="af-label">拟人感档位（行为判定）</label>
-                    <SimpleSelect
-                      className="text-xs"
-                      value={draft.settings.human_level || (draft.settings.human_like ? 'medium' : 'off')}
-                      onValueChange={(v) =>
-                        patchDraft({
-                          settings: { ...draft.settings, human_level: v as any, human_like: v !== 'off' },
-                        })
-                      }
-                      options={[
-                        { value: 'off', label: '关闭 · 内网/自建系统' },
-                        { value: 'low', label: '低 · 有轨迹有停留' },
-                        { value: 'medium', label: '中 · 默认（普通站点）' },
-                        { value: 'high', label: '高 · 较慢' },
-                      ]}
-                    />
-                  </div>
-                  <div>
-                    <label className="af-label">反检测档位（环境判定）</label>
-                    <SimpleSelect
-                      className="text-xs"
-                      value={draft.settings.stealth_level || 'balanced'}
-                      onValueChange={(v) => patchDraft({ settings: { ...draft.settings, stealth_level: v as any } })}
-                      options={[
-                        { value: 'off', label: '关闭 · 不加固' },
-                        { value: 'balanced', label: '普通站点 · 指纹加固' },
-                        { value: 'strict', label: '严格 · 禁用未受信事件' },
-                      ]}
-                    />
-                  </div>
-                </div>
-                <div className="text-[11px] text-[#71717a] leading-relaxed">
-                  请只操作获授权的页面，优先使用平台开放接口。环境体检无法预测账号限制。
-                  当前页面或同源接口返回 HTTP 403 / 429 时，本次运行会停止。遇到验证请暂停并人工处理。
-                </div>
-              </div>
-
-              <div>
-                <label className="af-label">默认流程变量 JSON</label>
-                <textarea
-                  rows={3}
-                  className="af-input font-mono text-xs"
-                  value={varsJsonText}
-                  onChange={(e) => {
-                    setVarsJsonText(e.target.value)
-                    setEditTick(t => t + 1)
-                    setDirty(true)
-                  }}
-                />
-              </div>
-
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="af-label">输入契约（被其他流程调用时只接收这些参数）</label>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      const next: WorkflowInput[] = [
-                        ...(draft.inputs || []),
-                        { key: '', type: 'string', required: false, default: null, desc: '' },
-                      ]
-                      patchDraft({ inputs: next })
-                    }}
-                  >
-                    <Plus className="w-3.5 h-3.5" /> 添加参数
-                  </Button>
-                </div>
-                <div className="text-[11px] text-[#64748b] leading-relaxed">
-                  声明后，本流程被调用时<b>只接收这里声明的参数</b>（不再继承父流程变量），在步骤里用{' '}
-                  <code className="font-mono">{'{{in.参数名}}'}</code> 读取；必填缺失会在运行时直接报错，未声明的传参会被忽略并告警。
-                </div>
-                {(draft.inputs || []).map((inp, idx) => (
-                  <div key={idx} className="p-2 rounded-lg border border-[#e4e6ed] space-y-1.5">
-                    <div className="grid grid-cols-12 gap-1.5 items-center">
-                      <input
-                        className="af-input col-span-4 font-mono text-xs"
-                        placeholder="参数名"
-                        value={inp.key}
-                        onChange={(e) => {
-                          const next = [...(draft.inputs || [])]
-                          next[idx] = { ...next[idx], key: e.target.value }
-                          patchDraft({ inputs: next })
-                        }}
-                      />
-                      <SimpleSelect
-                        className="col-span-3 text-xs"
-                        value={inp.type || 'string'}
-                        onValueChange={(v) => {
-                          const next = [...(draft.inputs || [])]
-                          next[idx] = { ...next[idx], type: v as WorkflowInput['type'] }
-                          patchDraft({ inputs: next })
-                        }}
-                        options={[
-                          { value: 'string', label: '文本' },
-                          { value: 'number', label: '数字' },
-                          { value: 'boolean', label: '布尔' },
-                          { value: 'json', label: 'JSON' },
-                          { value: 'any', label: '任意' },
-                        ]}
-                      />
-                      <label className="col-span-3 flex items-center gap-1 text-[11px] text-[#64748b]">
-                        <input
-                          type="checkbox"
-                          checked={!!inp.required}
-                          onChange={(e) => {
-                            const next = [...(draft.inputs || [])]
-                            next[idx] = { ...next[idx], required: e.target.checked }
-                            patchDraft({ inputs: next })
-                          }}
-                        />
-                        必填
-                      </label>
-                      <button
-                        type="button"
-                        className="col-span-2 flex justify-end"
-                        onClick={() => patchDraft({ inputs: (draft.inputs || []).filter((_, i) => i !== idx) })}
-                      >
-                        <Trash2 className="w-3.5 h-3.5 text-rose-500" />
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-12 gap-1.5">
-                      <input
-                        className="af-input col-span-5 font-mono text-xs"
-                        placeholder="默认值（可留空）"
-                        value={
-                          inp.default === null || inp.default === undefined
-                            ? ''
-                            : typeof inp.default === 'object'
-                              ? JSON.stringify(inp.default)
-                              : String(inp.default)
-                        }
-                        onChange={(e) => {
-                          const next = [...(draft.inputs || [])]
-                          next[idx] = { ...next[idx], default: e.target.value === '' ? null : e.target.value }
-                          patchDraft({ inputs: next })
-                        }}
-                      />
-                      <input
-                        className="af-input col-span-7 text-xs"
-                        placeholder="说明（给调用方看）"
-                        value={inp.desc || ''}
-                        onChange={(e) => {
-                          const next = [...(draft.inputs || [])]
-                          next[idx] = { ...next[idx], desc: e.target.value }
-                          patchDraft({ inputs: next })
-                        }}
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="af-label">输出契约（只有声明的变量会回传调用方）</label>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      const next: WorkflowOutput[] = [...(draft.outputs || []), { key: '', desc: '' }]
-                      patchDraft({ outputs: next })
-                    }}
-                  >
-                    <Plus className="w-3.5 h-3.5" /> 添加输出
-                  </Button>
-                </div>
-                <div className="text-[11px] text-[#64748b] leading-relaxed">
-                  声明输入或输出契约后，本流程的内部变量<b>不会</b>再全量回写父流程，只有这里列出的变量会回传（也可用{' '}
-                  <code className="font-mono">out.变量名</code> 写入）。
-                </div>
-                {(draft.outputs || []).map((out, idx) => (
-                  <div key={idx} className="grid grid-cols-12 gap-1.5 items-center">
-                    <input
-                      className="af-input col-span-4 font-mono text-xs"
-                      placeholder="变量名"
-                      value={out.key}
-                      onChange={(e) => {
-                        const next = [...(draft.outputs || [])]
-                        next[idx] = { ...next[idx], key: e.target.value }
-                        patchDraft({ outputs: next })
-                      }}
-                    />
-                    <input
-                      className="af-input col-span-7 text-xs"
-                      placeholder="说明"
-                      value={out.desc || ''}
-                      onChange={(e) => {
-                        const next = [...(draft.outputs || [])]
-                        next[idx] = { ...next[idx], desc: e.target.value }
-                        patchDraft({ outputs: next })
-                      }}
-                    />
-                    <button
-                      type="button"
-                      className="col-span-1 flex justify-end"
-                      onClick={() => patchDraft({ outputs: (draft.outputs || []).filter((_, i) => i !== idx) })}
-                    >
-                      <Trash2 className="w-3.5 h-3.5 text-rose-500" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-
-              <div className="p-4 rounded-xl bg-[#f5f3ff] border border-[#ddd6fe] space-y-2">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-[#6d28d9]">
-                  <Webhook className="w-4 h-4" /> 外部 Webhook 唤醒地址
-                </div>
-                <div className="flex items-center gap-2">
-                  <input readOnly className="af-input font-mono text-xs" value={webhookUrl} />
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      navigator.clipboard.writeText(webhookUrl)
-                      setCopiedWebhook(true)
-                      setTimeout(() => setCopiedWebhook(false), 1800)
-                    }}
-                  >
-                    {copiedWebhook ? <Check className="w-3.5 h-3.5 text-[#16a34a]" /> : <Copy className="w-3.5 h-3.5" />} 复制
-                  </Button>
-                </div>
-              </div>
-            </div>
-            <div className="px-5 py-3 border-t border-[#f0f1f5] flex justify-end gap-2 bg-[#fafbfd]">
-              <Button variant="outline" size="sm" onClick={() => setShowSettings(false)}>
-                关闭
-              </Button>
-              <Button
-                variant="brand"
-                size="sm"
-                onClick={async () => {
-                  await handleSave()
-                  setShowSettings(false)
-                }}
-              >
-                保存配置
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
+      <WorkflowSettingsModal
+        open={showSettings} draft={draft} patchDraft={patchDraft} varsJsonText={varsJsonText}
+        onVariablesChange={value => {
+          setVarsJsonText(value)
+          setEditTick(t => t + 1)
+          setDirty(true)
+        }}
+        onNotify={onNotify} onClose={() => setShowSettings(false)} onSave={handleSave}
+      />
     </div>
   )
 }

@@ -1,0 +1,162 @@
+import { t as tr } from '../../../locale'
+import React from 'react'
+import Editor from '@monaco-editor/react'
+import { Globe, CheckCircle2, Loader2 } from 'lucide-react'
+import { SimpleSelect } from '../../ui/select'
+import type { StepFields } from './useStepFields'
+import { CleanFields } from './CleanFields'
+
+export function WebFields({
+  step, p, form, updateParam, busyTool, handlePickWebElement, handleVerifyWebSelector, boundText,
+}: StepFields & { boundText: React.ReactNode }) {
+  const windowMode = (
+    <div>
+      <label className="af-label">浏览器窗口</label>
+      <div className="flex gap-1 rounded-xl bg-slate-100 p-1">
+        {[['keep', '默认'], ['normal','普通'], ['maximized', '最大化'], ['fullscreen', '全屏']].map(([value, label]) =>
+          <button key={value} type="button" aria-pressed={(p.window_state || 'keep') === value}
+            onClick={() => updateParam('window_state', value)}
+            className="flex-1 rounded-lg py-1.5 text-xs text-slate-600 hover:text-blue-700 aria-pressed:bg-white aria-pressed:text-blue-700 aria-pressed:shadow-sm">{label}</button>)}
+      </div>
+    </div>
+  )
+
+  return (
+    <>
+      {['web_connect', 'web_goto', 'http_request'].includes(step.type) && (
+        <p className="text-xs text-slate-500">{tr('访问被拒绝或限流（HTTP 403 / 429）时停止本次运行，不自动重试。', 'A 403 or 429 stops this run without retries.')}</p>
+      )}
+
+      {step.type === 'web_connect' && (
+        <div className="space-y-3">
+          {form.select('mode', '浏览器控制模式', 'cdp', [
+            { value: 'cdp', label: '接管本机浏览器' },
+            { value: 'persistent', label: '独立浏览器' },
+          ])}
+          {(p.mode !== 'persistent' || !p.headless) && windowMode}
+          {(p.mode || 'cdp') === 'cdp' ? (
+            <details className="af-fold"><summary>连接设置</summary>
+            <SimpleSelect value={p.channel || 'chrome'} onValueChange={v => updateParam('channel',v)}
+              options={[{value:'chrome',label:'Chrome'},{value:'msedge',label:'Edge'}]}/>
+            <div className="mt-2"><label className="af-label">CDP 调试地址</label>{form.text('cdp_url', null, 'http://127.0.0.1:9222')}</div></details>
+          ) : (
+            <div className="grid grid-cols-2 gap-2.5">
+              {form.select('channel', '内核', 'chrome', [
+                { value: 'chrome', label: 'Chrome' },
+                { value: 'msedge', label: 'Edge' },
+              ])}
+              <div className="flex items-end pb-1.5"><label className="flex items-center gap-2 text-xs text-[#3f3f46]">{form.checkbox('headless')} 无头模式</label></div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {step.type === 'web_goto' && (
+        <div className="space-y-3">
+          {form.text('url', '网址')}
+          <div>
+            <p className="text-xs text-slate-500 mb-3">优先使用当前浏览器，未连接时自动启动。</p>
+            {windowMode}
+          </div>
+          <details className="af-fold">
+            <summary>加载设置</summary>
+            <label className="af-label">等待条件</label>
+            {form.select('wait_until', null, 'domcontentloaded', [
+              { value: 'domcontentloaded', label: 'DOM 就绪' },
+              { value: 'load', label: '完全加载' },
+              { value: 'networkidle', label: '网络空闲' },
+            ])}
+            <label className="af-label mt-3">超时（毫秒）</label>
+            <input className="af-input" type="number" min={0} value={p.timeout_ms ?? 30000} onChange={e => updateParam('timeout_ms',Number(e.target.value))}/>
+          </details>
+        </div>
+      )}
+
+      {(step.type === 'web_click' || step.type === 'web_input' || step.type === 'web_wait' || step.type === 'web_extract' || step.type === 'web_select') && (
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 gap-2">
+            <button onClick={() => handlePickWebElement('selector')} disabled={!!busyTool} className="w-full af-btn-secondary border-[#c7d2fe] bg-[#eef2ff]/60 text-[#4338ca] hover:bg-[#e0e7ff] py-2 text-xs">
+              {busyTool === 'webpick' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Globe className="w-4 h-4" />}
+              拾取元素
+            </button>
+            <button onClick={() => handleVerifyWebSelector('selector')} disabled={!!busyTool} className="w-full af-btn-secondary border-[#bbf7d0] bg-[#f0fdf4]/70 text-[#15803d] hover:bg-[#dcfce7] py-2 text-xs">
+              {busyTool === 'webverify' ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+              验证能否点到
+            </button>
+          </div>
+          {form.text('selector', '元素选择器')}
+          {Array.isArray(p.selector_candidates) && p.selector_candidates.length > 1 && (
+            <div className="text-[11px] text-[#52525b] bg-[#fafafa] border border-[#e4e4e7] rounded-lg px-2.5 py-1.5">
+              备用选择器 · {p.selector_candidates.length - 1} 个
+            </div>
+          )}
+          {step.type === 'web_wait' && (p.selector
+            ? <SimpleSelect value={p.state || 'visible'} onValueChange={v => updateParam('state',v)}
+                options={[{value:'visible',label:'等待可见'},{value:'hidden',label:'等待隐藏'},{value:'attached',label:'等待出现'},{value:'detached',label:'等待移除'}]} />
+            : <p className="text-xs text-slate-500">留空时等待网络空闲</p>)}
+          {step.type === 'web_input' && (
+            <>
+              {boundText}
+              <div className="grid grid-cols-2 gap-2.5">
+                {form.select('input_mode', '方式', 'fill', [
+                  { value: 'fill', label: 'Fill 直接填值' },
+                  { value: 'type', label: 'Type 拟真逐字' },
+                  { value: 'paste', label: 'Paste 粘贴' },
+                ])}
+                {form.number('delay_ms', '间隔(ms)', 35, { className: "af-input font-mono" })}
+              </div>
+              <div className="flex gap-4 text-xs text-[#3f3f46]">
+                <label className="flex items-center gap-1.5">{form.checkbox('clear_before')} 先清空</label>
+                <label className="flex items-center gap-1.5">{form.checkbox('press_enter')} 回车</label>
+              </div>
+            </>
+          )}
+          {step.type === 'web_extract' && (
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-2 gap-2.5">
+                {form.select('extract_type', '提取类型', 'inner_text', [
+                  { value: 'inner_text', label: '元素文本' },
+                  { value: 'all_texts', label: '全部列表' },
+                  { value: 'value', label: '输入框值' },
+                  { value: 'attr', label: '元素属性' },
+                  { value: 'html', label: 'HTML' },
+                ])}
+                {form.text('save_to', '存入变量', 'web_data')}
+              </div>
+              <CleanFields p={p} updateParam={updateParam} clipboard />
+            </div>
+          )}
+          {step.type === 'web_select' && (
+            <div className="grid grid-cols-2 gap-2">
+              {form.text('value', 'Value')}
+              {form.text('label', '或 Label', '', { className: "af-input text-xs" })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {step.type === 'web_eval_js' && (
+        <div className="space-y-3">
+          <div className="border border-slate-200 rounded-xl overflow-hidden h-44">
+            <Editor height="100%" defaultLanguage="javascript" theme="light" value={p.script ?? ''} onChange={(v) => updateParam('script', v || '')} options={{ minimap: { enabled: false }, fontSize: 12, lineNumbers: 'off', scrollBeyondLastLine: false }} />
+          </div>
+          {form.text('save_to', '返回值存入变量', 'js_result', { className: "af-input font-mono" })}
+        </div>
+      )}
+
+      {step.type === 'web_switch_tab' && (
+        <div className="space-y-3">
+          {form.text('match', '标题/URL关键词', '', { className: "af-input" })}
+          {form.text('new_url', '或打开新标签页 URL')}
+        </div>
+      )}
+
+      {step.type === 'web_scroll' && (
+        <div className="space-y-3">
+          {form.number('delta_y', '垂直滚动像素', 600, { className: "af-input font-mono" })}
+          {form.text('selector', '或滚动到元素选择器')}
+        </div>
+      )}
+    </>
+  )
+}

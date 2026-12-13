@@ -36,7 +36,7 @@ class PoolIterationTests(unittest.TestCase):
             return conn
         self.enterContext(patch.object(database.Database, "_connect", tracked_connect))
         self.db = database.Database()
-        for module in ("runner", "script_sdk"):
+        for module in ("runner", "step_executor", "script_sdk"):
             self.enterContext(patch("app.core." + module + ".db", self.db))
         self.pid = self.db.create_pool(DataPoolCreate(name="orders", initial_items=[
             {"id": i, "name": "row" + str(i)} for i in range(1, 6)]))["id"]
@@ -59,9 +59,9 @@ class PoolIterationTests(unittest.TestCase):
         self.assertEqual(self.ctx.pool.remaining("orders"), 3)
         self.assertEqual(self.ctx.pool.pop("orders")["id"], 3)
 
-    @patch("app.core.runner.is_remote_desktop_foreground", return_value=False)
-    @patch("app.core.runner.get_cursor_pos", return_value=(0, 0))
-    @patch("app.core.runner.activate_window")
+    @patch("app.core.step_executor.is_remote_desktop_foreground", return_value=False)
+    @patch("app.core.step_executor.get_cursor_pos", return_value=(0, 0))
+    @patch("app.core.step_executor.activate_window")
     @patch("os.startfile", create=True)
     def test_vm_blueprint_waits_selects_and_only_inserts_positive_results(self, start, activate, *_):
         from app.api import blueprints
@@ -83,7 +83,7 @@ class PoolIterationTests(unittest.TestCase):
         steps[2].params.update(max_items=2)
         activate.return_value = {"title": "管理应用窗口", "rect": dict(left=0, top=0, width=900, height=700)}
         vm = dict(activate.return_value, title="虚拟机窗口", foreground=True)
-        self.enterContext(patch("app.core.runner.find_window", return_value=vm))
+        self.enterContext(patch("app.core.step_executor.find_window", return_value=vm))
         row = dict(cx=150, cy=175, rect={}, text="甲", fingerprint="甲")
         self.ctx.uia.find_list_items.return_value = [row, dict(row, cy=300, text="乙", fingerprint="乙")]
         self.ctx.vision.scan_ocr.side_effect = [

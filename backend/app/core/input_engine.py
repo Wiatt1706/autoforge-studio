@@ -269,7 +269,7 @@ AUTOFORGE_SYNTHETIC_TAG = 0xAF0F6E01
 _last_synthetic_ts: float = 0.0
 
 
-def _send_inputs(*inputs: INPUT) -> None:
+def _send_inputs(*inputs: INPUT) -> bool:
     global _last_synthetic_ts
     for inp in inputs:
         if inp.type == INPUT_MOUSE:
@@ -278,7 +278,7 @@ def _send_inputs(*inputs: INPUT) -> None:
             inp.union.ki.dwExtraInfo = AUTOFORGE_SYNTHETIC_TAG
     _last_synthetic_ts = time.monotonic()
     arr = (INPUT * len(inputs))(*inputs)
-    user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
+    return user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT)) == len(inputs)
 
 
 def _move_raw(x: int, y: int) -> None:
@@ -328,11 +328,24 @@ def get_clipboard_text() -> str:
 
 
 def set_clipboard_text(text: str) -> bool:
+    # EmptyClipboard needs a real owner. A message-only window on this
+    # thread also works for the packaged app, which has no console window.
+    user32.CreateWindowExW.restype = wintypes.HWND
+    owner = user32.CreateWindowExW(0, "STATIC", "", 0, 0, 0, 0, 0, wintypes.HWND(-3), None, None, None)
+    if not owner:
+        return False
+    try:
+        return _copy_text(wintypes.HWND(owner), text)
+    finally:
+        user32.DestroyWindow(wintypes.HWND(owner))
+
+
+def _copy_text(owner, text: str) -> bool:
     encoded = (text + "\0").encode("utf-16-le")
     for _ in range(10):
-        if user32.OpenClipboard(0):
+        if user32.OpenClipboard(owner):
+            hmem = None
             try:
-                user32.EmptyClipboard()
                 hmem = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(encoded))
                 if not hmem:
                     return False
@@ -343,10 +356,14 @@ def set_clipboard_text(text: str) -> bool:
                     ctypes.memmove(ptr, encoded, len(encoded))
                 finally:
                     kernel32.GlobalUnlock(hmem)
-                user32.SetClipboardData(CF_UNICODETEXT, hmem)
+                if not user32.EmptyClipboard() or not user32.SetClipboardData(CF_UNICODETEXT, hmem):
+                    return False
+                hmem = None  # ownership transferred to Windows
                 return True
             finally:
                 user32.CloseClipboard()
+                if hmem:
+                    kernel32.GlobalFree(wintypes.HGLOBAL(hmem))
         time.sleep(0.02)
     return False
 
@@ -595,15 +612,15 @@ class InputEngine:
                     pass
 
     # ---- Bulletproof IME-Proof Input Control ----
-    def _send_unicode_char(self, ch: str) -> None:
+    def _send_unicode_char(self, ch: str) -> bool:
         if ch == "\n":
             self.key_press("enter")
-            return
+            return True
         if ch == "\r":
-            return
+            return True
         if ch == "\t":
             self.key_press("tab")
-            return
+            return True
         # Handle BMP and surrogate pairs (emojis etc.) via UTF-16LE code units
         utf16 = ch.encode("utf-16-le")
         inputs = []
@@ -621,8 +638,7 @@ class InputEngine:
                     union=_INPUT_UNION(ki=KEYBDINPUT(0, code_unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, 0, 0)),
                 )
             )
-        if inputs:
-            _send_inputs(*inputs)
+        return bool(inputs) and _send_inputs(*inputs)
 
     def type_unicode(self, text: str, char_delay_ms: int = 0, human_like: bool = False) -> None:
         fg_hwnd = int(user32.GetForegroundWindow() or 0)
@@ -657,7 +673,7 @@ class InputEngine:
         previous = get_clipboard_text() if restore_clipboard else ""
         if not set_clipboard_text(text):
             # Clipboard locked by another session/elevated app: seamlessly fall back
-            if remote_sync:
+            if remote_sync and text.isascii():
                 self.type_hardware_scancode(text, char_delay_ms=35)
             else:
                 self.type_unicode(text, char_delay_ms=6, human_like=False)
@@ -691,14 +707,10 @@ class InputEngine:
         if restore_clipboard:
             set_clipboard_text(previous)
 
-    def _send_vk_scancode(self, vk: int, key_up: bool = False) -> None:
+    def _send_vk_scancode(self, vk: int, key_up: bool = False) -> bool:
         scan = user32.MapVirtualKeyW(vk, 0)
         flags = (KEYEVENTF_KEYUP if key_up else 0) | (KEYEVENTF_EXTENDEDKEY if vk in EXTENDED_VKS else 0)
-        if scan:
-            # Sending BOTH valid wVk and hardware wScan maximizes compatibility across Sunlogin, ToDesk, RDP, VMware & Win32!
-            _send_inputs(INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=KEYBDINPUT(vk, scan, flags, 0, 0))))
-        else:
-            _send_inputs(INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=KEYBDINPUT(vk, 0, flags, 0, 0))))
+        return _send_inputs(INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=KEYBDINPUT(vk, scan, flags, 0, 0))))
 
     def type_hardware_scancode(self, text: str, char_delay_ms: int = 38) -> None:
         """

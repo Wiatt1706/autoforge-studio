@@ -114,7 +114,7 @@
 
 ## 建议开发顺序
 
-1. **先修流程可靠性。** 在 [步骤编辑器](../frontend/src/components/WorkflowEditor/StepInspector.tsx) 配置规则，在 [运行器](../backend/app/core/runner.py) 接入新步骤。复用 [可中断轮询](../backend/app/core/readiness.py)、[网页会话](../backend/app/core/web_engine.py) 和 [窗口引擎](../backend/app/core/window_engine.py)。将检测和状态判定拆开，用录制的状态序列做单元测试。此阶段可用外部远程工具人工操作。
+1. **先修流程可靠性。** 在 [步骤属性面板](../frontend/src/components/WorkflowEditor/inspector/) 配置规则，在 [步骤执行器](../backend/app/core/step_executor.py) 接入新步骤。复用 [可中断轮询](../backend/app/core/readiness.py)、[网页会话](../backend/app/core/web_engine.py) 和 [窗口引擎](../backend/app/core/window_engine.py)。将检测和状态判定拆开，用录制的状态序列做单元测试。此阶段可用外部远程工具人工操作。
 2. **再做接管会话。** 复用 [审批引擎](../backend/app/core/approval_engine.py) 的待办与通知，另设接管会话管理器。普通审批的最终确认接口不能直接解锁新步骤。运行器增加专用等待原因，拦住通用继续、单步、跳过和接管录制入口。等待期间继续处理停止和状态探测，避免在已清除的暂停事件上把自己阻塞。[同步 Playwright 对象只在所属线程调用](https://playwright.dev/python/docs/library#threading)。
 3. **打通局域网，随后测公网。** 在 [移动工作台](../frontend/src/components/Mobile/MobileApp.tsx) 增加接管视图，在 [电脑中继客户端](../backend/app/core/relay_client.py) 和云端增加定向信令。先用本地网页与桌面测试程序验证触控、失焦、断线释放和双人争抢，再部署 TURN、推送和网络测量。真机通过验收后再开放远程控制。
 4. **扩展设备管理。** 复用设备身份和权限体系，加主机分组、健康状态、任务队列、远程暂停和停止。整机控制另做审批，任务级授权到期即失效。

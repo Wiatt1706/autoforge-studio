@@ -20,6 +20,7 @@ from av import VideoFrame
 from app.core.input_engine import HumanInterventionGuard, get_cursor_pos
 from app.core.overlay_tools import RuntimeHUDProcess
 from app.core.remote import Pointer, access
+from app.core.remote_text import target_window, write_text
 from app.core.runner import broadcaster, runner
 from app.database import db
 
@@ -39,7 +40,15 @@ class Screen:
         if not self.handle:
             self.handle = mss.mss()
         w, h = size
-        if desktop_size() != size or not ctypes.windll.user32.GetForegroundWindow():
+        # Windows can briefly have no foreground window during a focus
+        # change. Never capture during that gap or after a size change.
+        for attempt in range(6):
+            if ctypes.windll.user32.GetForegroundWindow():
+                break
+            if attempt == 5:
+                raise RuntimeError("桌面已锁定或不可用")
+            time.sleep(.02)
+        if desktop_size() != size:
             raise RuntimeError("桌面分辨率改变或已锁定")
         frame = np.asarray(self.handle.grab({"left": 0, "top": 0, "width": w, "height": h}))
         scale = min(1, limit / max(w, h))
@@ -81,7 +90,7 @@ class DesktopVideo(VideoStreamTrack):
         owner = self.session
         fps = min(5, self.fps) if owner.idle else self.fps
         await asyncio.sleep(max(0, self.last + 1 / fps - time.monotonic()))
-        if owner.closed.is_set():
+        if owner.closed.is_set() or owner.rtc_lost or owner.stream:
             raise MediaStreamError
         self.last = time.monotonic()
         try:
@@ -101,13 +110,20 @@ class Session:
         self.key, self.pin = key, pin
         self.loop = asyncio.get_running_loop()
         self.stream = None
+        self.rtc_lost = False
         self.pc = RTCPeerConnection(RTCConfiguration(iceServers=[RTCIceServer(**s) for s in ice]))
         self.screen = Screen()
         self.size = desktop_size()
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="RunfoldScreen")
         self.track = DesktopVideo(self)
         self.pointer = Pointer(*self.size, keyboard=access.keyboard, shortcuts=access.shortcuts)
-        self.local_guard = HumanInterventionGuard(lambda *_: self.end(), lambda: False)
+        self.local_until = 0.0
+        self.local_guard = HumanInterventionGuard(self._local_input, lambda: False)
+        self.text_ack = {"seq": -1, "status": "idle"}
+        self.text_task = None
+        self.text_stop = threading.Event()
+        self.input_window = .75
+        self.frame_ms = 550
         self.indicator = None
         self.closed = threading.Event()
         self.release = self.end  # stable callback identity for the runner's lease
@@ -123,8 +139,54 @@ class Session:
         self.pc.on("connectionstatechange", self._state)
 
     def _state(self):
-        if not self.stream and self.heartbeat and self.pc.connectionState in ("failed", "closed"):
-            self.end()
+        if self.pc.connectionState in ("failed", "closed"):
+            self._lost_channel()
+
+    def _lost_channel(self):
+        # An SCTP/ICE failure is not a signed disconnect. Quiesce both
+        # channels until the same owner switches transport or times out.
+        if self.stream or self.closed.is_set() or self.rtc_lost:
+            return
+        self.rtc_lost = True
+        self.text_stop.set()
+        self.pointer.interrupt()
+
+    def _local_input(self, *_):
+        # Never wait on a lock or inject input inside a low-level Windows
+        # hook. Keep the video and lease alive while the PC has priority.
+        now = time.monotonic()
+        notify = now >= self.local_until
+        self.local_until = now + .9
+        self.text_stop.set()
+        if notify and not self.loop.is_closed():
+            self.loop.call_soon_threadsafe(self.pointer.interrupt)
+
+    def _text(self, data: dict, allowed: bool):
+        seq = data.get("seq")
+        if type(seq) is not int or seq <= self.text_ack["seq"] or self.text_task:
+            return
+        if not allowed or not self.pointer.reserve_text(data):
+            self.text_ack = {"seq": seq, "status": "expired" if not allowed else "denied"}
+            return
+        self.text_ack = {"seq": seq, "status": "pending"}
+        self.text_stop.clear()
+        target = target_window()
+
+        def active():
+            now = time.monotonic()
+            return (not self.closed.is_set() and not self.text_stop.is_set()
+                    and now >= self.local_until and now - self.heartbeat < .8 and access.valid(self.key))
+
+        async def dispatch():
+            try:
+                status = await asyncio.to_thread(write_text, self.pointer.engine, data["text"],
+                                                 data.get("mode", "auto"), target, active)
+            except Exception:
+                status = "failed"  # Never log user input or repeat a partial write.
+            self.text_ack = {"seq": seq, "status": status}
+            self.text_task = None
+
+        self.text_task = self.loop.create_task(dispatch())
 
     async def answer(self, sdp: str) -> str:
         await self.pc.setRemoteDescription(RTCSessionDescription(sdp=sdp, type="offer"))
@@ -135,7 +197,7 @@ class Session:
         return self.pc.localDescription.sdp
 
     def _channel(self, channel):
-        if self.stream:
+        if self.stream or self.rtc_lost:
             return
         if channel.label in self.channels or channel.label not in ("control", "motion"):
             self.end()
@@ -145,11 +207,11 @@ class Session:
         if not motion:
             self.command = channel
             self.ready.set()
-        channel.on("close", lambda: self.end() if not self.stream and self.heartbeat else None)
+        channel.on("close", self._lost_channel)
 
         @channel.on("message")
         def receive(raw):
-            if self.stream or not isinstance(raw, str) or len(raw) > 512:
+            if self.stream or self.rtc_lost or not isinstance(raw, str) or len(raw) > 512:
                 return
             try:
                 self.receive(json.loads(raw), motion)
@@ -166,20 +228,31 @@ class Session:
         # Time is measured on this PC. Extending the connection grace period
         # never gives stale commands or a held button a longer lifetime.
         now = time.monotonic()
-        if not (0 <= now - float(data.get("tick", 0)) / 1000 <= .75):
+        tick = float(data.get("tick", 0)) / 1000
+        window = .75 if motion or op in ("hold", "up") else self.input_window
+        if not (0 <= now - tick <= window):
             if not motion:
+                if op == "text":
+                    self._text(data, False)
                 self.pointer.release_late(data)
             return
         if not access.valid(self.key) or desktop_size() != self.size:
             self.end()
             return
+        if op == "cancel_text" and not motion:
+            if data.get("target") == self.text_ack["seq"]:
+                self.text_stop.set()
+            return
+        allowed = now - self.heartbeat < .8 and tick >= self.local_until
         if op == "alive" and not motion:
             self.heartbeat = now
             self.idle = data.get("idle") is True
             if data.get("local_pointer") is True:
                 self.local_pointer = True
             self.track.adapt(data)
-        elif now - self.heartbeat < .8:
+        elif op == "text" and not motion:
+            self._text(data, allowed)
+        elif allowed and not self.text_task:
             self.idle = False
             self.pointer.apply(data, motion)
         elif not motion:
@@ -187,8 +260,11 @@ class Session:
 
     def sample(self) -> dict:
         with self.pointer.lock:
-            info = {"tick": int(time.monotonic() * 1000), "keyboard": self.pointer.keyboard,
+            tick = int(time.monotonic() * 1000)
+            info = {"tick": tick, "keyboard": self.pointer.keyboard,
                     "shortcuts": self.pointer.shortcuts, "middle": True, "batch_text": True,
+                    "local_busy": tick < self.local_until * 1000, "text_ack": self.text_ack,
+                    "frame_ms": self.frame_ms if self.stream else 950,
                     "profile": self.track.profile, "local_pointer": True}
             # New phones only need a starting point. Keep reporting position
             # until an authenticated heartbeat opts out (legacy phones never do).
@@ -227,7 +303,7 @@ class Session:
                     if self.pin != config.mobile_pin.strip():
                         access.revoke()
                         break
-                if (not self.stream and self.command and self.command.readyState == "open"
+                if (not self.stream and not self.rtc_lost and self.command and self.command.readyState == "open"
                         and self.command.bufferedAmount < 4096):
                     self.command.send(json.dumps(self.sample()))
                 await asyncio.sleep(.15)
@@ -236,6 +312,8 @@ class Session:
         finally:
             self.end()
             self.local_guard.stop()
+            if self.text_task:
+                await self.text_task
             if self.indicator:
                 self.indicator.close()
             try:

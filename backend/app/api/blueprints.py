@@ -8,6 +8,25 @@ from app.models import DataPoolCreate, WorkflowCreate, WorkflowSettings, Workflo
 router = APIRouter(prefix="/api/blueprints", tags=["blueprints"])
 
 
+_DEFAULT_SETTINGS = {
+    "human_like": True,
+    "mouse_speed": 1.0,
+    "default_delay_ms": 200,
+    "screenshot_on_error": True,
+    "show_hud": True,
+    "failsafe_corner": True,
+    "timeout_sec": 300,
+    "browser_mode": 'cdp',
+    "cdp_url": 'http://127.0.0.1:9222',
+    "browser_channel": 'chrome',
+    "headless": False,
+}
+
+
+def _step(step_id: str, kind: str, name: str, params: dict[str, Any], **options: Any) -> dict[str, Any]:
+    return {"id": step_id, "name": name, "type": kind, "params": params, **options}
+
+
 STANDARD_BLUEPRINTS: list[dict[str, Any]] = [
     {
         "id": "bp_web_login_remote_assist",
@@ -39,50 +58,24 @@ STANDARD_BLUEPRINTS: list[dict[str, Any]] = [
                 "target_url": "https://example.com/login",
                 "username": "admin@company.com",
             },
-            "settings": {
-                "human_like": True,
-                "mouse_speed": 1.1,
-                "default_delay_ms": 180,
-                "screenshot_on_error": True,
-                "show_hud": True,
-                "failsafe_corner": True,
-                "timeout_sec": 300,
-                "browser_mode": "cdp",
-                "cdp_url": "http://127.0.0.1:9222",
-                "browser_channel": "chrome",
-                "headless": False,
-            },
+            "settings": {**_DEFAULT_SETTINGS, "mouse_speed": 1.1, "default_delay_ms": 180},
             "steps": [
-                {
-                    "id": "bp1_s1",
-                    "name": "连接本机 Chrome (CDP 9222)",
-                    "type": "web_connect",
-                    "comment": "优先复用你已经登录或配置好代理的真实 Chrome 浏览器",
-                    "params": {
+                _step("bp1_s1", "web_connect", "连接本机 Chrome (CDP 9222)",
+                    {
                         "mode": "cdp",
                         "cdp_url": "http://127.0.0.1:9222",
                         "channel": "chrome",
                         "headless": False,
                         "profile_name": "default",
                     },
-                },
-                {
-                    "id": "bp1_s2",
-                    "name": "打开目标登录页面",
-                    "type": "web_goto",
-                    "comment": "URL 使用流程变量 {{target_url}}，便于多环境复用",
-                    "params": {
-                        "url": "{{target_url}}",
-                        "wait_until": "domcontentloaded",
-                        "timeout_ms": 30000,
-                    },
-                },
-                {
-                    "id": "bp1_s3",
-                    "name": "填写登录账号",
-                    "type": "web_input",
-                    "comment": "请使用右侧「拾取网页元素」替换为目标站点的账号框选择器",
-                    "params": {
+                    comment="优先复用你已经登录或配置好代理的真实 Chrome 浏览器",
+                ),
+                _step("bp1_s2", "web_goto", "打开目标登录页面",
+                    {"url": "{{target_url}}", "wait_until": "domcontentloaded", "timeout_ms": 30000},
+                    comment="URL 使用流程变量 {{target_url}}，便于多环境复用",
+                ),
+                _step("bp1_s3", "web_input", "填写登录账号",
+                    {
                         "selector": "input[name='username']",
                         "text": "{{username}}",
                         "input_mode": "fill",
@@ -91,13 +84,10 @@ STANDARD_BLUEPRINTS: list[dict[str, Any]] = [
                         "delay_ms": 30,
                         "timeout_ms": 10000,
                     },
-                },
-                {
-                    "id": "bp1_s4",
-                    "name": "填写本地加密密码",
-                    "type": "web_input",
-                    "comment": "在「系统配置 → 加密凭据库」添加 demo_web_password 即可安全注入",
-                    "params": {
+                    comment="请使用右侧「拾取网页元素」替换为目标站点的账号框选择器",
+                ),
+                _step("bp1_s4", "web_input", "填写本地加密密码",
+                    {
                         "selector": "input[type='password']",
                         "text": "{{secret.demo_web_password}}",
                         "input_mode": "fill",
@@ -106,13 +96,10 @@ STANDARD_BLUEPRINTS: list[dict[str, Any]] = [
                         "delay_ms": 30,
                         "timeout_ms": 10000,
                     },
-                },
-                {
-                    "id": "bp1_s5",
-                    "name": "📱 截取验证区发手机并自动反写",
-                    "type": "human_approval",
-                    "comment": "可将截图范围改为网页选择器或框选区域；收到手机回复后自动填入下方输入框",
-                    "params": {
+                    comment="在「系统配置 → 加密凭据库」添加 demo_web_password 即可安全注入",
+                ),
+                _step("bp1_s5", "human_approval", "📱 截取验证区发手机并自动反写",
+                    {
                         "title": "请查看登录验证区域并回复",
                         "prompt": "查看截图中的图形校验或风控提示，在手机回复结果后将自动写入输入框",
                         "approval_type": "text_input",
@@ -129,41 +116,26 @@ STANDARD_BLUEPRINTS: list[dict[str, Any]] = [
                         "timeout_sec": 300,
                         "on_reject": "fail",
                     },
-                },
-                {
-                    "id": "bp1_s6",
-                    "name": "点击登录按钮",
-                    "type": "web_click",
-                    "comment": "支持 CSS / XPath / text=登录 等多种定位方式",
-                    "params": {
+                    comment="可将截图范围改为网页选择器或框选区域；收到手机回复后自动填入下方输入框",
+                ),
+                _step("bp1_s6", "web_click", "点击登录按钮",
+                    {
                         "selector": "button[type='submit']",
                         "button": "left",
                         "clicks": 1,
                         "force": False,
                         "timeout_ms": 10000,
                     },
-                },
-                {
-                    "id": "bp1_s7",
-                    "name": "等待后台首页加载完成",
-                    "type": "web_wait",
-                    "comment": "确认关键导航元素出现，避免页面未就绪导致后续误点",
-                    "params": {
-                        "selector": ".dashboard-header",
-                        "state": "visible",
-                        "timeout_ms": 15000,
-                    },
-                },
-                {
-                    "id": "bp1_s8",
-                    "name": "提取当前登录态并记录日志",
-                    "type": "log_message",
-                    "comment": "验证整个登录闭环完成",
-                    "params": {
-                        "message": "登录成功，远程反馈值：{{client_feedback}}",
-                        "level": "success",
-                    },
-                },
+                    comment="支持 CSS / XPath / text=登录 等多种定位方式",
+                ),
+                _step("bp1_s7", "web_wait", "等待后台首页加载完成",
+                    {"selector": ".dashboard-header", "state": "visible", "timeout_ms": 15000},
+                    comment="确认关键导航元素出现，避免页面未就绪导致后续误点",
+                ),
+                _step("bp1_s8", "log_message", "提取当前登录态并记录日志",
+                    {"message": "登录成功，远程反馈值：{{client_feedback}}", "level": "success"},
+                    comment="验证整个登录闭环完成",
+                ),
             ],
         },
     },
@@ -203,38 +175,19 @@ STANDARD_BLUEPRINTS: list[dict[str, Any]] = [
             "tags": ["标准案例", "数据池", "多段输入"],
             "mode": "steps",
             "variables": {},
-            "settings": {
-                "human_like": True,
-                "mouse_speed": 1.15,
-                "default_delay_ms": 150,
-                "screenshot_on_error": True,
-                "show_hud": True,
-                "failsafe_corner": True,
-                "timeout_sec": 600,
-                "browser_mode": "cdp",
-                "cdp_url": "http://127.0.0.1:9222",
-                "browser_channel": "chrome",
-                "headless": False,
-            },
+            "settings": {**_DEFAULT_SETTINGS, "mouse_speed": 1.15, "default_delay_ms": 150, "timeout_sec": 600},
             "steps": [
-                {
-                    "id": "bp2_s1",
-                    "name": "置顶目标录入软件窗口",
-                    "type": "window_activate",
-                    "comment": "请修改为你的目标客户端窗口标题正则（如 ERP|工单|Chrome）",
-                    "params": {
+                _step("bp2_s1", "window_activate", "置顶目标录入软件窗口",
+                    {
                         "title_pattern": "记事本|Notepad",
                         "process_pattern": "",
                         "timeout_sec": 5,
                         "maximize": False,
                     },
-                },
-                {
-                    "id": "bp2_s2",
-                    "name": "循环消费数据池直至清空",
-                    "type": "loop",
-                    "comment": "上限设为 100，池空后由 pool_pop 自动优雅结束循环",
-                    "params": {
+                    comment="请修改为你的目标客户端窗口标题正则（如 ERP|工单|Chrome）",
+                ),
+                _step("bp2_s2", "loop", "循环消费数据池直至清空",
+                    {
                         "loop_mode": "times",
                         "times": 100,
                         "expression": "",
@@ -242,24 +195,18 @@ STANDARD_BLUEPRINTS: list[dict[str, Any]] = [
                         "item_var": "item",
                         "max_iterations": 100,
                     },
-                    "children": [
-                        {
-                            "id": "bp2_c1",
-                            "name": "📦 取出下一条客户工单数据",
-                            "type": "pool_pop",
-                            "comment": "consume_once 模式取出后立即标记已消费，避免重复录入",
-                            "params": {
+                    comment="上限设为 100，池空后由 pool_pop 自动优雅结束循环",
+                    children=[
+                        _step("bp2_c1", "pool_pop", "📦 取出下一条客户工单数据",
+                            {
                                 "pool_name": "案例_批量工单录入队列",
                                 "save_to": "row",
                                 "on_empty": "skip_remaining",
                             },
-                        },
-                        {
-                            "id": "bp2_c2",
-                            "name": "输入客户名称（Unicode 防乱码）",
-                            "type": "text_input",
-                            "comment": "用右侧「取输入框坐标」定位客户框；中文输入绝不受输入法干扰",
-                            "params": {
+                            comment="consume_once 模式取出后立即标记已消费，避免重复录入",
+                        ),
+                        _step("bp2_c2", "text_input", "输入客户名称（Unicode 防乱码）",
+                            {
                                 "text": "{{row.customer}}",
                                 "mode": "human_unicode",
                                 "click_first": True,
@@ -270,13 +217,10 @@ STANDARD_BLUEPRINTS: list[dict[str, Any]] = [
                                 "char_delay_ms": 20,
                                 "restore_clipboard": True,
                             },
-                        },
-                        {
-                            "id": "bp2_c3",
-                            "name": "写入多段输入框 · 第 1 段（号段前3位）",
-                            "type": "text_input",
-                            "comment": "复合输入框务必开启 click_first 定点并关闭 clear_before 避免误清其他段",
-                            "params": {
+                            comment="用右侧「取输入框坐标」定位客户框；中文输入绝不受输入法干扰",
+                        ),
+                        _step("bp2_c3", "text_input", "写入多段输入框 · 第 1 段（号段前3位）",
+                            {
                                 "text": "{{row.phone_prefix}}",
                                 "mode": "unicode",
                                 "click_first": True,
@@ -287,13 +231,10 @@ STANDARD_BLUEPRINTS: list[dict[str, Any]] = [
                                 "char_delay_ms": 15,
                                 "restore_clipboard": True,
                             },
-                        },
-                        {
-                            "id": "bp2_c4",
-                            "name": "写入多段输入框 · 第 2 段（号段后8位）",
-                            "type": "text_input",
-                            "comment": "精准点击第二段独立坐标，彻底解决焦点回跳第一段的问题",
-                            "params": {
+                            comment="复合输入框务必开启 click_first 定点并关闭 clear_before 避免误清其他段",
+                        ),
+                        _step("bp2_c4", "text_input", "写入多段输入框 · 第 2 段（号段后8位）",
+                            {
                                 "text": "{{row.phone_body}}",
                                 "mode": "unicode",
                                 "click_first": True,
@@ -304,32 +245,24 @@ STANDARD_BLUEPRINTS: list[dict[str, Any]] = [
                                 "char_delay_ms": 15,
                                 "restore_clipboard": True,
                             },
-                        },
-                        {
-                            "id": "bp2_c5",
-                            "name": "回车提交本条工单",
-                            "type": "key_press",
-                            "comment": "也可替换为点击「提交」按钮或 UIA 控件",
-                            "params": {"key": "enter", "count": 1, "hold_ms": 0},
-                        },
-                        {
-                            "id": "bp2_c6",
-                            "name": "拟真随机节流停顿",
-                            "type": "wait",
-                            "comment": "随机 600~1200ms 停顿，降低高频提交触发风控概率",
-                            "params": {"ms": 800, "min_ms": 600, "max_ms": 1200},
-                        },
-                        {
-                            "id": "bp2_c7",
-                            "name": "记录单条录入回执",
-                            "type": "log_message",
-                            "params": {
+                            comment="精准点击第二段独立坐标，彻底解决焦点回跳第一段的问题",
+                        ),
+                        _step("bp2_c5", "key_press", "回车提交本条工单",
+                            {"key": "enter", "count": 1, "hold_ms": 0},
+                            comment="也可替换为点击「提交」按钮或 UIA 控件",
+                        ),
+                        _step("bp2_c6", "wait", "拟真随机节流停顿",
+                            {"ms": 800, "min_ms": 600, "max_ms": 1200},
+                            comment="随机 600~1200ms 停顿，降低高频提交触发风控概率",
+                        ),
+                        _step("bp2_c7", "log_message", "记录单条录入回执",
+                            {
                                 "message": "已完成工单 {{row.order_no}} · 客户 {{row.customer}}",
                                 "level": "success",
                             },
-                        },
+                        ),
                     ],
-                },
+                ),
             ],
         },
     },
@@ -362,89 +295,51 @@ STANDARD_BLUEPRINTS: list[dict[str, Any]] = [
             "variables": {
                 "alert_webhook": "https://open.feishu.cn/open-apis/bot/v2/hook/your-token",
             },
-            "settings": {
-                "human_like": True,
-                "mouse_speed": 1.0,
-                "default_delay_ms": 200,
-                "screenshot_on_error": True,
-                "show_hud": False,
-                "failsafe_corner": True,
-                "timeout_sec": 300,
-                "browser_mode": "cdp",
-                "cdp_url": "http://127.0.0.1:9222",
-                "browser_channel": "chrome",
-                "headless": False,
-            },
+            "settings": {**_DEFAULT_SETTINGS, "show_hud": False},
             "steps": [
-                {
-                    "id": "bp3_s1",
-                    "name": "激活待巡检桌面窗口",
-                    "type": "window_activate",
-                    "comment": "留空则直接巡检当前主屏幕",
-                    "params": {
-                        "title_pattern": "",
-                        "process_pattern": "",
-                        "timeout_sec": 5,
-                        "maximize": False,
+                _step("bp3_s1", "window_activate", "激活待巡检桌面窗口",
+                    {"title_pattern": "", "process_pattern": "", "timeout_sec": 5, "maximize": False},
+                    comment="留空则直接巡检当前主屏幕",
+                ),
+                _step("bp3_s2", "ocr_read", "RapidOCR 提取画面全部文字",
+                    {"window_title": "", "save_to": "screen_text"},
+                    comment="离线识别中英文文字并写入 {{screen_text}}",
+                ),
+                _step("bp3_s3", "condition_if", "判断是否出现异常/告警关键字",
+                    {
+                        "expression": "any(k in str(vars.get('screen_text', '')) for k in ['异常', '失败', '断开', 'Error', 'Timeout'])",
                     },
-                },
-                {
-                    "id": "bp3_s2",
-                    "name": "RapidOCR 提取画面全部文字",
-                    "type": "ocr_read",
-                    "comment": "离线识别中英文文字并写入 {{screen_text}}",
-                    "params": {"window_title": "", "save_to": "screen_text"},
-                },
-                {
-                    "id": "bp3_s3",
-                    "name": "判断是否出现异常/告警关键字",
-                    "type": "condition_if",
-                    "comment": "可自由修改为任意 Python 布尔表达式",
-                    "params": {
-                        "expression": "any(k in str(vars.get('screen_text', '')) for k in ['异常', '失败', '断开', 'Error', 'Timeout'])"
-                    },
-                    "children": [
-                        {
-                            "id": "bp3_t1",
-                            "name": "截取异常现场留档",
-                            "type": "screenshot",
-                            "params": {"window_title": "", "filename": "", "save_to": "alert_shot"},
-                        },
-                        {
-                            "id": "bp3_t2",
-                            "name": "📱 推送异常截图至手机端选择处置方案",
-                            "type": "human_approval",
-                            "comment": "使用 choice 多选模式，在手机上一键决定后续动作",
-                            "params": {
+                    comment="可自由修改为任意 Python 布尔表达式",
+                    children=[
+                        _step("bp3_t1", "screenshot", "截取异常现场留档",
+                            {"window_title": "", "filename": "", "save_to": "alert_shot"},
+                        ),
+                        _step("bp3_t2", "human_approval", "📱 推送异常截图至手机端选择处置方案",
+                            {
                                 "title": "⚠ 巡检发现界面异常，请指示处置",
                                 "prompt": "OCR 检测到异常关键字，请查看现场截图并选择处理方式",
                                 "approval_type": "choice",
                                 "capture_mode": "full_screen",
-                                "options": ["重新尝试刷新", "人工已接管", "忽略本次"],
+                                "options": ['重新尝试刷新', '人工已接管', '忽略本次'],
                                 "save_to": "patrol_decision",
                                 "timeout_sec": 300,
                                 "on_reject": "skip_remaining",
                             },
-                        },
-                        {
-                            "id": "bp3_t3",
-                            "name": "记录手机人工决策结果",
-                            "type": "log_message",
-                            "params": {
+                            comment="使用 choice 多选模式，在手机上一键决定后续动作",
+                        ),
+                        _step("bp3_t3", "log_message", "记录手机人工决策结果",
+                            {
                                 "message": "异常已由手机端决策处理：{{patrol_decision}}（截图：{{alert_shot}}）",
                                 "level": "warn",
                             },
-                        },
+                        ),
                     ],
-                    "else_children": [
-                        {
-                            "id": "bp3_e1",
-                            "name": "状态正常 · 记录巡检健康日志",
-                            "type": "log_message",
-                            "params": {"message": "界面巡检正常，未检测到异常关键字", "level": "success"},
-                        }
+                    else_children=[
+                        _step("bp3_e1", "log_message", "状态正常 · 记录巡检健康日志",
+                            {"message": "界面巡检正常，未检测到异常关键字", "level": "success"},
+                        ),
                     ],
-                },
+                ),
             ],
         },
     },
@@ -477,56 +372,31 @@ STANDARD_BLUEPRINTS: list[dict[str, Any]] = [
                 "author": "Runfold",
                 "department": "运营自动化组",
             },
-            "settings": {
-                "human_like": True,
-                "mouse_speed": 1.2,
-                "default_delay_ms": 150,
-                "screenshot_on_error": True,
-                "show_hud": True,
-                "failsafe_corner": True,
-                "timeout_sec": 120,
-                "browser_mode": "cdp",
-                "cdp_url": "http://127.0.0.1:9222",
-                "browser_channel": "chrome",
-                "headless": False,
-            },
+            "settings": {**_DEFAULT_SETTINGS, "mouse_speed": 1.2, "default_delay_ms": 150, "timeout_sec": 120},
             "steps": [
-                {
-                    "id": "bp4_s1",
-                    "name": "生成当日时间戳变量",
-                    "type": "set_var",
-                    "comment": "勾选 Python 表达式即可动态计算日期、拼接字符串或处理数据",
-                    "params": {
+                _step("bp4_s1", "set_var", "生成当日时间戳变量",
+                    {
                         "key": "today_str",
                         "value": "__import__('datetime').datetime.now().strftime('%Y-%m-%d %H:%M')",
                         "is_expression": True,
                     },
-                },
-                {
-                    "id": "bp4_s2",
-                    "name": "启动 Windows 记事本",
-                    "type": "app_launch",
-                    "comment": "支持任意 exe 绝对路径或系统命令",
-                    "params": {"target": "notepad.exe", "args": "", "wait_ms": 900},
-                },
-                {
-                    "id": "bp4_s3",
-                    "name": "等待记事本窗口就绪并置顶",
-                    "type": "window_activate",
-                    "comment": "同时兼容中英文系统标题",
-                    "params": {
+                    comment="勾选 Python 表达式即可动态计算日期、拼接字符串或处理数据",
+                ),
+                _step("bp4_s2", "app_launch", "启动 Windows 记事本",
+                    {"target": "notepad.exe", "args": "", "wait_ms": 900},
+                    comment="支持任意 exe 绝对路径或系统命令",
+                ),
+                _step("bp4_s3", "window_activate", "等待记事本窗口就绪并置顶",
+                    {
                         "title_pattern": "记事本|Notepad",
                         "process_pattern": "Notepad",
                         "timeout_sec": 8,
                         "maximize": False,
                     },
-                },
-                {
-                    "id": "bp4_s4",
-                    "name": "防输入法乱码写入中文日报内容",
-                    "type": "text_input",
-                    "comment": "使用 Win32 KEYEVENTF_UNICODE 引擎，无论当前中英文输入法都 100% 精准",
-                    "params": {
+                    comment="同时兼容中英文系统标题",
+                ),
+                _step("bp4_s4", "text_input", "防输入法乱码写入中文日报内容",
+                    {
                         "text": "【Runfold 数字员工自动日报】\n生成时间：{{today_str}}\n执行角色：{{author}} ({{department}})\n\n1. 今日自动巡检与数据核对全部完成。\n2. 零输入法乱码测试通过，支持随时扩展至 ERP / CRM / 办公软件。\n",
                         "mode": "human_unicode",
                         "click_first": False,
@@ -537,13 +407,11 @@ STANDARD_BLUEPRINTS: list[dict[str, Any]] = [
                         "char_delay_ms": 18,
                         "restore_clipboard": True,
                     },
-                },
-                {
-                    "id": "bp4_s5",
-                    "name": "输出完成日志",
-                    "type": "log_message",
-                    "params": {"message": "记事本自动化演示执行完毕 ({{today_str}})", "level": "success"},
-                },
+                    comment="使用 Win32 KEYEVENTF_UNICODE 引擎，无论当前中英文输入法都 100% 精准",
+                ),
+                _step("bp4_s5", "log_message", "输出完成日志",
+                    {"message": "记事本自动化演示执行完毕 ({{today_str}})", "level": "success"},
+                ),
             ],
         },
     },
@@ -581,19 +449,7 @@ STANDARD_BLUEPRINTS: list[dict[str, Any]] = [
                 "target_url": "https://example.com",
                 "output_pool": "案例_脚本采集结果池",
             },
-            "settings": {
-                "human_like": True,
-                "mouse_speed": 1.0,
-                "default_delay_ms": 100,
-                "screenshot_on_error": True,
-                "show_hud": True,
-                "failsafe_corner": True,
-                "timeout_sec": 300,
-                "browser_mode": "persistent",
-                "cdp_url": "http://127.0.0.1:9222",
-                "browser_channel": "chrome",
-                "headless": True,
-            },
+            "settings": {**_DEFAULT_SETTINGS, "default_delay_ms": 100, "browser_mode": "persistent", "headless": True},
             "steps": [],
             "script_code": '''# Runfold 标准动态 Python 数字员工脚本
 # 可用核心 SDK: ctx.web / ctx.pool / ctx.approval / ctx.mouse / ctx.input / ctx.ocr / ctx.ai / ctx.http
@@ -684,19 +540,7 @@ else:
             "tags": ["标准案例", "AI决策", "视觉识图"],
             "mode": "steps",
             "variables": {},
-            "settings": {
-                "human_like": True,
-                "mouse_speed": 1.0,
-                "default_delay_ms": 200,
-                "screenshot_on_error": True,
-                "show_hud": True,
-                "failsafe_corner": True,
-                "timeout_sec": 300,
-                "browser_mode": "cdp",
-                "cdp_url": "http://127.0.0.1:9222",
-                "browser_channel": "chrome",
-                "headless": False,
-            },
+            "settings": {**_DEFAULT_SETTINGS},
             "steps": [
                 {
                     "id": "bp6_s1",

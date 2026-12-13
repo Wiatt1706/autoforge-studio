@@ -176,50 +176,18 @@ export const ScriptModeEditor: React.FC<Props> = ({
       // Live Execution Status Highlight
       const st = stepStates[r.stepId]
       const isRunning = activeRunningStepId === r.stepId || st?.status === 'running'
-      if (isRunning) {
+      const highlight = isRunning ? 'running'
+        : st?.status === 'error' || st?.status === 'error_paused' ? 'error'
+        : st?.status === 'paused' ? 'paused'
+        : selectedStepId === r.stepId ? 'selected'
+        : hoveredStepId === r.stepId ? 'hovered'
+        : null
+      if (highlight) {
         decos.push({
           range: { startLineNumber: r.startLine, startColumn: 1, endLineNumber: r.endLine, endColumn: 1 },
           options: {
-            className: 'af-code-step-running',
-            linesDecorationsClassName: 'af-code-gutter-running',
-            isWholeLine: true,
-          },
-        })
-      } else if (st?.status === 'error' || st?.status === 'error_paused') {
-        decos.push({
-          range: { startLineNumber: r.startLine, startColumn: 1, endLineNumber: r.endLine, endColumn: 1 },
-          options: {
-            className: 'af-code-step-error',
-            linesDecorationsClassName: 'af-code-gutter-error',
-            isWholeLine: true,
-          },
-        })
-      } else if (st?.status === 'paused') {
-        decos.push({
-          range: { startLineNumber: r.startLine, startColumn: 1, endLineNumber: r.endLine, endColumn: 1 },
-          options: {
-            className: 'af-code-step-paused',
-            linesDecorationsClassName: 'af-code-gutter-paused',
-            isWholeLine: true,
-          },
-        })
-      } else if (selectedStepId === r.stepId) {
-        // Selected step block highlight
-        decos.push({
-          range: { startLineNumber: r.startLine, startColumn: 1, endLineNumber: r.endLine, endColumn: 1 },
-          options: {
-            className: 'af-code-step-selected',
-            linesDecorationsClassName: 'af-code-gutter-selected',
-            isWholeLine: true,
-          },
-        })
-      } else if (hoveredStepId === r.stepId) {
-        // Soft hover-linked glow from Steps Flow
-        decos.push({
-          range: { startLineNumber: r.startLine, startColumn: 1, endLineNumber: r.endLine, endColumn: 1 },
-          options: {
-            className: 'af-code-step-hovered',
-            linesDecorationsClassName: 'af-code-gutter-hovered',
+            className: `af-code-step-${highlight}`,
+            linesDecorationsClassName: `af-code-gutter-${highlight}`,
             isWholeLine: true,
           },
         })

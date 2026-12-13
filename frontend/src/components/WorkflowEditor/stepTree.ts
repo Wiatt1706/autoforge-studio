@@ -10,16 +10,6 @@ export interface StepLocation {
   index: number
 }
 
-export interface FlowMetrics {
-  total: number
-  actions: number
-  containers: number
-  waits: number
-  aux: number
-  breakpoints: number
-  disabled: number
-}
-
 export interface CodeStepRange {
   stepId: string
   headerLine: number
@@ -82,13 +72,7 @@ export function updateStepInTree(
 }
 
 export function deleteStepInTree(steps: WorkflowStep[], targetId: string): WorkflowStep[] {
-  return steps
-    .filter((s) => s.id !== targetId)
-    .map((s) => ({
-      ...s,
-      children: s.children?.length ? deleteStepInTree(s.children, targetId) : [],
-      else_children: s.else_children?.length ? deleteStepInTree(s.else_children, targetId) : [],
-    }))
+  return deleteManyStepsInTree(steps, new Set([targetId]))
 }
 
 export function deleteManyStepsInTree(steps: WorkflowStep[], idSet: Set<string>): WorkflowStep[] {
@@ -101,18 +85,28 @@ export function deleteManyStepsInTree(steps: WorkflowStep[], idSet: Set<string>)
     }))
 }
 
-/** 收集树中全部步骤 id（含任意嵌套层级），用于全选 */
-export function collectAllStepIds(steps: WorkflowStep[]): string[] {
-  const ids: string[] = []
-  const walk = (list: WorkflowStep[]) => {
-    for (const s of list) {
-      ids.push(s.id)
-      if (s.children?.length) walk(s.children)
-      if (s.else_children?.length) walk(s.else_children)
-    }
+/** Visit both branches in document order. Return false to skip an entire subtree. */
+function visitSteps(steps: WorkflowStep[], visit: (step: WorkflowStep) => boolean | void): number {
+  let count = 0
+  for (const step of steps) {
+    count++
+    if (visit(step) === false) continue
+    if (step.children?.length) count += visitSteps(step.children, visit)
+    if (step.else_children?.length) count += visitSteps(step.else_children, visit)
   }
-  walk(steps)
+  return count
+}
+
+function collectIds(steps: WorkflowStep[], include: (step: WorkflowStep) => boolean): string[] {
+  const ids: string[] = []
+  visitSteps(steps, step => {
+    if (include(step)) ids.push(step.id)
+  })
   return ids
+}
+
+export function collectAllStepIds(steps: WorkflowStep[]): string[] {
+  return collectIds(steps, () => true)
 }
 
 /** 对树中每个步骤（含任意嵌套层级）应用更新 */
@@ -326,17 +320,11 @@ export function moveStepsToLocation(
   }
   // 文档顺序收集；命中祖先时不再深入，避免父子重复移动
   const picked: WorkflowStep[] = []
-  const walk = (list: WorkflowStep[]) => {
-    for (const s of list) {
-      if (idSet.has(s.id)) {
-        picked.push(s)
-        continue
-      }
-      if (s.children?.length) walk(s.children)
-      if (s.else_children?.length) walk(s.else_children)
-    }
-  }
-  walk(steps)
+  visitSteps(steps, step => {
+    if (!idSet.has(step.id)) return
+    picked.push(step)
+    return false
+  })
   if (picked.length === 0) return steps
 
   // 同列表内移动时修正插入位置（原位置在目标之前的元素被移除后整体前移）
@@ -390,54 +378,11 @@ export function duplicateStepInTree(steps: WorkflowStep[], targetId: string): { 
 }
 
 export function countAllSteps(steps: WorkflowStep[]): number {
-  let total = 0
-  for (const s of steps) {
-    total += 1
-    if (s.children?.length) total += countAllSteps(s.children)
-    if (s.else_children?.length) total += countAllSteps(s.else_children)
-  }
-  return total
-}
-
-export function collectFlowMetrics(steps: WorkflowStep[]): FlowMetrics {
-  const m: FlowMetrics = {
-    total: 0,
-    actions: 0,
-    containers: 0,
-    waits: 0,
-    aux: 0,
-    breakpoints: 0,
-    disabled: 0,
-  }
-  const walk = (list: WorkflowStep[]) => {
-    for (const s of list) {
-      m.total += 1
-      const tier = getStepPresentation(s.type)
-      if (tier === 'action') m.actions += 1
-      else if (tier === 'container') m.containers += 1
-      else if (tier === 'connector') m.waits += 1
-      else m.aux += 1
-      if (s.breakpoint) m.breakpoints += 1
-      if (!s.enabled) m.disabled += 1
-      if (s.children?.length) walk(s.children)
-      if (s.else_children?.length) walk(s.else_children)
-    }
-  }
-  walk(steps)
-  return m
+  return visitSteps(steps, () => {})
 }
 
 export function collectContainerIds(steps: WorkflowStep[]): string[] {
-  const out: string[] = []
-  const walk = (list: WorkflowStep[]) => {
-    for (const s of list) {
-      if (getStepPresentation(s.type) === 'container') out.push(s.id)
-      if (s.children?.length) walk(s.children)
-      if (s.else_children?.length) walk(s.else_children)
-    }
-  }
-  walk(steps)
-  return out
+  return collectIds(steps, step => getStepPresentation(step.type) === 'container')
 }
 
 export function flattenVisibleStepIds(
@@ -446,18 +391,11 @@ export function flattenVisibleStepIds(
   hideWaits: boolean
 ): string[] {
   const out: string[] = []
-  const walk = (list: WorkflowStep[]) => {
-    for (const s of list) {
-      const tier = getStepPresentation(s.type)
-      if (hideWaits && tier === 'connector') continue
-      out.push(s.id)
-      if (tier === 'container' && !collapsedIds.has(s.id)) {
-        if (s.children?.length) walk(s.children)
-        if (s.else_children?.length) walk(s.else_children)
-      }
-    }
-  }
-  walk(steps)
+  visitSteps(steps, step => {
+    const tier = getStepPresentation(step.type)
+    if (!hideWaits || tier !== 'connector') out.push(step.id)
+    return tier === 'container' && !collapsedIds.has(step.id)
+  })
   return out
 }
 
@@ -699,50 +637,26 @@ export interface FoldedChildSummary {
 }
 
 export function collectFoldedSummary(step: WorkflowStep): FoldedChildSummary {
-  const thenList = step.children || []
-  const elseList = step.else_children || []
-  const thenCount = countAllSteps(thenList)
-  const elseCount = countAllSteps(elseList)
   let nestedContainers = 0
   const dotColors: string[] = []
-
-  const walk = (list: WorkflowStep[]) => {
-    for (const s of list) {
-      const tier = getStepPresentation(s.type)
-      if (tier === 'container') nestedContainers += 1
-      if (tier !== 'connector' && dotColors.length < 6) {
-        dotColors.push(getStepAccent(s.type).railHex)
-      }
-      if (s.children?.length) walk(s.children)
-      if (s.else_children?.length) walk(s.else_children)
-    }
+  const summarize = (step: WorkflowStep) => {
+    const tier = getStepPresentation(step.type)
+    if (tier === 'container') nestedContainers++
+    if (tier !== 'connector' && dotColors.length < 6) dotColors.push(getStepAccent(step.type).railHex)
   }
-  walk(thenList)
-  walk(elseList)
-
-  return {
-    total: thenCount + elseCount,
-    thenCount,
-    elseCount,
-    nestedContainers,
-    dotColors,
-  }
+  const thenCount = visitSteps(step.children || [], summarize)
+  const elseCount = visitSteps(step.else_children || [], summarize)
+  return { total: thenCount + elseCount, thenCount, elseCount, nestedContainers, dotColors }
 }
 
 export function countWorkflowReferences(workflows: Workflow[]): Record<string, number> {
   const counts: Record<string, number> = {}
-  const walk = (steps: WorkflowStep[]) => {
-    for (const s of steps) {
-      if (s.type === 'call_workflow' && s.params?.workflow_id) {
-        const wid = String(s.params.workflow_id)
-        counts[wid] = (counts[wid] || 0) + 1
-      }
-      if (s.children?.length) walk(s.children)
-      if (s.else_children?.length) walk(s.else_children)
-    }
-  }
   for (const wf of workflows) {
-    walk(wf.steps || [])
+    visitSteps(wf.steps || [], step => {
+      if (step.type !== 'call_workflow' || !step.params?.workflow_id) return
+      const id = String(step.params.workflow_id)
+      counts[id] = (counts[id] || 0) + 1
+    })
   }
   return counts
 }

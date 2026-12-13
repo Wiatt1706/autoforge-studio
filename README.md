@@ -68,12 +68,15 @@ Runfold可以录制 Windows 桌面和网页操作，提取数据，编辑步骤�
 
 ## 目录结构（精简清晰）
 
+[源码导航与回归命令](AGENTS.md) 按功能列出前端、接口和执行引擎的入口。
+
 ```text
 runfold/
 ├── 启动_Runfold.bat    # 一键启动入口（自动适配 Python 3.10 ~ 3.14+）
 ├── backend/              # FastAPI 引擎、Win32 录制/回放、OCR/视觉、Playwright
 ├── frontend/             # React + shadcn/ui + Tailwind 桌面控制台与手机 PWA
 ├── mobile-app/           # Capacitor 手机原生外壳，复用 frontend/dist
+├── cloud-relay/          # 跨网中继服务
 ├── packaging/            # PyInstaller & Inno Setup 商业级打包配置
 ├── scripts/              # 启动脚本、CDP 浏览器脚本与发布脚本
 └── docs/                 # 发布与运维文档

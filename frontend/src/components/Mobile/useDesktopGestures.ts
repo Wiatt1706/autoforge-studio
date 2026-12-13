@@ -1,4 +1,5 @@
 import { useRef, useState, type PointerEvent } from 'react'
+import { mouseArea } from './useDesktopPointer'
 
 type Point = { x:number; y:number }
 type Part = 'left'|'right'|'pad'|'wheel'|'fine'
@@ -6,14 +7,17 @@ type Mode = 'direct'|'pan'|'point'|'hold'|'fine'|'wheel'|'pinch'|'toggle'|'left'
 type Contact = {
   id:number; target:Element; mode:Mode; part?:Part; start:Point; last:Point; origin:Point; moved:boolean; time:number
   pending?:Point
+  bounds?:DOMRect
+  edge?:Point & {at:number}
+  viewOnly?:boolean
   second?:{id:number; last:Point; distance:number; anchor:Point; offset:Point; zoom:number}
 }
 type Options = {
-  live:boolean; zoom:number; pan:Point; width:number; height:number
+  live:boolean; canView:boolean; zoom:number; pan:Point; width:number; height:number
   viewWidth:number; viewHeight:number; precision:boolean; pinCursor:boolean; aimOnly:boolean; point:()=>Point; fresh:()=>boolean
   send:(op:string, extra?:object)=>boolean; press:(right?:boolean)=>boolean
   togglePrecision:()=>void; middleClick:()=>void
-  grip:(active:boolean)=>void; move:(pt:Point)=>void; view:(zoom:number, pan:Point)=>void
+  assist:boolean; move:(pt:Point,pan?:Point)=>void; view:(zoom:number, pan:Point)=>void
 }
 const clamp=(v:number)=>Math.max(0,Math.min(1,v))
 const xy=(e:PointerEvent)=>({x:e.clientX,y:e.clientY})
@@ -24,6 +28,31 @@ const picture=(stage:Element)=>stage.firstElementChild!.getBoundingClientRect()
 const relative=(p:Point,stage:Element)=>{
   const r=picture(stage)
   return {x:clamp((p.x-r.left)/r.width),y:clamp((p.y-r.top)/r.height)}
+}
+
+// Both the thumb and the arrow have to fit. The desktop coordinate stops
+// at the last pixel, but the picture can move past the viewport edge.
+function followEdge(value:number,origin:number,extent:number,view:number,finger:number,
+  delta:number,speed:number,seconds:number,low:number,high:number){
+  const tip=view/2+(value-origin)*extent
+  const direction=Math.sign(delta||speed)
+  const distance=direction>0?Math.min(view-finger,high-tip):Math.min(finger,tip-low)
+  if(!direction||distance>22||(direction>0?value>=1:value<=0))speed=0
+  else if(delta)speed=direction*(100+260*clamp(1-distance/22))
+  const next=clamp(value+speed*seconds/extent)
+  const visible=Math.max(low,Math.min(tip,high))
+  return {value:next,origin:origin+(tip-visible)/extent+(next-value),speed}
+}
+
+function aim(o:Options,p:Point,finger:Point,dx=0,dy=0,edge?:Contact['edge'],seconds=0){
+  const a=mouseArea(o.viewWidth,o.viewHeight,o.assist)
+  const x=followEdge(p.x,o.pan.x,o.width*o.zoom,o.viewWidth,finger.x,dx,edge?.x||0,seconds,a.left,a.right)
+  const y=followEdge(p.y,o.pan.y,o.height*o.zoom,o.viewHeight,finger.y,dy,edge?.y||0,seconds,a.top,a.bottom)
+  const pan={x:x.origin,y:y.origin}
+  if(x.origin!==o.pan.x||y.origin!==o.pan.y)o.view(o.zoom,pan)
+  // Paint against the same projection that React is about to commit.
+  o.move({x:x.value,y:y.value},pan)
+  return {x:x.speed,y:y.speed}
 }
 
 // Track contacts by pointer ID, never by event order. A late pointerup after
@@ -40,13 +69,16 @@ export function useDesktopGestures(options:Options) {
     if(raf.current)cancelAnimationFrame(raf.current)
     raf.current=0
     contact.current=undefined
-    opt.current.grip(false)
     setHint(undefined)
   }
   // Aiming is entirely local until release. A stale picture must stop a
   // real drag immediately, but need not pull a moving finger off its target.
   const aiming=()=>contact.current?.mode==='point'&&contact.current.moved
-  const suspend=()=>{if(!aiming())cancel()}
+  const suspend=()=>{
+    const c=contact.current
+    if(c&&(c.mode==='pan'||c.mode==='pinch'))c.viewOnly=true
+    else if(!aiming())cancel()
+  }
   const cancel=()=>{
     const release=holding()
     clear()
@@ -76,7 +108,8 @@ export function useDesktopGestures(options:Options) {
   }
   function down(e:PointerEvent) {
     const o=opt.current
-    if(!o.live||!o.fresh()||!o.width||!o.height||e.button!==0)return
+    if(!o.canView||!o.width||!o.height||e.button!==0)return
+    const viewOnly=!o.live||!o.fresh()
     const p=xy(e), current=contact.current
     if(current){
       if(current.target!==e.currentTarget || current.id===e.pointerId)return
@@ -85,7 +118,6 @@ export function useDesktopGestures(options:Options) {
       if(raf.current)cancelAnimationFrame(raf.current)
       raf.current=0
       e.currentTarget.setPointerCapture(e.pointerId)
-      o.grip(false)
       current.mode='pinch'
       current.start=midpoint(current.last,p)
       // With the floating mouse visible, zoom about its tip. In direct touch
@@ -102,16 +134,16 @@ export function useDesktopGestures(options:Options) {
     e.currentTarget.setPointerCapture(e.pointerId)
     // Capture on the fixed stage, never on a button that moves under the finger.
     const part=(e.target as Element).closest<HTMLElement>('[data-part]')?.dataset.part as Part|undefined
-    const mode:Mode=part==='pad'?(o.precision?'fine':'point'):
+    const mode:Mode=viewOnly?'pan':part==='pad'?(o.precision?'fine':'point'):
       part==='fine'?'toggle':part??((o.zoom>1||e.pointerType==='touch')?'pan':'direct')
     if(mode==='direct'){
       const r=picture(e.currentTarget)
       if(p.x<r.left||p.x>r.right||p.y<r.top||p.y>r.bottom)return
     }
-    const c:Contact={id:e.pointerId,target:e.currentTarget,mode,part,start:p,last:p,
+    const c:Contact={id:e.pointerId,target:e.currentTarget,mode,part,viewOnly,start:p,last:p,
       origin:mode==='pan'?o.pan:o.point(),moved:false,time:e.timeStamp}
+    if(part)c.bounds=e.currentTarget.getBoundingClientRect()
     contact.current=c
-    if(part==='pad'||part==='left'||part==='right')o.grip(true)
     if(mode==='fine')press(c,'fine')
     else if(mode==='point'||mode==='left'||mode==='right'){
       if(mode!=='point')setHint(mode)
@@ -140,7 +172,11 @@ export function useDesktopGestures(options:Options) {
   function update(e:PointerEvent,final=false) {
     const c=contact.current, o=opt.current
     if(!c || (e.pointerId!==c.id && e.pointerId!==c.second?.id))return
-    if(!aiming()&&(!o.live || !o.fresh())){cancel();return}
+    if(!o.canView){cancel();return}
+    if(!aiming()&&(!o.live||!o.fresh())){
+      if(c.mode!=='pan'&&c.mode!=='pinch'){cancel();return}
+      c.viewOnly=true
+    }
     const p=xy(e)
     if(c.second){
       if(final){
@@ -152,7 +188,7 @@ export function useDesktopGestures(options:Options) {
       else c.second.last=p
       if(!raf.current)raf.current=requestAnimationFrame(()=>{
         raf.current=0
-        if(contact.current===c && opt.current.fresh())twoFinger(c)
+        if(contact.current===c && opt.current.canView)twoFinger(c)
       })
       return
     }
@@ -189,10 +225,10 @@ export function useDesktopGestures(options:Options) {
     }
     if(c.mode==='pan'){
       c.last=p
-      if(c.moved&&o.zoom>1){
+      if(c.moved&&(o.zoom>1||o.aimOnly||c.viewOnly)){
         const pan=()=>{
           raf.current=0
-          if(contact.current===c&&o.fresh())o.view(o.zoom,{
+          if(contact.current===c&&o.canView)o.view(o.zoom,{
             x:c.origin.x-(c.last.x-c.start.x)/(o.width*o.zoom),
             y:c.origin.y-(c.last.y-c.start.y)/(o.height*o.zoom),
           })
@@ -202,12 +238,17 @@ export function useDesktopGestures(options:Options) {
       }
       if(final){
         clear()
-        if(!c.moved && e.timeStamp-c.time<450){
+        if(!c.viewOnly&&!c.moved && e.timeStamp-c.time<450){
           const r=picture(c.target)
           if(p.x>=r.left&&p.x<=r.right&&p.y>=r.top&&p.y<=r.bottom){
-            o.move(relative(p,c.target))
-            if(o.aimOnly&&e.pointerType==='touch')o.send('position')
-            else click()
+            const target=relative(p,c.target)
+            if(o.aimOnly&&e.pointerType==='touch'){
+              aim(o,target,p)
+              o.send('position')
+            }else{
+              o.move(target)
+              click()
+            }
           }
         }
       }
@@ -215,29 +256,27 @@ export function useDesktopGestures(options:Options) {
     }
     // Coalesce high-rate touch events to the display cadence. A pointerup
     // always commits its own coordinates synchronously, even before rAF.
-    const project=(p:Point)=>{
+    const project=(p:Point,now=0)=>{
       const o=opt.current
       if(c.mode==='direct'){
-        o.move(relative(c.moved?p:c.start,c.target))
+        const target=relative(c.moved?p:c.start,c.target)
+        if(final&&o.aimOnly)aim(o,target,p)
+        else o.move(target)
       }else{
         // One CSS pixel of finger travel moves the visible arrow one CSS pixel,
         // at any zoom. Fine dragging is the only intentionally slower mode.
-        const gain=(c.mode==='fine' ? .36 : 1)/o.zoom
+        const gain=c.mode==='fine' ? .36 : 1
         const last=o.point()
-        const next={x:clamp(last.x+(p.x-c.last.x)*gain/o.width),
-          y:clamp(last.y+(p.y-c.last.y)*gain/o.height)}
-        o.move(next)
+        const dx=p.x-c.last.x,dy=p.y-c.last.y
+        const w=o.width*o.zoom,h=o.height*o.zoom
+        const next={x:clamp(last.x+dx*gain/w),y:clamp(last.y+dy*gain/h)}
+        if(c.bounds){
+          const edge=c.edge
+          const seconds=edge&&now?Math.min(.04,Math.max(0,now-edge.at)/1000)*gain:0
+          const speed=aim(o,next,{x:p.x-c.bounds.left,y:p.y-c.bounds.top},dx,dy,edge,seconds)
+          c.edge=now&&(speed.x||speed.y)?{...speed,at:now}:undefined
+        }else o.move(next)
         c.last=p
-        if(o.zoom>1){
-          // Follow the cursor only as it approaches an edge of the zoomed view.
-          const follow=(v:number,origin:number,span:number)=>{
-            const edge=span*.4/o.zoom
-            return Math.max(v-edge,Math.min(v+edge,origin))
-          }
-          const x=follow(next.x,o.pan.x,o.viewWidth/o.width)
-          const y=follow(next.y,o.pan.y,o.viewHeight/o.height)
-          if(x!==o.pan.x||y!==o.pan.y)o.view(o.zoom,{x,y})
-        }
       }
     }
     if(final){
@@ -248,12 +287,16 @@ export function useDesktopGestures(options:Options) {
       else o.send('position')
     }else{
       c.pending=p
-      if(!raf.current)raf.current=requestAnimationFrame(()=>{
+      const draw=(now:number)=>{
         raf.current=0
         if(contact.current!==c||!c.pending)return
-        project(c.pending)
+        const active=opt.current.live&&opt.current.fresh()
+        if(!active&&!aiming()){cancel();return}
+        project(c.pending,active?now:0)
         if(holding())opt.current.send('move')
-      })
+        if(c.edge)raf.current=requestAnimationFrame(draw)
+      }
+      if(!raf.current)raf.current=requestAnimationFrame(draw)
     }
   }
   function interrupted(e:PointerEvent) {

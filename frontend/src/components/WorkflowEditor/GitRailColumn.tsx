@@ -70,7 +70,6 @@ export const BranchCurveRail: React.FC<BranchCurveProps> = ({
   railColor,
   activeRails,
   isDashed = false,
-  kind,
 }) => {
   const xFrom = getRailX(fromTrack)
   const xTo = getRailX(toTrack)

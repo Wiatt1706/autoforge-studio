@@ -149,6 +149,7 @@ export async function requestPause(runId:string,code:string,signal:AbortSignal) 
 
 interface PeerLink {
   kind:'rtc'
+  local:boolean
   fallback?:()=>Promise<void>
   pc: RTCPeerConnection
   control: RTCDataChannel
@@ -199,6 +200,7 @@ export async function connectDesktop(code: string, run: ActiveRunInfo | undefine
   const canStream=!!stream && !relayOnly
   let pc:RTCPeerConnection|undefined
   let control:RTCDataChannel|undefined
+  let motion:RTCDataChannel|undefined
   let closing: Promise<void> | null = null
   let switched=false
   const close = () => {
@@ -220,6 +222,7 @@ export async function connectDesktop(code: string, run: ActiveRunInfo | undefine
     if(pc){
       pc.onconnectionstatechange=pc.ontrack=null
       if(control)control.onclose=control.onmessage=null
+      if(motion)motion.onclose=null
     }
     const connection=await desktopStream(nonce,proof,signal)
     signal.throwIfAborted()
@@ -244,8 +247,8 @@ export async function connectDesktop(code: string, run: ActiveRunInfo | undefine
     pc = new RTCPeerConnection({iceServers:servers,bundlePolicy:'max-bundle',
       iceTransportPolicy:relayOnly?'relay':'all'})
     control = pc.createDataChannel('control')
-    const motion = pc.createDataChannel('motion',{ordered:false,maxRetransmits:0})
-    const current:PeerLink={kind:'rtc',pc,control,motion,close}
+    motion = pc.createDataChannel('motion',{ordered:false,maxRetransmits:0})
+    const current:PeerLink={kind:'rtc',pc,control,motion,close,local}
     attach(current)
     pc.addTransceiver('video',{direction:'recvonly'})
     await pc.setLocalDescription(await pc.createOffer())

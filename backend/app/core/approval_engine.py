@@ -4,7 +4,7 @@ import time
 from typing import Any, Callable, Optional
 import httpx
 
-from app.config import APPROVALS_DIR, SERVER_PORT, get_lan_ips
+from app.config import APPROVALS_DIR
 from app.core.vision_engine import capture_to_file
 from app.database import db
 from app.models import ApprovalResolveRequest

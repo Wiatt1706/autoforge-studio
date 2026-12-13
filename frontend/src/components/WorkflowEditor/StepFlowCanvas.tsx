@@ -105,6 +105,18 @@ const DRAG_THRESHOLD = 4
 /** 距上下边缘多少像素内开始自动滚动 */
 const AUTO_SCROLL_EDGE = 72
 const AUTO_SCROLL_MAX = 22
+
+/** Dragging rows and drawing a selection use identical edge scrolling. */
+function scrollAtEdge(container: HTMLElement, cr: DOMRect, y: number) {
+  const top = cr.top + AUTO_SCROLL_EDGE
+  const bottom = cr.bottom - AUTO_SCROLL_EDGE
+  const distance = y < top ? y - top : y > bottom ? y - bottom : 0
+  if (!distance) return false
+  const ratio = Math.min(1, Math.abs(distance) / AUTO_SCROLL_EDGE)
+  const before = container.scrollTop
+  container.scrollTop += Math.sign(distance) * Math.max(2, Math.round(ratio * AUTO_SCROLL_MAX))
+  return container.scrollTop !== before
+}
 /** 悬停折叠容器多久后自动展开，方便把步骤拖进去 */
 const AUTO_EXPAND_DELAY = 550
 
@@ -579,19 +591,7 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
     const { y } = pointerRef.current
     const cr = container.getBoundingClientRect()
 
-    // 贴近上下边缘时自动滚动，速度随距离线性增强
-    let scrolled = false
-    if (y < cr.top + AUTO_SCROLL_EDGE) {
-      const ratio = Math.min(1, (cr.top + AUTO_SCROLL_EDGE - y) / AUTO_SCROLL_EDGE)
-      const before = container.scrollTop
-      container.scrollTop = before - Math.max(2, Math.round(ratio * AUTO_SCROLL_MAX))
-      scrolled = container.scrollTop !== before
-    } else if (y > cr.bottom - AUTO_SCROLL_EDGE) {
-      const ratio = Math.min(1, (y - (cr.bottom - AUTO_SCROLL_EDGE)) / AUTO_SCROLL_EDGE)
-      const before = container.scrollTop
-      container.scrollTop = before + Math.max(2, Math.round(ratio * AUTO_SCROLL_MAX))
-      scrolled = container.scrollTop !== before
-    }
+    const scrolled = scrollAtEdge(container, cr, y)
 
     const target = resolveDropIndicator(y)
     if ((target?.key ?? null) !== (lastTargetRef.current?.key ?? null)) {
@@ -825,19 +825,7 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
     const cr = container.getBoundingClientRect()
     const { y } = marqueePointerRef.current
 
-    // 贴近上下边缘时自动滚动，速度随距离线性增强
-    let scrolled = false
-    if (y < cr.top + AUTO_SCROLL_EDGE) {
-      const ratio = Math.min(1, (cr.top + AUTO_SCROLL_EDGE - y) / AUTO_SCROLL_EDGE)
-      const before = container.scrollTop
-      container.scrollTop = before - Math.max(2, Math.round(ratio * AUTO_SCROLL_MAX))
-      scrolled = container.scrollTop !== before
-    } else if (y > cr.bottom - AUTO_SCROLL_EDGE) {
-      const ratio = Math.min(1, (y - (cr.bottom - AUTO_SCROLL_EDGE)) / AUTO_SCROLL_EDGE)
-      const before = container.scrollTop
-      container.scrollTop = before + Math.max(2, Math.round(ratio * AUTO_SCROLL_MAX))
-      scrolled = container.scrollTop !== before
-    }
+    const scrolled = scrollAtEdge(container, cr, y)
 
     syncMarqueeBox()
     // 仍在边缘且还能继续滚动时保持帧循环，选框随内容一起延伸

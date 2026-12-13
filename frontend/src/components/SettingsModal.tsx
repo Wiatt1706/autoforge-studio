@@ -2,7 +2,6 @@ import { t as tr } from '../locale'
 import * as Dialog from '@radix-ui/react-dialog'
 import React, { useEffect, useMemo, useState } from 'react'
 import {
-  Shield,
   KeyRound,
   Plus,
   Trash2,

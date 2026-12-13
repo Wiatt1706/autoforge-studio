@@ -11,6 +11,18 @@ const step = (id, type = 'wait') => ({ id, type, params: {}, children: [], else_
 const branch = { ...step('if', 'condition_if'), children: [step('a')], else_children: [step('b')] }
 const steps = [branch, step('end')]
 
+test('folding only affects visibility, both branches contribute to totals and references', () => {
+  assert.deepEqual(tree.collectAllStepIds(steps), ['if', 'a', 'b', 'end'])
+  assert.deepEqual(tree.collectContainerIds(steps), ['if'])
+  assert.deepEqual(tree.flattenVisibleStepIds(steps, new Set(['if']), false), ['if', 'end'])
+  assert.deepEqual(tree.collectFoldedSummary(branch), {
+    total: 2, thenCount: 1, elseCount: 1, nestedContainers: 0, dotColors: [],
+  })
+  const call = id => ({ ...step(id, 'call_workflow'), params: { workflow_id: 'sub' } })
+  const nested = { ...branch, children: [call('x')], else_children: [call('y')] }
+  assert.deepEqual(tree.countWorkflowReferences([{ steps: [nested] }]), { sub: 2 })
+})
+
 test('line numbers include waits and remain stable across folds', () => {
   const numbers = collapsedIds => tree.buildFlattenedFlowRows({
     steps, collapsedIds, expandedSubWfStepIds: new Set(), allWorkflows: [], currentWorkflowId: 'local',

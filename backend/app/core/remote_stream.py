@@ -30,18 +30,37 @@ def _tiles(pixels):
                  for y in range(0, h, _TILE) for x in range(0, w, _TILE))
 
 
-def _bounds(before, after, w, h):
+def _changes(before, after, w, h, atlas):
     columns = (w + _TILE - 1) // _TILE
-    changed = [divmod(i, columns) for i, (a, b) in enumerate(zip(before, after)) if a != b]
+    changed = [i for i, (a, b) in enumerate(zip(before, after)) if a != b]
     if not changed:
         return None
-    rows, cols = zip(*changed)
+    rows, cols = zip(*(divmod(i, columns) for i in changed))
     x, y = min(cols) * _TILE, min(rows) * _TILE
     right = min(w, (max(cols) + 1) * _TILE)
     bottom = min(h, (max(rows) + 1) * _TILE)
-    if (right - x) * (bottom - y) >= w * h * .75:
+    area = (right - x) * (bottom - y)
+    # A blinking caret and a distant clock/overlay should not require
+    # transmitting all the unchanged pixels between them.
+    if atlas and len(changed) * _TILE**2 < area * .45:
+        return changed
+    if area >= w * h * .75:
         return None
     return x, y, right, bottom
+
+
+def _pack_tiles(pixels, indices):
+    columns = (pixels.shape[1] + _TILE - 1) // _TILE
+    stride = min(8, len(indices))
+    rows = (len(indices) + stride - 1) // stride
+    packed = np.zeros((rows * _TILE, stride * _TILE, 3), dtype=np.uint8)
+    for offset, index in enumerate(indices):
+        y, x = divmod(index, columns)
+        tile = pixels[y*_TILE:(y+1)*_TILE, x*_TILE:(x+1)*_TILE]
+        row, col = divmod(offset, stride)
+        dy, dx = row * _TILE, col * _TILE
+        packed[dy:dy+tile.shape[0], dx:dx+tile.shape[1]] = tile
+    return packed
 
 
 class DesktopStream:
@@ -62,6 +81,12 @@ class DesktopStream:
         self._refresh = 0.0
         self._reuse = False
         self._partial = False
+        self._atlas = False
+        self._pipeline = False
+        self._ack_changed = asyncio.Event()
+        self._sent_at = {}
+        self._slow_until = 0.0
+        self._compact = False
         self.capturing = asyncio.Lock()
         self.socket = False
 
@@ -74,7 +99,27 @@ class DesktopStream:
         if type(data.get("frame")) is int and self.ack < data["frame"] <= self.sent:
             self._reuse = data.get("reuse") is True
             self._partial = self._reuse and data.get("partial") is True
+            self._atlas = self._partial and data.get("atlas") is True
+            self._pipeline = self._partial and data.get("pipeline") is True
             self.ack = data["frame"]
+            self._ack_changed.set()
+            # Measure delivery through presentation and acknowledgement on
+            # the PC clock. A slow transfer gets a bounded jitter allowance,
+            # never an extension of mouse holds or delayed motion.
+            sent_at = self._sent_at.get(self.ack)
+            if sent_at is not None:
+                now = time.monotonic()
+                delay = now - sent_at
+                if delay >= .24:
+                    self._slow_until = now + 8
+                slow = now < self._slow_until
+                self.session.input_window = 1.35 if slow else .75
+                self.session.frame_ms = 850 if slow else 550
+            # A slow JPEG can arrive after the input deadline. Honour a
+            # request for a smaller next frame even then, without renewing
+            # the input lease or accepting a late click.
+            if data.get("profile") == "economy":
+                self.session.track.adapt(data)
         self.session.receive(data, False)
 
     def receive(self, packet: bytes):
@@ -103,7 +148,7 @@ class DesktopStream:
                 self.session.end()
                 raise
 
-    def _capture(self, limit: int, quality: int, confirmed, partial: bool):
+    def _capture(self, limit: int, quality: int, confirmed, partial: bool, atlas: bool):
         frame = self.session.screen.read(self.session.size, limit)
         pixels = frame.to_ndarray(format="bgr24")
         fingerprint = (quality, pixels.shape, _tiles(pixels))
@@ -112,8 +157,10 @@ class DesktopStream:
         rect = None
         if partial and confirmed and fingerprint[:2] == confirmed[:2]:
             h, w = pixels.shape[:2]
-            rect = _bounds(confirmed[2], fingerprint[2], w, h)
-            if rect:
+            rect = _changes(confirmed[2], fingerprint[2], w, h, atlas)
+            if isinstance(rect, list):
+                pixels = _pack_tiles(pixels, rect)
+            elif rect:
                 x, y, right, bottom = rect
                 pixels = pixels[y:bottom, x:right]
         ok, jpg = cv2.imencode(".jpg", pixels, [cv2.IMWRITE_JPEG_QUALITY, quality])
@@ -121,12 +168,16 @@ class DesktopStream:
             raise RuntimeError("桌面编码失败")
         return fingerprint, jpg.tobytes(), rect
 
-    async def frame(self) -> bytes:
+    async def frame(self, *, ordered=False) -> bytes:
         async with self.capturing:
             if not self.active():
                 raise PermissionError
             profile = self.session.track.profile
             limit, quality, fps, budget = _PROFILES.get(profile, _PROFILES["balanced"])
+            if not self.session.pointer.held:
+                self._compact = profile == "economy" and time.monotonic() < self._slow_until
+            if self._compact:
+                limit, quality = 720, 58
             if self.session.idle:
                 fps = 5
             gap = max(1 / fps, self._pacing)
@@ -138,11 +189,14 @@ class DesktopStream:
             self.last_frame = time.monotonic()
             try:
                 refresh = self.last_frame >= self._refresh
-                confirmed = self._reuse and self.ack >= self._image and not refresh
+                # Only an ordered WS decoder can use the preceding in-flight
+                # image. A switch to HTTP always requires a confirmed base.
+                chained = ordered and self._pipeline and not self.poll and self.sent-self.ack == 1
+                confirmed = self._reuse and (self.ack >= self._image or chained) and not refresh
                 base = self._image
                 fingerprint, jpg, rect = await self.session.loop.run_in_executor(
                     self.session.pool, self._capture, limit, quality,
-                    self._fingerprint if confirmed else None, self._partial)
+                    self._fingerprint if confirmed else None, self._partial, self._atlas)
             except asyncio.CancelledError:
                 if self.session.closed.is_set():
                     raise PermissionError from None
@@ -161,11 +215,15 @@ class DesktopStream:
             if jpg and not rect:
                 self._refresh = self.last_frame + 20
             info = {**self.session.sample(), "image": self._image, "inline_ack": True,
-                    "partial": True, "profile": profile}
-            if rect:
+                    "partial": True, "atlas": True, "profile": profile}
+            if isinstance(rect, list):
+                info.update(base=base, tiles=rect)
+            elif rect:
                 info.update(base=base, patch=rect[:2])
             meta = json.dumps(info, separators=(",", ":")).encode()
             packet = iv + self.video.encrypt(iv, meta + b"\n" + jpg, None)
+            self._sent_at[self.sent] = time.monotonic()
+            self._sent_at.pop(self.sent-3, None)
             self._pacing = min(.16, len(packet) / budget)
             return packet
 
@@ -175,16 +233,24 @@ class DesktopStream:
                 self.receive(await ws.receive_bytes())
 
         async def send():
-            while self.active():
-                # Keep at most two ordinary frames in flight. A sparse probe
-                # lets a stalled decoder recover without buffering a movie.
-                # Do not send a second full screen while the phone is still
-                # decoding the initial image and negotiating partial updates.
-                pending_image = (self._partial or self.ack == 0) and self._image > self.ack
-                if (pending_image or self.sent - self.ack >= 2) and time.monotonic() - self.last_frame < .42:
-                    await asyncio.sleep(.02)
+            large = 0
+            while self.active() and not self.poll:
+                # Never queue duplicate full screenshots behind a slow
+                # download. A stalled socket is recovered by the HTTP pull.
+                pending = self._image > self.ack and not self._pipeline
+                if pending or large > self.ack or self.sent - self.ack >= 2:
+                    self._ack_changed.clear()
+                    try:
+                        await asyncio.wait_for(self._ack_changed.wait(), timeout=1)
+                    except asyncio.TimeoutError:
+                        pass
                     continue
-                await asyncio.wait_for(ws.send_bytes(await self.frame()), timeout=3)
+                packet = await self.frame(ordered=True)
+                if self.poll:
+                    return
+                if len(packet) > 32 * 1024:
+                    large = self.sent
+                await asyncio.wait_for(ws.send_bytes(packet), timeout=3)
 
         tasks = [asyncio.create_task(receive()), asyncio.create_task(send())]
         try:

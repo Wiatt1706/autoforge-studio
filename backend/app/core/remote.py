@@ -186,6 +186,11 @@ class Pointer:
             self.closed = True
             self._release()
 
+    def interrupt(self) -> None:
+        """End a drag on transport loss without closing the controller's lease."""
+        with self.lock:
+            self._release()
+
     def expire(self, now: float) -> bool:
         with self.lock:
             if self.held and now - self.last_hold > .8:
@@ -199,6 +204,21 @@ class Pointer:
             if (data.get("op") in ("cancel", "up") and type(data.get("gesture")) is int
                     and data["gesture"] == self.gesture and self.held):
                 self._release()
+
+    def reserve_text(self, data: dict) -> bool:
+        """Reserve the reliable sequence before handing text to the input worker."""
+        seq, gesture, text = data.get("seq"), data.get("gesture"), data.get("text")
+        with self.lock:
+            if (self.closed or self.held or not self.keyboard
+                    or type(seq) is not int or seq <= self.seq
+                    or type(gesture) is not int or gesture < self.gesture
+                    or data.get("mode", "auto") not in ("auto", "keys", "paste")
+                    or (data.get("mode") == "paste" and not self.shortcuts)
+                    or not isinstance(text, str) or not 0 < len(text) <= 128
+                    or not all(ch.isprintable() or ch in ("\u200d", "\u00a0") for ch in text)):
+                return False
+            self.seq = seq
+            return True
 
     def _chord(self, modifiers: list, key: str) -> None:
         # One reliable message per shortcut. No modifier remains held between
@@ -239,14 +259,6 @@ class Pointer:
             if op == "chord" and self.shortcuts and not self.held:
                 self.seq = seq
                 self._chord(data.get("modifiers"), data.get("key"))
-                return
-            if op == "text" and self.keyboard and not self.held:
-                text = data.get("text")
-                if (isinstance(text, str) and 0 < len(text) <= 128
-                        and all(ch.isprintable() or ch in ("\u200d", "\u00a0") for ch in text)):
-                    self.seq = seq
-                    for ch in text:
-                        self.engine._send_unicode_char(ch)
                 return
             if op == "key" and self.keyboard and not self.held:
                 key = data.get("key")

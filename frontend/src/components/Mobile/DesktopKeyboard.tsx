@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { ChevronDown, CornerDownLeft, Delete, Grid2X2, SendHorizontal, X } from 'lucide-react'
+import type { useDesktopText } from './useDesktopText'
 
 const modifiers=['Ctrl','Shift','Alt','Win']
 const shortcutsRow=[
@@ -22,24 +23,32 @@ type Props={
   field:RefObject<HTMLInputElement>
   shortcuts:boolean
   batchText:boolean
+  text:ReturnType<typeof useDesktopText>
+  ready:boolean
   close:()=>void
   send:(op:string,extra:object)=>boolean
 }
 
 // Only complete chords enter the reliable channel. The PC releases each key
 // in reverse order, even when the mobile keyboard closes during a shortcut.
-export function DesktopKeyboard({field,shortcuts,batchText,close,send}:Props) {
-  const [draft,setDraft]=useState('')
+export function DesktopKeyboard({field,shortcuts,batchText,text,ready,close,send}:Props) {
+  const {draft,composing,sending,mode,realtime}=text
   const [mods,setMods]=useState<string[]>([])
   const [more,setMore]=useState(false)
   const [warning,setWarning]=useState('')
   const [feedback,setFeedback]=useState('')
-  const composing=useRef(false)
+  const [selecting,setSelecting]=useState(false)
   const timer=useRef(0)
   useEffect(()=>()=>clearTimeout(timer.current),[])
   const armed=mods.length>0
   const focus=()=>field.current?.focus({preventScroll:true})
+  useEffect(()=>{
+    if(!ready||armed||selecting||sending||!draft||!realtime)return
+    const timer=window.setTimeout(()=>text.submit(batchText),220)
+    return ()=>clearTimeout(timer)
+  },[ready,armed,selecting,sending,draft,realtime,batchText,mode])
   function stroke(key:string,selected=mods){
+    if(text.busy()){setWarning('请等待电脑确认文字');return}
     if(composing.current){setWarning('请先完成输入法选词');return}
     const ok=!selected.length&&basic.includes(key)
       ? send('key',{key})
@@ -54,15 +63,8 @@ export function DesktopKeyboard({field,shortcuts,batchText,close,send}:Props) {
   function submit(){
     if(composing.current)return
     if(armed||!draft){stroke('enter');return}
-    let left=draft
-    if(batchText){
-      if(send('text',{text:draft}))left=''
-    }else for(const key of draft){
-      if(!send('key',{key}))break
-      left=left.slice(key.length)
-    }
-    setWarning(left?'连接不稳定，剩余文字未发送':'')
-    setDraft(left)
+    setWarning('')
+    text.submit(batchText)
     focus()
   }
   function arm(mod:string){
@@ -74,6 +76,20 @@ export function DesktopKeyboard({field,shortcuts,batchText,close,send}:Props) {
   }
 
   return <section className="rf-typing" aria-label="电脑键盘">
+    {text.confirmed&&<div className="rf-text-modes" onMouseDown={e=>e.preventDefault()}>
+      <div role="group" aria-label="文字输入方式">
+        {(['auto','keys','paste'] as const).map(method=>
+          <button key={method} type="button" disabled={sending||selecting||(method==='paste'&&!shortcuts)}
+            aria-pressed={mode===method} onClick={()=>{
+              text.setRealtime(false)
+              text.setMode(method)
+              setWarning('')
+              focus()
+            }}>{{auto:'自动',keys:'远程按键',paste:'远程粘贴'}[method]}</button>)}
+      </div>
+      <button type="button" aria-pressed={realtime} disabled={mode==='paste'||selecting}
+        onClick={()=>{text.setRealtime(!realtime);focus()}}>实时输入</button>
+    </div>}
     {shortcuts&&<div className="rf-key-panel" onMouseDown={e=>e.preventDefault()}>
       {more?<div className="rf-key-grid">
         {special.map(([key,label])=><button key={key} onClick={()=>stroke(key)}>{label}</button>)}
@@ -102,12 +118,14 @@ export function DesktopKeyboard({field,shortcuts,batchText,close,send}:Props) {
     </div>
     <form onSubmit={e=>{e.preventDefault();submit()}}>
       <input ref={field} className="rf-type-input" autoComplete="off" autoCapitalize="off" autoCorrect="off"
-        spellCheck={false} enterKeyHint="send" maxLength={128} aria-label="电脑输入"
+        spellCheck={false} enterKeyHint="send" aria-label="电脑输入"
         placeholder={armed?mods.map(s=>s[0].toUpperCase()+s.slice(1)).join(' + ')+' + …':'在电脑当前焦点输入'}
         value={armed?'':draft}
-        onCompositionStart={()=>{composing.current=true}}
+        onCompositionStart={()=>{composing.current=true;setSelecting(true)}}
         onCompositionEnd={e=>{
+          setSelecting(false)
           composing.current=false
+          if(!armed)text.compositionEnd(e.currentTarget.value)
           if(armed && e.data && printable(e.data))stroke(e.data.toLowerCase())
         }}
         onKeyDown={e=>{
@@ -128,17 +146,19 @@ export function DesktopKeyboard({field,shortcuts,batchText,close,send}:Props) {
         onChange={e=>{
           const value=e.target.value
           setWarning('')
-          if(!armed)setDraft(value)
+          if(!armed)text.change(value)
           else if(!composing.current&&printable(value))stroke(value.toLowerCase())
           else if(value&&!composing.current)setWarning('请点上方字母键完成组合')
         }}/>
       {armed?<button type="button" aria-label="取消组合键" onMouseDown={e=>e.preventDefault()} onClick={()=>{setMods([]);setWarning('');focus()}}><X size={18}/></button>:
-        <button className="rf-type-send" type="submit" aria-label="输入" onMouseDown={e=>e.preventDefault()}>
+        <button className="rf-type-send" type="submit" aria-label="输入" disabled={sending||!ready} onMouseDown={e=>e.preventDefault()}>
           {draft?<SendHorizontal size={19}/>:<CornerDownLeft size={19}/>}
         </button>}
       <button type="button" aria-label="收起键盘" onClick={close}><ChevronDown size={20}/></button>
     </form>
-    {warning?<p role="alert">{warning}</p>:armed&&mods.length===1&&mods[0]==='win'?
+    {mode==='paste'&&<p>将覆盖电脑剪贴板，向日葵需开启剪贴板同步</p>}
+    {sending?<output className="rf-key-feedback">等待电脑确认…</output>:
+      warning||text.warning?<p role="alert">{warning||text.warning}</p>:armed&&mods.length===1&&mods[0]==='win'?
       <button className="rf-win-only" onMouseDown={e=>e.preventDefault()} onClick={()=>stroke('win',[])}>单按 Win 打开开始菜单</button>:
       !shortcuts?<p>当前仅授权基础按键，可在电脑「连接手机」中开启组合键</p>:null}
     {feedback&&<output className="rf-key-feedback">{feedback}</output>}

@@ -3,14 +3,31 @@ import { getStoredPin, resolveApiBase } from './connection'
 export type DesktopSample = {
   tick:number; keyboard:boolean; batch_text?:boolean; shortcuts:boolean; middle:boolean; x?:number; y?:number; local_pointer?:boolean; pointer_seq?:number
   image?:number; inline_ack?:boolean; profile?:'clear'|'balanced'|'economy'
-  partial?:boolean; base?:number; patch?:[number,number]
+  partial?:boolean; base?:number; patch?:[number,number]; atlas?:boolean; tiles?:number[]
+  frame_ms?:number; local_busy?:boolean; text_ack?:{seq:number;status:string}
 }
-type Ack={frame:number;tick:number;profile:string;idle:boolean;partial:boolean;local_pointer:boolean}
-type Message={op:string;frame?:number;profile?:string;reuse?:boolean;idle?:boolean;tick?:number;partial?:boolean;auto?:boolean;local_pointer?:boolean}
+type Ack={frame:number;tick:number;profile:string;idle:boolean;partial:boolean;local_pointer:boolean;atlas?:boolean}
+type Message=Partial<Ack>&{op:string;reuse?:boolean;auto?:boolean;pipeline?:boolean}
 type Receive=(bitmap:ImageBitmap|null,data:DesktopSample,network:string,bytes:number)=>void
 type Sign=(...parts:string[])=>Promise<string>
 const encoder=new TextEncoder()
 const decoder=new TextDecoder()
+const tile=128
+function validTiles(image:ImageBitmap,indices:number[],width:number,height:number){
+  const count=Math.ceil(width/tile)*Math.ceil(height/tile)
+  return Array.isArray(indices)&&indices.length>0&&indices.length<=count
+    &&image.width===Math.min(8,indices.length)*tile&&image.height===Math.ceil(indices.length/8)*tile
+    &&indices.every((i,n)=>Number.isInteger(i)&&i>=0&&i<count&&(!n||i>indices[n-1]))
+}
+
+export function drawTiles(ctx:CanvasRenderingContext2D,image:ImageBitmap,indices:number[]){
+  const columns=Math.ceil(ctx.canvas.width/tile)
+  indices.forEach((index,n)=>{
+    // drawImage clips padding from the last desktop row and column.
+    ctx.drawImage(image,n%8*tile,Math.floor(n/8)*tile,tile,tile,
+      index%columns*tile,Math.floor(index/columns)*tile,tile,tile)
+  })
+}
 const derive=async(sign:Sign,label:string,usage:KeyUsage)=>{
   const bytes=Uint8Array.from((await sign(label)).match(/../g)!,s=>parseInt(s,16))
   return crypto.subtle.importKey('raw',bytes,'AES-GCM',false,[usage])
@@ -25,10 +42,11 @@ export async function desktopStream(nonce:string,sign:Sign,signal:AbortSignal) {
   const pin=getStoredPin()
   let ws:WebSocket|undefined
   let closed=false, polling=false, sending=false
-  let index=0, sent=0, received=0, count=0, fps=0, measured=performance.now(), stable=0
-  let profile='clear', lastImage=0, idle=false, inlineAck=false, partial=false, bytes=0
-  let width=0, height=0, slow=0
+  let index=0, sent=0, received=0, count=0, fps=0, measured=0
+  let profile='balanced', lastImage=0, idle=false, inlineAck=false, partial=false, atlas=false, bytes=0
+  let width=0, height=0, slow=0, lastDisplay=0, healthySince=0
   let heartbeat:Ack|undefined
+  let latestAck:Ack|undefined
   let retry=0, timeout=0
   let render:Receive, fail:(msg:string)=>void
   let queue:Message[]=[]
@@ -39,7 +57,7 @@ export async function desktopStream(nonce:string,sign:Sign,signal:AbortSignal) {
     queue=[]
     ws?.close()
   }
-  const discard=()=>{queue=[];heartbeat=undefined}
+  const discard=()=>{queue=[];heartbeat=latestAck=undefined}
   window.addEventListener('offline',discard)
   signal.addEventListener('abort',()=>{
     window.removeEventListener('offline',discard)
@@ -65,8 +83,8 @@ export async function desktopStream(nonce:string,sign:Sign,signal:AbortSignal) {
     }
   }
 
-  async function display(raw:ArrayBuffer){
-    if(closed)return
+  async function display(raw:ArrayBuffer,socket=false){
+    if(closed||(socket&&polling))return
     bytes+=raw.byteLength
     const iv=new Uint8Array(raw,0,12)
     const frame=new DataView(raw).getUint32(8)
@@ -74,17 +92,20 @@ export async function desktopStream(nonce:string,sign:Sign,signal:AbortSignal) {
     const data=await crypto.subtle.decrypt({name:'AES-GCM',iv},video,new Uint8Array(raw,12))
     const split=new Uint8Array(data).indexOf(10)
     const meta:DesktopSample=JSON.parse(decoder.decode(new Uint8Array(data,0,split)))
-    const jpg=data.slice(split+1)
+    const jpg=new Uint8Array(data,split+1)
     // An authenticated no-change packet only validates the exact image
     // already drawn. Missing or out-of-order canvases must stay stale.
-    if(!jpg.byteLength&&(!lastImage||lastImage!==meta.image||meta.patch))return
-    if(meta.patch && (!lastImage||meta.base!==lastImage))return
+    const delta=meta.patch||meta.tiles
+    if(!jpg.byteLength&&(!lastImage||lastImage!==meta.image||delta))return
+    if(delta&&(!lastImage||meta.base!==lastImage))return
     const image=jpg.byteLength?await createImageBitmap(new Blob([jpg],{type:'image/jpeg'})):null
     try{
-      if(closed||frame<=received)return
+      if(closed||(socket&&polling)||frame<=received)return
       // Decrypt and decode are asynchronous. Re-check the exact base at
       // presentation time, including after a WebSocket-to-HTTP switch.
-      if(meta.patch){
+      if(meta.tiles){
+        if(!image||meta.patch||!meta.image||meta.base!==lastImage||!validTiles(image,meta.tiles,width,height))return
+      }else if(meta.patch){
         const [x,y]=meta.patch
         if(!image||!meta.image||meta.base!==lastImage||!Number.isInteger(x)||!Number.isInteger(y)
           ||x<0||y<0||x+image.width>width||y+image.height>height)return
@@ -94,26 +115,37 @@ export async function desktopStream(nonce:string,sign:Sign,signal:AbortSignal) {
       }else if(lastImage!==meta.image)return
       inlineAck=!!meta.inline_ack
       partial=!!meta.partial
+      atlas=partial&&!!meta.atlas
       if(image)lastImage=meta.image||0
       received=frame
       count++
-      const elapsed=performance.now()-measured
-      if(elapsed>=1500){
-        fps=Math.round(1000*count/elapsed)
-        measured=performance.now()
-        count=0
-        if(!idle){
-          // Wait for sustained pressure. A slow connection must not
-          // automatically force the user into the explicit data saver.
-          if(fps<5){
-            stable=0
-            if(++slow>=2)profile='balanced'
-          }else{
+      const now=performance.now()
+      const elapsed=now-measured
+      const gap=now-lastDisplay
+      lastDisplay=now
+      // React before the 550 ms input pause. A single long download can
+      // consume the whole frame budget, even with a good average fps.
+      if(!idle){
+        if(gap>175){
+          healthySince=0
+          if(gap>=360||++slow>=2){
+            profile=gap<360&&profile==='clear'?'balanced':'economy'
             slow=0
-            if(fps>=8 && ++stable>=4)profile='clear'
-            if(fps<8)stable=0
+          }
+        }else{
+          slow=0
+          if(gap>125||meta.profile!==profile)healthySince=0
+          else if(!healthySince)healthySince=now
+          else if(now-healthySince>=6000){
+            profile=profile==='economy'?'balanced':'clear'
+            healthySince=0
           }
         }
+      }
+      if(elapsed>=1500){
+        fps=Math.round(1000*count/elapsed)
+        measured=now
+        count=0
       }
       render(image,meta,(polling?'HTTP':'WebSocket')+' · '+width+'×'+height+(fps?' · '+fps+' fps':''),bytes)
     }finally{image?.close()}
@@ -131,6 +163,7 @@ export async function desktopStream(nonce:string,sign:Sign,signal:AbortSignal) {
       const fields=ack?[String(ack.frame),String(ack.tick),ack.profile,ack.idle?'1':'0']:[]
       if(ack?.partial)fields.push('partial')
       if(ack?.local_pointer)fields.push('local_pointer')
+      if(ack?.atlas)fields.push('atlas')
       const proof=await sign('poll',String(current),...fields)
       if(closed)return
       const raw=await post('frame',JSON.stringify({nonce,index:current,proof,...ack}),'application/json')
@@ -147,6 +180,7 @@ export async function desktopStream(nonce:string,sign:Sign,signal:AbortSignal) {
   function useHttp(){
     if(closed||polling)return
     polling=true
+    heartbeat=latestAck
     clearTimeout(timeout)
     ws?.close()
     void pull()
@@ -157,6 +191,11 @@ export async function desktopStream(nonce:string,sign:Sign,signal:AbortSignal) {
     sending=true
     const batch=queue
     queue=[]
+    // POST /input may overtake the next /frame acknowledgement. Carry
+    // the matching authenticated sample with the command, never re-date it.
+    if(polling&&latestAck&&batch[0].tick===latestAck.tick&&batch[0].op!=='alive'){
+      batch.unshift({op:'alive',reuse:true,...latestAck})
+    }
     const iv=new Uint8Array(12)
     new DataView(iv.buffer).setUint32(8,++sent)
     try{
@@ -183,15 +222,20 @@ export async function desktopStream(nonce:string,sign:Sign,signal:AbortSignal) {
       message.frame=received
       message.reuse=true
       message.partial=partial
+      message.atlas=atlas
+      message.pipeline=!polling
       message.profile=message.auto?profile:message.profile||'balanced'
       if(idle!==!!message.idle){
         idle=!!message.idle
-        count=stable=slow=0
-        measured=performance.now()
+        count=healthySince=slow=0
+        measured=lastDisplay=performance.now()
       }
-      if(polling&&inlineAck&&message.tick){
-        heartbeat={frame:received,tick:message.tick,profile:message.profile,idle,partial,local_pointer:!!message.local_pointer}
-        return true
+      if(inlineAck&&message.tick){
+        latestAck={frame:received,tick:message.tick,profile:message.profile,idle,partial,atlas,local_pointer:!!message.local_pointer}
+        if(polling){
+          heartbeat=latestAck
+          return true
+        }
       }
     }
     if(['hover','move','alive','hold'].includes(op) && queue[queue.length-1]?.op===op)queue.pop()
@@ -204,6 +248,7 @@ export async function desktopStream(nonce:string,sign:Sign,signal:AbortSignal) {
     render=onFrame
     fail=onError
     if(closed)return
+    measured=lastDisplay=performance.now()
     // The deployed cloud relay forwards HTTP, not arbitrary WebSockets.
     if(base.pathname.startsWith('/d/'))return useHttp()
     try{
@@ -214,11 +259,15 @@ export async function desktopStream(nonce:string,sign:Sign,signal:AbortSignal) {
       ws=new WebSocket(url)
       ws.binaryType='arraybuffer'
       ws.onopen=()=>ws?.send(JSON.stringify({nonce,proof}))
+      // Patches can depend on the immediately preceding WS frame. Preserve
+      // wire order across async decrypt/decode as well as presentation.
+      let decoding=Promise.resolve()
       ws.onmessage=event=>{
         clearTimeout(timeout)
         if(!closed&&!polling){
           timeout=window.setTimeout(useHttp,2200)
-          void display(event.data).catch(()=>{if(!closed)fail('桌面画面解码或校验失败')})
+          decoding=decoding.then(()=>display(event.data,true))
+            .catch(()=>{if(!closed&&!polling)fail('桌面画面解码或校验失败')})
         }
       }
       ws.onclose=useHttp

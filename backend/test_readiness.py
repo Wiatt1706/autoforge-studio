@@ -21,8 +21,8 @@ class ReadinessTests(unittest.TestCase):
     def setUp(self):
         self.now = 0.0
         self.enterContext(patch("time.perf_counter", lambda: self.now))
-        self.enterContext(patch("app.core.runner.is_remote_desktop_foreground", return_value=False))
-        self.enterContext(patch("app.core.runner.get_cursor_pos", return_value=(0, 0)))
+        self.enterContext(patch("app.core.step_executor.is_remote_desktop_foreground", return_value=False))
+        self.enterContext(patch("app.core.step_executor.get_cursor_pos", return_value=(0, 0)))
         self.ctx = ExecutionContext("test", {}, {}, Mock(), Mock(), Mock(), WebSession(), Mock(), Mock(), Mock())
         self.ctx.sleep = Mock(side_effect=self.sleep)
         self.runner = WorkflowRunner()
@@ -57,7 +57,7 @@ class ReadinessTests(unittest.TestCase):
             poll_until(self.ctx, 1, probe)
         self.assertEqual(probe.call_count, 2)
 
-    @patch("app.core.runner.find_window")
+    @patch("app.core.step_executor.find_window")
     def test_closed_window_and_templated_title(self, find):
         self.ctx.vars["dialog"] = "加载中"
         find.side_effect = [{"title": "加载中"}, None]
@@ -66,7 +66,7 @@ class ReadinessTests(unittest.TestCase):
         self.assertLess(self.now, 0.1)
         self.assertEqual(find.call_args.kwargs["title_pattern"], "加载中")
 
-    @patch("app.core.runner.find_window", return_value=None)
+    @patch("app.core.step_executor.find_window", return_value=None)
     def test_timeout_cannot_be_extended_by_recorded_pause(self, _find):
         with self.assertRaises(TimeoutError):
             self.smart(WorkflowStep(type="window_activate", params={"title_pattern": "missing"}))
@@ -83,7 +83,7 @@ class ReadinessTests(unittest.TestCase):
         self.assertEqual(self.smart(target)["reason"], "next_step_wait")
         self.assertEqual(self.now, 0.2)
 
-    @patch("app.core.runner.find_window")
+    @patch("app.core.step_executor.find_window")
     def test_matching_text_must_be_in_requested_foreground_window(self, find):
         region = dict(left=200, top=60, width=400, height=100)
         vm = dict(rect=dict(left=250, top=10, width=700, height=600), foreground=True)
@@ -142,6 +142,22 @@ class ReadinessTests(unittest.TestCase):
         self.assertEqual(self.ctx._input_engine.click.call_args_list,
                          [call(100, 100), call(180, 100), call(260, 100)])
         self.assertNotIn(call(0.6), self.ctx.sleep.call_args_list)
+
+    def test_desktop_loop_control_counts_current_item_and_restores_outer_scope(self):
+        self.ctx.vars.update(card_index=12, loop_index=11)
+        for action, expected in (("continue", 3), ("break", 1)):
+            with self.subTest(action=action):
+                grid = self.grid()
+                grid.children = [
+                    WorkflowStep(type="loop_control", params={"action": action}),
+                    WorkflowStep(type="key_press", params={"key": "enter"}),
+                ]
+                result = self.runner._execute_step_core(grid, self.ctx, self.settings, None, 0)
+                self.assertEqual(result, dict(processed=expected, skipped_duplicates=0,
+                                              failed_items=0, filtered_out=0, source_mode="grid_step"))
+                self.assertEqual(self.ctx.vars, dict(card_index=12, loop_index=11))
+                self.assertFalse(self.ctx._card_stack)
+                self.ctx._input_engine.key_press.assert_not_called()
 
     def test_list_readiness_survives_code_export_and_import(self):
         grid = self.grid(after_click_mode="smart", ready_text="第{{card_index}}项", max_wait_ms=3500,

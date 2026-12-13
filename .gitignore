@@ -39,3 +39,4 @@ Thumbs.db
 .vscode/
 .idea/
 *.log
+*.tsbuildinfo

@@ -9,7 +9,6 @@ import {
   Terminal,
   Settings,
   OctagonX,
-  ChevronUp,
   ChevronDown,
   Pause,
   Play,
@@ -26,7 +25,6 @@ import {
 import { api, createEventSocket } from './api/client'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './components/ui/tooltip'
 import { Button } from './components/ui/button'
-import { cn } from './lib/utils'
 import type {
   ApprovalItem,
   BlueprintCase,

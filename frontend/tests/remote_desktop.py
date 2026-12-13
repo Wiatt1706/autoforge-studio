@@ -1,5 +1,6 @@
 """Real browser, HTTP signaling and WebRTC loopback. No desktop capture or OS input."""
 from contextlib import ExitStack
+import asyncio
 import os
 import base64
 import sqlite3
@@ -53,12 +54,16 @@ def check():
             path = Path(os.environ["RUNFOLD_TEST_PREVIEW"])/"studio-sample.png"
             if path.is_file():
                 sample = cv2.imdecode(np.frombuffer(path.read_bytes(),dtype=np.uint8),cv2.IMREAD_COLOR)
+        show_tiles=False
         def capture(_size, _limit):
             if sample is not None:
                 return VideoFrame.from_ndarray(sample,format="bgr24")
             frame = np.zeros((360, 640, 3), dtype=np.uint8)
             frame[:, :, 0] = 130
             frame[:, int(time.monotonic()*30) % 640, :] = 245
+            if show_tiles:
+                frame[:32,:32]=[255,0,255]
+                frame[-32:,-32:]=[255,0,255]
             return VideoFrame.from_ndarray(frame, format="bgr24")
         stack.enter_context(patch.object(media.Screen, "read", side_effect=capture))
         stack.enter_context(patch.object(media, "desktop_size", return_value=(640,360)))
@@ -67,10 +72,27 @@ def check():
             host_cursor[:]=[x,y]
         fake.move_to.side_effect=move_to
         stack.enter_context(patch.object(media, "get_cursor_pos", side_effect=lambda:tuple(host_cursor)))
+        stack.enter_context(patch.object(media, "target_window", return_value=(1, 2)))
+        stack.enter_context(patch("app.core.remote_text.target_window", return_value=(1, 2)))
+        remote_viewer=stack.enter_context(patch("app.core.remote_text.is_remote_desktop_foreground", return_value=False))
+        clipboard=stack.enter_context(patch("app.core.remote_text.set_clipboard_text", return_value=True))
+        virtual_keys=stack.enter_context(patch("app.core.remote_text.user32"))
+        virtual_keys.GetClipboardSequenceNumber.return_value=3
+        virtual_keys.GetKeyState.return_value=0
+        virtual_keys.VkKeyScanW.side_effect=lambda ch:ord(ch.upper())
         stack.enter_context(patch("app.core.remote.InputEngine", return_value=fake))
         stack.enter_context(patch.object(remote.db, "get_global_config", return_value=SimpleNamespace(mobile_pin="123456")))
         stack.enter_context(patch.object(runner,"_dispatch_next_locked"))
         app = FastAPI()
+        frame_delay = 0
+        @app.middleware("http")
+        async def slow_frame_request(request, call_next):
+            if frame_delay and request.url.path == "/api/remote/frame":
+                await asyncio.sleep(frame_delay)
+            if request.url.path == "/api/remote/stream":
+                await asyncio.sleep(.25)
+            return await call_next(request)
+
         app.include_router(remote.router)
         from app.api import runs
         pool = {"id":"sample", "name":"测试池", "mode":"cycle",
@@ -122,7 +144,9 @@ def check():
           const create = RTCPeerConnection.prototype.createDataChannel
           RTCPeerConnection.prototype.createDataChannel=function(...args) {
             window.testPeer=this
-            return create.apply(this,args)
+            const ch=create.apply(this,args)
+            if(args[0]==='control')window.testControl=ch
+            return ch
           }
         }""")
         page.set_default_timeout(8500)
@@ -444,6 +468,27 @@ def check():
         assert abs(after["x"]-tip["x"]-28)<2 and abs(after["y"]-tip["y"]+26)<2,(tip,after)
         assert picture.bounding_box()["height"]>=page.viewport_size["height"]-2
         preview("mouse-overlay")
+        # The thumb reaches the bezel first. A stationary contact must keep
+        # revealing desktop pixels, without generating a hover/click trail.
+        px,py=middle_of(pad)
+        start_cursor=host_cursor.copy()
+        fingers("Start",(px,py))
+        fingers("Move",(385,py))
+        edge_x=picture.bounding_box()["x"]
+        page.wait_for_timeout(280)
+        assert picture.bounding_box()["x"]<edge_x-32
+        assert host_cursor==start_cursor
+        fingers("End")
+        aligned()
+        stopped=picture.bounding_box()["x"]
+        page.wait_for_timeout(220)
+        assert abs(picture.bounding_box()["x"]-stopped)<1
+        assert host_cursor[0]>start_cursor[0] and fake.mouse_down.call_count==4
+        click("更多")
+        click("适应屏幕")
+        click("更多")
+        click("铺满画面")
+        after=aligned()
         saved=middle_of(arrow)
         # Move the phone target near the bottom edge to exercise the dock.
         px,py=middle_of(pad)
@@ -517,16 +562,41 @@ def check():
         assert host_cursor==target and fake.mouse_down.call_count==5
         aligned()
         rect=picture.bounding_box()
+        assert abs(rect["x"])<1,rect
         page.touchscreen.tap(rect["x"]+rect["width"]-3,rect["y"]+rect["height"]-3)
-        aligned()
+        edge_tip=aligned()
+        assert host_cursor[0]>630 and host_cursor[1]>350,host_cursor
         limits=mouse_box.bounding_box()
         assert limits["x"]>=0 and limits["x"]+limits["width"]<=390
+        assert abs(limits["x"]-edge_tip["x"]-3)<1 and abs(limits["y"]-edge_tip["y"]-4)<1
+        assert fake.mouse_down.call_count==5, fake.mock_calls[-8:]
+        # A pinch away from the cursor must keep even a corner target fixed,
+        # along with its grip, including the return through 1x.
+        for start,end in [((140,220),(100,260)),((100,260),(140,220))]:
+            fingers("Start",(start[0],300),(start[1],300))
+            fingers("Move",(end[0],300),(end[1],300))
+            fingers("End")
+            again=aligned()
+            for axis in ("x","y","width","height"):
+                assert abs(again[axis]-edge_tip[axis])<1.5
+                assert abs(mouse_box.bounding_box()[axis]-limits[axis])<1.5
         page.touchscreen.tap(*middle_of(picture))
         aligned()
+        assert fake.mouse_down.call_count==5, fake.mock_calls[-8:]
         touch_session.detach()
         # A long media stall can switch routes while retaining the lease.
         page.locator(".rf-remote-picture video").evaluate("el=>el.pause()")
+        page.wait_for_timeout(690)
+        assert not page.locator(".rf-stale").count(), "brief video jitter with live control should not flap"
         page.get_by_text("画面已过期，暂停输入").wait_for()
+        frozen_cursor=host_cursor.copy()
+        frozen_x=picture.bounding_box()["x"]
+        page.mouse.move(80,210)
+        page.mouse.down()
+        page.mouse.move(155,210,steps=4)
+        page.mouse.up()
+        page.wait_for_timeout(150)
+        assert picture.bounding_box()["x"]>frozen_x+65 and host_cursor==frozen_cursor
         page.locator(".rf-remote-picture canvas:visible").wait_for(timeout=8500)
         page.get_by_text("画面已过期，暂停输入").wait_for(state="hidden",timeout=4500)
         assert remote.access.session is session and session.stream and fake.mouse_down.call_count==5
@@ -603,8 +673,56 @@ def check():
         assert not fake._send_unicode_char.called
         page.get_by_placeholder("在电脑当前焦点输入").fill("文A")
         click("输入")
-        page.wait_for_timeout(200)
+        page.wait_for_function("!document.querySelector('.rf-type-input').value")
         assert fake._send_unicode_char.call_count==2
+        # An interrupted text command is retained and never auto-replayed.
+        fake._send_unicode_char.return_value=False
+        field.fill("保留")
+        click("输入")
+        page.get_by_text("未能完成输入",exact=False).wait_for()
+        assert field.input_value()=="保留"
+        fake._send_unicode_char.return_value=True
+        fake.reset_mock()
+        field.fill("")
+        click("实时输入")
+        field.dispatch_event("compositionstart")
+        field.fill("pin")
+        page.wait_for_timeout(300)
+        assert not fake._send_unicode_char.called
+        field.fill("拼音")
+        field.dispatch_event("compositionend")
+        page.wait_for_function("!document.querySelector('.rf-type-input').value")
+        assert [c.args[0] for c in fake._send_unicode_char.call_args_list]==list("拼音")
+        click("实时输入")
+        field.fill("长"*150)
+        click("输入")
+        page.get_by_text("每次最多输入",exact=False).wait_for()
+        assert len(field.input_value())==150 and fake._send_unicode_char.call_count==2
+        field.fill("")
+        # A matching receipt must not clear characters typed in flight.
+        fake._send_unicode_char.side_effect=lambda ch:time.sleep(.12) or True
+        field.fill("原文")
+        click("输入")
+        field.fill("原文续写")
+        page.wait_for_function("document.querySelector('.rf-type-input').value==='续写'")
+        fake._send_unicode_char.side_effect=None
+        remote_viewer.return_value=True
+        fake.reset_mock()
+        field.fill("a1")
+        click("输入")
+        page.wait_for_function("!document.querySelector('.rf-type-input').value")
+        assert [c.args[0] for c in fake._send_vk_scancode.call_args_list]==[65,65,49,49]
+        field.fill("远程中文")
+        click("输入")
+        page.get_by_text("远程窗口输入中文",exact=False).wait_for()
+        assert field.input_value()=="远程中文" and not clipboard.called
+        click("远程粘贴")
+        click("输入")
+        page.wait_for_function("!document.querySelector('.rf-type-input').value")
+        clipboard.assert_called_once_with("远程中文")
+        assert [c.args[0] for c in fake._send_vk_scancode.call_args_list[4:]]==[162,86,86,162]
+        remote_viewer.return_value=False
+        click("自动")
         fake.reset_mock()
         click("复制 Ctrl+C")
         click("粘贴 Ctrl+V")
@@ -634,6 +752,13 @@ def check():
         page.wait_for_timeout(400)
         assert fake.mouse_down.call_count==fake.mouse_up.call_count==1, fake.mock_calls
         assert abs(fake.move_to.call_args.args[0]-479)<3, fake.mock_calls
+        pc=remote.access.session
+        pc._local_input()
+        page.get_by_text("电脑端正在操作",exact=False).wait_for()
+        assert page.get_by_role("button",name="左键",exact=True).is_disabled()
+        page.get_by_text("电脑端正在操作",exact=False).wait_for(state="hidden")
+        assert remote.access.session is pc and pc.heartbeat
+        print("Local priority, text receipts, IME composition and failed-write draft retention passed")
         # Keep real WebRTC data channels, replacing only the measurements.
         page.evaluate("""() => {
           window.rtt=.24
@@ -708,10 +833,29 @@ def check():
         page.mouse.down()
         page.wait_for_timeout(300)
         assert fake.mouse_down.call_count==5
+        # Closing SCTP during a drag must release the button immediately and
+        # transfer the existing lease without replaying the held gesture.
+        original=remote.access.session
+        page.evaluate("testControl.close()")
+        page.locator(".rf-stale").wait_for()
+        page.wait_for_timeout(300)
+        assert remote.access.session is original and not original.pointer.held
+        page.locator(".rf-remote-picture canvas:visible").wait_for()
+        page.locator(".rf-stale").wait_for(state="hidden")
+        page.mouse.up()
+        assert original.stream and remote.access.session is original
+        assert fake.mouse_down.call_count==fake.mouse_up.call_count==5
+        click("左键")
+        page.wait_for_timeout(250)
+        assert fake.mouse_down.call_count==fake.mouse_up.call_count==6
+        page.locator(".rf-remote-pad").hover()
+        page.mouse.down()
+        page.wait_for_timeout(300)
+        assert fake.mouse_down.call_count==7
         grant("revoke")
         wait_closed()
         page.mouse.up()
-        assert fake.mouse_up.call_count==5
+        assert fake.mouse_up.call_count==7
         page.reload()
         click("扫一扫")
         page.locator('input[type=file]').last.set_input_files({"name":"desktop.png","mimeType":"image/png",
@@ -765,8 +909,14 @@ def check():
                 const img=new Image()
                 img.src=src
                 await img.decode()
+                ctx.imageSmoothingEnabled=false
                 ctx.fillStyle='#fff';ctx.fillRect(125,85,470,470)
                 ctx.drawImage(img,150,110,420,420)
+                // A real camera keeps supplying frames even on a static QR.
+                const refresh=setInterval(()=>{
+                    if(!stream.active){clearInterval(refresh);return}
+                    ctx.drawImage(img,150,110,420,420)
+                },120)
             }
         }""")
         calls=[]
@@ -778,8 +928,12 @@ def check():
         click("扫一扫")
         page.locator(".rf-scan-window[data-active=true]").wait_for()
         preview("scanner-open")
-        with page.expect_navigation(timeout=16000):
-            page.evaluate("src=>window.drawCode(src)",camera)
+        try:
+            with page.expect_navigation(timeout=16000):
+                page.evaluate("src=>window.drawCode(src)",camera)
+        except Exception:
+            print("Scanner active:", page.locator(".rf-scan-window").count(), "pair attempts:", len(calls), errors)
+            raise
         assert calls==["pair"] and remote.access.status()["paired"] and not remote.access.busy
         assert token not in page.evaluate("JSON.stringify(localStorage)")
         page.unroute("**/api/remote/pair")
@@ -826,7 +980,19 @@ def check():
             page.wait_for_timeout(500)
             assert stream.session.local_pointer and "x" not in stream.session.sample()
             assert stream._partial, "signed partial updates must work on WS and HTTP"
+            assert stream._pipeline == use_socket
+            assert stream._atlas
             assert stream.ack>=2 and bool(stream.received)==use_socket,(stream.received,stream.ack)
+            if sample is None:
+                show_tiles=True
+                page.wait_for_function("""()=>{
+                    const c=document.querySelector('.rf-remote-picture canvas')
+                    return [[16,16],[624,344]].every(([x,y])=>{
+                        const [r,g,b]=c.getContext('2d').getImageData(x,y,1,1).data
+                        return r>220 && b>220 && g<50
+                    })
+                }""")
+                show_tiles=False
             # HTTPS acknowledgments travel on the polls, without a separate
             # input request until the user actually issues an input command.
             if use_socket and sample is not None:
@@ -862,6 +1028,29 @@ def check():
             assert [c.args[0] for c in fake.key_down.call_args_list]==["ctrl","c"],fake.mock_calls
             assert stream.received
             click("收起键盘")
+            if not use_socket:
+                frame_delay = .23
+                profile("economy")
+                click("左键")
+                click("键盘")
+                page.get_by_placeholder("在电脑当前焦点输入").fill("弱网A")
+                click("输入")
+                page.wait_for_timeout(650)
+                assert fake.mouse_down.call_count==fake.mouse_up.call_count==1
+                assert [c.args[0] for c in fake._send_unicode_char.call_args_list]==list("弱网A")
+                assert remote.access.session is stream.session
+                click("收起键盘")
+                frame_delay = .65
+                page.wait_for_function("!document.querySelector('.rf-stale')")
+                page.wait_for_timeout(1300)
+                assert stream.session.frame_ms == 850
+                prior=stream.ack
+                for _ in range(17):
+                    page.wait_for_timeout(90)
+                    assert not page.locator(".rf-stale").count()
+                assert stream.ack>prior, "slow but confirmed frames should still advance"
+                frame_delay = 0
+                print("HTTP: automatic downshift, click and text with 230 ms added frame delay passed")
             click("更多")
             click("断开连接")
             wait_closed()

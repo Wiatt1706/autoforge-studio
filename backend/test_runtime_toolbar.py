@@ -7,11 +7,102 @@ import time
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
-from app.core import overlay_ui as ui
+from app.core import overlay_tools as tools, overlay_ui as ui
 from app.core.overlay_tools import RuntimeHUDProcess
 from app.core.runner import ActiveRunHandle, WorkflowRunner
 from app.core.script_sdk import ExecutionContext
 from app.models import WorkflowSettings, WorkflowStep
+
+
+class PickerTests(unittest.TestCase):
+    def test_crop_ignores_tiny_drags_and_maps_reverse_drag_to_virtual_screen(self):
+        from app.core.overlays.pickers import bind_crop_drag, crop_result
+
+        canvas, image, complete = Mock(), Mock(), Mock()
+        origin, drag = (-800, 10), {}
+        bind_crop_drag(canvas, image, origin, drag, (1, 2, 3), complete, badge_top=58)
+        callbacks = dict(call.args for call in canvas.bind.call_args_list)
+        for x, y in [(49, 69), (10, 20)]:
+            complete.assert_not_called()
+            callbacks["<ButtonPress-1>"](Mock(x=50, y=70))
+            callbacks["<ButtonRelease-1>"](Mock(x=x, y=y))
+        complete.assert_called_once_with()
+        image.crop.return_value.size = (40, 50)
+        result = crop_result(image, origin, drag, "")
+        image.crop.assert_called_once_with((10, 20, 50, 70))
+        self.assertEqual(result["region"], {"left": -790, "top": 30, "width": 40, "height": 50})
+
+    def setUp(self):
+        self.enterContext(patch.object(tools, "_prepare_window_for_pick", return_value=([17], 28, "窗口")))
+        self.restore = self.enterContext(patch.object(tools, "_restore_after_pick"))
+        self.launch = self.enterContext(patch.object(tools.subprocess, "Popen"))
+        self.proc = self.launch.return_value
+        self.proc.pid = 777
+        self.proc.returncode = 0
+
+    def test_picker_protocol(self):
+        for fn, args, timeout in (
+            (tools.run_pick_point_subprocess, ["pick_point"], 120),
+            (tools.run_pick_control_subprocess, ["pick_control", "28", "窗口"], 120),
+            (tools.run_pick_list_subprocess, ["pick_list", "28", "窗口"], 180),
+            (tools.run_crop_region_subprocess, ["crop_region", "模板"], 120),
+        ):
+            with self.subTest(mode=args[0]):
+                self.proc.communicate.return_value = ('log\n{"ok": true}\n\n', '')
+                self.assertEqual(fn(save_name="模板") if args[0] == "crop_region" else fn(), {"ok": True})
+                self.assertEqual(self.launch.call_args.args[0], tools._overlay_cmd(*args))
+                self.proc.communicate.assert_called_with(timeout=timeout)
+                self.restore.assert_called_with([17])
+                self.assertNotIn(777, tools.get_active_overlay_pids())
+
+    def test_cancel_and_failure_restore_the_studio(self):
+        self.proc.communicate.return_value = ("", "")
+        self.assertEqual(tools.run_pick_point_subprocess(), {"cancelled": True})
+        self.proc.communicate.side_effect = tools.subprocess.TimeoutExpired("picker", 1)
+        with self.assertRaises(tools.subprocess.TimeoutExpired):
+            tools.run_pick_control_subprocess(timeout=1)
+        self.assertNotIn(777, tools.get_active_overlay_pids())
+        self.launch.side_effect = OSError()
+        with self.assertRaises(OSError):
+            tools.run_pick_list_subprocess()
+        self.assertEqual(self.restore.call_count, 3)
+
+    def test_picker_cli_creates_canvas_and_uses_virtual_screen_coordinates(self):
+        from app.core.overlays import pickers
+
+        screen = Mock()
+        screen.getpixel.return_value = (1, 2, 255)
+        self.enterContext(patch.object(pickers, "capture_virtual_screen", return_value=(screen, -800, 10, 1600, 900)))
+        self.enterContext(patch.object(pickers, "ensure_dpi_aware"))
+        self.enterContext(patch("tkinter.Tk"))
+        self.enterContext(patch("tkinter.Canvas"))
+        self.enterContext(patch("PIL.ImageEnhance.Brightness"))
+        photo = self.enterContext(patch("PIL.ImageTk.PhotoImage"))
+        self.enterContext(patch("app.core.window_engine.get_window_at_point", return_value=None))
+        uia = self.enterContext(patch("app.core.window_engine.UIAEngine")).return_value
+        uia.control_from_point.return_value = {}
+        uia.snapshot_control_tree.return_value = [dict(parent=-1, index=0)]
+        output = self.enterContext(patch("builtins.print"))
+
+        def select(root, canvas, cancel, on_key=None):
+            self.assertIs(canvas.background_image, photo.return_value)
+            if mode in ("pick_point", "pick_control"):
+                callbacks = dict(c.args for c in canvas.bind.call_args_list)
+                callbacks["<Button-1>"](Mock(x=120, y=35))
+            else:
+                cancel()
+
+        self.enterContext(patch.object(pickers, "_run_selection", side_effect=select))
+        for mode in ("pick_point", "pick_control", "pick_list", "crop_region"):
+            with self.subTest(mode=mode):
+                tools.run_overlay_cli([mode, "28", "窗口"])
+                result = json.loads(output.call_args.args[0])
+                if mode in ("pick_point", "pick_control"):
+                    self.assertEqual((result["x"], result["y"]), (-680, 45))
+                    self.assertEqual(result.get("hex"), "#0102FF" if mode == "pick_point" else None)
+                else:
+                    self.assertEqual(result, {"cancelled": True})
+        self.assertEqual(photo.call_count, 4)
 
 
 class RuntimeToolbarTests(unittest.TestCase):

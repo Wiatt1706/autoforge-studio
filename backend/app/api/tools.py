@@ -1121,6 +1121,52 @@ def _rect_from_hit(h: dict[str, Any]) -> dict[str, int]:
     return {"left": cx - 16, "top": cy - 10, "width": 32, "height": 20}
 
 
+def _preview_desktop_hits(
+    req: ListPreviewReq, mode: str, hits: list[dict[str, Any]], fspec: dict[str, Any],
+) -> dict[str, Any]:
+    items = []
+    for index, hit in enumerate(hits):
+        text = "" if mode == "image_items" else hit.get("text", "")
+        item = {"index": index, "text": text, "cx": hit.get("cx"), "cy": hit.get("cy"), "rect": _rect_from_hit(hit)}
+        if mode == "uia_items":
+            for key in ("text", "name", "automation_id", "control_type", "class_name"):
+                item[key] = hit.get(key) or ""
+        items.append(item)
+
+    passed, rejected = split_items(items, fspec)
+    # The preview and highlight must agree even when two rows have identical text.
+    passed_indices = {item["index"] for item in passed}
+    for item in items:
+        item["pass"] = item["index"] in passed_indices
+    highlighted = req.highlight and bool(items)
+    if highlighted:
+        run_highlight_rects_async(
+            rects=[{"rect": item["rect"], "pass": item["pass"]} for item in items],
+            duration_ms=req.highlight_ms,
+            title=req.window_title or ("桌面窗口" if mode == "uia_items" else "屏幕"),
+        )
+
+    samples = []
+    for i, item in enumerate(passed[:6], 1):
+        label = item["text"]
+        if mode == "uia_items":
+            label = (label or item["control_type"])[:36]
+        elif mode == "image_items":
+            label = f"卡片 #{i}"
+        samples.append(f"{label} ({item['cx']},{item['cy']})")
+    return {
+        "ok": True,
+        "count": len(items),
+        "pass_count": len(passed),
+        "filtered_count": len(rejected),
+        "samples": samples,
+        "first_xy": [passed[0]["cx"], passed[0]["cy"]] if passed else None,
+        "items": items[:40],
+        "highlighted": highlighted,
+        "filter_desc": describe_filter(fspec),
+    }
+
+
 @router.post("/list/preview")
 def preview_list_items(req: ListPreviewReq):
     """
@@ -1142,40 +1188,7 @@ def preview_list_items(req: ListPreviewReq):
                 container=req.uia_container,
                 size=req.uia_size,
             )
-            items = [
-                {
-                    "index": i,
-                    "text": h.get("text") or "",
-                    "name": h.get("name") or "",
-                    "automation_id": h.get("automation_id") or "",
-                    "control_type": h.get("control_type") or "",
-                    "class_name": h.get("class_name") or "",
-                    "cx": h.get("cx"),
-                    "cy": h.get("cy"),
-                    "rect": _rect_from_hit(h),
-                }
-                for i, h in enumerate(hits)
-            ]
-            passed, rejected = split_items(items, fspec)
-            highlighted = False
-            if req.highlight and items:
-                run_highlight_rects_async(
-                    rects=[{"rect": it["rect"], "pass": it in passed} for it in items],
-                    duration_ms=req.highlight_ms,
-                    title=req.window_title or "桌面窗口",
-                )
-                highlighted = True
-            return {
-                "ok": True,
-                "count": len(items),
-                "pass_count": len(passed),
-                "filtered_count": len(rejected),
-                "samples": [f"{(it['text'] or it['control_type'])[:36]} ({it['cx']},{it['cy']})" for it in passed[:6]],
-                "first_xy": [passed[0]["cx"], passed[0]["cy"]] if passed else None,
-                "items": [{**it, "pass": it in passed} for it in items[:40]],
-                "highlighted": highlighted,
-                "filter_desc": describe_filter(fspec),
-            }
+            return _preview_desktop_hits(req, mode, hits, fspec)
 
         # ── browser DOM ────────────────────────────────────────────────────────────────
         if mode == "web_cards":
@@ -1244,30 +1257,7 @@ def preview_list_items(req: ListPreviewReq):
                 window_title=req.window_title,
                 exact=req.exact,
             )
-            items = [
-                {"index": i, "text": h.get("text", ""), "cx": h.get("cx"), "cy": h.get("cy"), "rect": _rect_from_hit(h)}
-                for i, h in enumerate(hits)
-            ]
-            passed, rejected = split_items(items, fspec)
-            highlighted = False
-            if req.highlight and items:
-                run_highlight_rects_async(
-                    rects=[{"rect": it["rect"], "pass": it in passed} for it in items],
-                    duration_ms=req.highlight_ms,
-                    title=req.window_title or "屏幕",
-                )
-                highlighted = True
-            return {
-                "ok": True,
-                "count": len(items),
-                "pass_count": len(passed),
-                "filtered_count": len(rejected),
-                "samples": [f"{it['text']} ({it['cx']},{it['cy']})" for it in passed[:6]],
-                "first_xy": [passed[0]["cx"], passed[0]["cy"]] if passed else None,
-                "items": [{**it, "pass": it in passed} for it in items[:40]],
-                "highlighted": highlighted,
-                "filter_desc": describe_filter(fspec),
-            }
+            return _preview_desktop_hits(req, mode, hits, fspec)
 
         # ── image template items ───────────────────────────────────────────────────────
         if mode == "image_items":
@@ -1280,30 +1270,7 @@ def preview_list_items(req: ListPreviewReq):
                 window_title=req.window_title,
                 find_all=True,
             ) or []
-            items = [
-                {"index": i, "text": "", "cx": h.get("cx"), "cy": h.get("cy"), "rect": _rect_from_hit(h)}
-                for i, h in enumerate(hits)
-            ]
-            passed, rejected = split_items(items, fspec)
-            highlighted = False
-            if req.highlight and items:
-                run_highlight_rects_async(
-                    rects=[{"rect": it["rect"], "pass": it in passed} for it in items],
-                    duration_ms=req.highlight_ms,
-                    title=req.window_title or "屏幕",
-                )
-                highlighted = True
-            return {
-                "ok": True,
-                "count": len(items),
-                "pass_count": len(passed),
-                "filtered_count": len(rejected),
-                "samples": [f"卡片 #{i + 1} ({it['cx']},{it['cy']})" for i, it in enumerate(passed[:6])],
-                "first_xy": [passed[0]["cx"], passed[0]["cy"]] if passed else None,
-                "items": [{**it, "pass": it in passed} for it in items[:40]],
-                "highlighted": highlighted,
-                "filter_desc": describe_filter(fspec),
-            }
+            return _preview_desktop_hits(req, mode, hits, fspec)
 
         if mode == "grid_step":
             pts = [

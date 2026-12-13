@@ -9,7 +9,7 @@ export type DesktopTool = {
 }
 type Props = {
   mouse:boolean; keyboard:boolean; network:string; zoom:number; landscape:boolean
-  onMouse:()=>void; onKeyboard:()=>void; onFill:()=>void
+  onMouse:()=>void; onKeyboard:()=>void; onFill:()=>void; onFit:()=>void
   onZoom:(value:number)=>void; onRotate:()=>void
   onCollapse:()=>void; onLock:()=>void
   open:boolean; setOpen:(v:boolean)=>void
@@ -28,7 +28,7 @@ export function DesktopDock(props:Props){
     {name:'更多',icon:Ellipsis,action:()=>setOpen(!open),selected:open},
   ]
   const tools:DesktopTool[]=[
-    {name:zoom===1?'铺满画面':'适应屏幕',icon:Scan,action:zoom===1?props.onFill:()=>props.onZoom(1)},
+    {name:zoom===1?'铺满画面':'适应屏幕',icon:Scan,action:zoom===1?props.onFill:props.onFit},
     {name:landscape?'自动旋转':'横屏显示',icon:RotateCw,action:props.onRotate,selected:landscape},
     {name:'锁定触控',icon:LockKeyhole,action:props.onLock},
     ...(props.extra||[]),

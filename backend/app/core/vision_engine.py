@@ -14,6 +14,7 @@ import mss
 import numpy as np
 from PIL import Image
 
+from app.core.extracted_text import clean_extracted_text
 from app.config import TEMPLATES_DIR, SCREENSHOTS_DIR
 from app.core.input_engine import InputEngine, ensure_dpi_aware
 from app.core.window_engine import find_window
@@ -148,22 +149,6 @@ def _winrt_ocr_fallback(bgr: np.ndarray, ox: int, oy: int) -> list[dict[str, Any
             tmp.unlink(missing_ok=True)
         except Exception:
             pass
-
-
-def clean_extracted_text(text: str, mode: str = "trim") -> str:
-    """Apply friendly post-processing to OCR / web / clipboard extracted results."""
-    s = str(text or "")
-    if mode == "raw":
-        return s
-    if mode == "single_line":
-        return " ".join(s.split()).strip()
-    if mode == "digits":
-        m = re.findall(r"[-+]?\d+(?:\.\d+)?", s)
-        return "".join(m) if len(m) == 1 else " ".join(m)
-    if mode == "alnum":
-        m = re.findall(r"[A-Za-z0-9_-]+", s)
-        return " ".join(m).strip()
-    return s.strip()
 
 
 def _read_image_unicode(path: Path) -> np.ndarray:

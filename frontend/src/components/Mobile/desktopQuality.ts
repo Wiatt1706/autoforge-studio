@@ -37,7 +37,7 @@ export class DesktopQuality {
     })
     const actual=current || this.profile
     const slowFrames=fps>0 && fps<({clear:12,balanced:9,economy:7})[actual]
-    const severe=loss>=.12 || jitter>110 || buffered>4096
+    const severe=loss>=.12 || jitter>110 || buffered>4096 || rtt>=350 || (fps>0 && fps<6)
     const poor=rtt>180 || loss>=.04 || jitter>55 || buffered>1024 || slowFrames
     if(severe || poor){
       this.healthy=0

@@ -158,16 +158,25 @@ class RecorderTests(unittest.TestCase):
 
 class ToolbarTests(unittest.TestCase):
     def test_step_drawer(self):
+        self.check_drawers(switch_panels=False)
+
+    def test_switching_drawers_cancels_pending_phone_request_without_resuming(self):
+        self.check_drawers(switch_panels=True)
+
+    def check_drawers(self, switch_panels):
         import tkinter as tk
         from app.core import overlay_ui as ui
+        from app.core.overlays import phone
 
-        buttons, requests = {}, []
+        buttons, requests, dialogs = {}, [], []
         original = ui.CanvasPillButton
         make_root = tk.Tk
         make_dialog = tk.Toplevel
         def hidden(factory, *args, **kwargs):
             widget = factory(*args, **kwargs)
             widget.withdraw()
+            if factory is make_dialog:
+                dialogs.append(widget)
             return widget
 
         def button(*args, **kwargs):
@@ -182,6 +191,13 @@ class ToolbarTests(unittest.TestCase):
 
         def check(root):
             self.assertTrue({"步骤", "暂停", "变量", "提取", "循环", "条件", "手机协助"} <= buttons.keys())
+            if switch_panels:
+                for label in ("提取", "循环", "条件", "变量", "手机协助"):
+                    buttons[label].command()
+                    root.update()
+                    self.assertEqual(sum(d.winfo_exists() for d in dialogs), 1)
+                # The mocked phone reply is queued on Tk. Switch before it arrives.
+                buttons["发手机并等待回填"].command()
             buttons["步骤"].command()
             root.update()
             self.assertIn("跳过本轮", buttons)
@@ -192,11 +208,17 @@ class ToolbarTests(unittest.TestCase):
         self.enterContext(patch.object(ui, "_apply_google_light_glass"))
         self.enterContext(patch.object(ui, "ensure_dpi_aware"))
         self.enterContext(patch.object(ui, "CanvasPillButton", side_effect=button))
+        self.enterContext(patch.object(phone, "CanvasPillButton", side_effect=button))
         self.enterContext(patch.object(ui._LocalHttp, "post_json", side_effect=post))
-        self.enterContext(patch.object(ui._LocalHttp, "get_json", return_value={"recording": True}))
+        self.enterContext(patch.object(ui._LocalHttp, "get_json", return_value={
+            "recording": True, "paused": True, "scope_stack": [{"branch": "loop"}],
+        }))
         self.enterContext(patch.object(tk.Tk, "mainloop", check))
         self.enterContext(patch.object(tk, "Tk", side_effect=lambda: hidden(make_root)))
         self.enterContext(patch.object(tk, "Toplevel", side_effect=lambda *args: hidden(make_dialog, *args)))
         self.enterContext(patch("threading.Thread.start", lambda thread: thread.run()))
         ui.main_recorder_pill_light("http://localhost")
-        self.assertEqual(requests, ["/api/tools/recorder/pause", "/api/tools/recorder/insert-step"])
+        expected = ["pause"]
+        if switch_panels:
+            expected += ["live-approval", "cancel-live-approval"]
+        self.assertEqual(requests, ["/api/tools/recorder/" + action for action in [*expected, "insert-step"]])

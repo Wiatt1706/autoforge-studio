@@ -1,250 +1,82 @@
 import type { WorkflowStep, Workflow } from '../../types'
-import { ACTION_MAP, getStepPresentation, type StepPresentation } from '../../constants/actions'
-
-export type StepAccentFamily =
-  | 'blue'
-  | 'indigo'
-  | 'cyan'
-  | 'amber'
-  | 'emerald'
-  | 'violet'
-  | 'fuchsia'
-  | 'slate'
-  | 'rose'
+import { ACTION_MAP, getStepPresentation, type StepAccentFamily, type StepPresentation } from '../../constants/actions'
 
 export interface StepAccentTheme {
   family: StepAccentFamily
-  /** Thin left semantic stripe on cards */
-  stripe: string
-  /** Hex color for Git-graph SVG rails & node dots */
   railHex: string
-  /** Subtle desaturated rail hex for pass-through tracks */
-  railSoftHex: string
-  /** Icon container styling (restrained flat tint) */
   iconBg: string
   iconBorder: string
   iconText: string
-  /** Subtle tag / category pill */
-  tagBg: string
-  tagText: string
-  tagBorder: string
-  /** Container header tint tokens (clean minimal) */
-  containerBorder: string
-  containerBg: string
-  containerHeaderBg: string
-  containerRail: string
-  containerTitle: string
 }
 
 export const ACCENT_THEMES: Record<StepAccentFamily, StepAccentTheme> = {
   blue: {
     family: 'blue',
-    stripe: 'bg-[#2563eb]',
     railHex: '#3b82f6',
-    railSoftHex: '#bfdbfe',
     iconBg: 'bg-[#eff6ff]',
     iconBorder: 'border-[#dbeafe]',
     iconText: 'text-[#1d4ed8]',
-    tagBg: 'bg-[#f4f8ff]',
-    tagText: 'text-[#1d4ed8]',
-    tagBorder: 'border-[#dbeafe]',
-    containerBorder: 'border-[#cbd5e1]',
-    containerBg: 'bg-white',
-    containerHeaderBg: 'bg-white',
-    containerRail: 'bg-[#3b82f6]',
-    containerTitle: 'text-[#1d4ed8]',
   },
   indigo: {
     family: 'indigo',
-    stripe: 'bg-[#4f46e5]',
     railHex: '#6366f1',
-    railSoftHex: '#c7d2fe',
     iconBg: 'bg-[#eef2ff]',
     iconBorder: 'border-[#e0e7ff]',
     iconText: 'text-[#4338ca]',
-    tagBg: 'bg-[#f5f7ff]',
-    tagText: 'text-[#4338ca]',
-    tagBorder: 'border-[#e0e7ff]',
-    containerBorder: 'border-[#c7d2fe]',
-    containerBg: 'bg-white',
-    containerHeaderBg: 'bg-white',
-    containerRail: 'bg-[#6366f1]',
-    containerTitle: 'text-[#4338ca]',
   },
   cyan: {
     family: 'cyan',
-    stripe: 'bg-[#0891b2]',
     railHex: '#06b6d4',
-    railSoftHex: '#a5f3fc',
     iconBg: 'bg-[#ecfeff]',
     iconBorder: 'border-[#cffafe]',
     iconText: 'text-[#0e7490]',
-    tagBg: 'bg-[#f2fdff]',
-    tagText: 'text-[#0e7490]',
-    tagBorder: 'border-[#cffafe]',
-    containerBorder: 'border-[#a5f3fc]',
-    containerBg: 'bg-white',
-    containerHeaderBg: 'bg-white',
-    containerRail: 'bg-[#06b6d4]',
-    containerTitle: 'text-[#0e7490]',
   },
   amber: {
     family: 'amber',
-    stripe: 'bg-[#d97706]',
     railHex: '#f59e0b',
-    railSoftHex: '#fde68a',
     iconBg: 'bg-[#fffbeb]',
     iconBorder: 'border-[#fef3c7]',
     iconText: 'text-[#b45309]',
-    tagBg: 'bg-[#fffdf4]',
-    tagText: 'text-[#b45309]',
-    tagBorder: 'border-[#fde68a]',
-    containerBorder: 'border-[#fcd34d]',
-    containerBg: 'bg-white',
-    containerHeaderBg: 'bg-white',
-    containerRail: 'bg-[#f59e0b]',
-    containerTitle: 'text-[#b45309]',
   },
   emerald: {
     family: 'emerald',
-    stripe: 'bg-[#059669]',
     railHex: '#10b981',
-    railSoftHex: '#a7f3d0',
     iconBg: 'bg-[#ecfdf5]',
     iconBorder: 'border-[#d1fae5]',
     iconText: 'text-[#047857]',
-    tagBg: 'bg-[#f2fdf8]',
-    tagText: 'text-[#047857]',
-    tagBorder: 'border-[#d1fae5]',
-    containerBorder: 'border-[#a7f3d0]',
-    containerBg: 'bg-white',
-    containerHeaderBg: 'bg-white',
-    containerRail: 'bg-[#10b981]',
-    containerTitle: 'text-[#047857]',
   },
   violet: {
     family: 'violet',
-    stripe: 'bg-[#7c3aed]',
     railHex: '#8b5cf6',
-    railSoftHex: '#ddd6fe',
     iconBg: 'bg-[#f5f3ff]',
     iconBorder: 'border-[#ede9fe]',
     iconText: 'text-[#6d28d9]',
-    tagBg: 'bg-[#faf8ff]',
-    tagText: 'text-[#6d28d9]',
-    tagBorder: 'border-[#ede9fe]',
-    containerBorder: 'border-[#ddd6fe]',
-    containerBg: 'bg-white',
-    containerHeaderBg: 'bg-white',
-    containerRail: 'bg-[#8b5cf6]',
-    containerTitle: 'text-[#6d28d9]',
   },
   fuchsia: {
     family: 'fuchsia',
-    stripe: 'bg-[#c026d3]',
     railHex: '#d946ef',
-    railSoftHex: '#f5d0fe',
     iconBg: 'bg-[#fdf4ff]',
     iconBorder: 'border-[#fae8ff]',
     iconText: 'text-[#a21caf]',
-    tagBg: 'bg-[#fef7ff]',
-    tagText: 'text-[#a21caf]',
-    tagBorder: 'border-[#fae8ff]',
-    containerBorder: 'border-[#f0abfc]',
-    containerBg: 'bg-white',
-    containerHeaderBg: 'bg-white',
-    containerRail: 'bg-[#d946ef]',
-    containerTitle: 'text-[#a21caf]',
   },
   rose: {
     family: 'rose',
-    stripe: 'bg-[#e11d48]',
     railHex: '#f43f5e',
-    railSoftHex: '#fecdd3',
     iconBg: 'bg-[#fff1f2]',
     iconBorder: 'border-[#ffe4e6]',
     iconText: 'text-[#be123c]',
-    tagBg: 'bg-[#fff6f7]',
-    tagText: 'text-[#be123c]',
-    tagBorder: 'border-[#ffe4e6]',
-    containerBorder: 'border-[#fda4af]',
-    containerBg: 'bg-white',
-    containerHeaderBg: 'bg-white',
-    containerRail: 'bg-[#f43f5e]',
-    containerTitle: 'text-[#be123c]',
   },
   slate: {
     family: 'slate',
-    stripe: 'bg-[#64748b]',
     railHex: '#94a3b8',
-    railSoftHex: '#e2e8f0',
     iconBg: 'bg-[#f4f5f7]',
     iconBorder: 'border-[#e6e8ee]',
     iconText: 'text-[#475569]',
-    tagBg: 'bg-[#f8f9fb]',
-    tagText: 'text-[#52525b]',
-    tagBorder: 'border-[#e6e8ee]',
-    containerBorder: 'border-[#d4d4d8]',
-    containerBg: 'bg-white',
-    containerHeaderBg: 'bg-white',
-    containerRail: 'bg-[#94a3b8]',
-    containerTitle: 'text-[#475569]',
   },
 }
 
-const STEP_ACCENT_BY_TYPE: Record<string, StepAccentFamily> = {
-  mouse_click: 'blue',
-  mouse_move: 'blue',
-  mouse_drag: 'blue',
-  mouse_scroll: 'blue',
-  key_press: 'slate',
-  hotkey: 'slate',
-  text_input: 'indigo',
-  clipboard_get: 'cyan',
-  clipboard_set: 'cyan',
-  app_launch: 'slate',
-  file_search: 'slate',
-  random_choice: 'violet',
-  step_group: 'indigo',
-  window_activate: 'slate',
-  window_wait: 'slate',
-  uia_click: 'cyan',
-  uia_set_text: 'cyan',
-  uia_get_text: 'cyan',
-  image_click: 'amber',
-  image_wait: 'amber',
-  ocr_click: 'cyan',
-  ocr_read: 'cyan',
-  screenshot: 'amber',
-  web_connect: 'blue',
-  web_goto: 'blue',
-  web_click: 'blue',
-  web_input: 'indigo',
-  web_wait: 'blue',
-  web_extract: 'cyan',
-  web_select: 'blue',
-  web_eval_js: 'violet',
-  web_switch_tab: 'blue',
-  web_scroll: 'blue',
-  human_approval: 'fuchsia',
-  pool_pop: 'emerald',
-  pool_push: 'emerald',
-  wait: 'slate',
-  set_var: 'emerald',
-  condition_if: 'amber',
-  loop_list: 'emerald',
-  loop: 'violet',
-  loop_control: 'amber',
-  http_request: 'emerald',
-  call_workflow: 'indigo',
-  log_message: 'slate',
-  python_script: 'violet',
-  ai_ask: 'violet',
-  ai_vision: 'violet',
-}
-
 export function getStepAccent(type: string): StepAccentTheme {
-  const family = STEP_ACCENT_BY_TYPE[type] || 'slate'
+  const family = ACTION_MAP[type]?.accent || 'slate'
   return ACCENT_THEMES[family]
 }
 

@@ -1,4 +1,4 @@
-"""
+r"""
 Runfold — Desktop Auto-Update Engine
 Checks GitHub Releases / latest.json manifest, downloads Windows Setup .exe with progress & SHA256 check,
 and launches seamless in-place upgrade while preserving %APPDATA%\AutoForgeStudio\data!

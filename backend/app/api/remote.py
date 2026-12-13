@@ -235,6 +235,8 @@ async def start_stream(req: StreamRequest, pin: str = Depends(pin_required)):
         key = req.validate_proof("stream", req.run_id, req.ticket)
         session = claim(req, key, pin, [])
     session.stream = DesktopStream(session)
+    # Bound the first download before the phone can report link quality.
+    session.track.adapt({"profile": "balanced"})
     session.ready.set()
     if req.upgrade:
         await session.pc.close()
@@ -276,6 +278,7 @@ class FrameRequest(Proof):
     profile: Literal["clear", "balanced", "economy"] = "balanced"
     idle: bool = False
     partial: bool = False
+    atlas: bool = False
     local_pointer: bool = False
 
 
@@ -287,6 +290,8 @@ async def stream_frame(req: FrameRequest):
         ack += ("partial",)
     if req.local_pointer:
         ack += ("local_pointer",)
+    if req.atlas:
+        ack += ("atlas",)
     if (req.index <= stream.poll or not hmac.compare_digest(
             req.proof, signature(stream.session.key, req.nonce, "poll", str(req.index), *ack))):
         raise HTTPException(403, "验证失败")
@@ -295,6 +300,7 @@ async def stream_frame(req: FrameRequest):
         stream.heartbeat({"op": "alive", "tick": req.tick, "frame": req.frame,
                           "profile": req.profile, "idle": req.idle, "reuse": True,
                           **({"partial": True} if req.partial else {}),
+                          **({"atlas": True} if req.atlas else {}),
                           **({"local_pointer": True} if req.local_pointer else {})})
     try:
         packet = await stream.frame()

@@ -17,7 +17,6 @@ import {
   RefreshCw,
   Crosshair,
   Lock,
-  Sparkles,
   Volume2,
   Server,
   Trash2,

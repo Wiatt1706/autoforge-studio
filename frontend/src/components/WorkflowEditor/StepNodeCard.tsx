@@ -626,30 +626,34 @@ export const StepNodeCard = React.memo(function StepNodeCard({
       </span>
     )
 
+  const rowProps = {
+    'data-step-id': isReadOnlySubWf ? undefined : step.id,
+    'data-readonly-subwf': isReadOnlySubWf ? '1' : undefined,
+    'data-flow-key': rowKey,
+    'data-row-kind': 'step',
+    'data-drop-row': isReadOnlySubWf ? undefined : '1',
+    'data-drop-parent': isReadOnlySubWf ? undefined : parentId ?? '',
+    'data-drop-branch': isReadOnlySubWf ? undefined : branch ?? '',
+    'data-drop-index': isReadOnlySubWf ? undefined : index,
+    onMouseEnter(e: React.MouseEvent) {
+      e.stopPropagation()
+      setHoveredSelf(true)
+      if (!isReadOnlySubWf) callbacks.onHoverStep?.(step.id)
+    },
+    onMouseLeave() {
+      setHoveredSelf(false)
+      if (!isReadOnlySubWf) callbacks.onHoverStep?.(null)
+    },
+  }
+
   // ---- WAIT CONNECTOR ROW ----
   if (tier === 'connector') {
     const recordedMs = Number(p.ms ?? 1000)
     const waitLimitMs = Number(p.max_wait_ms ?? 10000)
     return (
       <div
-        data-step-id={isReadOnlySubWf ? undefined : step.id}
-        data-readonly-subwf={isReadOnlySubWf ? '1' : undefined}
-        data-flow-key={rowKey}
-        data-row-kind="step"
-        data-drop-row={isReadOnlySubWf ? undefined : '1'}
-        data-drop-parent={isReadOnlySubWf ? undefined : parentId ?? ''}
-        data-drop-branch={isReadOnlySubWf ? undefined : branch ?? ''}
-        data-drop-index={isReadOnlySubWf ? undefined : index}
+        {...rowProps}
         className={cn('relative flex items-stretch', isDraggingSelf && 'opacity-40 saturate-50')}
-        onMouseEnter={(e) => {
-          e.stopPropagation()
-          setHoveredSelf(true)
-          if (!isReadOnlySubWf) callbacks.onHoverStep?.(step.id)
-        }}
-        onMouseLeave={() => {
-          setHoveredSelf(false)
-          if (!isReadOnlySubWf) callbacks.onHoverStep?.(null)
-        }}
       >
         {unifiedGutter}
         {rail}
@@ -758,24 +762,8 @@ export const StepNodeCard = React.memo(function StepNodeCard({
 
   return (
     <div
-      data-step-id={isReadOnlySubWf ? undefined : step.id}
-      data-readonly-subwf={isReadOnlySubWf ? '1' : undefined}
-      data-flow-key={rowKey}
-      data-row-kind="step"
-      data-drop-row={isReadOnlySubWf ? undefined : '1'}
-      data-drop-parent={isReadOnlySubWf ? undefined : parentId ?? ''}
-      data-drop-branch={isReadOnlySubWf ? undefined : branch ?? ''}
-      data-drop-index={isReadOnlySubWf ? undefined : index}
+      {...rowProps}
       className={cn('relative flex items-stretch', isSelected && 'bg-blue-50/50')}
-      onMouseEnter={(e) => {
-        e.stopPropagation()
-        setHoveredSelf(true)
-        if (!isReadOnlySubWf) callbacks.onHoverStep?.(step.id)
-      }}
-      onMouseLeave={() => {
-        setHoveredSelf(false)
-        if (!isReadOnlySubWf) callbacks.onHoverStep?.(null)
-      }}
     >
       {unifiedGutter}
       {rail}
