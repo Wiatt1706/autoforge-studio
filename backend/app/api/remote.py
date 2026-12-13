@@ -56,6 +56,7 @@ class Grant(BaseModel):
     action: Literal["pair", "disconnect", "revoke"]
     direct: bool = True
     keyboard: bool = False
+    shortcuts: bool = False
 
 
 @router.post("/local", dependencies=[Depends(local_only)])
@@ -70,7 +71,7 @@ def grant(req: Grant):
         raise HTTPException(400, "请先在设置中配置手机访问口令")
     try:
         from app.core import remote_media  # noqa: F401
-        code = access.enable(keyboard=req.keyboard, direct=req.direct)
+        code = access.enable(keyboard=req.keyboard, direct=req.direct, shortcuts=req.shortcuts)
     except ImportError:
         raise HTTPException(503, "请更新电脑端依赖并重启，缺少 WebRTC 组件")
     except RuntimeError as exc:

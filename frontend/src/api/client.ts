@@ -268,7 +268,8 @@ export const api = {
   toolboxOpen: (workflow_id = '') =>
     req<{ open: boolean }>('/api/tools/toolbox/open', { method: 'POST', body: JSON.stringify({ workflow_id }) }),
   toolboxClose: () => req<{ open: boolean }>('/api/tools/toolbox/close', { method: 'POST' }),
-  mobileInfo: () => req<MobileInfo>('/api/tools/mobile-info'),
+  mobileInfo: (signal?:AbortSignal) => req<MobileInfo>('/api/tools/mobile-info',{cache:'no-store', signal}),
+  tunnelCheck: () => req<{mobile_info:MobileInfo}>('/api/tools/tunnel/check',{method:'POST'}),
   tunnelStart: () => req<{ running: boolean; public_url: string; mobile_info: MobileInfo }>('/api/tools/tunnel/start', { method: 'POST' }),
   tunnelStop: () => req<{ running: boolean; public_url: string; mobile_info: MobileInfo }>('/api/tools/tunnel/stop', { method: 'POST' }),
   relayConnect: (relay_url?: string, secret?: string) =>

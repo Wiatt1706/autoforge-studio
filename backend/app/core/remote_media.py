@@ -103,7 +103,7 @@ class Session:
         self.size = desktop_size()
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="RunfoldScreen")
         self.track = DesktopVideo(self)
-        self.pointer = Pointer(*self.size, keyboard=access.keyboard)
+        self.pointer = Pointer(*self.size, keyboard=access.keyboard, shortcuts=access.shortcuts)
         self.local_guard = HumanInterventionGuard(lambda *_: self.end(), lambda: False)
         self.indicator = None
         self.closed = threading.Event()
@@ -202,6 +202,8 @@ class Session:
                 if self.command and self.command.readyState == "open" and self.command.bufferedAmount < 4096:
                     x, y = get_cursor_pos()
                     self.command.send(json.dumps({"tick": int(now * 1000), "keyboard": self.pointer.keyboard,
+                                                  "shortcuts": self.pointer.shortcuts, "middle": True,
+                                                  "pointer_seq": self.pointer.seq,
                                                   "profile": self.track.profile,
                                                   "x": x / max(1, self.size[0] - 1),
                                                   "y": y / max(1, self.size[1] - 1)}))

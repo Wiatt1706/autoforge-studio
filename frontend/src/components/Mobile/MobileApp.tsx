@@ -59,6 +59,7 @@ import { DeviceArt } from './DeviceArt'
 import { RemoteDesktop } from './RemoteDesktop'
 import { useMobileSync, type Launcher, type PoolPreview } from './useMobileSync'
 import { checkRun } from '../../api/remote'
+import { probeMobileHost } from '../../api/mobileProbe'
 import type { ActiveRunInfo } from '../../types'
 import { RunfoldIcon } from '../ui/BrandIcons'
 import type { ApprovalItem, DashboardStats, DataPool, RunLogEntry } from '../../types'
@@ -101,6 +102,12 @@ export const MobileApp: React.FC = () => {
   const [relayDomain, setRelayDomain] = useState('')
   const [relayDevId, setRelayDevId] = useState('')
   const [testingHost, setTestingHost] = useState(false)
+  const probing=React.useRef<AbortController>()
+  useEffect(()=>()=>probing.current?.abort(),[])
+  function closeHostDrawer(){
+    probing.current?.abort()
+    setShowHostDrawer(false)
+  }
   const [hostTestMsg, setHostTestMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [mobileUpdate, setMobileUpdate] = useState<MobileUpdateInfo | null>(null)
   const [showUpdateModal, setShowUpdateModal] = useState(false)
@@ -305,40 +312,26 @@ export const MobileApp: React.FC = () => {
     setHostTestMsg(null)
 
     if (verifyFirst) {
+      probing.current?.abort()
+      const ctrl=new AbortController()
+      probing.current=ctrl
       setTestingHost(true)
       try {
-        const ctrl = new AbortController()
-        const t = setTimeout(() => ctrl.abort(), 12000)
-        const resp = await fetch(`${parsed.baseUrl}/api/health`, { signal: ctrl.signal, redirect:'error', cache:'no-store' })
-          .finally(()=>clearTimeout(t))
-        if (!resp.ok) {
-          setHostTestMsg({ ok: false, text: `电脑端返回异常 (HTTP ${resp.status})，请确认地址是否正确` })
-          setTestingHost(false)
-          return
-        }
-        const h = await resp.json().catch(() => ({}))
-        if(h.status!=='ok' || !/^(Runfold|AutoForge)/i.test(h.engine||'')) {
-          setHostTestMsg({ok:false,text:'这个地址没有返回 Runfold 状态，请重新扫描电脑上的最新二维码'})
-          return
-        }
-        const verified=await fetch(`${parsed.baseUrl}/api/runs/stats`,{
-          signal:AbortSignal.timeout(10000), redirect:'error', cache:'no-store',
-          headers:finalPin?{'X-AutoForge-Pin':finalPin}:{},
-        })
-        if(!verified.ok) {
-          setHostTestMsg({ok:false,text:[401,403].includes(verified.status)?'已连上电脑，请核对手机访问口令':'电脑在线，任务服务暂时不可用，请稍后重试'})
-          return
-        }
+        const h=await probeMobileHost(parsed.baseUrl,finalPin,ctrl.signal)
+        if(ctrl.signal.aborted)return
         setHostTestMsg({ ok: true, text: `连接成功！已识别 ${h.engine} v${h.version || ''}` })
-      } catch {
+      } catch(e) {
+        if(ctrl.signal.aborted)return
         setHostTestMsg({
           ok: false,
-          text: '暂未连上电脑：请确认电脑端 Runfold 已启动，且手机与电脑在同一 Wi-Fi（或已开启电脑端 4G/5G 穿透）',
+          text: e instanceof Error && e.name==='Error'?e.message:'暂未连上电脑，请检查网络。使用临时公网地址时，请重新扫描电脑上的最新二维码。',
         })
-        setTestingHost(false)
         return
       } finally {
-        setTestingHost(false)
+        if(probing.current===ctrl){
+          probing.current=undefined
+          setTestingHost(false)
+        }
       }
     }
 
@@ -1066,13 +1059,13 @@ export const MobileApp: React.FC = () => {
 
       {/* Multi-PC Host Manager Sheet (for Native App & Multi-Device Users) */}
       {showHostDrawer && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-end sm:items-center justify-center p-3" onClick={() => setShowHostDrawer(false)}>
+        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-end sm:items-center justify-center p-3" onClick={closeHostDrawer}>
           <div className="af-modal w-full max-w-md p-5 space-y-4 max-h-[85vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between">
               <div className="text-sm font-semibold text-[#18181b] flex items-center gap-2">
                 <Server className="w-4 h-4 text-[#365ce5]" /> {tr('电脑主机管理与切换','Manage computers')}
               </div>
-              <button onClick={() => setShowHostDrawer(false)} className="af-btn-ghost p-1">
+              <button aria-label={tr('关闭电脑管理','Close computers')} onClick={closeHostDrawer} className="af-btn-ghost p-1">
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -1138,6 +1131,7 @@ export const MobileApp: React.FC = () => {
               <input
                 className="af-input font-mono text-xs"
                 placeholder={tr('粘贴配对链接', 'Paste pairing link')}
+                disabled={testingHost}
                 value={hostUrl}
                 onChange={(e) => {
                   setHostUrl(e.target.value)

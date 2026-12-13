@@ -1,0 +1,101 @@
+"""Offline Windows launcher smoke test. Only a temporary checkout is changed."""
+from pathlib import Path
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+
+def wheel(folder, name, version):
+    ident = f"{name}-{version}"
+    with zipfile.ZipFile(folder/f"{ident}-py3-none-any.whl", "w") as out:
+        out.writestr(f"{name}/__init__.py", "")
+        out.writestr(f"{ident}.dist-info/METADATA",
+                     f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n")
+        out.writestr(f"{ident}.dist-info/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+        out.writestr(f"{ident}.dist-info/RECORD", "".join(f"{n},,\n" for n in out.namelist()))
+
+
+def main():
+    source = Path(__file__).resolve().parent
+    with tempfile.TemporaryDirectory(prefix="Runfold test ") as tmp:
+        base = Path(tmp)
+        backend, frontend = base/"backend", base/"frontend"
+        tools = base/"scripts"
+        for d in (tools, backend, frontend):
+            d.mkdir()
+        for name in ("start.ps1","frontend-deps.ps1","ensure-frontend.ps1","_check_backend.py","_check_frontend.cjs"):
+            shutil.copy(source/name,tools)
+        launcher = "启动_AutoForge.bat"
+        shutil.copy(source.parent/launcher, base)
+        for name in ("watchfiles","av","aioice","fixture"):
+            wheel(base, name, "1.0")
+        wheel(base, "fixture", "2.0")
+        req = backend/"requirements.txt"
+        req.write_text("watchfiles\nav\naioice\nfixture==1.0\n")
+        # An empty virtualenv and leftover Vite are both common after interrupted setup.
+        venv = backend/".venv"
+        subprocess.run([sys.executable, "-m", "venv", str(venv)],check=True)
+        (frontend/"package.json").write_text(json.dumps({"dependencies":{"fixture":"^1.0.0"}}))
+        (frontend/"pnpm-lock.yaml").write_text("lockfileVersion: '9.0'")
+        (frontend/"node_modules/vite/bin").mkdir(parents=True)
+        (frontend/"node_modules/vite/bin/vite.js").touch()
+        (tools/"pnpm.cmd").write_text(
+            "@echo off\nif not \"%1\"==\"install\" exit /b 1\n"
+            "echo setup>>installs.log\n"
+            "if not exist node_modules\\fixture mkdir node_modules\\fixture\n"
+            "echo {\"version\":\"1.0.0\"}>node_modules\\fixture\\package.json\n"
+            "echo module.exports=1 > node_modules\\fixture\\index.js\n"
+            "if not exist node_modules\\typescript\\bin mkdir node_modules\\typescript\\bin\n"
+            "echo test > node_modules\\typescript\\bin\\tsc\nexit /b 0\n")
+        # The launcher prepends the node directory. Put a local shim beside the
+        # fixture package manager so no real install command runs.
+        node = shutil.which("node.exe")
+        assert node
+        shutil.copy(node, tools/"node.exe")
+        env = dict(os.environ, PIP_NO_INDEX="1", PIP_FIND_LINKS=base.as_uri(),
+                   npm_config_offline="true", PATH=str(tools)+os.pathsep+os.environ["PATH"])
+        def setup():
+            subprocess.run(["cmd.exe","/d","/c",launcher,"setup"],cwd=base,env=env,
+                           stdin=subprocess.DEVNULL,check=True,timeout=90)
+        setup()
+        setup()
+        assert len((frontend/"installs.log").read_text().splitlines())==1
+        req.write_text(req.read_text().replace("==1.0", "==2.0"))
+        (frontend/"node_modules/fixture/index.js").unlink()
+        setup()
+        assert len((frontend/"installs.log").read_text().splitlines())==2
+        # Metadata survives, but a package file has gone missing.
+        pkg = venv/"Lib/site-packages/fixture"
+        pkg.rename(pkg.with_name("interrupted_fixture"))
+        setup()
+        assert (pkg/"__init__.py").is_file()
+        subprocess.run([str(venv/"Scripts/python.exe"),"-c",
+                        "from importlib.metadata import version; assert version('fixture')=='2.0'"],check=True)
+        # Mobile pages come from dist even when the desktop is on Vite.
+        (frontend/"src").mkdir()
+        (frontend/"public").mkdir()
+        (frontend/"index.html").touch()
+        (frontend/"tsconfig.json").write_text("{}")
+        (frontend/"node_modules/vite/bin/vite.js").write_text(
+            "const fs=require('fs'); fs.mkdirSync('dist/assets',{recursive:true});"
+            "fs.writeFileSync('dist/index.html','ok'); fs.appendFileSync('builds.log','x')")
+        def build():
+            subprocess.run(["powershell.exe","-NoProfile","-ExecutionPolicy","Bypass","-File",
+                            str(tools/"ensure-frontend.ps1"),"-NodeExe",str(tools/"node.exe"),"-Development"],
+                           cwd=base,env=env,check=True,timeout=90)
+        build()
+        build()
+        assert (frontend/"builds.log").read_text()=="x"
+        os.utime(frontend/"dist/index.html", (1700000000,1700000000))
+        (frontend/"src/mobile.ts").touch()
+        build()
+        assert (frontend/"builds.log").read_text()=="xx"
+        print("Launcher repair, warm startup, dependency upgrade and mobile build refresh passed")
+
+
+if __name__ == "__main__":
+    main()

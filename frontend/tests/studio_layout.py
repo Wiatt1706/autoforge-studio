@@ -19,6 +19,8 @@ def check():
     workflows = []
     active_runs = []
     share = {"paired":False, "busy":False, "binding":"", "pairing":False, "turn":False, "hotkey":"f12"}
+    network = {"mobile_url":"http://pc.invalid/mobile?pin=123456", "device_name":"Studio-PC",
+               "pin_enabled":True,"access_mode":"lan","lan_url":"http://pc.invalid/mobile?pin=123456"}
 
     def route(request_route):
         request = request_route.request
@@ -34,11 +36,18 @@ def check():
             if url.path == "/api/remote/local" and request.method == "POST":
                 data = request.post_data_json
                 share.update(data, pairing=data["action"] == "pair", code="A"*20)
+            if url.path=="/api/tools/tunnel/start":
+                network.update(tunnel=dict(enabled=True,ready=False,phase="retrying",error="公网回连超时",retry_in=4))
+                return request_route.fulfill(json={"mobile_info":network})
+            if url.path=="/api/tools/tunnel/check":
+                network.update(tunnel=dict(enabled=True,ready=True,phase="ready",public_url="https://tunnel.invalid",
+                                           protocol="http2"),mobile_url="https://tunnel.invalid/mobile?pin=123456",access_mode="tunnel")
+                return request_route.fulfill(json={"mobile_info":network})
             fixtures = {
                 "/api/remote/local": share,
                 "/api/workflows": workflows,
                 "/api/workflows/render-code": {"code": ""},
-                "/api/tools/mobile-info": {"mobile_url": "http://pc.invalid/mobile?pin=123456", "device_name":"Studio-PC", "pin_enabled": True, "access_mode": "lan"},
+                "/api/tools/mobile-info": network,
                 "/api/workflows/plan": {"reply": "Welcome to Runfold"},
                 "/api/vault/config": config,
                 "/api/tools/env-check": {"checks": []},
@@ -64,13 +73,33 @@ def check():
         def click(label):
             page.get_by_role("button", name=label, exact=True).first.click()
 
-        click("收起导航")
-        click("连接手机")
         def preview(name):
             if os.getenv("RUNFOLD_TEST_PREVIEW"):
                 page.screenshot(path=str(Path(os.environ["RUNFOLD_TEST_PREVIEW"])/(name+".png")))
+        click("收起导航")
+        if os.getenv("RUNFOLD_TEST_PREVIEW"):
+            page.set_viewport_size({"width":1280,"height":720})
+            preview("studio-sample")
+            page.set_viewport_size({"width":1280,"height":800})
+        click("连接手机")
         page.get_by_role("button",name="生成配对码").wait_for()
         preview("desktop-pair")
+        click("开启 4G/5G 穿透")
+        page.locator(".rp-wait").wait_for()
+        assert page.get_by_role("button",name="复制配对链接").is_disabled()
+        click("同一 Wi-Fi")
+        page.locator(".rp-qr title").wait_for(state="attached")
+        click("跨网")
+        click("立即重试")
+        page.get_by_text("公网穿透",exact=True).first.wait_for()
+        page.locator(".rp-wait").wait_for(state="detached")
+        preview("desktop-online")
+        click("网络详情")
+        assert "tunnel.invalid" in page.get_by_label("配对链接",exact=True).input_value()
+        click("同一 Wi-Fi")
+        assert "pc.invalid" in page.get_by_label("配对链接",exact=True).input_value()
+        click("跨网")
+        click("网络详情")
         click("生成配对码")
         page.get_by_text("AAAA AAAA AAAA AAAA AAAA").wait_for()
         preview("desktop-code")
@@ -227,6 +256,8 @@ def check():
         click("Pair phone")
         page.get_by_text("Pair your phone").wait_for()
         click("Network details")
+        assert "tunnel.invalid" in page.locator("input[readonly]").last.input_value()
+        click("Wi-Fi")
         assert "pc.invalid" in page.locator("input[readonly]").last.input_value()
         assert not errors, errors
         browser.close()

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import re
 import secrets
@@ -82,13 +83,18 @@ def ensure_cloudflared() -> str:
 PROBE_ID = secrets.token_hex(16)
 
 
-def _reachable(base: str) -> bool:
-    """An address is usable only if it routes back to this exact instance."""
+def _reachable(base: str) -> bool | None:
+    """True for this instance, False for mismatches, None for transient outages."""
     try:
-        response = httpx.get(base + "/api/health/tunnel", timeout=5, trust_env=False,
+        response = httpx.get(base + "/api/health/tunnel", params={"probe": secrets.token_hex(6)},
+                             timeout=httpx.Timeout(6, connect=4), trust_env=False,
                              headers={"Cache-Control": "no-cache"}, follow_redirects=False)
+        if response.status_code in (408, 429) or response.status_code >= 500:
+            return None
         return response.status_code == 200 and response.json() == {"instance": PROBE_ID}
-    except (httpx.HTTPError, ValueError):
+    except httpx.HTTPError:
+        return None
+    except ValueError:
         return False
 
 
@@ -118,6 +124,9 @@ class TunnelManager:
         self._public_url = self._error = self._protocol = ""
         self._phase = "off"
         self._started_at = 0.0
+        self._retry_at = 0.0
+        self._wake = threading.Event()
+        self._preferred = "auto"
 
     def is_running(self) -> bool:
         with self._lock:
@@ -127,11 +136,12 @@ class TunnelManager:
         cfg = db.get_global_config()
         with self._lock:
             running = self.is_running()
-            ready = running and self._phase == "ready"
+            ready = running and self._phase in ("ready", "rechecking")
             fixed = bool((cfg.cloudflare_tunnel_token or "").strip())
             return {
                 "enabled": not self._stop.is_set(), "running": running, "ready": ready,
                 "phase": self._phase, "protocol": self._protocol,
+                "retry_in": max(0, math.ceil(self._retry_at - time.monotonic())),
                 "public_url": self._public_url if ready else "",
                 "mode": "fixed_token" if fixed else "quick",
                 "auto_start": bool(cfg.auto_start_tunnel), "has_fixed_token": fixed,
@@ -150,10 +160,17 @@ class TunnelManager:
                 db.save_global_config(cfg)
             if self._stop.is_set():
                 self._stop = threading.Event()
+                self._wake = threading.Event()
                 self._phase, self._error = "starting", ""
                 threading.Thread(target=self._worker, args=(self._stop, port, timeout_sec),
                                  name="RunfoldTunnel", daemon=True).start()
         return self.status()
+
+    def check_now(self) -> None:
+        """Wake the current worker without starting a second tunnel or changing the URL."""
+        with self._lock:
+            if not self._stop.is_set() and self._phase in ("verifying", "rechecking", "ready", "retrying"):
+                self._wake.set()
 
     def restore_on_boot(self, port: int = SERVER_PORT) -> None:
         if db.get_global_config().auto_start_tunnel:
@@ -161,33 +178,43 @@ class TunnelManager:
 
     def _worker(self, stop: threading.Event, port: int, timeout: float) -> None:
         failures = 0
+        protocol = self._preferred
         while not stop.is_set():
             try:
-                self._attempt(stop, port, timeout, "http2" if failures % 2 else "auto")
+                self._attempt(stop, port, timeout, protocol)
                 return
             except Exception as exc:
                 with self._lock:
                     if stop.is_set():
                         return
-                    if self._phase == "ready":
+                    if self._started_at:
                         failures = 0
+                    # A delayed local API during boot says nothing about UDP reachability.
+                    if self._proc is not None:
+                        protocol = "http2" if self._protocol in ("auto","quic") else "auto"
                     self._terminate()
-                    delay = min(60, 4 * 2 ** min(failures, 4))
+                    delay = min(60, 2 ** min(failures, 6))
                     if isinstance(exc, PermissionError):
                         reason = "系统拒绝运行穿透组件，请检查应用权限及安全软件记录"
                     elif isinstance(exc, RuntimeError):
                         reason = str(exc)
                     else:
                         reason = "无法启动穿透组件，请检查安装文件与数据目录权限"
-                    self._phase, self._error = "retrying", f"{reason}。{delay} 秒后重试"
+                    if "限流" in reason:
+                        delay = 60
+                    self._phase, self._error = "retrying", reason
+                    self._retry_at = time.monotonic() + delay
+                    wake = self._wake
                     failures += 1
-                stop.wait(delay)
+                wake.wait(delay)
+                wake.clear()
 
     def _attempt(self, stop: threading.Event, port: int, timeout: float, protocol: str) -> None:
         with self._lock:
             if stop.is_set():
                 return
-            self._phase = "starting"
+            self._phase, self._error, self._retry_at = "starting", "", 0.0
+            wake = self._wake
         local = f"http://127.0.0.1:{port}"
         if not _reachable(local):
             raise RuntimeError("电脑本机服务尚未就绪，请确认 Runfold 已启动")
@@ -229,6 +256,7 @@ class TunnelManager:
             self._phase, self._error = "verifying", ""
             base = self._public_url
         failures = 0
+        first_check = time.monotonic()
         while not stop.is_set():
             if proc.poll() is not None:
                 raise RuntimeError("穿透进程已退出")
@@ -237,19 +265,33 @@ class TunnelManager:
                 if stop.is_set():
                     return
                 if ok:
-                    if self._phase != "ready":
+                    if not self._started_at:
                         self._started_at = time.monotonic()
+                    self._preferred = "http2" if self._protocol == "http2" else "auto"
                     self._phase, self._error, failures = "ready", "", 0
+                    delay = 30
                 else:
                     failures += 1
-                    self._phase = "verifying"
-                    self._error = "已注册，公网回连尚未通过，请检查域名、代理或隧道目标端口"
-                    if failures >= 5:
+                    # A timeout is not a different PC. Preserve a previously
+                    # verified link through two transient failures only.
+                    grace = ok is None and self._phase in ("ready", "rechecking") and failures <= 2
+                    self._phase = "rechecking" if grace else "verifying"
+                    if ok is False:
+                        self._error = "公网地址未返回本机标识，已暂停分享该地址，请检查域名和转发端口"
+                    elif grace:
+                        self._error = "公网回连暂时超时，正在复查原地址"
+                    else:
+                        self._error = "公网回连未通过，正在等待域名解析或线路恢复"
+                    delay = min(8, 2 ** min(3, failures-1))
+                    if failures >= 6 and (self._started_at or time.monotonic()-first_check >= 45):
                         raise RuntimeError(self._error)
-            # Allow short DNS propagation delays without rotating the quick URL.
-            until = time.monotonic() + (45 if ok else 4)
-            while time.monotonic() < until and proc.poll() is None and not stop.wait(.5):
-                pass
+                until = time.monotonic() + delay
+                self._retry_at = 0.0 if ok else until
+            while not stop.is_set() and proc.poll() is None:
+                remaining = until - time.monotonic()
+                if remaining <= 0 or wake.wait(min(.5, remaining)):
+                    wake.clear()
+                    break
 
     def _watch_stream(self, proc: subprocess.Popen, fixed: str, ready: threading.Event) -> None:
         url, registered = fixed, False
@@ -274,6 +316,7 @@ class TunnelManager:
 
     def _terminate(self) -> None:
         proc, self._proc = self._proc, None
+        self._started_at = self._retry_at = 0.0
         self._public_url = self._protocol = ""
         if proc and proc.poll() is None:
             try:
@@ -288,6 +331,7 @@ class TunnelManager:
     def stop(self, persist: bool = True) -> dict[str, Any]:
         with self._lock:
             self._stop.set()
+            self._wake.set()
             self._terminate()
             self._phase, self._error = "off", ""
             if persist:

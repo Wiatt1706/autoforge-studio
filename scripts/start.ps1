@@ -1,6 +1,6 @@
 ﻿param(
     [Parameter(Position=0)]
-    [ValidateSet("start","dev","restart","stop","dev-stop","dev-restart","admin","tray","static")]
+    [ValidateSet("start","dev","restart","stop","dev-stop","dev-restart","admin","tray","static","setup")]
     [string]$Action = "start",
     [Alias("BackendPort")][ValidateRange(1,65535)][int]$Port = 18766,
     [ValidateRange(1,65535)][int]$FrontendPort = 5173,
@@ -66,30 +66,42 @@ function Find-SystemPython {
 }
 
 function Initialize-Backend {
-    if (Test-Path $VenvPython) { return }
-    $SysPy = Find-SystemPython
-    $PyVer = (& $SysPy -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}')")
-    Write-Host "[Runfold] 使用 Python $PyVer 初始化独立虚拟环境..." -ForegroundColor Cyan
-    & $SysPy -m venv $VenvDir
-    if ($LASTEXITCODE -ne 0) { throw "创建虚拟环境失败" }
-
-    Write-Host "[Runfold] 正在安装核心运行依赖（自动优先预编译轮子，兼容 Python 3.10 ~ 3.14+）..." -ForegroundColor Cyan
-    & $VenvPython -m pip install --upgrade pip --quiet
-    & $VenvPython -m pip install --prefer-binary -r (Join-Path $BackendDir "requirements.txt")
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "[Runfold] 检测到当前 Python 版本部分可选视觉轮子尚未发布，自动切换核心模式安装（OCR 将启用 Windows 原生引擎）..." -ForegroundColor Yellow
-        $corePkgs = @(
-            "fastapi>=0.115.0", "uvicorn[standard]>=0.32.0", "pydantic>=2.10.0",
-            "apscheduler>=3.10.4", "croniter>=3.0.3", "mss>=9.0.1", "pillow>=11.0.0",
-            "numpy", "opencv-python>=4.10.0", "uiautomation>=2.0.20", "pynput>=1.7.7",
-            "playwright>=1.49.0", "httpx>=0.27.2", "cryptography>=43.0.0",
-            "psutil>=6.0.0", "python-multipart>=0.0.12", "aiortc>=1.14,<2"
-        )
-        & $VenvPython -m pip install --prefer-binary @corePkgs
-        if ($LASTEXITCODE -ne 0) { throw "核心依赖安装失败，请检查网络连接或使用官网 .exe 免配置安装包。" }
-        # Best-effort OCR install
-        & $VenvPython -m pip install --prefer-binary rapidocr onnxruntime 2>$null
+    $requirements = Join-Path $BackendDir 'requirements.txt'
+    $check = Join-Path $PSScriptRoot '_check_backend.py'
+    $valid = $false
+    if (Test-Path -LiteralPath $VenvPython) {
+        try {
+            & $VenvPython -c "import sys; sys.exit(0 if sys.version_info >= (3,10) and sys.prefix != sys.base_prefix else 1)"
+            $valid = $LASTEXITCODE -eq 0
+        } catch {}
     }
+    if (!$valid) {
+        $SysPy = Find-SystemPython
+        Write-Host "[Runfold] 正在初始化项目虚拟环境..." -ForegroundColor Cyan
+        & $SysPy -m venv $VenvDir
+        if ($LASTEXITCODE -ne 0) { throw "创建虚拟环境失败，请检查 Python 安装" }
+    }
+    & $VenvPython -c "import sys; sys.exit(0 if sys.version_info >= (3,10) and sys.prefix != sys.base_prefix else 1)"
+    if ($LASTEXITCODE -ne 0) { throw "项目虚拟环境不可用，请安装 Python 3.10 或以上版本。推荐 Python 3.12。" }
+    & $VenvPython -c "import importlib.util,sys; sys.exit(0 if importlib.util.find_spec('pip') else 1)"
+    if ($LASTEXITCODE -ne 0) {
+        & $VenvPython -m ensurepip --upgrade
+        if ($LASTEXITCODE -ne 0) { throw "项目虚拟环境中的 pip 不可用" }
+    }
+    & $VenvPython $check $requirements
+    if ($LASTEXITCODE -eq 0) { return }
+    Write-Host "[Runfold] 正在补齐后端依赖，请勿关闭窗口..." -ForegroundColor Cyan
+    & $VenvPython -m pip install --disable-pip-version-check --prefer-binary --timeout 30 --retries 2 -r $requirements
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "完整安装失败，暂时跳过可选 OCR 组件并检查核心依赖。"
+        $coreFile = Join-Path $VenvDir 'runfold-core.txt'
+        Get-Content -Encoding UTF8 $requirements | Where-Object { $_ -notmatch '^\s*(rapidocr|onnxruntime)\b' } |
+            Set-Content -LiteralPath $coreFile -Encoding UTF8
+        & $VenvPython -m pip install --disable-pip-version-check --prefer-binary --retries 2 -r $coreFile
+        if ($LASTEXITCODE -ne 0) { throw "核心依赖安装失败，请检查上方 pip 报错，修复网络后重新双击启动。" }
+    }
+    & $VenvPython $check $requirements --core --repair
+    if ($LASTEXITCODE -ne 0) { throw "核心依赖仍不完整，请检查上方列出的包和 Python 版本。" }
 }
 
 function Resolve-NodeExe {
@@ -125,6 +137,7 @@ function Test-Listening([int]$Number) {
 $RunDir = Join-Path $Root ".runfold"
 $FrontendDir = Join-Path $Root "frontend"
 $Vite = Join-Path $FrontendDir "node_modules\vite\bin\vite.js"
+. (Join-Path $PSScriptRoot 'frontend-deps.ps1')
 
 function Get-ManagedProcess($Service) {
     if (!(Test-Path $Service.State)) { return }
@@ -203,6 +216,12 @@ function Wait-Ready($Service) {
 }
 
 function Invoke-Development {
+    if ($Action -eq "setup") {
+        if (!$FrontendOnly) { Initialize-Backend }
+        if (!$BackendOnly) { Initialize-FrontendDependencies (Resolve-NodeExe) }
+        Write-Host "[Runfold] 依赖检查完成。"
+        return
+    }
     $services = @()
     $url = "http://127.0.0.1:$Port"
     if (!$FrontendOnly) {
@@ -252,16 +271,12 @@ function Invoke-Development {
         if (!$FrontendOnly) { Initialize-Backend }
         if (!$BackendOnly) {
             $node = Resolve-NodeExe
-            if (!$node) { throw "需要 Node.js 18+" }
-            $services[-1].Exe = $node
-            $env:Path = "$(Split-Path $node);$env:Path"
-            if (!(Test-Path $Vite)) {
-                Push-Location $FrontendDir
-                try {
-                    & pnpm.cmd install --frozen-lockfile
-                    if ($LASTEXITCODE -ne 0) { throw "前端依赖安装失败" }
-                } finally { Pop-Location }
+            Initialize-FrontendDependencies $node
+            if (!$FrontendOnly) {
+                # LAN phones and public links use the backend's static files, even in development.
+                & (Join-Path $PSScriptRoot 'ensure-frontend.ps1') -NodeExe $node -Development
             }
+            $services[-1].Exe = $node
         }
     }
     foreach ($svc in $services) {
@@ -310,7 +325,7 @@ if (!$static) {
 
 Initialize-Backend
 $env:AUTOFORGE_VITE_PORT = $null
-& (Join-Path $PSScriptRoot "ensure-frontend.ps1")
+& (Join-Path $PSScriptRoot "ensure-frontend.ps1") -NodeExe (Resolve-NodeExe)
 $env:AUTOFORGE_PORT = "$Port"
 $Url = "http://127.0.0.1:$Port"
 

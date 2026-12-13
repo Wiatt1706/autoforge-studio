@@ -122,7 +122,8 @@ async def lan_pin_guard(request: Request, call_next):
             if is_proxied_remote and not pin:
                 return JSONResponse(status_code=403, content={"detail":"公网访问需要先在电脑上设置手机口令"})
             if path.rstrip("/") in {"/api/vault/config", "/api/tools/tunnel/start",
-                                    "/api/tools/tunnel/stop", "/api/tools/relay/connect",
+                                    "/api/tools/tunnel/stop", "/api/tools/tunnel/check",
+                                    "/api/tools/relay/connect",
                                     "/api/tools/relay/disconnect", "/api/tools/mobile-info"}:
                 return JSONResponse(status_code=403, content={"detail":"请在电脑本机管理网络与配对设置"})
             if not pin and path.rstrip("/") == "/api/workflows/plan":

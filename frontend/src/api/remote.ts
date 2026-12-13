@@ -4,12 +4,12 @@ import type { ActiveRunInfo } from '../types'
 
 const local = { 'X-Runfold-Local': 'studio' }
 export interface ShareStatus {
-  pairing: boolean; paired: boolean; busy: boolean; code?: string; keyboard: boolean
+  pairing: boolean; paired: boolean; busy: boolean; code?: string; keyboard: boolean; shortcuts?: boolean
   direct: boolean; binding: string; turn: boolean; hotkey?: string
 }
 export const localShare = (action?: 'pair'|'disconnect'|'revoke',keyboard=false,direct=true) => req<ShareStatus>('/api/remote/local', {
-  headers: local, cache: 'no-store',
-  ...(action ? {method:'POST', body: JSON.stringify({action,keyboard,direct})} : {}),
+  headers: local, cache: 'no-store', signal:AbortSignal.timeout(10000),
+  ...(action ? {method:'POST', body: JSON.stringify({action,keyboard,direct,shortcuts:keyboard})} : {}),
 })
 
 export function checkRun(run: ActiveRunInfo, signal?:AbortSignal) {
@@ -111,9 +111,12 @@ export interface DesktopLink {
   close: () => Promise<void>
 }
 
-function gather(pc: RTCPeerConnection, signal: AbortSignal): Promise<void> {
-  if (pc.iceGatheringState === 'complete') return Promise.resolve()
+function gather(pc: RTCPeerConnection, signal: AbortSignal, relayOnly:boolean): Promise<void> {
+  if (pc.iceGatheringState === 'complete' || signal.aborted) return Promise.resolve()
   return new Promise(resolve => {
+    // A non-trickle offer cannot acquire additional candidates after signing.
+    // Give slow TURN connections extra time only if still missing a usable route.
+    let timer:ReturnType<typeof setTimeout>
     const finish = () => {
       clearTimeout(timer)
       pc.removeEventListener('icegatheringstatechange', change)
@@ -121,7 +124,11 @@ function gather(pc: RTCPeerConnection, signal: AbortSignal): Promise<void> {
       resolve()
     }
     const change = () => { if (pc.iceGatheringState === 'complete') finish() }
-    const timer = setTimeout(finish, 4500)
+    timer=setTimeout(()=>{
+      const sdp=pc.localDescription?.sdp||''
+      if(relayOnly ? / typ relay\b/.test(sdp) : / typ (srflx|relay)\b/.test(sdp))finish()
+      else timer=setTimeout(finish,3000)
+    },4500)
     signal.addEventListener('abort', finish)
     pc.addEventListener('icegatheringstatechange', change)
   })
@@ -155,9 +162,11 @@ export async function connectDesktop(code: string, run: ActiveRunInfo | undefine
   try {
     pc.addTransceiver('video',{direction:'recvonly'})
     await pc.setLocalDescription(await pc.createOffer())
-    await gather(pc,signal)
+    await gather(pc,signal,relayOnly)
     signal.throwIfAborted()
     const sdp = pc.localDescription!.sdp
+    if(relayOnly&&!/ typ relay\b/.test(sdp))throw new Error('未连上视频中继，请取消仅用中继，或检查电脑端 TURN 设置')
+    if(!sdp.includes('a=candidate:'))throw new Error('未找到可用的视频连接，请检查网络后重试')
     const run_id = run?.run_id || '', ticket = run?.assistance?.id || ''
     const answer = await post<{sdp:string; proof:string}>('offer',{
       nonce,run_id,ticket,sdp,proof:await sign(key,nonce,'offer',run_id,ticket,sdp),

@@ -69,6 +69,23 @@
 .rp-network>svg {color:#4263bd}
 .rp-network>div {flex:1;min-width:0;display:flex;align-items:baseline;flex-wrap:wrap;gap:1px 10px}
 .rp-network .rp-link {flex-shrink:0}
+.rp-step {display:inline-grid;place-items:center;width:23px;height:23px;border-radius:8px;background:#e4edff;color:#345bdc;font-size:13px;font-weight:650}
+.rp-scan .rp-step {background:#fff;color:#3254d2}
+.rp-routes {display:flex;padding:3px;gap:3px;margin:11px 0 0;background:#d8e3fb;border-radius:11px;max-width:100%}
+.rp-routes button {font-size:12px;min-height:31px;border-radius:9px;min-width:80px;padding:4px 10px;color:#465e88}
+.rp-routes button[aria-pressed=true] {background:white;box-shadow:0 2px 6px #15388112;color:#254bbe}
+.rp-dialog .rp-qr .rp-wait {width:clamp(134px,23vh,165px);aspect-ratio:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;color:#365be4}
+.rp-dialog .rp-qr .rp-wait svg {width:26px}
+.rp-wait small {font-size:11px}
+.rp-network[data-online=true]>svg {color:#158266}
+.rp-diagnostic {display:flex;gap:10px;align-items:center;justify-content:space-between}
+.rp-diagnostic button {min-height:32px;flex-shrink:0;padding:4px 9px;background:#fff;border-radius:9px;color:#945116}
+.rp-dialog .rp-network .rp-link {min-height:36px;padding-inline:11px;background:#e9efff}
+.rp-dialog .rp-network .rp-link:hover {background:#dbe6ff}
+@media(prefers-reduced-motion:no-preference){
+ .rp-spin,.rp-dialog .rp-qr .rp-wait svg {animation:rp-rotate 1.35s linear infinite}
+ @keyframes rp-rotate {to {transform:rotate(360deg)}}
+}
 .rp-network [aria-expanded=true] svg {transform:rotate(180deg)}
 .rp-dialog .rp-warning {font-size:12px;color:#9e450b;padding:8px 12px;background:#fff6e8;border-radius:10px;margin-top:10px;overflow-wrap:anywhere}
 .rp-more {padding:12px 4px 0}

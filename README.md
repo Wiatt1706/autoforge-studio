@@ -1,6 +1,6 @@
 # Runfold Studio — 桌面与网页自动化 · 数字员工工作台
 
-Runfold Studio（原 AutoForge Studio）是一款面向 Windows 的现代化桌面 + 网页自动化工作台与移动工作台系统。主打**高保真所见即所得录制、录制中实时提取结果与数据复用、分支感知视觉巡检、零依赖远程手机协同与断点热重载调试**。
+Runfold Studio（原 AutoForge Studio）可以录制 Windows 桌面和网页操作，提取数据，编辑步骤并定时运行。流程遇到已配置的异常时，可从手机接管电脑，处理后交还并复查。也可以在电脑空闲时主动连接，用悬浮鼠标、双指缩放和手机键盘操作主屏幕。详见[手机配对、远程桌面与流程协助](./docs/REMOTE_DESKTOP.md)。
 
 ## 两种极简启动方式
 
@@ -10,13 +10,15 @@ Runfold Studio（原 AutoForge Studio）是一款面向 Windows 的现代化桌�
 - GitHub Releases：https://github.com/Wiatt1706/autoforge-studio/releases
 
 ### 方式 2：源码运行（兼容 Python 3.10 ~ 3.14+）
-双击根目录 [`启动_AutoForge.bat`](./启动_AutoForge.bat) 默认启动开发环境。首次运行需要 Python 3.10+、Node.js 18+ 和 pnpm 10，脚本会初始化虚拟环境并安装依赖。前后端在后台运行，关闭启动窗口后仍然可用。
+双击根目录 [`启动_AutoForge.bat`](./启动_AutoForge.bat) 默认启动开发环境。请先安装 Python 3.10+（推荐 3.12）和 Node.js 18+（含 npm 和 npx，或另装 pnpm）。脚本会初始化项目虚拟环境，检查前后端依赖，并在缺包或版本不匹配时联网补装。未安装 pnpm 时会通过 npx 调用指定版本的 pnpm，按锁文件安装。前后端在后台运行，关闭启动窗口后仍然可用。
 
 在项目根目录的 PowerShell 中使用同一个入口：
 
 | 操作 | 命令 |
 | --- | --- |
 | 启动或复用，打开工作台 | `.\启动_AutoForge.bat` |
+| 只检查和补装依赖，不启动服务 | `.\启动_AutoForge.bat setup` |
+| 单独检查和补装前端或后端依赖 | `.\启动_AutoForge.bat setup -FrontendOnly` 或 `.\启动_AutoForge.bat setup -BackendOnly` |
 | 重启开发环境 | `.\启动_AutoForge.bat restart` |
 | 停止开发环境 | `.\启动_AutoForge.bat stop` |
 | 自定义端口，不打开浏览器 | `.\启动_AutoForge.bat start -Port 18767 -FrontendPort 5174 -NoBrowser` |
@@ -41,7 +43,7 @@ Runfold Studio（原 AutoForge Studio）是一款面向 Windows 的现代化桌�
 
 保存 React 或 CSS 文件后，Vite 会热更新页面。修改后端 Python 文件时，Uvicorn 会重载工作进程，运行中的自动化任务和连接可能中断。调试长任务时可用 `restart -NoReload` 暂停后端重载，之后用 `restart` 恢复。
 
-开发模式下本机访问后端页面会跳转到 Vite，API、WebSocket 和媒体仍由后端处理。局域网手机和中继沿用后端的构建产物，首次使用或修改前端后请在 `frontend` 运行 `pnpm run build`，首次生成 dist 后重启开发环境。手机扫码请使用工作台生成的地址。
+开发模式下本机访问后端页面会跳转到 Vite，API、WebSocket 和媒体仍由后端处理。局域网手机和中继读取后端提供的静态页面。默认双击启动时，首次使用或前端源码有更新会自动构建手机页面，未变化时复用已有构建。开发中修改前端后可再次双击启动并刷新手机页面。手机扫码请使用工作台生成的地址。
 
 ## 异常暂停与手机远程接管
 

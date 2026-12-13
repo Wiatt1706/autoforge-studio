@@ -8,6 +8,7 @@ import math
 import secrets
 import threading
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,7 @@ class DesktopAccess:
         self._expires = 0.0
         self._nonces: dict[str, float] = {}
         self.keyboard = False
+        self.shortcuts = False
         self.session: Any = None
         if path and path.exists():
             try:
@@ -41,6 +43,7 @@ class DesktopAccess:
                 if len(saved["key"]) == 64 and saved["binding"]:
                     self.binding = saved["binding"]
                     self.keyboard = saved["keyboard"] is True
+                    self.shortcuts = self.keyboard and saved.get("shortcuts") is True
                     self.direct = saved["direct"] is True
                     self._key = saved["key"]
             except (OSError, ValueError, KeyError, TypeError):
@@ -54,14 +57,15 @@ class DesktopAccess:
         with self.lock:
             return {"pairing": bool(self._code and self._expires > time.monotonic()),
                     "paired": bool(self._key), "busy": self.busy, "binding": self.binding,
-                    "keyboard": self.keyboard, "direct": self.direct}
+                    "keyboard": self.keyboard, "shortcuts": self.shortcuts, "direct": self.direct}
 
-    def enable(self, *, keyboard: bool = False, direct: bool = True) -> str:
+    def enable(self, *, keyboard: bool = False, direct: bool = True, shortcuts: bool = False) -> str:
         with self.lock:
             if self.busy or self._key:
                 raise RuntimeError("请先撤销已绑定手机的权限")
             self._nonces.clear()
             self.keyboard = keyboard
+            self.shortcuts = keyboard and shortcuts
             self.direct = direct
             self._code = "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(20))
             self._expires = time.monotonic() + 300
@@ -76,7 +80,8 @@ class DesktopAccess:
             key = signature(self._code, nonce, "device", client)
             binding = secrets.token_hex(16)
             if self._path:
-                data = json.dumps(dict(key=key, binding=binding, keyboard=self.keyboard, direct=self.direct))
+                data = json.dumps(dict(key=key, binding=binding, keyboard=self.keyboard,
+                                       shortcuts=self.shortcuts, direct=self.direct))
                 temp = self._path.with_suffix(".tmp")
                 temp.write_text(self._cipher.encrypt(data), encoding="ascii")
                 temp.replace(self._path)
@@ -98,6 +103,7 @@ class DesktopAccess:
             self.direct = False
             self._expires = 0
             self.keyboard = False
+            self.shortcuts = False
             self._nonces.clear()
             try:
                 if self._path:
@@ -138,10 +144,17 @@ access = DesktopAccess(DATA_DIR / ".remote-device")
 class Pointer:
     """Apply absolute samples, never resurrect a cancelled or finished gesture."""
 
-    def __init__(self, width: int, height: int, engine: Any = None, keyboard: bool = False) -> None:
+    MODIFIERS = frozenset(("ctrl", "alt", "shift", "win"))
+    SPECIAL_KEYS = frozenset(("esc", "tab", "enter", "backspace", "space", "delete", "insert",
+                              "home", "end", "pageup", "pagedown", "left", "right", "up", "down",
+                              *(f"f{i}" for i in range(1, 13))))
+
+    def __init__(self, width: int, height: int, engine: Any = None, keyboard: bool = False,
+                 shortcuts: bool = False) -> None:
         self.engine = engine or InputEngine(human_like=False)
         self.width, self.height = width, height
         self.keyboard = keyboard
+        self.shortcuts = keyboard and shortcuts
         self.seq = -1
         self.gesture = -1
         self.held = ""
@@ -149,6 +162,7 @@ class Pointer:
         self.closed = False
         self.last_hold = 0.0
         self.hold_seq = -1
+        self.hover_seq = -1
 
     def _release(self) -> None:
         if self.held:
@@ -174,9 +188,24 @@ class Pointer:
                     and data["gesture"] == self.gesture and self.held):
                 self._release()
 
+    def _chord(self, modifiers: list, key: str) -> None:
+        # One reliable message per shortcut. No modifier remains held between
+        # network packets, even when a later key fails or the phone disconnects.
+        if (not isinstance(modifiers, list) or len(modifiers) > 4
+                or not all(isinstance(m, str) and m in self.MODIFIERS for m in modifiers)
+                or len(set(modifiers)) != len(modifiers) or not isinstance(key, str)):
+            return
+        if not (key in self.SPECIAL_KEYS or (key == "win" and not modifiers)
+                or (modifiers and len(key) == 1 and key.isascii() and key.isalnum())):
+            return
+        with ExitStack() as release:
+            for part in [*modifiers, key]:
+                self.engine.key_down(part)
+                release.callback(self.engine.key_up, part)
+
     def apply(self, data: dict, moves: bool = False) -> None:
         op, seq, gesture = data.get("op"), data.get("seq"), data.get("gesture")
-        if type(seq) is not int or type(gesture) is not int or moves != (op == "move"):
+        if type(seq) is not int or type(gesture) is not int or moves != (op in ("move","hover")):
             return
         with self.lock:
             if self.closed or gesture < self.gesture:
@@ -194,6 +223,10 @@ class Pointer:
                 self._release()
                 self.seq, self.gesture = seq, gesture
                 return
+            if op == "chord" and self.shortcuts and not self.held:
+                self.seq = seq
+                self._chord(data.get("modifiers"), data.get("key"))
+                return
             if op == "key" and self.keyboard and not self.held:
                 key = data.get("key")
                 if key in ("enter", "tab", "backspace", "esc"):
@@ -203,9 +236,14 @@ class Pointer:
                     self.engine._send_unicode_char(key)
                 self.seq = seq
                 return
-            if op not in {"move", "up", "down", "scroll"}:
+            if op not in {"move", "up", "down", "scroll", "hover", "position", "middle"}:
                 return
-            if op == "down":
+            if op in ("hover","position"):
+                # An unordered hover may overtake an earlier click on the
+                # reliable channel. It must never suppress that click.
+                if self.held or seq <= self.hover_seq:
+                    return
+            elif op in ("down", "middle"):
                 if self.held or gesture <= self.gesture:
                     return
             elif op == "scroll":
@@ -218,13 +256,18 @@ class Pointer:
                 self._release()
                 return
             self.engine.move_to(round(u * (self.width - 1)), round(v * (self.height - 1)))
+            if op == "hover":
+                self.hover_seq = seq
+                return
             self.seq = seq
-            if op == "down":
+            if op in ("down", "middle"):
                 self.gesture = gesture
                 self.hold_seq = seq
                 self.last_hold = time.monotonic()
-                self.held = "right" if data.get("right") is True else "left"
+                self.held = "middle" if op == "middle" else "right" if data.get("right") is True else "left"
                 self.engine.mouse_down(self.held)
+                if op == "middle":
+                    self._release()
             elif op == "up":
                 self._release()
             elif op == "scroll":

@@ -862,6 +862,12 @@ def tunnel_stop():
     return {**st, "mobile_info": mobile_info()}
 
 
+@router.post("/tunnel/check")
+def tunnel_check():
+    tunnel_manager.check_now()
+    return {"mobile_info": mobile_info()}
+
+
 class AutostartReq(BaseModel):
     enabled: bool
 

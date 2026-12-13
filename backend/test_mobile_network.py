@@ -100,6 +100,18 @@ class TunnelTests(unittest.TestCase):
             time.sleep(.01)
         self.fail(str(self.manager.status()))
 
+    def test_tunnel_check_is_local_even_with_correct_pin(self):
+        from main import app
+        client = TestClient(app)
+        self.addCleanup(client.close)
+        with patch("app.api.tools.tunnel_manager.check_now") as check, patch("app.api.tools.mobile_info",return_value={}):
+            response = client.post("/api/tools/tunnel/check",headers={
+                "X-Forwarded-For":"mobile","X-AutoForge-Pin":"123456"})
+            self.assertEqual(response.status_code,403)
+            check.assert_not_called()
+            self.assertEqual(client.post("/api/tools/tunnel/check").status_code,200)
+            check.assert_called_once()
+
     def test_wait_for_registration_then_probe_and_ignore_old_reader(self):
         checking = threading.Event()
         def probe(url):
@@ -131,6 +143,48 @@ class TunnelTests(unittest.TestCase):
         self.assertFalse(self.manager.status()["ready"])
         self.proc.terminate.assert_called_once()
         self.assertEqual(self.manager.get_best_mobile_url()[1],"lan")
+
+    def test_timeout_keeps_verified_link_but_mismatches_hide_it_immediately(self):
+        probes = self.enterContext(patch.object(tunnel,"_reachable",side_effect=[
+            True, True, None, True, False, None, True]))
+        self.manager.start()
+        self.until("ready")
+        address = self.manager.status()["public_url"]
+        self.manager.check_now()
+        self.until("rechecking")
+        self.assertEqual(self.manager.status()["public_url"],address)
+        self.manager.check_now()
+        self.until("ready")
+        self.manager.check_now()
+        self.until("verifying")
+        self.assertFalse(self.manager.status()["public_url"])
+        self.manager.check_now()
+        for _ in range(100):
+            if probes.call_count >= 6:
+                break
+            time.sleep(.01)
+        self.assertEqual(self.manager.get_best_mobile_url()[1],"lan")
+        self.manager.check_now()
+        self.until("ready")
+        self.assertEqual(self.manager.status()["public_url"],address)
+        self.popen.assert_called_once()
+
+    def test_retry_registration_switches_protocol_and_stays_on_working_route(self):
+        self.enterContext(patch.object(tunnel,"_reachable",return_value=True))
+        bad = Mock()
+        bad.poll.return_value = 1
+        bad.stdout = io.StringIO("ERR quic timeout\n")
+        self.proc.stdout = io.StringIO("https://example.trycloudflare.com\nRegistered tunnel connection protocol=http2\n")
+        self.popen.side_effect = [bad,self.proc]
+        self.manager.start()
+        self.until("retrying")
+        self.manager.check_now()
+        self.until("ready")
+        self.assertIn("http2",self.popen.call_args.args[0])
+        self.assertEqual(self.manager._preferred, "http2")
+        self.manager.stop()
+        self.manager.check_now()
+        self.assertFalse(self.manager.status()["enabled"])
 
     def test_offline_on_boot_retries_and_can_be_stopped(self):
         self.cfg.auto_start_tunnel = True
@@ -165,6 +219,10 @@ class TunnelTests(unittest.TestCase):
             self.assertTrue(tunnel._reachable("https://example.test"))
             response.json.side_effect = ValueError()
             self.assertFalse(tunnel._reachable("https://example.test"))
+            response.status_code = 503
+            self.assertIsNone(tunnel._reachable("https://example.test"))
+            get.side_effect = httpx.ReadTimeout("slow")
+            self.assertIsNone(tunnel._reachable("https://example.test"))
 
 
 class DeliveryTests(unittest.IsolatedAsyncioTestCase):

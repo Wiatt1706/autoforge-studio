@@ -11,7 +11,7 @@ from PIL import Image, ImageDraw, ImageFont
 from fastapi.testclient import TestClient
 
 from app.core.input_engine import get_cursor_pos, get_virtual_screen_bounds
-from app.core.vision_engine import _get_ocr
+from app.core.vision_engine import _get_ocr, _parse_ocr_entries
 from app.core.web_engine import WebSession
 from app.database import db
 import main as server_main
@@ -44,8 +44,7 @@ def main():
     tpl_bgr = scr_bgr[125:185, 190:430].copy()
     _, max_val, _, _ = cv2.minMaxLoc(cv2.matchTemplate(scr_bgr, tpl_bgr, cv2.TM_CCOEFF_NORMED))
     assert max_val > 0.99
-    ocr_res, _ = _get_ocr()(scr_bgr)
-    texts = [r[1] for r in (ocr_res or [])]
+    texts = [text for _, text, _ in _parse_ocr_entries(_get_ocr()(scr_bgr))]
     assert any("确认" in t or "Submit" in t for t in texts)
     print(f"   OK: OpenCV conf={max_val:.4f}, RapidOCR={texts}")
 
@@ -73,7 +72,7 @@ def main():
         assert "/mobile" in minfo["mobile_url"]
         wstate = client.get("/api/tools/widget-state").json()
         assert "workflows" in wstate and "recorder" in wstate
-        print(f"   OK: Mobile LAN URL = {minfo['mobile_url']}")
+        print("   OK: Mobile LAN URL verified")
 
         print("4. Testing Consumable Data Pool (consume_once) inside Loop Workflow...")
         pool = client.post(
@@ -228,4 +227,6 @@ def main():
 
 
 if __name__ == "__main__":
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
     main()

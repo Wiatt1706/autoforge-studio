@@ -256,8 +256,58 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(restarted.binding,binding)
         self.assertFalse(restarted.direct)
         self.assertTrue(restarted.keyboard)
+        self.assertFalse(restarted.shortcuts)
         restarted.revoke()
         self.assertFalse(DesktopAccess(path).valid(key))
+
+    def test_keyboard_extension_requires_a_new_local_grant(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "device"
+        access = DesktopAccess(path)
+        access.enable(shortcuts=True)
+        self.assertFalse(access.status()["shortcuts"])
+        code = access.enable(keyboard=True, shortcuts=True)
+        nonce, client = access.challenge(), "a"*64
+        access.pair(nonce,client,signature(code,nonce,"pair",client))
+        self.assertTrue(DesktopAccess(path).shortcuts)
+        access.revoke()
+        self.assertFalse(access.shortcuts)
+
+    def test_chords_are_atomic_scoped_and_validated(self):
+        engine = Mock()
+        msg = dict(op="chord", modifiers=["ctrl","shift"], key="a", seq=1, gesture=0)
+        Pointer(640,360,engine,keyboard=True).apply(msg)
+        Pointer(640,360,engine,shortcuts=True).apply(msg)
+        self.assertFalse(engine.mock_calls)
+        p = Pointer(640,360,engine,keyboard=True,shortcuts=True)
+        p.apply(msg)
+        p.apply(msg)
+        self.assertEqual([(c[0],c.args[0]) for c in engine.mock_calls],
+                         [("key_down",k) for k in ("ctrl","shift","a")] +
+                         [("key_up",k) for k in ("a","shift","ctrl")])
+        engine.reset_mock()
+        for seq,(mods,key) in enumerate([(["alt","alt"],"tab"), (["bad"],"a"), ("win","x"),
+                                          ([{}],"a"), (["ctrl"],"Enter"), ([],"ctrl"), ([],None)],2):
+            p.apply(dict(msg,seq=seq,modifiers=mods,key=key))
+        self.assertFalse(engine.mock_calls)
+        engine.key_down.side_effect = [None, None, RuntimeError("lost input")]
+        with self.assertRaises(RuntimeError):
+            p.apply(dict(msg,seq=10))
+        self.assertEqual([c.args for c in engine.key_up.call_args_list],[("shift",),("ctrl",)])
+
+    def test_middle_click_not_replayed_or_sent_during_drag(self):
+        engine = Mock()
+        p = Pointer(640,360,engine)
+        sample = dict(op="middle",seq=1,gesture=1,x=.5,y=.5)
+        p.apply(sample)
+        p.apply(sample)
+        engine.mouse_down.assert_called_once_with("middle")
+        engine.mouse_up.assert_called_once_with("middle")
+        self.assertFalse(p.held)
+        p.apply(dict(sample,op="down",seq=2,gesture=2))
+        p.apply(dict(sample,seq=3,gesture=3))
+        self.assertEqual(p.held,"left")
+        p.close()
+        self.assertEqual(engine.mouse_down.call_count,2)
 
     def test_expired_pairing_cannot_bind(self):
         access = DesktopAccess()
@@ -296,6 +346,24 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(engine.move_to.call_args.args,(639,0))
         engine.mouse_up.assert_called_once()
         engine.mouse_down.assert_called_once()
+
+    def test_touchpad_hover_cannot_cancel_click_or_move_held_pointer(self):
+        p = Pointer(101,101,Mock())
+        def event(op, seq, x):
+            p.apply(dict(op=op,seq=seq,gesture=1,x=x,y=.5),moves=op=="hover")
+        event("hover",4,.4)
+        event("hover",3,.3)
+        p.engine.move_to.assert_called_once_with(40,50)
+        event("down",1,.1)
+        event("hover",5,.5)
+        event("position",6,.6)
+        self.assertEqual(p.engine.move_to.call_args.args,(10,50))
+        event("up",2,.1)
+        event("position",7,.7)
+        event("hover",5,.5)
+        self.assertEqual(p.engine.move_to.call_args.args,(70,50))
+        p.engine.mouse_down.assert_called_once_with("left")
+        p.engine.mouse_up.assert_called_once_with("left")
 
     def test_hold_may_arrive_after_motion_but_cannot_be_replayed(self):
         p = Pointer(100, 100, Mock())
