@@ -1,11 +1,12 @@
 import { getStoredPin, resolveApiBase } from './connection'
 
 export type DesktopSample = {
-  tick:number; keyboard:boolean; batch_text?:boolean; shortcuts:boolean; middle:boolean; x:number; y:number; pointer_seq?:number
+  tick:number; keyboard:boolean; batch_text?:boolean; shortcuts:boolean; middle:boolean; x?:number; y?:number; local_pointer?:boolean; pointer_seq?:number
   image?:number; inline_ack?:boolean; profile?:'clear'|'balanced'|'economy'
+  partial?:boolean; base?:number; patch?:[number,number]
 }
-type Ack={frame:number;tick:number;profile:string;idle:boolean}
-type Message={op:string;frame?:number;profile?:string;reuse?:boolean;idle?:boolean;tick?:number}
+type Ack={frame:number;tick:number;profile:string;idle:boolean;partial:boolean;local_pointer:boolean}
+type Message={op:string;frame?:number;profile?:string;reuse?:boolean;idle?:boolean;tick?:number;partial?:boolean;auto?:boolean;local_pointer?:boolean}
 type Receive=(bitmap:ImageBitmap|null,data:DesktopSample,network:string,bytes:number)=>void
 type Sign=(...parts:string[])=>Promise<string>
 const encoder=new TextEncoder()
@@ -25,7 +26,8 @@ export async function desktopStream(nonce:string,sign:Sign,signal:AbortSignal) {
   let ws:WebSocket|undefined
   let closed=false, polling=false, sending=false
   let index=0, sent=0, received=0, count=0, fps=0, measured=performance.now(), stable=0
-  let profile='balanced', lastImage=0, idle=false, inlineAck=false, bytes=0
+  let profile='clear', lastImage=0, idle=false, inlineAck=false, partial=false, bytes=0
+  let width=0, height=0, slow=0
   let heartbeat:Ack|undefined
   let retry=0, timeout=0
   let render:Receive, fail:(msg:string)=>void
@@ -75,11 +77,23 @@ export async function desktopStream(nonce:string,sign:Sign,signal:AbortSignal) {
     const jpg=data.slice(split+1)
     // An authenticated no-change packet only validates the exact image
     // already drawn. Missing or out-of-order canvases must stay stale.
-    if(!jpg.byteLength&&(!lastImage||lastImage!==meta.image))return
+    if(!jpg.byteLength&&(!lastImage||lastImage!==meta.image||meta.patch))return
+    if(meta.patch && (!lastImage||meta.base!==lastImage))return
     const image=jpg.byteLength?await createImageBitmap(new Blob([jpg],{type:'image/jpeg'})):null
     try{
       if(closed||frame<=received)return
+      // Decrypt and decode are asynchronous. Re-check the exact base at
+      // presentation time, including after a WebSocket-to-HTTP switch.
+      if(meta.patch){
+        const [x,y]=meta.patch
+        if(!image||!meta.image||meta.base!==lastImage||!Number.isInteger(x)||!Number.isInteger(y)
+          ||x<0||y<0||x+image.width>width||y+image.height>height)return
+      }else if(image){
+        width=image.width
+        height=image.height
+      }else if(lastImage!==meta.image)return
       inlineAck=!!meta.inline_ack
+      partial=!!meta.partial
       if(image)lastImage=meta.image||0
       received=frame
       count++
@@ -89,11 +103,19 @@ export async function desktopStream(nonce:string,sign:Sign,signal:AbortSignal) {
         measured=performance.now()
         count=0
         if(!idle){
-          if(fps<6){profile='economy';stable=0}
-          else if(fps>=7 && ++stable>=3)profile='balanced'
+          // Wait for sustained pressure. A slow connection must not
+          // automatically force the user into the explicit data saver.
+          if(fps<5){
+            stable=0
+            if(++slow>=2)profile='balanced'
+          }else{
+            slow=0
+            if(fps>=8 && ++stable>=4)profile='clear'
+            if(fps<8)stable=0
+          }
         }
       }
-      render(image,meta,(polling?'兼容 · HTTP':'兼容 · WebSocket')+(fps?' · '+fps+' fps':''),bytes)
+      render(image,meta,(polling?'HTTP':'WebSocket')+' · '+width+'×'+height+(fps?' · '+fps+' fps':''),bytes)
     }finally{image?.close()}
   }
 
@@ -107,6 +129,8 @@ export async function desktopStream(nonce:string,sign:Sign,signal:AbortSignal) {
       const ack=heartbeat
       heartbeat=undefined
       const fields=ack?[String(ack.frame),String(ack.tick),ack.profile,ack.idle?'1':'0']:[]
+      if(ack?.partial)fields.push('partial')
+      if(ack?.local_pointer)fields.push('local_pointer')
       const proof=await sign('poll',String(current),...fields)
       if(closed)return
       const raw=await post('frame',JSON.stringify({nonce,index:current,proof,...ack}),'application/json')
@@ -158,14 +182,15 @@ export async function desktopStream(nonce:string,sign:Sign,signal:AbortSignal) {
     if(op==='alive'){
       message.frame=received
       message.reuse=true
-      if(message.profile!=='economy')message.profile=profile
+      message.partial=partial
+      message.profile=message.auto?profile:message.profile||'balanced'
       if(idle!==!!message.idle){
         idle=!!message.idle
-        count=stable=0
+        count=stable=slow=0
         measured=performance.now()
       }
       if(polling&&inlineAck&&message.tick){
-        heartbeat={frame:received,tick:message.tick,profile:message.profile,idle}
+        heartbeat={frame:received,tick:message.tick,profile:message.profile,idle,partial,local_pointer:!!message.local_pointer}
         return true
       }
     }

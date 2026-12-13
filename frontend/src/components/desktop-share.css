@@ -37,6 +37,8 @@
 .rp-qr svg {width:clamp(152px,25vh,182px);height:auto;aspect-ratio:1}
 .rp-dialog .rp-link {min-height:32px;font-size:12px;color:var(--rp-accent);padding:0 6px;border-radius:8px}
 .rp-dialog .rp-link:hover {background:#e1eaffaa}
+.rp-dialog .rp-download {font-size:12px;gap:4px;min-height:30px;color:#294eb7}
+.rp-dialog .rp-download:hover {text-decoration:underline}
 .rp-scan>small {font-size:11px}
 .rp-access {display:flex;flex-direction:column;justify-content:center;padding:8px 0;min-width:0}
 .rp-line {justify-content:space-between;flex-wrap:wrap}
@@ -74,7 +76,7 @@
 .rp-wait small {font-size:11px;max-width:14em}
 .rp-wait>svg:not(.rp-spin) {width:48px;height:48px;color:#809bec;stroke-width:1.5}
 .rp-network[data-online=true]>svg {color:#158266}
-.rp-diagnostic {display:flex;gap:10px;align-items:center;justify-content:space-between}
+.rp-diagnostic {display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between}
 .rp-diagnostic button {min-height:32px;flex-shrink:0;padding:4px 9px;background:#fff;border-radius:9px;color:#945116}
 .rp-dialog .rp-network .rp-link {min-height:36px;padding-inline:11px;background:#e9efff}
 .rp-dialog .rp-network .rp-link:hover {background:#dbe6ff}

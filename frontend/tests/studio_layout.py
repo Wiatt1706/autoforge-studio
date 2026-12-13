@@ -85,6 +85,7 @@ def check():
         page.get_by_role("button",name="开启跨网并生成二维码").wait_for()
         assert page.get_by_role("button",name="跨网",exact=True).get_attribute("aria-pressed")=="true"
         assert page.get_by_role("switch",name="键盘输入").get_attribute("aria-checked")=="true"
+        assert page.get_by_role("link",name="下载 Runfold 安卓版").get_attribute("href")=="https://runfold.top/#download"
         preview("desktop-pair")
         click("开启跨网并生成二维码")
         page.locator(".rp-wait").wait_for()

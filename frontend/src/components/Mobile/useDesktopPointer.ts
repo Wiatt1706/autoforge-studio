@@ -11,9 +11,9 @@ type Projection={
 export function useDesktopPointer(view:Projection){
   const point=useRef<Point>({x:.5,y:.5})
   const cursor=useRef<HTMLDivElement>(null)
+  const offset=useRef<Point>({x:3,y:4})
+  const sliding=useRef(false)
   const paint=useRef<()=>void>(()=>{})
-  const pending=useRef({seq:-1,at:0})
-  const confirmed=useRef(-1)
   const [outside,setOutside]=useState(false)
   const [dockTop,setDockTop]=useState(false)
 
@@ -27,10 +27,9 @@ export function useDesktopPointer(view:Projection){
       const y=h/2+(p.y-origin.y)*height*zoom
       const away=x<-.5||y<-.5||x>w+.5||y>h+.5
       if(away!==outside)setOutside(away)
-      el.style.left=p.x*100+'%'
-      el.style.top=p.y*100+'%'
-      // The cursor cancels the image zoom. Size the pad in screen pixels
-      // and move only its controls out of the toolbar and handoff regions.
+      // The pointer has its own layer in viewport pixels. Moving it never
+      // changes the desktop surface or forces a layout of the video.
+      el.style.transform='translate3d('+x+'px,'+y+'px,0)'
       const panel=w<=360||h<=420?90:96
       const margin=4, dockHeight=62, header=view.assist?56:0
       const dockHalf=Math.min(w/2,126)
@@ -42,12 +41,18 @@ export function useDesktopPointer(view:Projection){
       const top=lift&&meetsDock?dockHeight+header:(view.assist&&left+panel>w-170?header:margin)
       const bottom=h-(view.dock&&!lift&&meetsDock?dockHeight:margin)
       let upper=Math.max(top,Math.min(y+4,bottom-panel))
-      if(left<x-6 || upper<y-6){
+      if(sliding.current){
+        // Keep the grip on the same side of the tip until release. Crossing
+        // an edge must not flip the touch pad to the other side mid-drag.
+        left=Math.max(margin,Math.min(x+offset.current.x,w-panel-margin))
+        upper=Math.max(top,Math.min(y+offset.current.y,bottom-panel))
+      }else if(left<x-6 || upper<y-6){
         // Keep a gap around the hotspot when the finger approaches an edge.
         if(y+22+panel<=bottom)upper=y+22
         else if(x>panel+margin)left=x-panel-margin
         else if(y>panel+top)upper=y-panel-margin
       }
+      if(!sliding.current)offset.current={x:left-x,y:upper-y}
       el.style.setProperty('--arrow-x',x>w-16?'-1':'1')
       el.style.setProperty('--arrow-y',y>h-20?'-1':'1')
       el.style.setProperty('--mouse-size',panel+'px')
@@ -61,25 +66,16 @@ export function useDesktopPointer(view:Projection){
     point.current=p
     paint.current()
   }
-  function sent(seq:number){
-    pending.current={seq,at:performance.now()}
+  // Only the first authenticated sample seeds a session. Echoes, host-side
+  // pointer warps and transport changes never move the phone's target.
+  function seed({x,y}:Partial<Point>){
+    if(x!==undefined&&y!==undefined&&Number.isFinite(x)&&Number.isFinite(y))
+      move({x:Math.max(0,Math.min(1,x)),y:Math.max(0,Math.min(1,y))})
   }
-  function sync(data:{x:number;y:number;pointer_seq?:number},first:boolean,busy:boolean){
-    if(!Number.isFinite(data.x)||!Number.isFinite(data.y))return
-    const wait=pending.current
-    // A timeout cannot acknowledge a move. Only legacy hosts without
-    // sequence numbers use a time guard. Retain the high-water mark even
-    // after accepting a new position (late frames can arrive out of order).
-    if(!first){
-      if(busy)return
-      if(data.pointer_seq!=null){
-        if(data.pointer_seq<Math.max(confirmed.current,wait.seq))return
-      }else if(wait.seq>=0 && performance.now()-wait.at<1200)return
-    }
-    confirmed.current=data.pointer_seq??-1
-    pending.current={seq:-1,at:0}
-    const x=Math.max(0,Math.min(1,data.x)),y=Math.max(0,Math.min(1,data.y))
-    if(x!==point.current.x||y!==point.current.y)move({x,y})
+  function grip(active:boolean){
+    if(sliding.current===active)return
+    sliding.current=active
+    if(!active)paint.current()
   }
-  return {point,cursor,move,sent,sync,outside,dockTop}
+  return {point,cursor,move,seed,outside,dockTop,grip}
 }

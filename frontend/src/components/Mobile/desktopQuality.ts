@@ -10,7 +10,7 @@ export class DesktopQuality {
   private healthy=0
 
   measure(stats:RTCStatsReport, buffered:number, current?:VideoProfile) {
-    let rtt=0, jitter=0, fps=0, loss=0
+    let rtt=0, jitter=0, fps=0, loss=0, resolution=''
     let route='', selected=''
     stats.forEach(s=>{
       if(s.type==='transport' && s.selectedCandidatePairId)selected=s.selectedCandidatePairId
@@ -23,6 +23,7 @@ export class DesktopQuality {
       }
       if(s.type!=='inbound-rtp' || (s.kind||s.mediaType)!=='video')return
       if(Number.isFinite(s.bytesReceived))this.bytes=Math.max(this.bytes,s.bytesReceived)
+      if(s.frameWidth&&s.frameHeight)resolution=s.frameWidth+'×'+s.frameHeight
       fps=Math.round(s.framesPerSecond || 0)
       jitter=Math.round((s.jitter || 0)*1000)
       const previous=this.previous
@@ -36,7 +37,7 @@ export class DesktopQuality {
     })
     const actual=current || this.profile
     const slowFrames=fps>0 && fps<({clear:12,balanced:9,economy:7})[actual]
-    const severe=rtt>330 || loss>=.12 || jitter>110 || buffered>4096
+    const severe=loss>=.12 || jitter>110 || buffered>4096
     const poor=rtt>180 || loss>=.04 || jitter>55 || buffered>1024 || slowFrames
     if(severe || poor){
       this.healthy=0
@@ -49,6 +50,6 @@ export class DesktopQuality {
       }
     }else this.healthy=0
     const label=actual==='economy'?'省流':actual==='balanced'?'均衡':''
-    return [route,rtt?rtt+' ms':'',fps?fps+' fps':'',label].filter(Boolean).join(' · ') || '正在测速'
+    return [route,resolution,rtt?rtt+' ms':'',fps?fps+' fps':'',label].filter(Boolean).join(' · ') || '正在测速'
   }
 }

@@ -479,14 +479,14 @@ class RemoteTests(unittest.TestCase):
         track = DesktopVideo(Mock(pointer=p))
         p.apply(dict(op="down", seq=1, gesture=2, x=.5, y=.5))
         track.adapt({"profile":"economy"})
-        self.assertEqual((track.limit, track.fps), (1280, 24))
+        self.assertEqual((track.limit, track.fps), (1920, 24))
         p.apply(dict(op="up", seq=2, gesture=2, x=.5, y=.5))
         track.adapt({"profile":"economy"})
-        self.assertEqual((track.limit, track.fps), (640, 12))
+        self.assertEqual((track.limit, track.fps), (960, 12))
         track.adapt({"low":True})
-        self.assertEqual((track.limit, track.fps), (854, 16))
+        self.assertEqual((track.limit, track.fps), (1440, 16))
         track.adapt({"profile":[], "low":False})
-        self.assertEqual((track.limit, track.fps), (1280, 24))
+        self.assertEqual((track.limit, track.fps), (1920, 24))
 
     def test_expired_drag_and_default_keyboard_deny(self):
         engine=Mock()
@@ -525,6 +525,10 @@ class DesktopStreamTests(unittest.IsolatedAsyncioTestCase):
                                   tick=300, profile="economy", idle=True, op="down")
         with self.assertRaises(remote.HTTPException):
             await remote.stream_frame(req.model_copy(update={"idle": False}))
+        with self.assertRaises(remote.HTTPException):
+            await remote.stream_frame(req.model_copy(update={"partial": True}))
+        with self.assertRaises(remote.HTTPException):
+            await remote.stream_frame(req.model_copy(update={"local_pointer": True}))
         stream.heartbeat.assert_not_called()
         self.assertEqual((await remote.stream_frame(req)).body, b"frame")
         with self.assertRaises(remote.HTTPException):
@@ -532,6 +536,55 @@ class DesktopStreamTests(unittest.IsolatedAsyncioTestCase):
         stream.heartbeat.assert_called_once_with({"op":"alive", "tick":300, "frame":2,
                                                   "profile":"economy", "idle":True, "reuse":True})
         stream.receive.assert_not_called()
+
+    async def test_partial_desktop_requires_confirmed_base_and_matching_profile(self):
+        import asyncio
+        import json
+        import cv2
+        import numpy as np
+        from app.core import remote_stream
+
+        pixels = np.zeros((720, 1280, 3), dtype=np.uint8)
+        for y in range(40, 700, 32):
+            cv2.putText(pixels, "Runfold workspace   0123456789", (40, y),
+                        cv2.FONT_HERSHEY_SIMPLEX, .8, (230, 230, 230), 1)
+        session = Mock(key="a"*64, nonce="b"*32, idle=False, pool=None, loop=asyncio.get_running_loop())
+        session.closed.is_set.return_value = False
+        session.track.profile = "clear"
+        session.sample.return_value = {"tick": 100}
+        session.screen.read.return_value.to_ndarray.return_value = pixels
+        self.enterContext(patch.object(remote_stream.access, "valid", return_value=True))
+        stream = remote_stream.DesktopStream(session)
+
+        async def read():
+            packet = await stream.frame()
+            raw = stream.video.decrypt(packet[:12], packet[12:], None)
+            meta, payload = raw.split(b"\n", 1)
+            decoded = cv2.imdecode(np.frombuffer(payload, np.uint8), cv2.IMREAD_COLOR)
+            return json.loads(meta), decoded, len(packet)
+
+        first, full, cost = await read()
+        self.assertTrue(first["partial"])
+        stream.heartbeat({"frame": 1, "reuse": True, "partial": True})
+        pixels[145:160, 280:350] = 255
+        info, part, delta = await read()
+        self.assertEqual((info["base"], info["image"], info["patch"]), (1, 2, [256, 128]))
+        self.assertEqual(part.shape, (128, 128, 3))
+        self.assertLess(delta, cost // 5)
+        full[128:256, 256:384] = part
+        # The lost acknowledgement forces a complete, independently decodable repair.
+        repair, decoded, _ = await read()
+        self.assertNotIn("patch", repair)
+        self.assertTrue(np.array_equal(full, decoded))
+        stream.heartbeat({"frame": 3, "reuse": True, "partial": True})
+        session.track.profile = "balanced"
+        self.assertNotIn("patch", (await read())[0])
+        # A legacy client supports reuse but cannot draw a rectangle.
+        stream.heartbeat({"frame": 4, "reuse": True})
+        pixels[200:210, 120:140] = 255
+        legacy, decoded, _ = await read()
+        self.assertNotIn("patch", legacy)
+        self.assertEqual(decoded.shape, pixels.shape)
 
     async def test_only_confirmed_unchanged_captures_may_reuse_an_image(self):
         import asyncio
@@ -541,6 +594,7 @@ class DesktopStreamTests(unittest.IsolatedAsyncioTestCase):
 
         pixels = np.zeros((60, 80, 3), dtype=np.uint8)
         session = Mock(key="a"*64, nonce="b"*32, idle=False, pool=None, loop=asyncio.get_running_loop())
+        session.track.profile = "balanced"
         session.closed.is_set.return_value = False
         session.sample.return_value = {"tick": 100}
         session.screen.read.return_value.to_ndarray.return_value = pixels

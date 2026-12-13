@@ -275,19 +275,27 @@ class FrameRequest(Proof):
     tick: int = Field(default=0, ge=0, le=2**53 - 1)
     profile: Literal["clear", "balanced", "economy"] = "balanced"
     idle: bool = False
+    partial: bool = False
+    local_pointer: bool = False
 
 
 @router.post("/frame", dependencies=[Depends(pin_required)])
 async def stream_frame(req: FrameRequest):
     stream = active_stream(req.nonce)
     ack = (str(req.frame), str(req.tick), req.profile, "1" if req.idle else "0") if req.frame else ()
+    if req.partial:
+        ack += ("partial",)
+    if req.local_pointer:
+        ack += ("local_pointer",)
     if (req.index <= stream.poll or not hmac.compare_digest(
             req.proof, signature(stream.session.key, req.nonce, "poll", str(req.index), *ack))):
         raise HTTPException(403, "验证失败")
     stream.poll = req.index
     if req.frame:
         stream.heartbeat({"op": "alive", "tick": req.tick, "frame": req.frame,
-                          "profile": req.profile, "idle": req.idle, "reuse": True})
+                          "profile": req.profile, "idle": req.idle, "reuse": True,
+                          **({"partial": True} if req.partial else {}),
+                          **({"local_pointer": True} if req.local_pointer else {})})
     try:
         packet = await stream.frame()
     except PermissionError:

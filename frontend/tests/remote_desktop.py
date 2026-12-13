@@ -311,6 +311,10 @@ def check():
         px,py=middle_of(pad)
         fingers("Start",(px,py))
         fingers("Move",(px+42,py))
+        # The tip moves locally before any host packet. Aiming sends a single
+        # reliable final coordinate, never a trail of hover messages.
+        assert abs(arrow.bounding_box()["x"]-tip["x"]-42)<1
+        assert host_cursor==[320,180] and not fake.move_to.called
         fingers("End")
         after=aligned()
         assert abs(after["x"]-tip["x"]-42)<1,(tip,after)
@@ -319,6 +323,7 @@ def check():
         # 950 ms timeout, nor after a newer coordinate has already been seen.
         session=remote.access.session
         prior=session.sample()
+        assert session.local_pointer and "x" not in prior and "y" not in prior
         with patch.object(session,"sample",side_effect=lambda:dict(prior,x=.1,y=.1,pointer_seq=-1,tick=int(time.monotonic()*1000))):
             page.wait_for_timeout(1250)
             aligned()
@@ -386,6 +391,7 @@ def check():
         }""")
         page.get_by_text("画面已过期，暂停输入").wait_for()
         assert page.get_by_role("button",name="左键",exact=True).is_disabled()
+        assert page.locator(".rf-stale").bounding_box()["height"]<48
         page.wait_for_timeout(300)
         page.evaluate("delete testPeer.connectionState; testPeer.dispatchEvent(new Event('connectionstatechange'))")
         page.get_by_text("画面已过期，暂停输入").wait_for(state="hidden")
@@ -438,12 +444,17 @@ def check():
         assert abs(after["x"]-tip["x"]-28)<2 and abs(after["y"]-tip["y"]+26)<2,(tip,after)
         assert picture.bounding_box()["height"]>=page.viewport_size["height"]-2
         preview("mouse-overlay")
-        saved=host_cursor.copy()
-        host_cursor[1]=357
+        saved=middle_of(arrow)
+        # Move the phone target near the bottom edge to exercise the dock.
+        px,py=middle_of(pad)
+        fingers("Start",(px,py))
+        fingers("Move",(px,py+page.viewport_size["height"]-42-after["y"]))
+        assert abs(middle_of(pad)[0]-px)<1, "grip must not flip during a slide"
+        fingers("End")
         page.locator('.rf-remote[data-dock-top=true]').wait_for()
         assert page.locator(".rf-dock").bounding_box()["y"]<50
         aligned()
-        host_cursor[:]=saved
+        page.touchscreen.tap(saved[0]-7,saved[1]-9)
         page.locator('.rf-remote[data-dock-top=false]').wait_for()
         aligned()
         assert fake.mouse_down.call_count==4
@@ -491,18 +502,26 @@ def check():
         page.wait_for_timeout(400)
         assert session.track.profile=="economy"
         click("更多")
-        click("省流模式")
+        click("自动画质")
         click("更多")
         click("适应屏幕")
-        # Host-side cursor changes, including an application repositioning the
-        # pointer, must move the one visible control, not leave a second dot.
+        # Application warps and in-order host updates must not overwrite the
+        # phone target. A click uses that exact target, even after a warp.
+        target=host_cursor.copy()
+        before=arrow.bounding_box()
         host_cursor[:]=[635,356]
-        page.wait_for_timeout(260)
+        page.wait_for_timeout(350)
+        assert arrow.bounding_box()==before
+        click("左键")
+        page.wait_for_timeout(250)
+        assert host_cursor==target and fake.mouse_down.call_count==5
+        aligned()
+        rect=picture.bounding_box()
+        page.touchscreen.tap(rect["x"]+rect["width"]-3,rect["y"]+rect["height"]-3)
         aligned()
         limits=mouse_box.bounding_box()
         assert limits["x"]>=0 and limits["x"]+limits["width"]<=390
-        host_cursor[:]=[320,180]
-        page.wait_for_timeout(280)
+        page.touchscreen.tap(*middle_of(picture))
         aligned()
         touch_session.detach()
         # A long media stall can switch routes while retaining the lease.
@@ -510,9 +529,9 @@ def check():
         page.get_by_text("画面已过期，暂停输入").wait_for()
         page.locator(".rf-remote-picture canvas:visible").wait_for(timeout=8500)
         page.get_by_text("画面已过期，暂停输入").wait_for(state="hidden",timeout=4500)
-        assert remote.access.session is session and session.stream and fake.mouse_down.call_count==4
+        assert remote.access.session is session and session.stream and fake.mouse_down.call_count==5
         print("Aim, slip cancellation, wake, data saver and same-session media recovery passed")
-        print("Floating mouse motion, zoom, pan, host sync, touch buttons and fullscreen passed")
+        print("Floating mouse motion, zoom, pan, local ownership, touch buttons and fullscreen passed")
         grant("disconnect")
         wait_closed()
         fake.reset_mock()
@@ -805,18 +824,37 @@ def check():
             stream=remote.access.session.stream
             assert stream and stream.socket==use_socket
             page.wait_for_timeout(500)
+            assert stream.session.local_pointer and "x" not in stream.session.sample()
+            assert stream._partial, "signed partial updates must work on WS and HTTP"
             assert stream.ack>=2 and bool(stream.received)==use_socket,(stream.received,stream.ack)
             # HTTPS acknowledgments travel on the polls, without a separate
             # input request until the user actually issues an input command.
             if use_socket and sample is not None:
                 assert min(packet_sizes)<512<max(packet_sizes),packet_sizes
                 print("Static fixture, encrypted WS bytes (full, unchanged):",max(packet_sizes),min(packet_sizes))
+            if sample is not None:
+                marker=sample[144:160,270:300].copy()
+                try:
+                    sample[144:160,270:300]=[255,0,255]
+                    page.wait_for_function("""dimensions=>{
+                        const c=document.querySelector('.rf-remote-picture canvas')
+                        const [r,g,b]=c.getContext('2d').getImageData(281,151,1,1).data
+                        return r>220 && b>220 && g<50 && c.width===dimensions[0] && c.height===dimensions[1]
+                    }""", arg=[sample.shape[1],sample.shape[0]])
+                finally:
+                    sample[144:160,270:300]=marker
             click("更多")
             click("省流模式")
             page.wait_for_timeout(450)
             assert stream.session.track.profile=="economy"
             click("更多")
-            click("省流模式")
+            click("自动画质")
+            click("更多")
+            click("文字优先")
+            page.wait_for_timeout(420)
+            assert stream.session.track.profile=="clear"
+            click("更多")
+            click("自动画质")
             fake.reset_mock()
             click("键盘")
             click("复制 Ctrl+C")

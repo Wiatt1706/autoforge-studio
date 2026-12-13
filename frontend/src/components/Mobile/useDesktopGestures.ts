@@ -5,6 +5,7 @@ type Part = 'left'|'right'|'pad'|'wheel'|'fine'
 type Mode = 'direct'|'pan'|'point'|'hold'|'fine'|'wheel'|'pinch'|'toggle'|'left'|'right'
 type Contact = {
   id:number; target:Element; mode:Mode; part?:Part; start:Point; last:Point; origin:Point; moved:boolean; time:number
+  pending?:Point
   second?:{id:number; last:Point; distance:number; anchor:Point; offset:Point; zoom:number}
 }
 type Options = {
@@ -12,7 +13,7 @@ type Options = {
   viewWidth:number; viewHeight:number; precision:boolean; pinCursor:boolean; aimOnly:boolean; point:()=>Point; fresh:()=>boolean
   send:(op:string, extra?:object)=>boolean; press:(right?:boolean)=>boolean
   togglePrecision:()=>void; middleClick:()=>void
-  move:(pt:Point)=>void; view:(zoom:number, pan:Point)=>void
+  grip:(active:boolean)=>void; move:(pt:Point)=>void; view:(zoom:number, pan:Point)=>void
 }
 const clamp=(v:number)=>Math.max(0,Math.min(1,v))
 const xy=(e:PointerEvent)=>({x:e.clientX,y:e.clientY})
@@ -39,14 +40,17 @@ export function useDesktopGestures(options:Options) {
     if(raf.current)cancelAnimationFrame(raf.current)
     raf.current=0
     contact.current=undefined
+    opt.current.grip(false)
     setHint(undefined)
   }
+  // Aiming is entirely local until release. A stale picture must stop a
+  // real drag immediately, but need not pull a moving finger off its target.
+  const aiming=()=>contact.current?.mode==='point'&&contact.current.moved
+  const suspend=()=>{if(!aiming())cancel()}
   const cancel=()=>{
     const release=holding()
-    const moved=contact.current?.mode==='point' && contact.current.moved
     clear()
     if(release)opt.current.send('cancel')
-    else if(moved)opt.current.send('position')
   }
   function click(right=false) {
     const o=opt.current
@@ -81,7 +85,7 @@ export function useDesktopGestures(options:Options) {
       if(raf.current)cancelAnimationFrame(raf.current)
       raf.current=0
       e.currentTarget.setPointerCapture(e.pointerId)
-      if(current.mode==='point'&&current.moved)o.send('position')
+      o.grip(false)
       current.mode='pinch'
       current.start=midpoint(current.last,p)
       // With the floating mouse visible, zoom about its tip. In direct touch
@@ -107,6 +111,7 @@ export function useDesktopGestures(options:Options) {
     const c:Contact={id:e.pointerId,target:e.currentTarget,mode,part,start:p,last:p,
       origin:mode==='pan'?o.pan:o.point(),moved:false,time:e.timeStamp}
     contact.current=c
+    if(part==='pad'||part==='left'||part==='right')o.grip(true)
     if(mode==='fine')press(c,'fine')
     else if(mode==='point'||mode==='left'||mode==='right'){
       if(mode!=='point')setHint(mode)
@@ -135,7 +140,7 @@ export function useDesktopGestures(options:Options) {
   function update(e:PointerEvent,final=false) {
     const c=contact.current, o=opt.current
     if(!c || (e.pointerId!==c.id && e.pointerId!==c.second?.id))return
-    if(!o.live || !o.fresh()){cancel();return}
+    if(!aiming()&&(!o.live || !o.fresh())){cancel();return}
     const p=xy(e)
     if(c.second){
       if(final){
@@ -208,37 +213,46 @@ export function useDesktopGestures(options:Options) {
       }
       return
     }
-    if(c.mode==='direct'){
-      o.move(relative(c.moved?p:c.start,c.target))
-    }else{
-      // One CSS pixel of finger travel moves the visible arrow one CSS pixel,
-      // at any zoom. Fine dragging is the only intentionally slower mode.
-      const gain=(c.mode==='fine' ? .36 : 1)/o.zoom
-      const last=o.point()
-      const next={x:clamp(last.x+(p.x-c.last.x)*gain/o.width),
-        y:clamp(last.y+(p.y-c.last.y)*gain/o.height)}
-      o.move(next)
-      c.last=p
-      if(o.zoom>1){
-        // Follow the cursor only as it approaches an edge of the zoomed view.
-        const follow=(v:number,origin:number,span:number)=>{
-          const edge=span*.4/o.zoom
-          return Math.max(v-edge,Math.min(v+edge,origin))
+    // Coalesce high-rate touch events to the display cadence. A pointerup
+    // always commits its own coordinates synchronously, even before rAF.
+    const project=(p:Point)=>{
+      const o=opt.current
+      if(c.mode==='direct'){
+        o.move(relative(c.moved?p:c.start,c.target))
+      }else{
+        // One CSS pixel of finger travel moves the visible arrow one CSS pixel,
+        // at any zoom. Fine dragging is the only intentionally slower mode.
+        const gain=(c.mode==='fine' ? .36 : 1)/o.zoom
+        const last=o.point()
+        const next={x:clamp(last.x+(p.x-c.last.x)*gain/o.width),
+          y:clamp(last.y+(p.y-c.last.y)*gain/o.height)}
+        o.move(next)
+        c.last=p
+        if(o.zoom>1){
+          // Follow the cursor only as it approaches an edge of the zoomed view.
+          const follow=(v:number,origin:number,span:number)=>{
+            const edge=span*.4/o.zoom
+            return Math.max(v-edge,Math.min(v+edge,origin))
+          }
+          const x=follow(next.x,o.pan.x,o.viewWidth/o.width)
+          const y=follow(next.y,o.pan.y,o.viewHeight/o.height)
+          if(x!==o.pan.x||y!==o.pan.y)o.view(o.zoom,{x,y})
         }
-        const x=follow(next.x,o.pan.x,o.viewWidth/o.width)
-        const y=follow(next.y,o.pan.y,o.viewHeight/o.height)
-        if(x!==o.pan.x||y!==o.pan.y)o.view(o.zoom,{x,y})
       }
     }
     if(final){
+      project(p)
       const held=holding()
       clear()
       if(held){if(!o.send('up'))o.send('cancel')}
       else o.send('position')
-    }else if(!raf.current){
-      raf.current=requestAnimationFrame(()=>{
+    }else{
+      c.pending=p
+      if(!raf.current)raf.current=requestAnimationFrame(()=>{
         raf.current=0
-        if(contact.current===c)opt.current.send(holding()?'move':'hover')
+        if(contact.current!==c||!c.pending)return
+        project(c.pending)
+        if(holding())opt.current.send('move')
       })
     }
   }
@@ -251,5 +265,5 @@ export function useDesktopGestures(options:Options) {
       onPointerUp:(e:PointerEvent)=>update(e,true),onPointerCancel:interrupted,onLostPointerCapture:interrupted,
       onContextMenu:(e:React.MouseEvent)=>e.preventDefault()}
   }
-  return {handlers,cancel,activate,holding,hint,zoomTo,busy:()=>!!contact.current,isPinching:()=>contact.current?.mode==='pinch'}
+  return {handlers,cancel,suspend,activate,holding,hint,zoomTo,busy:()=>!!contact.current,isPinching:()=>contact.current?.mode==='pinch'}
 }

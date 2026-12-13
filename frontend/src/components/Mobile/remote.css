@@ -148,7 +148,7 @@
 }
 .rf-remote-picture {will-change:transform;pointer-events:none;overflow:visible}
 .rf-remote-cursor {
-  position:absolute;left:50%;top:50%;width:0;height:0;transform-origin:0 0;
+  position:absolute;left:0;top:0;width:0;height:0;will-change:transform;
   pointer-events:none;z-index:1;
 }
 .rf-pointer-arrow {
@@ -244,6 +244,12 @@
 }
 .rf-more-tools>div {display:grid;grid-template-columns:repeat(auto-fit,minmax(64px,1fr));gap:6px}
 .rf-more-tools button {height:64px;gap:8px;font-size:13px}
+.rf-more-tools .rf-quality {
+  grid-template-columns:repeat(3,minmax(0,1fr));gap:2px;background:#edf2fa;
+  border-radius:13px;padding:3px;margin:4px 0 8px
+}
+.rf-quality button {height:36px;border-radius:10px;font-size:12px}
+.rf-quality button[aria-pressed=true] {color:#234bbe;background:white;box-shadow:0 1px 4px #1835701f}
 .rf-more-tools small {display:block;text-align:center;font-size:11px;color:#607394;margin-top:5px}
 .rf-more-tools button[aria-label="断开连接"] {color:#bd3244}
 .rf-more-tools p span {white-space:nowrap}
@@ -260,6 +266,12 @@
   .rf-remote[data-live=true][data-resting=false] .rf-remote-cursor::before {animation:rf-locate .6s ease-out}
 }
 @keyframes rf-locate {from{opacity:1}to{opacity:0;transform:scale(2.2)}}
+.rf-stale {
+  position:absolute;top:12px;left:50%;transform:translateX(-50%);z-index:3;
+  pointer-events:none;white-space:nowrap;padding:7px 13px;border-radius:20px;
+  background:#172444ed;color:#fff;font-size:12px;
+}
+.rf-stale::before {content:"";display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:7px;background:#ffc560}
 .rf-wake {position:absolute;inset:0;z-index:9;touch-action:none;background:transparent}
 .rf-wake span {position:absolute;bottom:calc(12px + var(--bottom));left:50%;transform:translateX(-50%);
   display:flex;gap:5px;align-items:center;padding:6px 12px;background:#132542d9;color:white;border-radius:24px;font-size:12px}
@@ -351,6 +363,7 @@
   .rf-remote[data-live=true] .rf-remote-head {min-height:42px;padding-block:0}
 }
 @media (max-width:390px) {
-  .rf-more-tools>div {grid-template-columns:repeat(3,minmax(0,1fr))}
+  .rf-more-tools>div:first-child {grid-template-columns:repeat(4,minmax(0,1fr))}
+  .rf-more-tools>div:first-child button {font-size:12px}
   .rf-more-tools p {font-size:11px}
 }

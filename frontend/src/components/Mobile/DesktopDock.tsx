@@ -1,4 +1,4 @@
-import { ChevronDown, Ellipsis, Keyboard, LockKeyhole, Leaf, Mouse, RotateCw, Scan, UnlockKeyhole, ZoomIn, type LucideIcon } from 'lucide-react'
+import { ChevronDown, Ellipsis, Keyboard, LockKeyhole, Mouse, RotateCw, Scan, UnlockKeyhole, ZoomIn, type LucideIcon } from 'lucide-react'
 
 export type DesktopTool = {
   name:string
@@ -13,7 +13,7 @@ type Props = {
   onZoom:(value:number)=>void; onRotate:()=>void
   onCollapse:()=>void; onLock:()=>void
   open:boolean; setOpen:(v:boolean)=>void
-  saving:boolean; onSaving:()=>void; usage:string
+  mode:'auto'|'clear'|'economy'; onMode:(value:Props['mode'])=>void; usage:string
   onChange:()=>void
   extra?:DesktopTool[]
 }
@@ -30,7 +30,6 @@ export function DesktopDock(props:Props){
   const tools:DesktopTool[]=[
     {name:zoom===1?'铺满画面':'适应屏幕',icon:Scan,action:zoom===1?props.onFill:()=>props.onZoom(1)},
     {name:landscape?'自动旋转':'横屏显示',icon:RotateCw,action:props.onRotate,selected:landscape},
-    {name:'省流模式',icon:Leaf,action:props.onSaving,selected:props.saving},
     {name:'锁定触控',icon:LockKeyhole,action:props.onLock},
     ...(props.extra||[]),
   ]
@@ -45,6 +44,13 @@ export function DesktopDock(props:Props){
       <button className="rf-dock-dismiss" aria-label="关闭更多工具" onClick={()=>setOpen(false)}/>
       <section className="rf-more-tools" aria-label="更多工具">
         <div>{tools.map(button)}</div>
+        <div className="rf-quality" role="group" aria-label="画质">
+          {(['auto','clear','economy'] as const).map(value=>
+            <button key={value} type="button" aria-pressed={props.mode===value}
+              onClick={()=>{props.onChange();setOpen(false);props.onMode(value)}}>
+              {{auto:'自动画质',clear:'文字优先',economy:'省流模式'}[value]}
+            </button>)}
+        </div>
         <p>{network}{props.usage&&<span>画面约 {props.usage}</span>}</p>
         <small>{mouse?'轻点画面定位，点圆心单击':'直接轻点画面单击'} · 闲置后轻触唤醒</small>
       </section>

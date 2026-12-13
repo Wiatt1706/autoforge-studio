@@ -45,7 +45,7 @@ class Screen:
         scale = min(1, limit / max(w, h))
         dims = (int(w * scale) & ~1, int(h * scale) & ~1)
         if dims != size:
-            frame = cv2.resize(frame, dims, interpolation=cv2.INTER_LINEAR)
+            frame = cv2.resize(frame, dims, interpolation=cv2.INTER_AREA)
         return VideoFrame.from_ndarray(frame, format="bgra")
 
     def close(self) -> None:
@@ -54,7 +54,8 @@ class Screen:
 
 
 class DesktopVideo(VideoStreamTrack):
-    PROFILES = {"clear": (1280, 24), "balanced": (854, 16), "economy": (640, 12)}
+    # Prefer reducing temporal detail to making the desktop unreadable.
+    PROFILES = {"clear": (1920, 24), "balanced": (1440, 16), "economy": (960, 12)}
 
     def __init__(self, session: "Session"):
         super().__init__()
@@ -115,6 +116,7 @@ class Session:
         self.created = time.monotonic()
         self.heartbeat = 0.0
         self.idle = False
+        self.local_pointer = False
         self.ready = asyncio.Event()
         self.done = asyncio.Event()
         self.pc.on("datachannel", self._channel)
@@ -174,6 +176,8 @@ class Session:
         if op == "alive" and not motion:
             self.heartbeat = now
             self.idle = data.get("idle") is True
+            if data.get("local_pointer") is True:
+                self.local_pointer = True
             self.track.adapt(data)
         elif now - self.heartbeat < .8:
             self.idle = False
@@ -183,11 +187,16 @@ class Session:
 
     def sample(self) -> dict:
         with self.pointer.lock:
-            x, y = get_cursor_pos()
-            return {"tick": int(time.monotonic() * 1000), "keyboard": self.pointer.keyboard,
+            info = {"tick": int(time.monotonic() * 1000), "keyboard": self.pointer.keyboard,
                     "shortcuts": self.pointer.shortcuts, "middle": True, "batch_text": True,
-                    "pointer_seq": self.pointer.seq, "profile": self.track.profile,
-                    "x": x / max(1, self.size[0] - 1), "y": y / max(1, self.size[1] - 1)}
+                    "profile": self.track.profile, "local_pointer": True}
+            # New phones only need a starting point. Keep reporting position
+            # until an authenticated heartbeat opts out (legacy phones never do).
+            if not self.local_pointer:
+                x, y = get_cursor_pos()
+                info.update(pointer_seq=self.pointer.seq, x=x / max(1, self.size[0] - 1),
+                            y=y / max(1, self.size[1] - 1))
+            return info
 
     def _watchdog(self):
         while not self.closed.wait(.08):

@@ -160,7 +160,10 @@ export function DesktopShare({initial,close,settings,refresh,test}:Props) {
               </div>
               <button className="rp-link" disabled={!endpoint} onClick={()=>copy('url',endpoint)}>
                 {copied==='url'?<Check size={15}/>:<Link2 size={15}/>}{copied==='url'?t('已复制','Copied'):t('复制连接链接','Copy link')}</button>
-              <small>{waiting?t('公网地址就绪后可扫码','Scan once the address is ready'):activeCode?t('5 分钟内有效 · 仅限本人扫码','Private · valid for 5 minutes'):
+              {!paired&&!endpoint&&<a className="rp-download" href="https://runfold.top/#download" target="_blank" rel="noreferrer">
+                <Smartphone size={13}/>{t('下载 Runfold 安卓版','Get Runfold for Android')}<ExternalLink size={12}/>
+              </a>}
+              <small>{waiting?t('公网地址就绪后可扫码','Scan once the address is ready'):activeCode?t('用 Runfold 扫一扫 · 5 分钟有效 · 请勿转发','Scan with Runfold · Private · 5 min'):
                 paired?t('仅更新地址，保留原手机权限','Update the address on your paired device'):
                 workspace?t('仅连接工作台 · 请勿转发','Workspace only · keep private'):
                 t('手机打开「扫一扫」即可连接','Use Scan in the mobile app')}</small>
@@ -169,7 +172,7 @@ export function DesktopShare({initial,close,settings,refresh,test}:Props) {
               <div className="rp-line"><h3>{t('远程桌面','Remote desktop')}</h3>
                 <span className="rp-status" data-active={live||paired} data-wait={pending}>{stateLabel}</span></div>
               <p>{paired?t('绑定设备','Paired device')+' · '+share!.binding.slice(-6)+' · '+t('撤销后可更换手机','Revoke to change phones'):
-                t('扫码一次即可绑定工作台并授权主屏幕控制，重启后仍有效。','One scan pairs your workspace and grants access to the main display, even after restart.')}</p>
+                t('确认权限，生成二维码。用自己的手机打开 Runfold「扫一扫」，绑定后点「主动控制」。','Choose permissions, generate a QR code and scan it in Runfold on your phone. Tap Direct access to start.')}</p>
               <div className="rp-rights">
                 <Permission icon={MousePointer2} title={t('主动控制','Direct access')}
                   hint={(locked?share?.direct:direct)?t('可随时连接，也可响应流程协助','Connect at any time or assist a run'):t('仅在流程请求协助时接管','Only assist a paused run')}
@@ -212,11 +215,12 @@ export function DesktopShare({initial,close,settings,refresh,test}:Props) {
           </div>
           {diagnostic && <div role="status" className="rp-warning rp-diagnostic"><span>{diagnostic}
             {!limited&&!!tunnel?.retry_in&&' · '+t(tunnel.retry_in+' 秒后重试','Retry in '+tunnel.retry_in+'s')}</span>
+            {limited&&waiting&&<button onClick={settings}>{t('设置固定域名','Set up fixed address')}</button>}
             {limited&&waiting&&localUrl&&<button onClick={()=>setLan(true)}>{t('改用同一 Wi-Fi','Use Wi-Fi')}</button>}
             {canCheck&&<button disabled={!!working} onClick={()=>perform('check')}><RefreshCw size={14}/>{t('立即重试','Retry now')}</button>}</div>}
           {manual && <div className="rp-more">
             {endpoint&&<input readOnly aria-label={t('配对链接','Connection URL')} onFocus={e=>e.target.select()} value={endpoint}/>}
-            <p>{share?.turn?t('已配置 TURN 视频中继','TURN configured'):t('未配置 TURN，跨网使用兼容通道。配置 TURN 可提升帧率。','Configure TURN for higher frame rates.')}</p>
+            <p>{share?.turn?t('已配置 TURN 视频中继','TURN configured'):t('同一 Wi-Fi 可优先尝试直连。跨网首次使用会申请临时地址，长期使用可在「网络与通知」设置自己的固定隧道或中继。','Choose Wi-Fi for local access. For a stable remote address, configure your own tunnel or relay in Network settings.')}</p>
             {phase==='ready'&&tunnel&&<p>{t('公网回连正常','Verified public URL')} · {tunnel.protocol} {tunnel.public_url.includes('.trycloudflare.com')&&t(' · 临时域名重连后可能变化',' · Temporary address may change')}</p>}
           </div>}
         </div>
