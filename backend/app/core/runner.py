@@ -1139,7 +1139,7 @@ class WorkflowRunner:
         emit_log(f"开始{mode_desc}「{workflow.name}」")
 
         is_desktop_lane = self._run_lanes.get(run_id, "exclusive_desktop") == "exclusive_desktop"
-        # Check if first step intentionally targets a browser tab inside the Runfold Studio window
+        # Check if first step intentionally targets a browser tab inside the Runfold window
         first_enabled = next((s for s in (workflow.steps or []) if s.enabled), None)
         first_uses_studio_host = bool(
             first_enabled and (first_enabled.params or {}).get("allow_studio_host")
@@ -2021,7 +2021,7 @@ class WorkflowRunner:
             final_text = _coerce_input_text(raw_params.get("text"), p.get("text", ""), log_fn, step.id, step.name)
             if is_remote_desktop_foreground() and not is_running_as_admin():
                 log_fn(
-                    "⚠ 检测到当前前台为向日葵/远程桌面软件，而本服务非管理员权限；若输入被系统拦截，请右键「启动_AutoForge.bat」以管理员身份运行",
+                    "⚠ 检测到当前前台为向日葵/远程桌面软件，而本服务非管理员权限；若输入被系统拦截，请右键「启动_Runfold.bat」以管理员身份运行",
                     "warn",
                     step.id,
                     step.name,

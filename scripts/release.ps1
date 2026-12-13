@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  Runfold Studio — One-Command Version Bump, Pre-Flight Verification & GitHub Release Trigger
+  Runfold — One-Command Version Bump, Pre-Flight Verification & GitHub Release Trigger
 .EXAMPLE
   .\scripts\release.ps1 -Version 2.2.1 -Notes "- 优化录制体验`n- 修复若干已知问题" -Push
 #>
@@ -20,7 +20,7 @@ if ($Ver -notmatch '^\d+\.\d+\.\d+$') {
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Set-Location $Root
-Write-Host "=== Preparing Runfold Studio Release v$Ver ===" -ForegroundColor Cyan
+Write-Host "=== Preparing Runfold Release v$Ver ===" -ForegroundColor Cyan
 
 # 1. Sync version across all 5 source files
 function Replace-InFile($Path, $Pattern, $Replacement) {
@@ -54,7 +54,7 @@ if (-not $SkipChecks) {
 # 3. Git commit, annotated tag, and optional push
 if (-not (Test-Path ".git")) {
     Write-Host "`n版本文件已同步并校验通过！当前目录尚未初始化主代码 Git 仓库。" -ForegroundColor Yellow
-    Write-Host "请按 RELEASE_GUIDE.md 绑定你的 GitHub 主仓库（如 Wiatt1706/autoforge-studio）后再推送标签 v$Ver。" -ForegroundColor Yellow
+    Write-Host "请按 RELEASE_GUIDE.md 绑定你的 GitHub 主仓库（如 Wiatt1706/runfold）后再推送标签 v$Ver。" -ForegroundColor Yellow
     exit 0
 }
 

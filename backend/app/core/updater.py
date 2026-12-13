@@ -1,5 +1,5 @@
 """
-Runfold Studio — Desktop Auto-Update Engine
+Runfold — Desktop Auto-Update Engine
 Checks GitHub Releases / latest.json manifest, downloads Windows Setup .exe with progress & SHA256 check,
 and launches seamless in-place upgrade while preserving %APPDATA%\AutoForgeStudio\data!
 """
@@ -89,7 +89,7 @@ class DesktopUpdater:
                     "android_url": str(and_info.get("url") or ""),
                     "android_filename": str(and_info.get("filename") or ""),
                     "release_page": str(data.get("release_page") or f"https://github.com/{RELEASE_REPO}/releases/latest"),
-                    "source": "edge_api" if "vercel.app" in url else "latest.json",
+                    "source": "edge_api" if url == WEBSITE_UPDATE_API else "latest.json",
                 }
             except Exception:
                 continue
@@ -102,7 +102,7 @@ class DesktopUpdater:
         try:
             r = client.get(
                 api_url,
-                headers={"Accept": "application/vnd.github+json", "User-Agent": f"AutoForgeStudio/{APP_VERSION}"},
+                headers={"Accept": "application/vnd.github+json", "User-Agent": f"Runfold/{APP_VERSION}"},
                 follow_redirects=True,
             )
             if r.status_code != 200:
@@ -194,7 +194,7 @@ class DesktopUpdater:
             if self._progress.get("status") in ("downloading", "verifying", "launching"):
                 return dict(self._progress)
 
-        safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", filename or url.split("/")[-1].split("?")[0] or "AutoForge-Studio-Setup.exe")
+        safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", filename or url.split("/")[-1].split("?")[0] or "Runfold-Setup.exe")
         if not safe_name.lower().endswith((".exe", ".zip")):
             safe_name += ".exe"
 
@@ -233,7 +233,7 @@ class DesktopUpdater:
                                 message="直连下载受阻，已自动切换高速镜像线路重试...",
                             )
                         with httpx.Client(timeout=httpx.Timeout(18.0, read=120.0), follow_redirects=True) as client:
-                            with client.stream("GET", dl_url, headers={"User-Agent": f"AutoForgeStudio/{APP_VERSION}"}) as resp:
+                            with client.stream("GET", dl_url, headers={"User-Agent": f"Runfold/{APP_VERSION}"}) as resp:
                                 if resp.status_code != 200:
                                     last_err = f"HTTP {resp.status_code}"
                                     continue

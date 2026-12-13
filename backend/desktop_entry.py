@@ -1,5 +1,5 @@
 """
-Runfold Studio — Production Windows Desktop Launcher (Frozen .exe & Source Safe)
+Runfold — Production Windows Desktop Launcher (Frozen .exe & Source Safe)
 ================================================================================
 1. Fast-path CLI dispatcher: `--overlay <mode> [args...]` runs Tk DPI overlays
    (Recording Bar, Point Picker, Region Cropper, HUD, Toolbox) without booting FastAPI!
@@ -338,7 +338,7 @@ def main() -> None:
     wc.lpszClassName = cls_name
     user32.RegisterClassW(ctypes.byref(wc))
 
-    hwnd = user32.CreateWindowExW(0, cls_name, "Runfold Studio", 0, 0, 0, 0, 0, None, None, hinst, None)
+    hwnd = user32.CreateWindowExW(0, cls_name, "Runfold", 0, 0, 0, 0, 0, None, None, hinst, None)
     tray_hwnd_holder["hwnd"] = int(hwnd)
 
     nid = NOTIFYICONDATAW()
@@ -348,7 +348,7 @@ def main() -> None:
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
     nid.uCallbackMessage = WM_TRAYICON
     nid.hIcon = _load_tray_icon()
-    nid.szTip = f"Runfold Studio{env_tag} v{APP_VERSION}{admin_badge} (:{SERVER_PORT})"
+    nid.szTip = f"Runfold{env_tag} v{APP_VERSION}{admin_badge} (:{SERVER_PORT})"
     shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid))
 
     msg = wintypes.MSG()

@@ -40,6 +40,9 @@ class VaultCipher:
             return ""
 
 
+NETWORK_SECRETS = ("cloudflare_tunnel_token", "cloud_relay_secret")
+
+
 class Database:
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -213,6 +216,14 @@ class Database:
             )
             self._seed_defaults_if_empty(conn)
             self._seed_default_pool_if_empty(conn)
+            # Upgrade existing settings in place, retaining unrelated and unknown fields.
+            row = conn.execute("SELECT value_text FROM global_config WHERE key = 'settings'").fetchone()
+            if row:
+                data = json.loads(row["value_text"])
+                if any(data.get(name) for name in NETWORK_SECRETS):
+                    self._encrypt_network_secrets(data)
+                    conn.execute("UPDATE global_config SET value_text = ? WHERE key = 'settings'",
+                                 (json.dumps(data, ensure_ascii=False),))
 
     @staticmethod
     def _ensure_columns(conn: sqlite3.Connection, table: str, columns: dict[str, str]) -> None:
@@ -258,7 +269,7 @@ class Database:
                 category="桌面办公",
                 tags=["入门", "桌面操控", "智能输入"],
                 mode="steps",
-                variables={"user_name": "数字员工一号", "greeting": "你好！这是由 Runfold Studio 自动输入的中文内容，完全不受输入法中英文切换影响。"},
+                variables={"user_name": "数字员工一号", "greeting": "你好！这是由 Runfold 自动输入的中文内容，完全不受输入法中英文切换影响。"},
                 steps=[
                     WorkflowStep(
                         id=new_id("step"),
@@ -370,7 +381,7 @@ class Database:
                 mode="script",
                 variables={"target_text": "确定"},
                 script_code=(
-                    "# Runfold Studio 动态数字员工脚本\n"
+                    "# Runfold 动态数字员工脚本\n"
                     "# 内置 ctx 对象提供全套能力：\n"
                     "#   ctx.mouse / ctx.keyboard / ctx.input  - 拟真键鼠与防输入法乱码输入\n"
                     "#   ctx.window / ctx.uia                  - 窗口控制与 Windows UIA 控件树\n"
@@ -1201,18 +1212,26 @@ class Database:
         return tpl["filename"]
 
     # ---------- Global Config ----------
+    def _encrypt_network_secrets(self, data: dict) -> None:
+        for name in NETWORK_SECRETS:
+            value = data.pop(name, "")
+            if value:
+                data[name + "_enc"] = self._cipher.encrypt(value)
+
     def get_global_config(self) -> GlobalConfig:
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT value_text FROM global_config WHERE key = 'settings'").fetchone()
             if not row:
                 return GlobalConfig()
             raw = json.loads(row["value_text"])
-            if raw.get("ai_api_key_enc"):
-                raw["ai_api_key"] = self._cipher.decrypt(raw.pop("ai_api_key_enc"))
+            for name in ("ai_api_key", *NETWORK_SECRETS):
+                if raw.get(name + "_enc"):
+                    raw[name] = self._cipher.decrypt(raw.pop(name + "_enc"))
             return GlobalConfig(**raw)
 
     def save_global_config(self, cfg: GlobalConfig) -> GlobalConfig:
         data = cfg.model_dump()
+        self._encrypt_network_secrets(data)
         api_key = data.pop("ai_api_key", "")
         if api_key and not api_key.startswith("••••"):
             data["ai_api_key_enc"] = self._cipher.encrypt(api_key)

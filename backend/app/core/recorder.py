@@ -61,7 +61,7 @@ MODIFIER_KEYS = {
 }
 
 IGNORED_WINDOW_MARKERS = (
-    "Runfold Studio",
+    "Runfold · 工作台",
     "Runfold 悬浮工具",
     "Runfold 悬浮调试",
     "Runfold 录制悬浮条",
@@ -1142,10 +1142,10 @@ class ActionRecorder:
         except Exception:
             pass
         title = win.get("title") or ""
-        return any(m in title for m in IGNORED_WINDOW_MARKERS if m != "Runfold Studio")
+        return any(m in title for m in IGNORED_WINDOW_MARKERS if m != "Runfold · 工作台")
 
     def _is_browser_tab_strip_click(self, win: Optional[dict[str, Any]], x: int, y: int) -> bool:
-        """Detect clicks on Chrome/Edge top tab strip even when the active tab is Runfold Studio!"""
+        """Detect clicks on Chrome/Edge top tab strip even when the active tab is Runfold · 工作台!"""
         if not win:
             return False
         proc = (win.get("process") or "").lower()
@@ -1167,8 +1167,8 @@ class ActionRecorder:
         if not self._ignore_studio:
             return False
         title = win.get("title") or ""
-        if "Runfold Studio" in title:
-            # Allow clicking another tab in the SAME browser window that hosts Runfold Studio!
+        if "Runfold · 工作台" in title:
+            # Allow clicking another tab in the SAME browser window that hosts Runfold · 工作台!
             if x is not None and y is not None and self._is_browser_tab_strip_click(win, x, y):
                 return False
             return True
@@ -1357,7 +1357,7 @@ class ActionRecorder:
 
             win = down_win or get_window_at_point(x, y)
             is_tab_click = self._is_browser_tab_strip_click(win, sx, sy)
-            is_studio_host = bool(win and "Runfold Studio" in (win.get("title") or ""))
+            is_studio_host = bool(win and "Runfold · 工作台" in (win.get("title") or ""))
             tab_name = ""
             if is_tab_click and sbtn == "left":
                 try:
@@ -1365,17 +1365,17 @@ class ActionRecorder:
                     u = UIAEngine().control_from_point(sx, sy)
                     cname = (u.get("name") or "").strip()
                     ctype = (u.get("control_type") or "")
-                    if cname and ("Tab" in ctype or not cname.startswith("关闭")) and "Runfold Studio" not in cname:
+                    if cname and ("Tab" in ctype or not cname.startswith("关闭")) and "Runfold · 工作台" not in cname:
                         tab_name = cname[:80]
                 except Exception:
                     tab_name = ""
-                # If the user clicked the Runfold Studio tab itself, ignore!
+                # If the user clicked the Runfold · 工作台 tab itself, ignore!
                 if is_studio_host and not tab_name:
-                    # Wait briefly to see if clicking switched away from Runfold Studio
+                    # Wait briefly to see if clicking switched away from Runfold · 工作台
                     time.sleep(0.06)
                     after_win = get_window_at_point(x, y)
                     after_title = (after_win.get("title") or "") if after_win else ""
-                    if "Runfold Studio" in after_title:
+                    if "Runfold · 工作台" in after_title:
                         return
                     elif after_title:
                         tab_name = after_title.split(" - ")[0].strip()[:60]

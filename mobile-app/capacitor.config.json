@@ -1,6 +1,6 @@
 {
   "appId": "studio.autoforge.companion",
-  "appName": "Runfold 移动工作台",
+  "appName": "Runfold",
   "webDir": "../frontend/dist",
   "server": {
     "androidScheme": "http",

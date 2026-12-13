@@ -595,7 +595,7 @@ STANDARD_BLUEPRINTS: list[dict[str, Any]] = [
                 "headless": True,
             },
             "steps": [],
-            "script_code": '''# Runfold Studio 标准动态 Python 数字员工脚本
+            "script_code": '''# Runfold 标准动态 Python 数字员工脚本
 # 可用核心 SDK: ctx.web / ctx.pool / ctx.approval / ctx.mouse / ctx.input / ctx.ocr / ctx.ai / ctx.http
 
 import datetime

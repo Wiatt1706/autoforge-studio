@@ -29,7 +29,7 @@ def main():
             d.mkdir()
         for name in ("start.ps1","frontend-deps.ps1","ensure-frontend.ps1","_check_backend.py","_check_frontend.cjs"):
             shutil.copy(source/name,tools)
-        launcher = "启动_AutoForge.bat"
+        launcher = "启动_Runfold.bat"
         shutil.copy(source.parent/launcher, base)
         for name in ("watchfiles","av","aioice","fixture"):
             wheel(base, name, "1.0")

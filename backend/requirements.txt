@@ -1,4 +1,4 @@
-# AutoForge Studio — Full Python 3.10 ~ 3.14+ Compatible Requirements
+# Runfold — Full Python 3.10 ~ 3.14+ Compatible Requirements
 fastapi>=0.115.0
 uvicorn[standard]>=0.32.0
 websockets>=14

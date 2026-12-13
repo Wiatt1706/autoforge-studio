@@ -1,5 +1,5 @@
 """
-Runfold Studio — Modern Anti-Aliased Canvas Floating UI (Zero Retro Win32 Widgets)
+Runfold — Modern Anti-Aliased Canvas Floating UI (Zero Retro Win32 Widgets)
 ====================================================================================
 - 2x-Supersampled Pillow (LANCZOS) anti-aliased pill buttons, custom geometric vector
   icons, shadcn-style toggle switches, segmented pill controls, and rounded input boxes.

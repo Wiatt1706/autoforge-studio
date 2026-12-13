@@ -669,7 +669,7 @@ export default function DesktopStudioApp() {
           <div className="px-5 py-2 bg-[#fef7e0] border-b border-[#fdd663] text-xs text-[#b06000] flex items-center justify-between gap-3">
             <span>
               当前后端运行在隔离桌面会话中（无法捕获真实键鼠）。请在 Windows 桌面双击{' '}
-              <code className="px-1.5 py-0.5 rounded bg-white border border-[#fdd663] font-mono text-[#b06000]">启动_AutoForge.bat</code> 启动服务。
+              <code className="px-1.5 py-0.5 rounded bg-white border border-[#fdd663] font-mono text-[#b06000]">启动_Runfold.bat</code> 启动服务。
             </span>
           </div>
         )}
@@ -860,7 +860,7 @@ export default function DesktopStudioApp() {
                 title={
                   isAdmin
                     ? '当前以管理员权限运行，可直接操控向日葵、ToDesk 等高权限窗口'
-                    : '当前为标准用户权限；如需自动化向日葵等管理员软件，请右键「启动_AutoForge.bat」以管理员身份运行'
+                    : '当前为标准用户权限；如需自动化向日葵等管理员软件，请右键「启动_Runfold.bat」以管理员身份运行'
                 }
               >
                 {isAdmin ? t('管理员','Admin') : t('标准权限','Standard')}

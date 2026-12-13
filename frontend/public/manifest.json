@@ -1,5 +1,5 @@
 {
-  "name": "Runfold 移动工作台",
+  "name": "Runfold",
   "short_name": "Runfold",
   "description": "远程控制电脑，响应流程协助，跟踪自动化任务",
   "start_url": "./mobile",

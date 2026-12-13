@@ -1,6 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 """
-PyInstaller production spec for AutoForge Studio (Windows onedir distribution).
+PyInstaller production spec for Runfold (Windows onedir distribution).
 Run from repository root:
   pyinstaller --clean --noconfirm packaging/autoforge.spec
 """

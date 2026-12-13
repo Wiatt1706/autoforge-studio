@@ -1,5 +1,5 @@
 /**
- * Runfold Mobile — Android Project Hardening & Release Preparation Script
+ * Runfold — Android Project Hardening & Release Preparation Script
  * Runs right after `npx cap add android && npx cap sync android` (locally or in GitHub Actions):
  *  1. Patches AndroidManifest.xml with cleartext LAN support, networkSecurityConfig, and Android 13+ notification permissions
  *  2. Creates res/xml/network_security_config.xml
@@ -28,7 +28,7 @@ const version = (process.env.APP_VERSION || pkg.version || '2.2.0').replace(/^v/
 const [maj = 2, min = 2, pat = 0] = version.split('.').map((n) => parseInt(n, 10) || 0)
 const versionCode = maj * 10000 + min * 100 + pat
 
-console.log(`Preparing Android project for Runfold Mobile v${version} (versionCode=${versionCode})...`)
+console.log(`Preparing Android project for Runfold v${version} (versionCode=${versionCode})...`)
 
 // 1. Write res/xml/network_security_config.xml
 const xmlDir = path.join(resDir, 'xml')

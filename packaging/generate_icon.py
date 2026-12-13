@@ -69,13 +69,13 @@ def write_pe_version_info(pkg_dir: Path, version: str) -> None:
       StringTable(
         '080404B0',
         [
-          StringStruct('CompanyName', 'Runfold Studio'),
-          StringStruct('FileDescription', 'Runfold Studio Desktop Automation Engine'),
+          StringStruct('CompanyName', 'Runfold'),
+          StringStruct('FileDescription', 'Runfold Desktop Automation Engine'),
           StringStruct('FileVersion', '{v_str}'),
           StringStruct('InternalName', 'AutoForgeStudio'),
-          StringStruct('LegalCopyright', 'Copyright (c) 2026 Runfold Studio. All rights reserved.'),
+          StringStruct('LegalCopyright', 'Copyright (c) 2026 Runfold. All rights reserved.'),
           StringStruct('OriginalFilename', 'AutoForgeStudio.exe'),
-          StringStruct('ProductName', 'Runfold Studio'),
+          StringStruct('ProductName', 'Runfold'),
           StringStruct('ProductVersion', '{version}')
         ]
       )

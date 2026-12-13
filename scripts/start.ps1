@@ -173,7 +173,7 @@ function Get-LegacyBackend($Service) {
     if (!$proc) { return }
     try {
         $health = Invoke-RestMethod -Uri $Service.Probe -UseBasicParsing -TimeoutSec 3
-        if ($health.engine -ne "Runfold Studio" -or $health.port -ne $Service.Port -or $health.is_frozen) { return }
+        if ($health.engine -notin @("Runfold", "Runfold Studio") -or $health.port -ne $Service.Port -or $health.is_frozen) { return }
     } catch { return }
     return $proc
 }
@@ -208,7 +208,7 @@ function Wait-Ready($Service) {
             $response = Invoke-WebRequest -Uri $Service.Probe -UseBasicParsing -TimeoutSec 2
             if ($Service.Name -eq "frontend") {
                 if ($response.Content -match "/@vite/client") { return }
-            } elseif (($response.Content | ConvertFrom-Json).engine -eq "Runfold Studio") { return }
+            } elseif (($response.Content | ConvertFrom-Json).engine -in @("Runfold", "Runfold Studio")) { return }
         } catch {}
         Start-Sleep -Milliseconds 300
     }
@@ -310,7 +310,7 @@ function Invoke-Development {
         foreach ($proc in $started) { Stop-ServiceProcess $proc }
         throw
     }
-    Write-Host "Runfold Studio $url  日志 $RunDir"
+    Write-Host "Runfold $url  日志 $RunDir"
     if (!$NoBrowser -and !$BackendOnly) { Start-Process $url }
 }
 
@@ -342,14 +342,14 @@ $reuseStudio = $false
 if (Test-Listening $Port) {
     try {
         $health = Invoke-RestMethod -Uri "$Url/api/health" -TimeoutSec 3 -UseBasicParsing
-        $reuseStudio = $health.engine -eq "Runfold Studio"
+        $reuseStudio = $health.engine -in @("Runfold", "Runfold Studio")
     } catch {}
     if (-not $reuseStudio) { throw "端口 $Port 已被占用，请使用 -Port 指定其他端口。" }
     Write-Host "[Runfold] 已有工作台运行，复用现有服务。后端代码更新后请重新启动服务。" -ForegroundColor Yellow
 }
 
 Write-Host "=====================================================" -ForegroundColor Cyan
-Write-Host "  Runfold Studio [源码启动] · 与正式版 .exe (:18765) 隔离运行" -ForegroundColor Cyan
+Write-Host "  Runfold [源码启动] · 与正式版 .exe (:18765) 隔离运行" -ForegroundColor Cyan
 Write-Host "  控制台地址: $Url" -ForegroundColor Green
 Write-Host "  数据目录:   $Root\data" -ForegroundColor Gray
 Write-Host "  紧急停止热键: F12 (操控向日葵/管理员窗口请右键「以管理员身份运行」)" -ForegroundColor Yellow

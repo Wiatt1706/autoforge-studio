@@ -84,7 +84,7 @@ def check():
         stack.enter_context(patch.object(runs.db,"mobile_workflows",return_value=[
             {"id":"sample","name":"日常任务","description":"","step_count":2}]))
         app.include_router(runs.router)
-        app.get("/api/health")(lambda: {"status":"ok","engine":"Runfold Studio"})
+        app.get("/api/health")(lambda: {"status":"ok","engine":"Runfold"})
         app.get("/api/{path:path}")(lambda path: [])
         mount_frontend(app,ROOT/"frontend/dist",frozen=True)
         sock = stack.enter_context(socket.socket())
@@ -844,7 +844,7 @@ def check():
             assert not route.request.headers.get("x-autoforge-pin")
             if len(calls)==1:
                 return route.fulfill(status=503,body="retry")
-            return route.fulfill(json={"status":"ok","engine":"Runfold Studio"})
+            return route.fulfill(json={"status":"ok","engine":"Runfold"})
         def denied(route):
             calls.append("verify")
             return route.fulfill(status=401,body="unauthorized")

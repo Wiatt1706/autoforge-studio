@@ -59,7 +59,7 @@ def _prepare_window_for_pick(
     auto_hide_studio: bool = True,
 ) -> tuple[list[int], int, str]:
     """
-    Smoothly minimize Runfold Studio and pop the target desktop window to foreground
+    Smoothly minimize Runfold · 工作台 and pop the target desktop window to foreground
     so picking desktop controls / points / regions works effortlessly from inside the editor panel.
     Returns `(minimized_studio_hwnds, resolved_target_hwnd, resolved_target_title)`.
     """
@@ -2540,7 +2540,7 @@ def _main_toolbox(api_base: str, initial_wf_id: str = "") -> None:
     tk.Button(r3, text="🎯 取点", command=quick_pick, bg="#1e293b", fg="#e2e8f0", relief="flat", font=("Microsoft YaHei UI", 8), pady=4, cursor="hand2").pack(side="left", fill="x", expand=True, padx=2)
     tk.Button(r3, text="✂ 找图", command=lambda: post_bg("/api/tools/crop-region", {"save_as_template": True}, "框选找图模板..."), bg="#1e293b", fg="#e2e8f0", relief="flat", font=("Microsoft YaHei UI", 8), pady=4, cursor="hand2").pack(side="left", fill="x", expand=True, padx=2)
     tk.Button(
-        r3, text="主界面", command=lambda: threading.Thread(target=lambda: activate_window(title_pattern="Runfold Studio", timeout_sec=1.5), daemon=True).start(),
+        r3, text="主界面", command=lambda: threading.Thread(target=lambda: activate_window(title_pattern="Runfold · 工作台", timeout_sec=1.5), daemon=True).start(),
         bg="#1e293b", fg="#67e8f9", relief="flat", font=("Microsoft YaHei UI", 8), pady=4, cursor="hand2"
     ).pack(side="left", fill="x", expand=True, padx=(3, 0))
 

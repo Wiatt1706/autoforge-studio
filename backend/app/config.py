@@ -4,10 +4,10 @@ import socket
 import sys
 
 APP_VERSION = "2.12.0"
-RELEASE_REPO = os.environ.get("AUTOFORGE_RELEASE_REPO", "Wiatt1706/autoforge-studio").strip()
+RELEASE_REPO = os.environ.get("AUTOFORGE_RELEASE_REPO", "Wiatt1706/runfold").strip()
 WEBSITE_UPDATE_API = os.environ.get(
     "AUTOFORGE_WEBSITE_UPDATE_URL",
-    "https://autoforge-studio-website.vercel.app/api/latest",
+    "https://runfold.top/api/latest",
 ).strip()
 UPDATE_MANIFEST_URL = os.environ.get(
     "AUTOFORGE_UPDATE_URL",

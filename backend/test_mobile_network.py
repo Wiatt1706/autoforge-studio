@@ -26,6 +26,54 @@ from app.api import runs
 from app.database import Database
 
 
+class NetworkSettingsTests(unittest.TestCase):
+    def test_migrate_mask_preserve_replace_and_clear_network_credentials(self):
+        from app.api import vault
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        connect = sqlite3.connect
+
+        def test_connection(*args, **kwargs):
+            conn = connect(*args, **kwargs)
+            self.addCleanup(conn.close)
+            return conn
+
+        self.enterContext(patch("app.database.sqlite3.connect", side_effect=test_connection))
+        self.enterContext(patch("app.database.DB_PATH", root / "db.sqlite"))
+        self.enterContext(patch("app.database.SECRET_KEY_PATH", root / ".key"))
+        original = {"cloudflare_tunnel_token": "test-connector", "cloud_relay_secret": "test-relay"}
+        with Database()._connect() as conn:
+            conn.execute("INSERT OR REPLACE INTO global_config (key, value_text) VALUES ('settings', ?)",
+                         (json.dumps(original),))
+        store = Database()
+        self.enterContext(patch.object(vault, "db", store))
+        self.enterContext(patch.object(vault.hotkey_manager, "reload"))
+        self.enterContext(patch("app.core.tunnel_engine.tunnel_manager"))
+        self.enterContext(patch("app.core.relay_client.relay_client"))
+
+        def raw_config():
+            with store._connect() as conn:
+                return conn.execute("SELECT value_text FROM global_config WHERE key = 'settings'").fetchone()[0]
+
+        settings = vault.get_config()
+        for name, value in original.items():
+            self.assertNotIn(value, raw_config())
+            self.assertEqual(settings[name], "••••••••")
+            self.assertEqual(getattr(store.get_global_config(), name), value)
+        settings["device_name"] = "office"
+        updated = vault.save_config(GlobalConfig(**settings))
+        self.assertEqual(updated, settings)
+        self.assertEqual(store.get_global_config().cloudflare_tunnel_token, "test-connector")
+        updated = vault.save_config(GlobalConfig(cloudflare_tunnel_token="new-connector"))
+        self.assertNotIn("new-connector", raw_config())
+        self.assertEqual(updated["cloudflare_tunnel_token"], "••••••••")
+        self.assertEqual(store.get_global_config().cloudflare_tunnel_token, "new-connector")
+        self.assertEqual(store.get_global_config().cloud_relay_secret, "test-relay")
+        vault.save_config(GlobalConfig(cloudflare_tunnel_token="", cloud_relay_secret=""))
+        self.assertEqual(store.get_global_config().cloudflare_tunnel_token, "")
+        self.assertEqual(store.get_global_config().cloud_relay_secret, "")
+
+
 class PhoneSnapshotTests(unittest.TestCase):
     def test_launcher_does_not_send_scripts_secrets_or_step_payload(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))

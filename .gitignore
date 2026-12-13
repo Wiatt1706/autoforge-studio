@@ -30,7 +30,7 @@ data/
 *.db-wal
 .vault.key
 
-# Standalone Website Git Repository (pushed independently to autoforge-studio-website)
+# Standalone Website Git Repository (pushed independently to runfold-website)
 website/
 
 # OS & Editor clutter

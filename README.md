@@ -1,33 +1,33 @@
-# Runfold Studio — 桌面与网页自动化 · 数字员工工作台
+# Runfold — 桌面与网页自动化 · 数字员工工作台
 
-Runfold Studio（原 AutoForge Studio）可以录制 Windows 桌面和网页操作，提取数据，编辑步骤并定时运行。流程遇到已配置的异常时，可从手机接管电脑，处理后交还并复查。也可以在电脑空闲时主动连接，用悬浮鼠标、双指缩放和手机键盘操作主屏幕。详见[手机配对、远程桌面与流程协助](./docs/REMOTE_DESKTOP.md)。
+Runfold可以录制 Windows 桌面和网页操作，提取数据，编辑步骤并定时运行。流程遇到已配置的异常时，可从手机接管电脑，处理后交还并复查。也可以在电脑空闲时主动连接，用悬浮鼠标、双指缩放和手机键盘操作主屏幕。详见[手机配对、远程桌面与流程协助](./docs/REMOTE_DESKTOP.md)。
 
 ## 两种极简启动方式
 
 ### 方式 1：普通用户（推荐 · 零配置）
 直接前往官网下载 Windows 一键安装包（`.exe`）与 Android 移动工作台（`.apk`），**无需安装 Python 或任何环境**：
-- 官方网站：https://autoforge-studio-website.vercel.app
-- GitHub Releases：https://github.com/Wiatt1706/autoforge-studio/releases
+- 官方网站：https://runfold.top
+- GitHub Releases：https://github.com/Wiatt1706/runfold/releases
 
 ### 方式 2：源码运行（兼容 Python 3.10 ~ 3.14+）
-双击根目录 [`启动_AutoForge.bat`](./启动_AutoForge.bat) 默认启动开发环境。请先安装 Python 3.10+（推荐 3.12）和 Node.js 18+（含 npm 和 npx，或另装 pnpm）。脚本会初始化项目虚拟环境，检查前后端依赖，并在缺包或版本不匹配时联网补装。未安装 pnpm 时会通过 npx 调用指定版本的 pnpm，按锁文件安装。前后端在后台运行，关闭启动窗口后仍然可用。
+双击根目录 [`启动_Runfold.bat`](./启动_Runfold.bat) 默认启动开发环境。请先安装 Python 3.10+（推荐 3.12）和 Node.js 18+（含 npm 和 npx，或另装 pnpm）。脚本会初始化项目虚拟环境，检查前后端依赖，并在缺包或版本不匹配时联网补装。未安装 pnpm 时会通过 npx 调用指定版本的 pnpm，按锁文件安装。前后端在后台运行，关闭启动窗口后仍然可用。
 
 在项目根目录的 PowerShell 中使用同一个入口：
 
 | 操作 | 命令 |
 | --- | --- |
-| 启动或复用，打开工作台 | `.\启动_AutoForge.bat` |
-| 只检查和补装依赖，不启动服务 | `.\启动_AutoForge.bat setup` |
-| 单独检查和补装前端或后端依赖 | `.\启动_AutoForge.bat setup -FrontendOnly` 或 `.\启动_AutoForge.bat setup -BackendOnly` |
-| 重启开发环境 | `.\启动_AutoForge.bat restart` |
-| 停止开发环境 | `.\启动_AutoForge.bat stop` |
-| 自定义端口，不打开浏览器 | `.\启动_AutoForge.bat start -Port 18767 -FrontendPort 5174 -NoBrowser` |
-| 静态构建模式 | `.\启动_AutoForge.bat static` |
+| 启动或复用，打开工作台 | `.\启动_Runfold.bat` |
+| 只检查和补装依赖，不启动服务 | `.\启动_Runfold.bat setup` |
+| 单独检查和补装前端或后端依赖 | `.\启动_Runfold.bat setup -FrontendOnly` 或 `.\启动_Runfold.bat setup -BackendOnly` |
+| 重启开发环境 | `.\启动_Runfold.bat restart` |
+| 停止开发环境 | `.\启动_Runfold.bat stop` |
+| 自定义端口，不打开浏览器 | `.\启动_Runfold.bat start -Port 18767 -FrontendPort 5174 -NoBrowser` |
+| 静态构建模式 | `.\启动_Runfold.bat static` |
 
 自定义端口时，重启和停止也要传入同一组端口。启动器只管理本项目登记的开发进程，遇到其他程序占用端口会退出。首次从旧脚本迁移或切换到静态、托盘模式前，请先停止占用相同端口的服务。日志和进程记录位于 `.runfold/`，运行中请保留该目录。
 
-- **操控向日葵 / 管理员软件**：右键 [`启动_AutoForge.bat`](./启动_AutoForge.bat) →「以管理员身份运行」（或命令行运行 `启动_AutoForge.bat admin`）
-- **静默托盘运行**：命令行运行 `启动_AutoForge.bat tray`
+- **操控向日葵 / 管理员软件**：右键 [`启动_Runfold.bat`](./启动_Runfold.bat) →「以管理员身份运行」（或命令行运行 `启动_Runfold.bat admin`）
+- **静默托盘运行**：命令行运行 `启动_Runfold.bat tray`
 
 > **全局紧急停止热键**：任意任务运行中，按键盘 **`F12`**（或 **`Ctrl+Shift+F12`**）即可毫秒级强停所有操作。
 
@@ -39,7 +39,7 @@ Runfold Studio（原 AutoForge Studio）可以录制 Windows 桌面和网页操�
 | --- | --- | --- |
 | 双击启动脚本 | http://127.0.0.1:5173/ | 本机预览 `/mobile` |
 | Windows 安装版 | http://127.0.0.1:18765/ | 同端口的 `/mobile` |
-| `启动_AutoForge.bat static` | http://127.0.0.1:18766/ | 同端口的 `/mobile` |
+| `启动_Runfold.bat static` | http://127.0.0.1:18766/ | 同端口的 `/mobile` |
 
 保存 React 或 CSS 文件后，Vite 会热更新页面。修改后端 Python 文件时，Uvicorn 会重载工作进程，运行中的自动化任务和连接可能中断。调试长任务时可用 `restart -NoReload` 暂停后端重载，之后用 `restart` 恢复。
 
@@ -69,8 +69,8 @@ Runfold Studio（原 AutoForge Studio）可以录制 Windows 桌面和网页操�
 ## 目录结构（精简清晰）
 
 ```text
-autoforge-studio/
-├── 启动_AutoForge.bat    # 唯一一键启动入口（自动适配 Python 3.10 ~ 3.14+）
+runfold/
+├── 启动_Runfold.bat    # 一键启动入口（自动适配 Python 3.10 ~ 3.14+）
 ├── backend/              # FastAPI 引擎、Win32 录制/回放、OCR/视觉、Playwright
 ├── frontend/             # React + shadcn/ui + Tailwind 桌面控制台与手机 PWA
 ├── mobile-app/           # Capacitor 手机原生外壳，复用 frontend/dist

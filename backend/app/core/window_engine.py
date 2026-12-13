@@ -193,7 +193,7 @@ def find_window(
         if allow_studio_host:
             return True
         t = w.get("title") or ""
-        return "Runfold Studio" not in t
+        return "Runfold · 工作台" not in t
 
     # Tier 1: Both title_pattern and process_pattern match (regex or safe substring)
     tier1 = [
@@ -202,7 +202,7 @@ def find_window(
     ]
     if tier1:
         # Prefer non-Studio window first if multiple match
-        non_studio = [w for w in tier1 if "Runfold Studio" not in (w.get("title") or "")]
+        non_studio = [w for w in tier1 if "Runfold · 工作台" not in (w.get("title") or "")]
         pool = non_studio if (non_studio and not allow_studio_host) else tier1
         pool.sort(key=_win_rank_key, reverse=True)
         return pool[0]
@@ -249,7 +249,7 @@ def find_window(
 
 
 def minimize_studio_windows() -> list[int]:
-    """Minimize Runfold Studio desktop/browser window(s) before running/debugging so target apps are unobstructed."""
+    """Minimize Runfold · 工作台 desktop/browser window(s) before running/debugging so target apps are unobstructed."""
     SW_MINIMIZE = 6
     minimized: list[int] = []
     try:
@@ -262,7 +262,7 @@ def minimize_studio_windows() -> list[int]:
             if w.get("pid") in overlay_pids:
                 continue
             title = w.get("title") or ""
-            if "Runfold Studio" in title and not w.get("minimized"):
+            if "Runfold · 工作台" in title and not w.get("minimized"):
                 hwnd = int(w["hwnd"])
                 user32.ShowWindow(wintypes.HWND(hwnd), SW_MINIMIZE)
                 minimized.append(hwnd)
@@ -272,12 +272,12 @@ def minimize_studio_windows() -> list[int]:
 
 
 def restore_studio_windows(hwnds: Optional[list[int]] = None) -> None:
-    """Restore previously minimized Runfold Studio window(s) cleanly."""
+    """Restore previously minimized Runfold · 工作台 window(s) cleanly."""
     targets = list(hwnds or [])
     if not targets:
         try:
             for w in list_windows(include_empty_title=False):
-                if "Runfold Studio" in (w.get("title") or ""):
+                if "Runfold · 工作台" in (w.get("title") or ""):
                     targets.append(int(w["hwnd"]))
         except Exception:
             pass

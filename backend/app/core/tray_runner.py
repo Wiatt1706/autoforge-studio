@@ -1,5 +1,5 @@
 """
-Runfold Studio — Native Windows System Tray Silent Runner
+Runfold — Native Windows System Tray Silent Runner
 Runs FastAPI/Uvicorn cleanly in the background with NO ugly black command prompt,
 and provides a native Windows notification tray icon with quick right-click actions.
 """
@@ -155,7 +155,7 @@ def main() -> None:
     wc.lpszClassName = cls_name
     user32.RegisterClassW(ctypes.byref(wc))
 
-    hwnd = user32.CreateWindowExW(0, cls_name, "Runfold Studio", 0, 0, 0, 0, 0, None, None, hinst, None)
+    hwnd = user32.CreateWindowExW(0, cls_name, "Runfold", 0, 0, 0, 0, 0, None, None, hinst, None)
 
     nid = NOTIFYICONDATAW()
     nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
@@ -164,7 +164,7 @@ def main() -> None:
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
     nid.uCallbackMessage = WM_TRAYICON
     nid.hIcon = user32.LoadIconW(None, ctypes.c_wchar_p(IDI_APPLICATION))
-    nid.szTip = f"Runfold Studio 数字员工运行中 (:{SERVER_PORT})"
+    nid.szTip = f"Runfold 数字员工运行中 (:{SERVER_PORT})"
     shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid))
 
     msg = wintypes.MSG()

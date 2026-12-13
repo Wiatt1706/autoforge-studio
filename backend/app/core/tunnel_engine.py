@@ -28,7 +28,7 @@ CLOUDFLARED_CANDIDATES = [
 
 
 def find_cloudflared() -> Optional[str]:
-    # 1. Pre-bundled inside Runfold Studio frozen installer (_internal/bin/cloudflared.exe)
+    # 1. Pre-bundled inside Runfold frozen installer (_internal/bin/cloudflared.exe)
     bundled_candidates = [
         BUNDLE_DIR / "bin" / "cloudflared.exe",
         PROJECT_ROOT / "packaging" / "bin" / "cloudflared.exe",

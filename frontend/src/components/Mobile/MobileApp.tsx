@@ -580,7 +580,7 @@ export const MobileApp: React.FC = () => {
         {showUpdateModal && mobileUpdate && (
           <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setShowUpdateModal(false)}>
             <div className="w-full max-w-sm rounded-3xl border border-slate-200 bg-white shadow-2xl p-5 space-y-3" onClick={(e) => e.stopPropagation()}>
-              <div className="text-sm font-semibold text-[#202124]">发现新版 Runfold 移动工作台 v{mobileUpdate.latestVersion}</div>
+              <div className="text-sm font-semibold text-[#202124]">发现新版 Runfold v{mobileUpdate.latestVersion}</div>
               <pre className="text-xs text-[#3c4043] whitespace-pre-wrap font-sans leading-relaxed max-h-40 overflow-y-auto m-0">
                 {mobileUpdate.notes?.trim() || '包含连接体验升级、稳定性提升与问题修复。'}
               </pre>
@@ -1185,7 +1185,7 @@ export const MobileApp: React.FC = () => {
 
             <div className="pt-2 border-t border-[#e4e4e7] flex items-center justify-between text-xs">
               <span className="font-mono text-[#71717a]">
-                {tr('移动工作台版本','Runfold Mobile')} v{APP_VERSION}
+                {tr('移动工作台版本','Runfold')} v{APP_VERSION}
                 {mobileUpdate?.hasUpdate ? ` → 新版 v${mobileUpdate.latestVersion}` : ''}
               </span>
               <button
@@ -1236,7 +1236,7 @@ export const MobileApp: React.FC = () => {
                   <Download className="w-4 h-4 text-[#2542be]" />
                 </div>
                 <div>
-                  <div className="text-sm font-semibold text-[#18181b]">发现新版 Runfold 移动工作台</div>
+                  <div className="text-sm font-semibold text-[#18181b]">发现新版 Runfold</div>
                   <div className="text-[11px] font-mono text-[#2542be]">
                     v{mobileUpdate.currentVersion} → v{mobileUpdate.latestVersion}
                     {mobileUpdate.apkSizeBytes > 0 ? ` · ${(mobileUpdate.apkSizeBytes / (1024 * 1024)).toFixed(1)}MB` : ''}

@@ -15,7 +15,7 @@ if (-not $Version) {
     }
 }
 
-Write-Host "=== Building AutoForge Studio Windows Package v$Version ===" -ForegroundColor Cyan
+Write-Host "=== Building Runfold Windows Package v$Version ===" -ForegroundColor Cyan
 
 # 1. Build Frontend SPA
 Write-Host "[1/4] Building Frontend (frontend/dist)..." -ForegroundColor Yellow
@@ -50,13 +50,13 @@ $IsccPath = if ($Iscc) { $Iscc.Source } elseif (Test-Path "C:\Program Files (x86
 if ($IsccPath) {
     Write-Host "[4/4] Building Inno Setup installer via $IsccPath..." -ForegroundColor Yellow
     & $IsccPath "/DMyAppVersion=$Version" (Join-Path $Root "packaging\AutoForgeSetup.iss")
-    $SetupExe = Join-Path $OutDir "AutoForge-Studio-Setup-$Version.exe"
+    $SetupExe = Join-Path $OutDir "Runfold-Setup-$Version.exe"
     $Hash = (Get-FileHash $SetupExe -Algorithm SHA256).Hash.ToLower()
     Write-Host "OK! Built: $SetupExe" -ForegroundColor Green
     Write-Host "SHA256: $Hash" -ForegroundColor Green
 } else {
     Write-Host "[4/4] Inno Setup (ISCC.exe) not found locally -> creating portable ZIP..." -ForegroundColor Yellow
-    $ZipOut = Join-Path $OutDir "AutoForge-Studio-Windows-$Version.zip"
+    $ZipOut = Join-Path $OutDir "Runfold-Windows-$Version.zip"
     if (Test-Path $ZipOut) { Remove-Item $ZipOut -Force }
     Compress-Archive -Path (Join-Path $Root "dist\AutoForgeStudio\*") -DestinationPath $ZipOut -CompressionLevel Optimal
     Write-Host "OK! Built portable archive: $ZipOut" -ForegroundColor Green

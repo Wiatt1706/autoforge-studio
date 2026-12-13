@@ -688,7 +688,7 @@ export const SettingsModal: React.FC<Props> = ({
                   <div className="p-4 rounded-xl bg-[#fafafa] border border-[#e4e4e7] flex items-center justify-between gap-3">
                     <div className="space-y-1">
                       <div className="flex items-center gap-2">
-                        <span className="text-sm font-semibold text-[#18181b]">Runfold Studio</span>
+                        <span className="text-sm font-semibold text-[#18181b]">Runfold</span>
                         <Badge variant="blue" className="font-mono">v{updateInfo?.current_version || APP_VERSION}</Badge>
                         {updateInfo?.has_update ? (
                           <Badge variant="emerald">发现新版 v{updateInfo.latest_version}</Badge>
@@ -773,7 +773,7 @@ export const SettingsModal: React.FC<Props> = ({
                       <ExternalLink className="w-3.5 h-3.5" /> 前往 GitHub Releases 手动下载
                     </a>
                     <a
-                      href="https://autoforge-studio-website.vercel.app"
+                      href="https://runfold.top"
                       target="_blank"
                       rel="noreferrer"
                       className="inline-flex items-center gap-1 text-[#52525b] hover:text-[#18181b] hover:underline"

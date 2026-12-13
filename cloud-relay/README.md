@@ -30,6 +30,6 @@ server {
 
 ## 桌面端接入方式
 
-1. 打开 PC 端 AutoForge Studio → **系统与凭据** → 填写「云端中继地址」例如：`wss://relay.yourdomain.com/ws/device`（本机测试可填 `ws://127.0.0.1:18800/ws/device`）。
+1. 打开 PC 端 Runfold → **系统与凭据** → 填写「云端中继地址」例如：`wss://relay.yourdomain.com/ws/device`（本机测试可填 `ws://127.0.0.1:18800/ws/device`）。
 2. 保存并点击 **连接云端中继**（或在「手机端扫码」弹窗一键启用）。
 3. 每台电脑会自动生成唯一设备 ID（如 `pc_7a4f9b1c`），手机 App 扫码即可在任意 4G/5G 网络下绑定并操控多台电脑，且全程强制校对 PC 本机 6 位安全 PIN 口令。

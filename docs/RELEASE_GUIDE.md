@@ -1,4 +1,4 @@
-# AutoForge Studio 双端发版与自动更新操作指南
+# Runfold 双端发版与自动更新操作指南
 
 本项目已打通 **「本地开发调试 → 一键推送标签 → GitHub Actions 云端自动打 Windows `.exe` & Android `.apk` → 官网自动更新直链 → PC 端与手机端自动弹窗升级」** 全闭环。
 
@@ -6,20 +6,20 @@
 
 ## 一、首次初始化主代码仓库（仅需执行一次）
 
-1. 在 GitHub 上新建一个 **Public（公开）** 空仓库：`https://github.com/Wiatt1706/autoforge-studio`
+1. 在 GitHub 上新建一个 **Public（公开）** 空仓库：`https://github.com/Wiatt1706/runfold`
    > 说明：本地的 `data/autoforge.db` 与 `.vault.key` 已被 `.gitignore` 严格排除，**不会**上传你的私人流程、数据池或密码；`website/` 独立部署在官网仓库，也不会重复提交。
-2. 在项目根目录 `D:\Projects\open source\autoforge-studio` 打开 PowerShell 执行：
+2. 在项目根目录 `D:\Projects\open source\runfold` 打开 PowerShell 执行：
    ```powershell
    git init -b main
    git add .
-   git commit -m "feat: AutoForge Studio v2.2.0 dual-platform release & auto-updater"
-   git remote add origin https://github.com/Wiatt1706/autoforge-studio.git
+   git commit -m "feat: Runfold v2.2.0 dual-platform release & auto-updater"
+   git remote add origin https://github.com/Wiatt1706/runfold.git
    git push -u origin main
-   git tag -a v2.2.0 -m "AutoForge Studio v2.2.0 首个双端正式发行版（Windows Setup.exe + Android 移动工作台 APK + 双端自动更新）"
+   git tag -a v2.2.0 -m "Runfold v2.2.0 首个双端正式发行版（Windows Setup.exe + Android 移动工作台 APK + 双端自动更新）"
    git push origin v2.2.0
    ```
 3. 打开 GitHub 仓库的 **Actions** 页面，等待约 6~10 分钟，流水线会自动产出：
-   - `AutoForge-Studio-Setup-2.2.0.exe`（Windows 双击安装版）
+   - `Runfold-Setup-2.2.0.exe`（Windows 双击安装版）
    - `Runfold-Mobile-2.2.0.apk`（Android 真机可安装移动工作台）
    - `latest.json`（供官网、电脑端、手机端自动检查更新）
 

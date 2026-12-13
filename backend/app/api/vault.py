@@ -7,7 +7,7 @@ from PIL import Image
 from app.config import TEMPLATES_DIR
 from app.core.ai_bridge import AIBridge
 from app.core.hotkey_manager import hotkey_manager
-from app.database import db
+from app.database import NETWORK_SECRETS, db
 from app.models import GlobalConfig, VariableItem
 
 router = APIRouter(prefix="/api/vault", tags=["vault"])
@@ -71,18 +71,31 @@ def delete_template(template_id: str):
     return {"ok": True}
 
 
-@router.get("/config")
-def get_config():
-    cfg = db.get_global_config()
+_MASK = "••••••••"
+
+
+def _config_response(cfg: GlobalConfig) -> dict:
     d = cfg.model_dump()
     if d.get("ai_api_key"):
         d["ai_api_key"] = "••••" + d["ai_api_key"][-4:] if len(d["ai_api_key"]) > 6 else "••••••"
+    for name in NETWORK_SECRETS:
+        if d[name]:
+            d[name] = _MASK
     return d
+
+
+@router.get("/config")
+def get_config():
+    return _config_response(db.get_global_config())
 
 
 @router.put("/config")
 def save_config(cfg: GlobalConfig):
     prior = db.get_global_config()
+    # An explicit empty string clears the key. Missing or masked values retain it.
+    for name in NETWORK_SECRETS:
+        if name not in cfg.model_fields_set or getattr(cfg, name) == _MASK:
+            setattr(cfg, name, getattr(prior, name))
     if prior.mobile_pin != cfg.mobile_pin:
         from app.core.remote import access
         try:
@@ -112,10 +125,7 @@ def save_config(cfg: GlobalConfig):
         saved = db.get_global_config()
     except Exception as exc:
         raise HTTPException(500, "设置已保存，远程连接更新失败，请在「连接手机」查看状态") from exc
-    d = saved.model_dump()
-    if d.get("ai_api_key"):
-        d["ai_api_key"] = "••••" + d["ai_api_key"][-4:] if len(d["ai_api_key"]) > 6 else "••••••"
-    return d
+    return _config_response(saved)
 
 
 @router.post("/config/test-ai")
