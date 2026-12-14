@@ -74,6 +74,20 @@ def check():
         system=stack.enter_context(patch.object(media, "user32"))
         system.GetClipboardSequenceNumber.return_value=12
         copied=stack.enter_context(patch.object(media, "get_clipboard_text", return_value="电脑文字 A"))
+        clip_meta={"kind":"text"}
+        stack.enter_context(patch.object(media, "inspect_clipboard", side_effect=lambda: dict(clip_meta)))
+        pc_set_text=stack.enter_context(patch.object(media, "set_clipboard_text", return_value=True))
+        pc_set_files=stack.enter_context(patch.object(media, "set_clipboard_files", return_value=True))
+        stack.enter_context(patch.object(media, "get_clipboard_image_png", return_value=b"\x89PNG\r\n\x1a\nfake-png"))
+        fake_windows=[
+            {"hwnd":101,"title":"Chrome - 控制台","class_name":"Chrome_WidgetWin_1","process":"chrome.exe","minimized":False,"foreground":True},
+            {"hwnd":202,"title":"微信","class_name":"WeChatMainWndForPC","process":"WeChat.exe","minimized":False,"foreground":False},
+        ]
+        stack.enter_context(patch("app.core.window_engine.list_windows", return_value=fake_windows))
+        win_activate=stack.enter_context(patch("app.core.window_engine.activate_window", return_value=fake_windows[1]))
+        recv_dir=Path(data)/"received"
+        recv_dir.mkdir(exist_ok=True)
+        stack.enter_context(patch.object(remote, "_receive_dir", return_value=recv_dir))
         host_cursor=[320,180]
         def move_to(x,y):
             host_cursor[:]=[x,y]
@@ -149,10 +163,14 @@ def check():
         page.add_init_script("localStorage.setItem('autoforge_mobile_pin','123456')")
         page.add_init_script("""{
             window.copies=[]
-            Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{
-                if(window.denyWrite)throw Error('gesture required')
-                window.copies.push(text)
-            }}})
+            window.phoneClip='手机快速粘贴内容'
+            Object.defineProperty(navigator,'clipboard',{value:{
+                writeText:async text=>{
+                    if(window.denyWrite)throw Error('gesture required')
+                    window.copies.push(text)
+                },
+                readText:async ()=>window.phoneClip,
+            }})
         }""")
         page.add_init_script("""{
           const create = RTCPeerConnection.prototype.createDataChannel
@@ -338,24 +356,48 @@ def check():
             page.locator(".rf-remote-pad").wait_for()
             assert remote.access.session is session and not session.unavailable
         lock_and_restore()
-        assert not copied.called
-        click("更多")
-        click("同步剪贴板")
-        page.wait_for_timeout(450)
-        assert not copied.called, "enabling sync must not read the current clipboard"
+        assert not copied.called, "connecting must not read the pre-existing clipboard"
+        # Auto-sync is ON by default: new PC copy arrives with zero extra clicks.
         system.GetClipboardSequenceNumber.return_value=13
         page.wait_for_function("window.copies.length===1")
         assert page.evaluate("copies[0]")=="电脑文字 A"
+        # Turning sync off stops automatic reads; manual copy still works with gesture fallback.
         click("更多")
         click("同步剪贴板")
         page.evaluate("window.denyWrite=true")
         click("更多")
         click("复制到手机")
-        page.get_by_text("点此写入手机剪贴板").wait_for()
+        page.get_by_text("点此写入手机剪贴板",exact=False).wait_for()
         page.evaluate("window.denyWrite=false")
-        click("点此写入手机剪贴板")
+        page.locator(".rf-clipboard-confirm button").first.click()
         assert page.evaluate("copies.length") == 2
-        print("RTC lock, heartbeat, clipboard opt-in and gesture fallback passed")
+        # PC copies a file -> phone immediately offers 1-tap download.
+        sample_pc_file=Path(data)/"pc-note.txt"
+        sample_pc_file.write_text("file-from-pc",encoding="utf-8")
+        clip_meta.clear()
+        clip_meta.update({"kind":"files","files":[{"path":str(sample_pc_file),"name":"pc-note.txt","size":sample_pc_file.stat().st_size}]})
+        system.GetClipboardSequenceNumber.return_value=14
+        page.get_by_text("电脑已复制 pc-note.txt",exact=False).wait_for()
+        with page.expect_download() as dl_info:
+            click("保存到手机")
+        assert dl_info.value.suggested_filename=="pc-note.txt"
+        clip_meta.clear()
+        clip_meta.update({"kind":"text"})
+        # Phone -> PC file upload from 1-tap Dock entry loads file onto PC clipboard.
+        page.locator('input[aria-label="选择要传到电脑的文件"]').set_input_files({
+            "name":"from-phone.txt","mimeType":"text/plain","buffer":b"hello-pc",
+        })
+        page.get_by_text("已传到电脑：from-phone.txt",exact=False).wait_for()
+        assert (recv_dir/"from-phone.txt").read_bytes()==b"hello-pc"
+        assert pc_set_files.called
+        click("立即粘贴")
+        page.wait_for_timeout(150)
+        assert [c.args[0] for c in fake.key_down.call_args_list[-2:]]==["ctrl","v"]
+        fake.reset_mock()
+        # Re-enable default sync for rest of session.
+        click("更多")
+        click("同步剪贴板")
+        print("RTC lock, default clipboard sync, PC/phone file transfer and gesture fallback passed")
         click("更多")
         click("适应屏幕")
         # Use the browser's multi-touch input path with a mocked host mouse.
@@ -379,14 +421,14 @@ def check():
             assert tip and shell,(tip,shell,host_cursor)
             assert abs(tip["x"]-video["x"]-video["width"]*host_cursor[0]/639)<1.6,(tip,video,host_cursor)
             assert abs(tip["y"]-video["y"]-video["height"]*host_cursor[1]/359)<1.6,(tip,video,host_cursor)
-            side=90 if page.viewport_size["width"]<=360 or page.viewport_size["height"]<=420 else 96
+            side=98 if page.viewport_size["width"]<=360 or page.viewport_size["height"]<=420 else 106
             assert abs(shell["width"]-side)<.5 and abs(shell["height"]-side)<.5,shell
-            assert abs(pad.bounding_box()["width"]-40)<.5
-            assert abs(tip["width"]-15)<.5 and abs(tip["height"]-19)<.5,tip
+            assert abs(pad.bounding_box()["width"]-44)<.5
+            assert abs(tip["width"]-16)<.5 and abs(tip["height"]-20)<.5,tip
             return tip
         tip=aligned()
         shell=mouse_box.bounding_box()
-        assert abs(shell["x"]-tip["x"]-3)<1 and abs(shell["y"]-tip["y"]-4)<1
+        assert abs(shell["x"]-tip["x"]-5)<1 and abs(shell["y"]-tip["y"]-6)<1
         assert not page.locator(".rf-mouse-zone,.rf-remote-actual").count()
         px,py=middle_of(pad)
         fingers("Start",(px,py))
@@ -471,11 +513,28 @@ def check():
         }""")
         page.get_by_text("画面已过期，暂停输入").wait_for()
         assert page.get_by_role("button",name="左键",exact=True).is_disabled()
+        assert not pad.is_disabled(), "virtual mouse handle must stay freely movable during lag"
         assert page.locator(".rf-stale").bounding_box()["height"]<48
-        page.wait_for_timeout(300)
+        # User can pre-aim virtual mouse freely during network lag; clicks stay safely blocked.
+        stale_tip=arrow.bounding_box()
+        stale_host=host_cursor.copy()
+        px,py=middle_of(pad)
+        fingers("Start",(px,py))
+        fingers("Move",(px+28,py))
+        fingers("End")
+        assert abs(arrow.bounding_box()["x"]-stale_tip["x"]-28)<2
+        assert host_cursor==stale_host and page.locator(".rf-pending-dot").is_visible()
+        # Tapping Left while stale reacts visually without injecting a PC click.
+        lx,ly=middle_of(page.locator(".rf-left"))
+        fingers("Start",(lx,ly))
+        fingers("End")
+        assert fake.mouse_down.call_count==2
+        page.wait_for_timeout(150)
         page.evaluate("delete testPeer.connectionState; testPeer.dispatchEvent(new Event('connectionstatechange'))")
         page.get_by_text("画面已过期，暂停输入").wait_for(state="hidden")
-        assert remote.access.busy and fake.mouse_down.call_count==2
+        # Once network recovers, the pre-aimed pointer auto-syncs to the PC without clicking.
+        aligned()
+        assert host_cursor[0]>stale_host[0] and remote.access.busy and fake.mouse_down.call_count==2
         before_cursor=host_cursor.copy()
         before_x=picture.bounding_box()["x"]
         fingers("Start",(146,mid))
@@ -624,7 +683,7 @@ def check():
         assert host_cursor[0]>630 and host_cursor[1]>350,host_cursor
         limits=mouse_box.bounding_box()
         assert limits["x"]>=0 and limits["x"]+limits["width"]<=390
-        assert abs(limits["x"]-edge_tip["x"]-3)<1 and abs(limits["y"]-edge_tip["y"]-4)<1
+        assert abs(limits["x"]-edge_tip["x"]-5)<1 and abs(limits["y"]-edge_tip["y"]-6)<1
         assert fake.mouse_down.call_count==5, fake.mock_calls[-8:]
         # A pinch away from the cursor must keep even a corner target fixed,
         # along with its grip, including the return through 1x.
@@ -684,7 +743,7 @@ def check():
             assert page.locator(".rf-remote").evaluate("el=>el.scrollWidth <= el.clientWidth+1 && el.scrollHeight<=el.clientHeight+1")
             aligned()
             dock=page.locator(".rf-dock").bounding_box()
-            assert dock["width"]<=253 and dock["height"]<=51,dock
+            assert dock["width"]<=297 and dock["height"]<=51,dock
             if width==320:
                 preview("compact-narrow")
             if width==844:
@@ -781,6 +840,19 @@ def check():
         assert [c.args[0] for c in fake._send_vk_scancode.call_args_list[4:]]==[162,86,86,162]
         remote_viewer.return_value=False
         click("自动")
+        # 1-tap Phone -> PC paste right from the keyboard bar.
+        pc_set_text.reset_mock()
+        fake.reset_mock()
+        click("粘贴手机")
+        page.get_by_text("已将手机内容粘贴到电脑",exact=False).wait_for()
+        pc_set_text.assert_called_once_with("手机快速粘贴内容")
+        # Quick local phrases panel replaces shortcut grid cleanly without growing height.
+        pc_set_text.reset_mock()
+        click("短语")
+        click("已确认")
+        page.get_by_text("已将手机内容粘贴到电脑",exact=False).wait_for()
+        pc_set_text.assert_called_once_with("已确认")
+        click("短语")
         fake.reset_mock()
         click("复制 Ctrl+C")
         click("粘贴 Ctrl+V")
@@ -802,6 +874,20 @@ def check():
         click("收起键盘")
         page.set_viewport_size({"width":390,"height":844})
         page.wait_for_timeout(180)
+        # Window switcher inside More cleanly lists and focuses PC windows.
+        click("更多")
+        click("切换窗口")
+        page.get_by_text("微信",exact=True).wait_for()
+        page.get_by_text("微信",exact=True).click()
+        page.get_by_text("已切换至「微信」",exact=False).wait_for()
+        assert win_activate.called
+        # Left/right handedness toggle switches handle side cleanly and restores right hand.
+        click("更多")
+        click("左手手柄")
+        assert page.locator(".rf-mouse-shell").get_attribute("data-hand")=="left"
+        click("更多")
+        click("右手手柄")
+        assert page.locator(".rf-mouse-shell").get_attribute("data-hand")=="right"
         x,y=box["x"],box["y"]+box["height"]/2
         page.mouse.move(x+box["width"]*.25,y)
         page.mouse.down()
@@ -843,11 +929,13 @@ def check():
         page.locator(".rf-remote-pad").hover()
         page.mouse.down()
         page.wait_for_timeout(300)
+        assert page.locator(".rf-loupe").is_visible(), "precision loupe should appear while fine dragging"
         assert fake.mouse_down.call_count==2
         page.evaluate("window.rtt=.06;window.lost=25")
         page.wait_for_timeout(1900)
         assert remote.access.session.track.profile=="balanced" and fake.mouse_up.call_count==1
         page.mouse.up()
+        assert not page.locator(".rf-loupe").count()
         profile("economy")
         assert fake.mouse_up.call_count==2
         profile("balanced")
@@ -956,7 +1044,7 @@ def check():
         assert not page.get_by_label("电脑输入",exact=True).count()
         click("更多")
         click("复制到手机")
-        page.get_by_text("读取电脑剪贴板",exact=False).wait_for()
+        page.get_by_text("剪贴板与文件互传",exact=False).wait_for()
         page.get_by_role("button",name="交还并复查",exact=True).wait_for()
         assert not runner.request_recheck("run","ticket",False)
         click("交还并复查")
@@ -1145,7 +1233,13 @@ def check():
                 assert stream.ack>prior, "slow but confirmed frames should still advance"
                 frame_delay = 0
                 print("HTTP: automatic downshift, click and text with 230 ms added frame delay passed")
-            # Native-only suspend/resume, plus an initially locked desktop.
+            # Brief background switch (<7s) resumes instantaneously on the same session.
+            page.evaluate("window.appState({isActive:false})")
+            page.wait_for_timeout(450)
+            page.evaluate("window.appState({isActive:true})")
+            page.wait_for_timeout(250)
+            assert remote.access.session is stream.session, "brief background hop should keep session alive"
+            # Extended background switch (>7s) closes cleanly and resumes on return.
             page.evaluate("window.appState({isActive:false})")
             wait_closed()
             screen_blocked=True

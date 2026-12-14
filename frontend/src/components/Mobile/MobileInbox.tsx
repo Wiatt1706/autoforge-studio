@@ -1,9 +1,10 @@
 import { useState } from 'react'
-import { BellRing, CheckCheck, Crosshair, Send, XCircle } from 'lucide-react'
+import { BellRing, CheckCheck, CheckCircle2, MonitorSmartphone, RefreshCw, Send, XCircle } from 'lucide-react'
 import { api, resolveMediaUrl } from '../../api/client'
 import { checkRun } from '../../api/remote'
 import { t } from '../../locale'
 import type { ActiveRunInfo, ApprovalItem } from '../../types'
+import { ZoomablePickImage } from './ZoomablePickImage'
 import type { DeviceActions } from './useDeviceActions'
 import type { DeviceState } from './useMobileSync'
 
@@ -12,12 +13,16 @@ interface Props {
   actions: DeviceActions
   focus?: string
   takeOver: (run: ActiveRunInfo) => void
+  takeOverApproval: (item: ApprovalItem) => void
 }
 
-function Approval({item, actions}: {item: ApprovalItem; actions: DeviceActions}) {
+function Approval({item, actions, takeOverApproval}: {item: ApprovalItem; actions: DeviceActions; takeOverApproval: (item: ApprovalItem) => void}) {
   const [text, setText] = useState('')
   const [point, setPoint] = useState<{x:number; y:number}>()
+  const [shotFile, setShotFile] = useState(item.screenshot_filename || '')
+  const [shotTick, setShotTick] = useState(0)
   const key = 'approval:' + item.id
+  const takeover = item.approval_type === 'remote_takeover'
   const pick = item.approval_type === 'click_point'
   const enter = item.approval_type === 'text_input'
   const valid = (!pick || point) && (!enter || text.trim())
@@ -25,47 +30,89 @@ function Approval({item, actions}: {item: ApprovalItem; actions: DeviceActions})
     if (approved && !valid) return
     void actions.submit(key, async signal => {
       await api.resolveApproval(item.id, {
-        approved, text: approved ? text : '', choice,
+        approved, text: approved ? (takeover ? 'remote_takeover_done' : text) : '', choice,
         click_norm_x: approved ? point?.x : undefined, click_norm_y: approved ? point?.y : undefined,
       },signal)
       actions.toast(approved ? t('已提交，电脑将继续处理','Sent to the computer') : t('已拒绝并通知电脑','Rejected'))
     })
   }
+  const refreshShot = () => {
+    void actions.submit('shot:' + item.id, async signal => {
+      const updated = await api.refreshApprovalScreenshot(item.id, signal)
+      if (updated.screenshot_filename) {
+        setShotFile(updated.screenshot_filename)
+        setShotTick(n => n + 1)
+      }
+    })
+  }
+  const activeShot = shotFile || item.screenshot_filename
 
   return <fieldset disabled={!actions.enabled || actions.sending.has(key)} className="mc-card mc-approval">
     <div className="mc-source">
-      <b>{enter ? t('文字反馈','Text request') : pick ? t('点击截图选取位置','Pick a point') : t('人工审批','Approval')}</b>
-      <time>{item.created_at.slice(11,16)}</time>
+      <b>{takeover ? t('远程接管屏幕','Screen takeover') : enter ? t('文字反馈','Text request') : pick ? t('点击截图选取位置','Pick a point') : t('人工审批','Approval')}</b>
+      <div className="flex items-center gap-2">
+        <button type="button" className="text-xs text-blue-700 inline-flex items-center gap-1"
+          disabled={!actions.enabled || actions.sending.has('shot:' + item.id)} onClick={refreshShot} title={t('刷新最新屏幕截图','Refresh screenshot')}>
+          <RefreshCw size={12} className={actions.sending.has('shot:' + item.id) ? 'animate-spin' : ''}/>{t('刷新图','Refresh')}
+        </button>
+        <time>{item.created_at.slice(11,16)}</time>
+      </div>
     </div>
     <h3>{item.title}</h3>
     <small>{[item.workflow_name,item.step_name].filter(Boolean).join(' · ')}</small>
     {item.prompt && <p>{item.prompt}</p>}
-    {item.screenshot_filename && <div className="relative w-fit mx-auto">
-      <img src={resolveMediaUrl('/media/approvals/' + item.screenshot_filename)}
-        alt={t('电脑端截图','Computer screenshot')} className="max-h-72 rounded-lg"
-        onClick={event => {
-          if (!pick || !actions.enabled) return
-          const rect = event.currentTarget.getBoundingClientRect()
-          setPoint({x:(event.clientX-rect.left)/rect.width, y:(event.clientY-rect.top)/rect.height})
-        }}/>
-      {point && <div className="absolute w-7 h-7 -ml-3.5 -mt-3.5 rounded-full border-2 border-cyan-300 bg-cyan-400/35 pointer-events-none flex items-center justify-center"
-        style={{left:point.x*100+'%',top:point.y*100+'%'}}><Crosshair className="w-4 h-4 text-white"/></div>}
-    </div>}
-    {enter && <input className="af-input" placeholder={t('输入反馈内容或验证码','Enter a response or code')}
-      value={text} onChange={e => setText(e.target.value)}
-      onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) resolve(true) }}/>}
-    {item.approval_type === 'choice' && item.options?.length ? <div className="grid grid-cols-2 gap-2">
-      {item.options.map(opt => <button key={opt} className="af-btn-primary" onClick={() => resolve(true, opt)}>{opt}</button>)}
-    </div> : <div className="flex gap-2">
-      <button className="af-btn-danger" onClick={() => resolve(false)}><XCircle size={16}/>{t('拒绝','Reject')}</button>
-      <button className="af-btn-primary flex-1" disabled={!valid} onClick={() => resolve(true)}>
-        <Send size={16}/>{pick ? t('提交点击位置','Send location') : t('提交并继续','Approve and resume')}
-      </button>
-    </div>}
+    {activeShot && (pick ? (
+      <ZoomablePickImage
+        src={resolveMediaUrl('/media/approvals/' + activeShot + (shotTick ? '?v=' + shotTick : ''))}
+        alt={t('电脑端截图','Computer screenshot')}
+        enabled={actions.enabled}
+        point={point}
+        onPick={setPoint}
+      />
+    ) : (
+      <div className="relative w-fit mx-auto">
+        <img src={resolveMediaUrl('/media/approvals/' + activeShot + (shotTick ? '?v=' + shotTick : ''))}
+          alt={t('电脑端截图','Computer screenshot')} className="max-h-72 rounded-lg"/>
+      </div>
+    ))}
+    {takeover ? (
+      <div className="space-y-2">
+        <button type="button" className="af-btn-primary w-full" onClick={() => takeOverApproval(item)}>
+          <MonitorSmartphone size={16}/>{t('立即接管当前屏幕','Take over screen now')}
+        </button>
+        <div className="flex gap-2">
+          <button type="button" className="af-btn-secondary flex-1 text-xs" onClick={() => resolve(true)}>
+            <CheckCircle2 size={14}/>{t('已处理，直接继续','Already done · Resume')}
+          </button>
+          <button type="button" className="af-btn-danger text-xs" onClick={() => resolve(false)}>
+            <XCircle size={14}/>{t('拒绝','Reject')}
+          </button>
+        </div>
+      </div>
+    ) : (
+      <>
+        {enter && <input className="af-input" placeholder={t('输入反馈内容或验证码','Enter a response or code')}
+          value={text} onChange={e => setText(e.target.value)}
+          onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) resolve(true) }}/>}
+        {item.approval_type === 'choice' && item.options?.length ? <div className="grid grid-cols-2 gap-2">
+          {item.options.map(opt => <button key={opt} className="af-btn-primary" onClick={() => resolve(true, opt)}>{opt}</button>)}
+        </div> : <div className="flex gap-2">
+          <button className="af-btn-danger" onClick={() => resolve(false)}><XCircle size={16}/>{t('拒绝','Reject')}</button>
+          <button className="af-btn-primary flex-1" disabled={!valid} onClick={() => resolve(true)}>
+            <Send size={16}/>{pick ? t('提交点击位置','Send location') : t('提交并继续','Approve and resume')}
+          </button>
+        </div>}
+        {item.run_id && item.run_id !== 'demo_run' && (
+          <button type="button" className="af-btn-ghost w-full text-xs text-blue-700" onClick={() => takeOverApproval(item)}>
+            <MonitorSmartphone size={14}/>{t('需要滑块或复杂操作？接管当前屏幕','Need to drag/verify? Take over screen')}
+          </button>
+        )}
+      </>
+    )}
   </fieldset>
 }
 
-export function MobileInbox({device, actions, focus, takeOver}: Props) {
+export function MobileInbox({device, actions, focus, takeOver, takeOverApproval}: Props) {
   const {enabled, sending, submit} = actions
   const assists = (device.stats?.active_runs ?? []).filter(run => run.assistance)
   const history = device.approvals?.filter(a => a.status !== 'pending').slice(0,15) ?? []
@@ -87,7 +134,7 @@ export function MobileInbox({device, actions, focus, takeOver}: Props) {
       </div>,
     })),
     ...(device.approvals ?? []).filter(a => a.status === 'pending').map(item => ({
-      key:'approval:' + item.id, content:<Approval item={item} actions={actions}/>,
+      key:'approval:' + item.id, content:<Approval item={item} actions={actions} takeOverApproval={takeOverApproval}/>,
     })),
   ]
   // A notification opens its own request first, including when IDs repeat on other PCs.

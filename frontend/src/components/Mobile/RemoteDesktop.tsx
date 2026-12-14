@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { ChevronUp, ClipboardCopy, Crosshair, LoaderCircle, LockKeyhole, MonitorSmartphone, PhoneOff, RefreshCw, ScanLine, ShieldCheck, X } from 'lucide-react'
-import { DesktopDock, TouchLock } from './DesktopDock'
+import { AppWindow, Camera, CheckCircle2, ChevronUp, ClipboardCopy, ClipboardPaste, Crosshair, Download, FileUp, Hand, Image as ImageIcon, LoaderCircle, LockKeyhole, Monitor, MonitorSmartphone, PhoneOff, RefreshCw, ScanLine, ShieldCheck, X, XCircle } from 'lucide-react'
+import { api } from '../../api/client'
+import { DesktopDock, TouchLock, type SignalLevel } from './DesktopDock'
 import { DesktopKeyboard } from './DesktopKeyboard'
 import { DesktopMouse, PointerArrow } from './DesktopMouse'
-import { useDesktopPointer } from './useDesktopPointer'
+import { PointerLoupe } from './PointerLoupe'
+import { AssistCapsule } from './AssistCapsule'
+import { captureDesktopPng, WindowSwitcherSheet } from './RemotePanels'
+import { useDesktopPointer, type Handedness } from './useDesktopPointer'
 import { useDesktopText } from './useDesktopText'
-import { useDesktopClipboard } from './useDesktopClipboard'
+import { formatBytes, previewSnippet, useDesktopClipboard } from './useDesktopClipboard'
 import { useDesktopForeground } from './useDesktopForeground'
 import { useDesktopDisplay } from './useDesktopDisplay'
 import { useDesktopGestures } from './useDesktopGestures'
@@ -17,15 +21,16 @@ import { readDesktopQr } from '../../utils/pairing'
 import { drawTiles, type DesktopSample } from '../../api/desktopStream'
 import { t } from '../../locale'
 import { checkRun, deviceState, pairDevice, forgetDevice, requestPause, connectDesktop, transientRemoteError, type DesktopLink } from '../../api/remote'
-import type { ActiveRunInfo } from '../../types'
+import type { ActiveRunInfo, ApprovalItem, RunLogEntry } from '../../types'
 import './remote.css'
 
 const center = {x:.5,y:.5}
 const retryDelays=[0,500,1200,2500,5000,8000,12000]
-export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:(raw:string)=>void;host:string; run?:ActiveRunInfo; exit:()=>void; paused:()=>void;initialCode?:string}) {
+const BG_GRACE_MS = 7000
+export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,initialCode,onPair}:{onPair:(raw:string)=>void;host:string; run?:ActiveRunInfo; approval?:ApprovalItem; logs?:RunLogEntry[]; exit:()=>void; paused:()=>void; onResolved?:(approved:boolean)=>void; initialCode?:string}) {
   const canvas=useRef<HTMLCanvasElement>(null)
   const [streaming,setStreaming]=useState(false)
-  const quick=useRef(!run&&!initialCode)
+  const quick=useRef((!run&&!initialCode)||(!!approval&&!initialCode))
   const video = useRef<HTMLVideoElement>(null)
   const viewport = useRef<HTMLDivElement>(null)
   const stage = useRef<HTMLDivElement>(null)
@@ -43,7 +48,13 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
   const [localBusy,setLocalBusy]=useState(false)
   const offlineAt=useRef(0)
   const display=useDesktopDisplay(viewport)
-  const [mouse,setMouse]=useState(true)
+  const [mouse,setMouse]=useState(!approval)
+  const [handedness,setHandedness]=useState<Handedness>(()=>{
+    try{return localStorage.getItem('runfold_mouse_hand')==='left'?'left':'right'}catch{return 'right'}
+  })
+  const [windowSheet,setWindowSheet]=useState(false)
+  const [monitors,setMonitors]=useState(1)
+  const [monitorIdx,setMonitorIdx]=useState(0)
   const [collapsed,setCollapsed]=useState(false)
   const [menu,setMenu]=useState(false)
   const [resting,setResting]=useState(false)
@@ -60,6 +71,12 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
   const activity=()=>{lastTouch.current=performance.now()}
   const [locked,setLocked]=useState(false)
   const field=useRef<HTMLInputElement>(null)
+  const fileInput=useRef<HTMLInputElement>(null)
+  const lagRef=useRef(40)
+  const [signal,setSignal]=useState<SignalLevel>('good')
+  const bgTimer=useRef(0)
+  const pendingPos=useRef(false)
+  const [syncPending,setSyncPending]=useState(false)
   const [stageLabel,setStageLabel]=useState('')
   const [online,setOnline]=useState(navigator.onLine)
   const [probe,setProbe]=useState(0)
@@ -78,13 +95,31 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
   const [device,setDevice] = useState<Awaited<ReturnType<typeof deviceState>>>()
   const binding = device?.known ? device.binding : ''
   const [relayOnly,setRelayOnly] = useState(false)
-  const needsPause = !!run && !run.assistance
-  const {foreground,active:foregroundRef}=useDesktopForeground(()=>{
-    if(request.current)fail('手机已切到后台，请返回后重新连接',true)
+  const needsPause = !approval && !!run && !run.assistance
+  const {foreground,active:foregroundRef}=useDesktopForeground(immediate=>{
+    if(!request.current)return
+    cancel()
+    text.setRealtime(false)
+    clearTimeout(bgTimer.current)
+    if(immediate){
+      fail('手机已切到后台，请返回后重新连接',true)
+      return
+    }
+    // Brief grace keep-alive (~7s) lets users hop to SMS/WeChat for a code and
+    // return instantaneously without renegotiating the session.
+    bgTimer.current=window.setTimeout(()=>{
+      bgTimer.current=0
+      if(!foregroundRef.current&&request.current)fail('手机已切到后台，请返回后重新连接',true)
+    },BG_GRACE_MS)
   })
   useEffect(()=>{
-    if(foreground)setOnline(navigator.onLine)
+    if(foreground){
+      clearTimeout(bgTimer.current)
+      bgTimer.current=0
+      setOnline(navigator.onLine)
+    }
   },[foreground])
+  useEffect(()=>()=>clearTimeout(bgTimer.current),[])
   useEffect(()=>{
     if(state!=='idle'||!online||!foreground) return
     const ctrl=new AbortController()
@@ -110,7 +145,7 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
         if(!d.turn)setRelayOnly(false)
         if(quick.current){
           quick.current=false
-          if(d.known&&d.direct)void join(false,true)
+          if(d.known&&(d.direct||!!approval))void join(false,true)
           else display.leave()
         }
       }
@@ -132,6 +167,7 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
   const [pan,setPan] = useState(center)
   const [shortcuts,setShortcuts]=useState(false)
   const [middle,setMiddle]=useState(false)
+  const [smoothScroll,setSmoothScroll]=useState(false)
   const [drag,setDrag] = useState(false)
   const [keyboard,setKeyboard] = useState(false)
   const [batchText,setBatchText]=useState(false)
@@ -145,11 +181,16 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
   const live = state === 'live'
   const visible = live || state === 'stale' || recovering || waiting
   const text=useDesktopText((op,extra)=>send(op,extra)?seq.current:0)
-  const clipboard=useDesktopClipboard(version=>send('clipboard',{version})?seq.current:0,display.explain)
+  const clipboard=useDesktopClipboard(
+    version=>send('clipboard',{version})?seq.current:0,
+    display.explain,
+    ()=>link.current?.transfer,
+  )
   const cover=size.width&&size.height
     ? Math.min(5,Math.max(1,size.viewWidth/size.width,size.viewHeight/size.height)):1
   const zoom=scale??cover
   const enabled=live&&!locked&&!localBusy&&!text.sending
+  const netState:'live'|'stale'|'busy'=localBusy?'busy':!live?'stale':'live'
   const showMouse=mouse&&!typing&&!locked
   // Leave room beyond all four desktop edges for the unscaled mouse.
   // Only the view may overscroll. Input coordinates remain in [0, 1].
@@ -159,24 +200,76 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
     return Math.max(-over,Math.min(1+over,v))
   }
   const origin={x:bound(pan.x,size.viewWidth,size.width),y:bound(pan.y,size.viewHeight,size.height)}
-  const pointer=useDesktopPointer({...size,origin,zoom,dock:!collapsed&&!typing&&!resting,assist:!!run,mouse:showMouse})
+  const pointer=useDesktopPointer({...size,origin,zoom,dock:!collapsed&&!typing&&!resting,assist:!!run||!!approval,mouse:showMouse,handedness})
   const {point,cursor,move}=pointer
   const gestures=useDesktopGestures({
-    middleClick,assist:!!run,canView:visible&&!waiting&&!recovering&&!locked&&!resting,togglePrecision:()=>setDrag(v=>!v),
-    live:enabled&&!resting,aimOnly:showMouse,zoom,pan:origin,pinCursor:showMouse&&!pointer.outside,precision:drag,...size,point:()=>point.current,fresh,move,send,
+    middleClick,assist:!!run||!!approval,canView:visible&&!waiting&&!recovering&&!locked&&!resting,togglePrecision:()=>setDrag(v=>!v),
+    live:enabled&&!resting,aimOnly:showMouse,directDrag:!showMouse,smoothScroll,lagMs:()=>lagRef.current,handedness,
+    zoom,pan:origin,pinCursor:showMouse&&!pointer.outside,precision:drag,...size,point:()=>point.current,fresh,move,send,
+    onPendingMove(){pendingPos.current=true;setSyncPending(true)},
+    onBlocked(){
+      display.explain(localBusy?'电脑端正在操作，指针可先移动，稍候点击':
+        text.sending?'正在确认文字输入，稍候点击':
+        '网络同步中，指针已可自由移动，画面恢复后点击生效')
+    },
     press(right=false){gesture.current++;return send('down',{right})},
     view(z,p){if(z!==zoom)setZoom(z);setPan(p)},
   })
   const {handlers,cancel,holding,isPinching}=gestures
 
+  const hasTransferOverlay=!!(clipboard.retry||clipboard.incoming||clipboard.phoneOffer||clipboard.progress||clipboard.uploaded)
   useEffect(()=>{
-    if(!live||typing||menu||locked||clipboard.retry){setResting(false);return}
+    if(foreground&&live)void clipboard.checkNativePhoneClipboard()
+  },[foreground,live])
+  // Auto-follow cursor when the soft keyboard shrinks the viewport so the
+  // focused PC input box is never hidden behind the mobile keyboard.
+  useEffect(()=>{
+    if(!typing||!size.height||!size.viewHeight)return
+    const p=point.current
+    const screenY=size.viewHeight/2+(p.y-origin.y)*size.height*zoom
+    if(screenY>size.viewHeight*.68||screenY<size.viewHeight*.12){
+      setPan(prev=>({...prev,y:p.y}))
+    }
+  },[typing,size.viewHeight])
+  useEffect(()=>{
+    if(!live||typing||menu||windowSheet||locked||hasTransferOverlay){setResting(false);return}
     activity()
     const timer=window.setInterval(()=>{
       if(!gestures.busy() && performance.now()-lastTouch.current>=5000)setResting(true)
     },250)
     return ()=>clearInterval(timer)
-  },[live,typing,menu,locked,clipboard.retry])
+  },[live,typing,menu,windowSheet,locked,hasTransferOverlay])
+
+  function toggleHandedness(){
+    const next:Handedness=handedness==='right'?'left':'right'
+    setHandedness(next)
+    try{localStorage.setItem('runfold_mouse_hand',next)}catch{/* ignore */}
+    display.explain(next==='left'?'已切换为左手手柄':'已切换为右手手柄')
+  }
+  async function nextMonitor(){
+    const transfer=link.current?.transfer
+    if(!transfer||monitors<=1)return
+    const next=(monitorIdx+1)%monitors
+    try{
+      const res=await transfer.switchMonitor(next)
+      setMonitorIdx(res.monitor)
+      setMonitors(res.monitors)
+      display.explain(`已切换到屏幕 ${res.monitor+1}/${res.monitors}`)
+    }catch(e:any){
+      display.explain(e?.message||'切换屏幕失败')
+    }
+  }
+
+  function pickFiles(){
+    if(!clipboard.fileTransfer){
+      display.explain('请在电脑「连接手机」中开启「剪贴板与文件互传」，旧版电脑需先更新')
+      return
+    }
+    if(fileInput.current){
+      fileInput.current.value=''
+      fileInput.current.click()
+    }
+  }
 
   function chooseMode(next:typeof mode){
     const value=next
@@ -241,6 +334,10 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
     cancel()
     text.disconnect()
     clipboard.pause(!keepView)
+    if(!keepView){
+      pendingPos.current=false
+      setSyncPending(false)
+    }
     pcBusy.current=false
     setLocalBusy(false)
     if(!keepView){
@@ -278,6 +375,7 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
     void detach(retry)
     setTyping(false)
     setMenu(false)
+    setWindowSheet(false)
     setResting(false)
     setState(retry?'recovering':'idle')
     setError(message)
@@ -358,7 +456,7 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
     if(!resuming){
       attempts.current=0
       preferStream.current=false
-      setMouse(true)
+      setMouse(!approval)
       setLocked(false)
       setCollapsed(false)
       setZoom(null)
@@ -395,13 +493,14 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
       }
       let interruptedAt=0,resumeAfter=0,routeLostAt=0,switching=false
       const watchdog=setInterval(()=>{
-        if(!connected)return
+        if(!connected||!foregroundRef.current)return
         const now=performance.now()
         if(unavailable.current&&!offlineAt.current&&!interruptedAt&&now-tickAt.current<1800)return
         if(holding()&&now-Math.min(frame.current,tickAt.current)>550)cancel()
         if(offlineAt.current||interruptedAt||!fresh()){
           gestures.suspend()
           text.setRealtime(false)
+          setSignal('poor')
           markStale()
           const silence=now-(offlineAt.current||interruptedAt||(unavailable.current?tickAt.current:Math.min(tickAt.current,frame.current)))
           if(silence>8500)fail('长时间未收到画面，已停止控制。请重新连接。',true)
@@ -452,6 +551,9 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
         }
         const limit=Math.max(550,Math.min(950,data.frame_ms||550))
         freshness.current={frame:limit,tick:link.current?.kind==='stream'?limit:550}
+        if(link.current?.kind==='stream'){
+          lagRef.current=limit>=800?250:Math.max(90,lagRef.current)
+        }
         text.ack(data.text_ack)
         if(pcBusy.current!==!!data.local_busy){
           pcBusy.current=!!data.local_busy
@@ -468,6 +570,10 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
         setBatchText(!!data.batch_text)
         setShortcuts(!!data.shortcuts)
         setMiddle(!!data.middle)
+        setSmoothScroll(!!data.smooth_scroll)
+        if(data.monitors!==undefined)setMonitors(data.monitors)
+        if(data.monitor!==undefined)setMonitorIdx(data.monitor)
+        setSignal(lagRef.current>=220?'poor':lagRef.current>=95?'fair':'good')
         currentProfile=data.profile
         if(!hadPicture.current){
           hadPicture.current=true
@@ -483,6 +589,13 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
         }
         clipboard.sample(data,pcBusy.current||holding()||text.busy())
         setState('live')
+        if(pendingPos.current&&!pcBusy.current&&!holding()&&!text.busy()){
+          if(send('position')){
+            pendingPos.current=false
+            setSyncPending(false)
+            gestures.emitPulse('synced')
+          }
+        }
         if(holding())send('hold')
       }
       function fallback(stalled=false){
@@ -536,7 +649,12 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
               sample(data)
               return
             }
+            const prevFrame=frame.current
             frame.current=performance.now()
+            if(prevFrame){
+              const gap=frame.current-prevFrame
+              if(gap>0&&gap<1200)lagRef.current=lagRef.current*.7+gap*.3
+            }
             if(!lastReport||frame.current-lastReport>=750){
               lastReport=frame.current
               setNetwork(network)
@@ -611,14 +729,18 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
           const stats=await pc.getStats().catch(()=>null)
           checking=false
           if(!stats || !active())return
-          setNetwork(quality.measure(stats,control.bufferedAmount+current.motion.bufferedAmount,currentProfile))
+          const label=quality.measure(stats,control.bufferedAmount+current.motion.bufferedAmount,currentProfile)
+          const rttMatch=label.match(/(\d+)\s*ms/)
+          if(rttMatch)lagRef.current=Math.max(25,Number(rttMatch[1]))
+          else lagRef.current=current.local?30:110
+          setNetwork(label)
           showUsage(quality.bytes)
         },1500)
         signal.addEventListener('abort',()=>{
           clearInterval(monitor)
           if(frameId)el.cancelVideoFrameCallback(frameId)
         })
-      },relayOnly,resuming?resumeId.current:'',preferStream.current)
+      },relayOnly,resuming?resumeId.current:'',preferStream.current,approval)
       if(link.current?.kind==='rtc'&&link.current.fallback&&!signal.aborted){
         const timer=setTimeout(fallback,5500)
         signal.addEventListener('abort',()=>clearTimeout(timer),{once:true})
@@ -628,30 +750,48 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
     }
   }
 
-  async function finish(recheck:boolean) {
-    if(recheck && (!live || !fresh()))return
+  async function finish(recheck:boolean, rejectApproval=false) {
+    if(recheck && !approval && (!live || !fresh()))return
     setState('ending')
     await detach()
     try {
-      if(recheck && run) await checkRun(run)
+      if(approval && (recheck || rejectApproval)) {
+        await api.resolveApproval(approval.id, {
+          approved: recheck && !rejectApproval,
+          text: recheck ? 'remote_takeover_done' : '',
+          extra_vars: recheck ? { taken_over: true } : {},
+        })
+        onResolved?.(recheck && !rejectApproval)
+      } else if(recheck && run) {
+        await checkRun(run)
+      }
       exit()
     } catch(e:any){setState('idle');setError(e.message)}
   }
 
-  const assist=!!run?.assistance && !run.assistance.manual
-  const onlyAssist=!!device && !device.direct && (device.pairing || !!binding) && !run?.assistance
+  const assist=!!approval || (!!run?.assistance && !run.assistance.manual)
+  const onlyAssist=!!device && !device.direct && (device.pairing || !!binding) && !run?.assistance && !approval
   const unsupported=!globalThis.crypto?.subtle?'请用 HTTPS 连接码打开移动工作台，或使用手机应用进行授权。':
     !globalThis.indexedDB?'当前浏览器缺少视频连接或本地密钥存储能力，请更换浏览器。':''
   const ready=online && !unsupported && (!!binding || /^[A-HJ-NP-Z2-9]{20}$/.test(code.replace(/\s/g,'').toUpperCase()))
   return <div role="dialog" ref={viewport} aria-modal="true" aria-label="远程桌面" className="rf-remote"
     data-resting={resting} onPointerDownCapture={activity} onPointerUpCapture={activity}
-    onPointerCancelCapture={activity} onKeyDownCapture={activity} data-live={visible} data-expanded={visible} data-typing={typing} data-assist={!!run} data-dock-top={pointer.dockTop}>
+    onPointerCancelCapture={activity} onKeyDownCapture={activity} data-live={visible} data-expanded={visible} data-typing={typing} data-assist={!!run||!!approval} data-dock-top={pointer.dockTop}>
     <div className="rf-remote-head">
-      <MonitorSmartphone size={20} className="text-blue-700"/>
-      <div className="flex-1 min-w-0"><h2 className="text-sm font-semibold truncate">{host} · 主屏幕</h2>
-        <p className="text-xs text-slate-500 truncate">{live?network:run?.workflow_name||'远程桌面'}</p></div>
-      {visible && run && <button disabled={!live} className="af-btn-primary text-xs" onClick={()=>finish(true)}>{run.assistance?.retry?'交还并确认':'交还并复查'}</button>}
-      <button aria-label="断开并关闭" disabled={state==='ending'} className="af-btn-ghost" onClick={()=>finish(false)}><X size={20}/></button>
+      <MonitorSmartphone size={20} className="text-blue-700 shrink-0"/>
+      <div className="flex-1 min-w-0">
+        <h2 className="text-sm font-semibold truncate">{approval ? approval.title : host + ' · 主屏幕'}</h2>
+        <p className="text-xs text-slate-500 truncate">
+          {live ? ((showMouse ? '鼠标模式 · ' : '直触滑屏 · ') + network) : approval?.workflow_name || run?.workflow_name || '远程桌面'}
+        </p>
+      </div>
+      {visible && approval && (
+        <button disabled={!live} className="af-btn-primary text-xs shrink-0" onClick={()=>void finish(true)}>
+          <CheckCircle2 size={14}/>完成并继续
+        </button>
+      )}
+      {visible && !approval && run && <button disabled={!live} className="af-btn-primary text-xs shrink-0" onClick={()=>void finish(true)}>{run.assistance?.retry?'交还并确认':'交还并复查'}</button>}
+      <button aria-label="断开并关闭" disabled={state==='ending'} className="af-btn-ghost shrink-0" onClick={()=>void finish(false)}><X size={20}/></button>
     </div>
     <div className="rf-remote-body" data-view={visible}>
       <div className="rf-remote-stage" ref={stage} data-fit={zoom===1} {...handlers()}>
@@ -661,10 +801,13 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
           <canvas ref={canvas} hidden={!streaming}/>
         </div>
         <div ref={cursor} className="rf-remote-cursor" hidden={pointer.outside||pausedView}>
-          <PointerArrow/>
-          {visible&&!pausedView&&showMouse&&!resting&&<DesktopMouse gestures={gestures} enabled={enabled} middle={middle} precision={drag}/>}
+          <PointerArrow pulse={gestures.pulse} netState={netState} syncPending={syncPending}/>
+          <PointerLoupe active={visible&&!pausedView&&gestures.hint==='fine'} streaming={streaming}
+            videoRef={video} canvasRef={canvas} pointRef={point} flipBelow={pointer.nearTop}/>
+          {visible&&!pausedView&&showMouse&&!resting&&<DesktopMouse gestures={gestures} enabled={enabled} netState={netState} syncPending={syncPending} handedness={handedness} middle={middle} precision={drag}/>}
         </div>
-        {enabled&&showMouse&&!resting&&pointer.outside&&<button className="rf-find-mouse"
+        {visible&&!pausedView&&!resting&&(run||approval)&&<AssistCapsule run={run} approval={approval} logs={logs}/>}
+        {visible&&!pausedView&&showMouse&&!resting&&pointer.outside&&<button className="rf-find-mouse"
           onPointerDown={e=>e.stopPropagation()} onClick={()=>{cancel();setPan(point.current)}}>
           <Crosshair size={16}/>回到指针</button>}
         {pausedView?<div className="rf-remote-wait" data-private={waiting||!foreground} role="status">
@@ -672,14 +815,15 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
           <strong>{waiting?'电脑已锁屏或桌面暂不可用':!online?'等待网络恢复':'正在恢复连接…'}</strong>
           <span>{waiting?'请在电脑上解锁或完成系统确认，画面将自动恢复':'已暂停输入，连接后将回到原视图'}</span>
           <button type="button" onClick={()=>void finish(false)}><PhoneOff size={16}/>断开连接</button>
-        </div>:state==='stale' ? <div role="alert" className="rf-stale">画面已过期，暂停输入</div>:
+        </div>:state==='stale' ? <div role="alert" className="rf-stale">画面已过期，暂停输入 · 可自由移动指针预瞄</div>:
           localBusy&&<div role="status" className="rf-stale">电脑端正在操作，稍后恢复手机控制</div>}
       </div>
       {!visible ? <form className="rf-remote-auth" onSubmit={e=>{e.preventDefault();if(ready&&state==='idle'&&!(onlyAssist&&binding))void join(onlyAssist)}}>
         <div className="rf-remote-intro">
           <DeviceArt/>
-          <h3>{assist?t('流程协助','Workflow assistance'):onlyAssist?t('绑定手机','Pair your phone'):t('主动控制电脑','Remote desktop')}</h3>
-          <p>{needsPause?'「'+run.workflow_name+'」正在运行。申请后将在步骤边界暂停，等待接管。':
+          <h3>{approval?approval.title:assist?t('流程协助','Workflow assistance'):onlyAssist?t('绑定手机','Pair your phone'):t('主动控制电脑','Remote desktop')}</h3>
+          <p>{approval?(approval.prompt||'连接后可直接在手机屏幕上拖动滑块或完成人工验证，完成后点右上角「完成并继续」。'):
+            needsPause?'「'+run.workflow_name+'」正在运行。申请后将在步骤边界暂停，等待接管。':
             run?.assistance?'处理「'+run.workflow_name+'」后，交还电脑并复查当前步骤。':t('授权后可查看和操作主屏幕，随时断开。','You can see and control the main display. Disconnect anytime.')}</p>
         </div>
         <div className="rf-auth-body">
@@ -721,27 +865,108 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
         {pointer.outside&&<span><Crosshair size={15}/>找回指针</span>}
       </button> :
         typing&&!locked&&keyboard ? <DesktopKeyboard field={field} batchText={batchText} shortcuts={shortcuts}
+          clipboardAllowed={clipboard.allowed} fileTransfer={clipboard.fileTransfer} pcPreview={clipboard.pcPreview}
+          onCopied={clipboard.expectCopy}
+          onPullClipboard={()=>clipboard.allowed?clipboard.request():
+            display.explain('请在电脑「连接手机」中开启「剪贴板与文件互传」，旧版电脑需先更新')}
+          onPastePhone={()=>clipboard.pushToPc(undefined, true)}
+          onFastPaste={value=>clipboard.pushToPc(value, true)}
+          onPickFiles={pickFiles}
           send={send} ready={live&&!localBusy} text={text} close={()=>{text.close();setTyping(false)}}/> :
         locked ? <TouchLock unlock={()=>setLocked(false)}/> :
         collapsed ?
           <button className="rf-dock-reveal" aria-label="显示工具栏" onClick={()=>setCollapsed(false)}><ChevronUp size={20}/></button> :
-          <DesktopDock usage={usage} open={menu} setOpen={setMenu} mode={mode} onMode={chooseMode} mouse={showMouse} keyboard={typing} network={network} zoom={zoom} landscape={display.landscape}
-            extra={[
-              {name:'复制到手机',icon:ClipboardCopy,disabled:!live,action:()=>clipboard.allowed?clipboard.request():
-                display.explain('请在电脑「连接手机」中开启「读取电脑剪贴板」，旧版电脑需先更新')},
-              ...(clipboard.allowed?[{name:'同步剪贴板',icon:RefreshCw,action:clipboard.toggle,selected:clipboard.sync,disabled:!live}]:[]),
-              {name:'断开连接',icon:PhoneOff,action:()=>void finish(false)},
+          <DesktopDock usage={usage} open={menu} setOpen={setMenu} mode={mode} onMode={chooseMode} mouse={showMouse} keyboard={typing} network={network} signal={signal} zoom={zoom} landscape={display.landscape}
+            canTransfer={clipboard.fileTransfer} onTransfer={pickFiles}
+            primary={[
+              {name:handedness==='left'?'右手手柄':'左手手柄',icon:Hand,action:toggleHandedness,selected:handedness==='left'},
+              {name:'切换窗口',icon:AppWindow,disabled:!live,action:()=>setWindowSheet(true)},
+              {name:'截屏保存',icon:Camera,action:()=>{
+                const ok=captureDesktopPng(video.current,canvas.current,streaming)
+                display.explain(ok?'已保存当前桌面截图':'画面尚未就绪，暂无法截屏')
+              }},
+              ...(monitors>1?[{name:`屏幕 ${monitorIdx+1}/${monitors}`,icon:Monitor,disabled:!live,action:()=>{void nextMonitor()}}]:[]),
             ]}
-            onChange={cancel} onMouse={()=>{setDrag(false);setMouse(v=>!v);display.explain(mouse?'直接触控 · 轻点画面单击':'轻点画面定位，点鼠标圆心单击')}}
+            extra={[
+              ...(shortcuts&&clipboard.fileTransfer?[{name:'粘贴手机',icon:ClipboardPaste,disabled:!live,action:()=>{void clipboard.pushToPc(undefined, true)}}]:[]),
+              {name:'复制到手机',icon:ClipboardCopy,disabled:!live,action:()=>clipboard.allowed?clipboard.request():
+                display.explain('请在电脑「连接手机」中开启「剪贴板与文件互传」，旧版电脑需先更新')},
+              ...(clipboard.allowed?[{name:'同步剪贴板',icon:RefreshCw,action:clipboard.toggle,selected:clipboard.sync,disabled:!live}]:[]),
+              {name:'传文件到电脑',icon:FileUp,disabled:!live,action:pickFiles},
+              {name:'断开连接',icon:PhoneOff,danger:true,action:()=>void finish(false)},
+              ...(approval ? [{name:'拒绝并中止',icon:XCircle,danger:true,action:()=>{
+                if(window.confirm('确认拒绝本次人工协助并中止当前步骤？')) void finish(false,true)
+              }}] : []),
+            ]}
+            onChange={cancel} onMouse={()=>{setDrag(false);setMouse(v=>!v);display.explain(mouse?'直触滑屏 · 单指轻点或拖动滑块，双指缩放':'鼠标模式 · 轻点画面定位，点圆心单击')}}
             onKeyboard={()=>{if(live)toggleKeyboard()}} onFill={fillScreen}
             onZoom={gestures.zoomTo} onFit={()=>{setZoom(1);setPan(center)}}
             onRotate={()=>{fillScreen();void display.rotate()}}
             onLock={()=>{setDrag(false);setLocked(true)}}
             onCollapse={()=>{cancel();setCollapsed(true)}}/>}
-      {live&&clipboard.retry?<div className="rf-tool-notice rf-clipboard-confirm">
-        <button type="button" onClick={()=>void clipboard.copy()}>点此写入手机剪贴板</button>
+      <WindowSwitcherSheet
+        open={windowSheet&&live}
+        shortcuts={shortcuts}
+        loadWindows={async()=>(await link.current?.transfer.listWindows())?.windows||[]}
+        onFocus={async(hwnd,showDesktop)=>{
+          try{
+            const res=await link.current?.transfer.focusWindow(hwnd,showDesktop)
+            display.explain(showDesktop?'已显示桌面':res?.title?`已切换至「${res.title}」`:'已切换窗口')
+          }catch(e:any){
+            display.explain(e?.message||'切换窗口失败')
+          }
+        }}
+        onClose={()=>setWindowSheet(false)}
+      />
+      <input ref={fileInput} type="file" multiple hidden aria-label="选择要传到电脑的文件"
+        onChange={e=>{
+          const picked=e.currentTarget.files
+          if(picked&&picked.length)void clipboard.uploadFiles(picked, false)
+          e.currentTarget.value=''
+        }}/>
+      {live&&clipboard.progress ? <div className="rf-tool-notice rf-transfer-pill" role="status">
+        <LoaderCircle size={15} className="animate-spin shrink-0"/>
+        <span>{clipboard.progress.kind==='upload'?'上传中':'保存中'} · {clipboard.progress.name} ({clipboard.progress.pct}%)</span>
+        <i className="rf-transfer-bar" style={{width:clipboard.progress.pct+'%'}}/>
+      </div> : live&&clipboard.retry ? <div className="rf-tool-notice rf-clipboard-confirm">
+        <button type="button" onClick={()=>void clipboard.copy()}>
+          点此写入手机剪贴板{clipboard.retryPreview?`：${clipboard.retryPreview}`:''}
+        </button>
         <button type="button" aria-label="取消复制" onClick={clipboard.clear}><X size={16}/></button>
-      </div>:display.notice&&<div role="status" className="rf-tool-notice">{display.notice}</div>}
+      </div> : live&&clipboard.incoming ? <div className="rf-tool-notice rf-transfer-offer" role="status">
+        {clipboard.incoming.kind==='image' ? <>
+          <ImageIcon size={16} className="shrink-0"/>
+          <span>电脑已复制图片{clipboard.incoming.image.width?` (${clipboard.incoming.image.width}×${clipboard.incoming.image.height})`:''}</span>
+          <button type="button" className="rf-offer-act" onClick={()=>void clipboard.downloadIncoming()}>
+            <Download size={14}/>保存图片
+          </button>
+        </> : <>
+          <Download size={16} className="shrink-0"/>
+          <span>{clipboard.incoming.files.length>1
+            ? `电脑已复制 ${clipboard.incoming.files.length} 个文件`
+            : `电脑已复制 ${clipboard.incoming.files[0].name} (${formatBytes(clipboard.incoming.files[0].size)})`}</span>
+          <button type="button" className="rf-offer-act" onClick={()=>void clipboard.downloadIncoming()}>
+            保存到手机
+          </button>
+        </>}
+        <button type="button" className="rf-offer-close" aria-label="忽略电脑文件" onClick={clipboard.dismissIncoming}><X size={15}/></button>
+      </div> : live&&clipboard.uploaded ? <div className="rf-tool-notice rf-transfer-offer" role="status">
+        <FileUp size={16} className="shrink-0"/>
+        <span>已传到电脑{clipboard.uploaded.names.length>1?` (${clipboard.uploaded.names.length} 个文件)`:`：${clipboard.uploaded.names[0]}`}</span>
+        {clipboard.uploaded.clipboardCopied&&shortcuts&&<button type="button" className="rf-offer-act" onClick={()=>{
+          send('chord',{modifiers:['ctrl'],key:'v'})
+          clipboard.dismissUploaded()
+          display.explain('已粘贴文件到电脑当前窗口')
+        }}>立即粘贴</button>}
+        <button type="button" className="rf-offer-close" aria-label="关闭上传提示" onClick={clipboard.dismissUploaded}><X size={15}/></button>
+      </div> : live&&clipboard.phoneOffer&&shortcuts ? <div className="rf-tool-notice rf-transfer-offer" role="status">
+        <ClipboardPaste size={16} className="shrink-0"/>
+        <span>手机已复制「{previewSnippet(clipboard.phoneOffer, 16)}」</span>
+        <button type="button" className="rf-offer-act" onClick={()=>void clipboard.pushToPc(clipboard.phoneOffer, true)}>
+          粘贴到电脑
+        </button>
+        <button type="button" className="rf-offer-close" aria-label="忽略手机剪贴板" onClick={clipboard.dismissPhoneOffer}><X size={15}/></button>
+      </div> : display.notice&&<div role="status" className="rf-tool-notice">{display.notice}</div>}
     </>}
     {scanning && <QrScannerModal control onPaste={()=>{setScanning(false);setLegacy(true)}} onClose={()=>setScanning(false)} onDecoded={raw=>{
       setScanning(false)

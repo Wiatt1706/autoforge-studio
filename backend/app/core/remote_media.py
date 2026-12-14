@@ -7,8 +7,11 @@ import ctypes
 from fractions import Fraction
 import json
 import logging
+import os
+import secrets
 import threading
 import time
+from pathlib import Path
 
 import cv2
 import mss
@@ -17,7 +20,16 @@ from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSession
 from aiortc.mediastreams import MediaStreamError
 from av import VideoFrame
 
-from app.core.input_engine import HumanInterventionGuard, get_clipboard_text, get_cursor_pos, user32
+from app.core.input_engine import (
+    HumanInterventionGuard,
+    get_clipboard_image_png,
+    get_clipboard_text,
+    get_cursor_pos,
+    inspect_clipboard,
+    set_clipboard_files,
+    set_clipboard_text,
+    user32,
+)
 from app.core.overlay_tools import RuntimeHUDProcess
 from app.core.remote import DesktopUnavailable, Pointer, access
 from app.core.remote_text import target_window, write_text
@@ -51,9 +63,54 @@ def desktop_size() -> tuple[int, int]:
     return user.GetSystemMetrics(0), user.GetSystemMetrics(1)
 
 
+def list_monitors(primary_size: tuple[int, int]) -> list[dict]:
+    """Enumerate display monitors, placing the primary monitor at index 0."""
+    fallback = [{"left": 0, "top": 0, "width": primary_size[0], "height": primary_size[1], "primary": True}]
+    try:
+        with mss.MSS() as sct:
+            raw = list(sct.monitors[1:])
+        if not raw:
+            return fallback
+        # When tests mock desktop_size() to synthetic dimensions, keep a single
+        # synthetic primary display rather than exposing host monitor geometry.
+        has_primary = any(m["left"] == 0 and m["top"] == 0
+                          and m["width"] == primary_size[0] and m["height"] == primary_size[1]
+                          for m in raw)
+        if not has_primary:
+            return fallback
+        ordered = sorted(raw, key=lambda m: (0 if (m["left"] == 0 and m["top"] == 0) else 1, m["left"], m["top"]))
+        return [{
+            "left": int(m["left"]),
+            "top": int(m["top"]),
+            "width": int(m["width"]),
+            "height": int(m["height"]),
+            "primary": m["left"] == 0 and m["top"] == 0,
+        } for m in ordered if m["width"] > 0 and m["height"] > 0]
+    except Exception:
+        return fallback
+
+
 class Screen:
-    """Primary monitor only. The capture handle belongs to the single capture thread."""
+    """Single active monitor capture. Uses optional DXGI (dxcam) with automatic mss fallback."""
     handle = None
+    dxgi = None
+    dxgi_failed = False
+    origin = (0, 0)
+
+    def _grab_dxgi(self, size: tuple[int, int]) -> np.ndarray | None:
+        if self.dxgi_failed or self.origin != (0, 0) or os.getenv("RUNFOLD_CAPTURE_BACKEND", "").lower() == "mss":
+            return None
+        try:
+            if self.dxgi is None:
+                import dxcam  # type: ignore[import-not-found]
+                self.dxgi = dxcam.create(output_color="BGRA")
+            frame = self.dxgi.grab() if self.dxgi else None
+            if frame is not None and frame.shape[1] == size[0] and frame.shape[0] == size[1]:
+                return frame
+        except Exception:
+            self.dxgi_failed = True
+            self.dxgi = None
+        return None
 
     def read(self, size: tuple[int, int], limit: int) -> VideoFrame:
         try:
@@ -64,28 +121,42 @@ class Screen:
 
     def _read(self, size: tuple[int, int], limit: int) -> VideoFrame:
         w, h = size
+        ox, oy = self.origin
         if not interactive_desktop():
             raise DesktopUnavailable
         # Windows can briefly have no foreground window during a focus
-        # change. Never capture during that gap or after a size change.
+        # change. Never capture during that gap.
         for attempt in range(6):
             if ctypes.windll.user32.GetForegroundWindow():
                 break
             if attempt == 5:
                 raise DesktopUnavailable
             time.sleep(.02)
-        if desktop_size() != size:
-            raise RuntimeError("桌面分辨率改变")
-        if not self.handle:
-            self.handle = mss.mss()
-        frame = np.asarray(self.handle.grab({"left": 0, "top": 0, "width": w, "height": h}))
+        if ox == 0 and oy == 0:
+            cur_w, cur_h = desktop_size()
+            if cur_w > 0 and cur_h > 0 and (cur_w, cur_h) != (w, h):
+                w, h = cur_w, cur_h
+        frame = None
+        if self.handle is None:
+            frame = self._grab_dxgi((w, h))
+        if frame is None:
+            if not self.handle:
+                self.handle = mss.mss()
+            frame = np.asarray(self.handle.grab({"left": ox, "top": oy, "width": w, "height": h}))
         scale = min(1, limit / max(w, h))
         dims = (int(w * scale) & ~1, int(h * scale) & ~1)
-        if dims != size:
-            frame = cv2.resize(frame, dims, interpolation=cv2.INTER_AREA)
+        if dims != (w, h):
+            interp = cv2.INTER_AREA if scale < 0.5 else cv2.INTER_LINEAR
+            frame = cv2.resize(frame, dims, interpolation=interp)
         return VideoFrame.from_ndarray(frame, format="bgra")
 
     def close(self) -> None:
+        if self.dxgi is not None:
+            try:
+                self.dxgi.release()
+            except Exception:
+                pass
+            self.dxgi = None
         if self.handle:
             handle, self.handle = self.handle, None
             handle.close()
@@ -151,6 +222,8 @@ class Session:
         self.pc = RTCPeerConnection(RTCConfiguration(iceServers=[RTCIceServer(**s) for s in ice]))
         self.screen = Screen()
         self.size = desktop_size()
+        self.monitors = list_monitors(self.size)
+        self.monitor_index = 0
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="RunfoldScreen")
         self.track = DesktopVideo(self)
         self.pointer = Pointer(*self.size, keyboard=access.keyboard, shortcuts=access.shortcuts)
@@ -165,6 +238,14 @@ class Session:
         self.clipboard_task = None
         self.clipboard_seq = -1
         self.clipboard_result = None
+        self.clipboard_meta_seq = -1
+        self.clipboard_meta_task = None
+        self.clipboard_kind = ""
+        self.clipboard_files: dict[str, dict] = {}
+        self.clipboard_image: dict | None = None
+        self.clipboard_own_seq = -1
+        self.clipboard_push_seq = -1
+        self.uploads: dict[str, dict] = {}
         self.input_window = .75
         self.frame_ms = 550
         self.indicator = None
@@ -211,9 +292,83 @@ class Session:
         self.text_stop.set()
         self.pointer.interrupt()
         self.clipboard_result = None
+        if value:
+            self.clipboard_meta_seq = -1
+            self.clipboard_kind = ""
+            self.clipboard_files.clear()
+            self.clipboard_image = None
         # A heartbeat on the lock screen keeps only the connection alive.
         # Require another sample and heartbeat after capture resumes.
         self.input_after = time.monotonic()
+
+    def _schedule_clipboard_inspect(self, seq_num: int):
+        if self.clipboard_meta_task or self.closed.is_set() or self.unavailable or not self.clipboard:
+            return
+        epoch = self.input_after
+
+        async def inspect_task():
+            try:
+                meta = await asyncio.to_thread(inspect_clipboard)
+            except Exception:
+                meta = {"kind": "empty"}
+            finally:
+                self.clipboard_meta_task = None
+            if (self.closed.is_set() or self.unavailable or self.input_after != epoch
+                    or not access.valid(self.key) or not interactive_desktop()):
+                return
+            if user32.GetClipboardSequenceNumber() != seq_num:
+                return
+            kind = str(meta.get("kind") or "empty")
+            with self.pointer.lock:
+                self.clipboard_meta_seq = seq_num
+                self.clipboard_kind = kind
+                self.clipboard_files.clear()
+                self.clipboard_image = None
+                if kind == "files":
+                    for entry in meta.get("files") or []:
+                        fid = secrets.token_hex(8)
+                        self.clipboard_files[fid] = {
+                            "id": fid,
+                            "path": entry["path"],
+                            "name": entry["name"],
+                            "size": int(entry["size"]),
+                            "version": seq_num,
+                        }
+                elif kind == "image":
+                    self.clipboard_image = {
+                        "id": secrets.token_hex(8),
+                        "width": int(meta.get("width") or 0),
+                        "height": int(meta.get("height") or 0),
+                        "version": seq_num,
+                    }
+
+        if not self.loop.is_closed():
+            self.clipboard_meta_task = self.loop.create_task(inspect_task())
+
+    def switch_monitor(self, index: int) -> dict:
+        if not (0 <= index < len(self.monitors)):
+            raise ValueError("无效的显示器编号")
+        target = self.monitors[index]
+        with self.pointer.lock:
+            self.monitor_index = index
+            self.size = (target["width"], target["height"])
+            self.screen.origin = (target["left"], target["top"])
+            self.pointer.set_bounds(target["width"], target["height"], target["left"], target["top"])
+            if self.stream:
+                self.stream._fingerprint = None
+                self.stream._refresh = 0.0
+        return {"monitor": self.monitor_index, "monitors": len(self.monitors), "width": target["width"], "height": target["height"]}
+
+    def cleanup_uploads(self):
+        for entry in list(self.uploads.values()):
+            if not entry.get("done"):
+                part = entry.get("part_path")
+                if part:
+                    try:
+                        Path(part).unlink(missing_ok=True)
+                    except OSError:
+                        pass
+        self.uploads.clear()
 
     def _clipboard(self, data: dict):
         seq, version = data.get("seq"), data.get("version")
@@ -300,7 +455,8 @@ class Session:
 
         @channel.on("message")
         def receive(raw):
-            if self.stream or self.rtc_lost or not isinstance(raw, str) or len(raw) > 512:
+            limit = 512 if motion else 16384
+            if self.stream or self.rtc_lost or not isinstance(raw, str) or len(raw) > limit:
                 return
             try:
                 self.receive(json.loads(raw), motion)
@@ -328,11 +484,19 @@ class Session:
         if not access.valid(self.key):
             self.end()
             return
-        if not self.unavailable and desktop_size() != self.size:
-            if interactive_desktop():
-                self.end()
-                return
-            self.set_unavailable(True)
+        if not self.unavailable and self.monitor_index == 0:
+            cur_size = desktop_size()
+            if cur_size != self.size:
+                if interactive_desktop() and cur_size[0] > 0 and cur_size[1] > 0:
+                    # Resync bounds smoothly instead of disconnecting on DPI/fullscreen flicker.
+                    with self.pointer.lock:
+                        self.size = cur_size
+                        self.pointer.set_bounds(cur_size[0], cur_size[1], 0, 0)
+                        if self.stream:
+                            self.stream._fingerprint = None
+                            self.stream._refresh = 0.0
+                else:
+                    self.set_unavailable(True)
         if op == "cancel_text" and not motion:
             if data.get("target") == self.text_ack["seq"]:
                 self.text_stop.set()
@@ -361,6 +525,8 @@ class Session:
             tick = int(time.monotonic() * 1000)
             info = {"tick": tick, "keyboard": self.pointer.keyboard,
                     "shortcuts": self.pointer.shortcuts, "middle": True, "batch_text": True,
+                    "smooth_scroll": True, "file_transfer": bool(self.clipboard),
+                    "monitors": len(self.monitors), "monitor": self.monitor_index,
                     "local_busy": tick < self.local_until * 1000, "text_ack": self.text_ack,
                     "frame_ms": self.frame_ms if self.stream else 950,
                     "profile": self.track.profile, "local_pointer": True}
@@ -368,15 +534,35 @@ class Session:
                 info["unavailable"] = True
                 return info
             if self.clipboard:
-                info["clipboard_version"] = user32.GetClipboardSequenceNumber()
+                seq_num = user32.GetClipboardSequenceNumber()
+                info["clipboard_version"] = seq_num
+                if seq_num == self.clipboard_own_seq:
+                    info["clipboard_self"] = True
+                if type(seq_num) is int and seq_num > 0 and seq_num != self.clipboard_meta_seq:
+                    self._schedule_clipboard_inspect(seq_num)
+                if self.clipboard_meta_seq == seq_num and self.clipboard_kind:
+                    info["clipboard_kind"] = self.clipboard_kind
+                    if self.clipboard_kind == "files" and self.clipboard_files:
+                        info["clipboard_files"] = [
+                            {"id": item["id"], "name": item["name"], "size": item["size"]}
+                            for item in self.clipboard_files.values()
+                        ]
+                    elif self.clipboard_kind == "image" and self.clipboard_image:
+                        info["clipboard_image"] = {
+                            "id": self.clipboard_image["id"],
+                            "width": self.clipboard_image["width"],
+                            "height": self.clipboard_image["height"],
+                        }
                 if self.clipboard_result:
                     info["clipboard_result"], self.clipboard_result = self.clipboard_result, None
             # New phones only need a starting point. Keep reporting position
             # until an authenticated heartbeat opts out (legacy phones never do).
             if not self.local_pointer:
                 x, y = get_cursor_pos()
-                info.update(pointer_seq=self.pointer.seq, x=x / max(1, self.size[0] - 1),
-                            y=y / max(1, self.size[1] - 1))
+                ox, oy = self.screen.origin
+                info.update(pointer_seq=self.pointer.seq,
+                            x=max(0.0, min(1.0, (x - ox) / max(1, self.size[0] - 1))),
+                            y=max(0.0, min(1.0, (y - oy) / max(1, self.size[1] - 1))))
             return info
 
     def _watchdog(self):
@@ -419,6 +605,9 @@ class Session:
             self.local_guard.stop()
             if self.clipboard_task:
                 self.clipboard_task.cancel()
+            if self.clipboard_meta_task:
+                self.clipboard_meta_task.cancel()
+            self.cleanup_uploads()
             if self.text_task:
                 await self.text_task
             if self.indicator:
@@ -439,5 +628,8 @@ class Session:
     def end(self):
         self.closed.set()
         self.pointer.close()
+        if self.clipboard_meta_task and not self.clipboard_meta_task.done():
+            self.clipboard_meta_task.cancel()
+        self.cleanup_uploads()
         if not self.loop.is_closed():
             self.loop.call_soon_threadsafe(self.ready.set)

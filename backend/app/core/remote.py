@@ -52,7 +52,7 @@ class DesktopAccess:
                     self.binding = saved["binding"]
                     self.keyboard = saved["keyboard"] is True
                     self.shortcuts = self.keyboard and saved.get("shortcuts") is True
-                    self.clipboard = saved.get("clipboard") is True
+                    self.clipboard = saved.get("clipboard", True) is True
                     self.direct = saved["direct"] is True
                     self._key = saved["key"]
             except (OSError, ValueError, KeyError, TypeError):
@@ -179,9 +179,10 @@ class Pointer:
                               *(f"f{i}" for i in range(1, 13))))
 
     def __init__(self, width: int, height: int, engine: Any = None, keyboard: bool = False,
-                 shortcuts: bool = False) -> None:
+                 shortcuts: bool = False, origin_x: int = 0, origin_y: int = 0) -> None:
         self.engine = engine or InputEngine(human_like=False)
         self.width, self.height = width, height
+        self.origin_x, self.origin_y = origin_x, origin_y
         self.keyboard = keyboard
         self.shortcuts = keyboard and shortcuts
         self.seq = -1
@@ -197,6 +198,12 @@ class Pointer:
         if self.held:
             self.engine.mouse_up(self.held)
             self.held = ""
+
+    def set_bounds(self, width: int, height: int, origin_x: int = 0, origin_y: int = 0) -> None:
+        with self.lock:
+            self._release()
+            self.width, self.height = width, height
+            self.origin_x, self.origin_y = origin_x, origin_y
 
     def close(self) -> None:
         with self.lock:
@@ -225,14 +232,17 @@ class Pointer:
     def reserve_text(self, data: dict) -> bool:
         """Reserve the reliable sequence before handing text to the input worker."""
         seq, gesture, text = data.get("seq"), data.get("gesture"), data.get("text")
+        mode = data.get("mode", "auto")
+        max_len = 8192 if mode == "paste" else 128
+        extra_ok = ("\u200d", "\u00a0", "\n", "\r", "\t") if mode == "paste" else ("\u200d", "\u00a0")
         with self.lock:
             if (self.closed or self.held or not self.keyboard
                     or type(seq) is not int or seq <= self.seq
                     or type(gesture) is not int or gesture < self.gesture
-                    or data.get("mode", "auto") not in ("auto", "keys", "paste")
-                    or (data.get("mode") == "paste" and not self.shortcuts)
-                    or not isinstance(text, str) or not 0 < len(text) <= 128
-                    or not all(ch.isprintable() or ch in ("\u200d", "\u00a0") for ch in text)):
+                    or mode not in ("auto", "keys", "paste")
+                    or (mode == "paste" and not self.shortcuts)
+                    or not isinstance(text, str) or not 0 < len(text) <= max_len
+                    or not all(ch.isprintable() or ch in extra_ok for ch in text)):
                 return False
             self.seq = seq
             return True
@@ -297,7 +307,14 @@ class Pointer:
                 if self.held or gesture <= self.gesture:
                     return
             elif op == "scroll":
-                if self.held or data.get("amount") not in (-1, 1):
+                if self.held:
+                    return
+                delta = data.get("delta")
+                amount = data.get("amount")
+                if delta is not None:
+                    if type(delta) is not int or delta == 0 or not -720 <= delta <= 720:
+                        return
+                elif type(amount) is not int or amount == 0 or not -12 <= amount <= 12:
                     return
             elif gesture != self.gesture or not self.held:
                 return
@@ -305,7 +322,10 @@ class Pointer:
             if not all(type(x) in (float, int) and 0 <= x <= 1 and math.isfinite(x) for x in (u, v)):
                 self._release()
                 return
-            self.engine.move_to(round(u * (self.width - 1)), round(v * (self.height - 1)))
+            self.engine.move_to(
+                self.origin_x + round(u * (self.width - 1)),
+                self.origin_y + round(v * (self.height - 1)),
+            )
             if op == "hover":
                 self.hover_seq = seq
                 return
@@ -321,4 +341,9 @@ class Pointer:
             elif op == "up":
                 self._release()
             elif op == "scroll":
-                self.engine.scroll(clicks=int(data["amount"]), smooth=False)
+                delta = data.get("delta")
+                horizontal = data.get("horizontal") is True
+                if delta is not None:
+                    self.engine.scroll(clicks=0, delta=int(delta), horizontal=horizontal, smooth=False)
+                else:
+                    self.engine.scroll(clicks=int(data["amount"]), horizontal=horizontal, smooth=False)

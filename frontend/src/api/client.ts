@@ -192,6 +192,8 @@ export const api = {
     },
     signal?:AbortSignal
   ) => req<ApprovalItem>(`/api/approvals/${id}/resolve`, { method: 'POST', body: JSON.stringify(payload), signal }),
+  refreshApprovalScreenshot: (id: string, signal?: AbortSignal) =>
+    req<ApprovalItem>(`/api/approvals/${id}/refresh-screenshot`, { method: 'POST', signal }),
   deleteApproval: (id: string) => req<{ ok: boolean }>(`/api/approvals/${id}`, { method: 'DELETE' }),
   createDemoApproval: () => req<ApprovalItem>('/api/approvals/test-demo', { method: 'POST' }),
 
@@ -200,10 +202,21 @@ export const api = {
     req<unknown[]>('/api/pools/preview', {method: 'POST', body: JSON.stringify({text,csv_file})}),
   listPools: () => req<DataPool[]>('/api/pools'),
   getPool: (id: string) => req<DataPool>(`/api/pools/${encodeURIComponent(id)}`),
+  poolPage: (id: string, page: number, query: string, status: string, signal: AbortSignal) =>
+    req<DataPool & { page: number; pages: number; matches: number }>(
+      `/api/pools/${encodeURIComponent(id)}?` + new URLSearchParams({ page: String(page), query, status }), { signal }),
+  editPoolItem: (id: string, itemId: string, previous: string, value: unknown) =>
+    req<{ ok: boolean }>(`/api/pools/${encodeURIComponent(id)}/items/${encodeURIComponent(itemId)}`, {
+      method: 'PUT', body: JSON.stringify({ previous, value }),
+    }),
+  deletePoolItems: (id: string, item_ids: string[]) =>
+    req<{ deleted: number }>(`/api/pools/${encodeURIComponent(id)}/delete-items`, {
+      method: 'POST', body: JSON.stringify({ item_ids }),
+    }),
   createPool: (data: { name: string; description?: string; mode?: string; initial_items?: any[] }) =>
     req<DataPool>('/api/pools', { method: 'POST', body: JSON.stringify(data) }),
   updatePool: (id: string, data: { name?: string; description?: string; mode?: string }) =>
-    req<DataPool>(`/api/pools/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(data) }),
+    req<DataPool>(`/api/pools/${encodeURIComponent(id)}?summary=true`, { method: 'PUT', body: JSON.stringify(data) }),
   deletePool: (id: string) => req<{ ok: boolean }>(`/api/pools/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   pushPoolItems: (id: string, payload: { items?: any[]; bulk_text?: string; parse_json_lines?: boolean },
                   options?:{summary?:boolean;signal?:AbortSignal}) =>
@@ -214,7 +227,7 @@ export const api = {
   popPoolItem: (id: string) => req<{ empty: boolean; item: any }>(`/api/pools/${encodeURIComponent(id)}/pop`, { method: 'POST' }),
   resetPool: (id: string, options?:{summary?:boolean;signal?:AbortSignal}) =>
     req<DataPool>(`/api/pools/${encodeURIComponent(id)}/reset`+(options?.summary?'?summary=true':''), {method:'POST',signal:options?.signal}),
-  clearPoolConsumed: (id: string) => req<DataPool>(`/api/pools/${encodeURIComponent(id)}/clear-consumed`, { method: 'POST' }),
+  clearPoolConsumed: (id: string) => req<DataPool>(`/api/pools/${encodeURIComponent(id)}/clear-consumed?summary=true`, { method: 'POST' }),
   deletePoolItem: (itemId: string) => req<{ ok: boolean }>(`/api/pools/items/${itemId}`, { method: 'DELETE' }),
 
   // Schedules

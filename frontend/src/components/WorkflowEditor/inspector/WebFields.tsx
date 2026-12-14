@@ -84,12 +84,7 @@ export function WebFields({
               验证能否点到
             </button>
           </div>
-          {form.text('selector', '元素选择器')}
-          {Array.isArray(p.selector_candidates) && p.selector_candidates.length > 1 && (
-            <div className="text-[11px] text-[#52525b] bg-[#fafafa] border border-[#e4e4e7] rounded-lg px-2.5 py-1.5">
-              备用选择器 · {p.selector_candidates.length - 1} 个
-            </div>
-          )}
+          {!p.selector && form.text('selector', '元素选择器', '', { placeholder: '点击上方「拾取元素」自动生成' })}
           {step.type === 'web_wait' && (p.selector
             ? <SimpleSelect value={p.state || 'visible'} onValueChange={v => updateParam('state',v)}
                 options={[{value:'visible',label:'等待可见'},{value:'hidden',label:'等待隐藏'},{value:'attached',label:'等待出现'},{value:'detached',label:'等待移除'}]} />
@@ -97,41 +92,52 @@ export function WebFields({
           {step.type === 'web_input' && (
             <>
               {boundText}
-              <div className="grid grid-cols-2 gap-2.5">
-                {form.select('input_mode', '方式', 'fill', [
+              <div className="flex gap-4 text-xs text-[#3f3f46]">
+                <label className="flex items-center gap-1.5">{form.checkbox('clear_before')} 先清空</label>
+                <label className="flex items-center gap-1.5">{form.checkbox('press_enter')} 输入后回车</label>
+              </div>
+            </>
+          )}
+          {step.type === 'web_extract' && (
+            <div className="grid grid-cols-2 gap-2">
+              {form.select('extract_type', '提取类型', 'inner_text', [
+                { value: 'inner_text', label: '元素文本' },
+                { value: 'all_texts', label: '全部列表' },
+                { value: 'value', label: '输入框值' },
+                { value: 'attr', label: '元素属性' },
+                { value: 'html', label: 'HTML' },
+              ])}
+              {form.text('save_to', '存入变量', 'web_data')}
+            </div>
+          )}
+          {step.type === 'web_select' && (
+            <div className="grid grid-cols-2 gap-2">
+              {form.text('label', '选项文字 Label', '', { className: "af-input text-xs" })}
+              {form.text('value', '或 Value')}
+            </div>
+          )}
+          <details className="af-fold space-y-2.5">
+            <summary>
+              选择器与输入细节（高级）{p.selector ? ` · ${String(p.selector).slice(0, 22)}` : ''}
+            </summary>
+            {form.text('selector', 'CSS / XPath 选择器')}
+            {Array.isArray(p.selector_candidates) && p.selector_candidates.length > 1 && (
+              <div className="text-[11px] text-[#52525b] bg-[#fafafa] border border-[#e4e4e7] rounded-lg px-2.5 py-1.5">
+                已保存 {p.selector_candidates.length - 1} 个备用自愈选择器
+              </div>
+            )}
+            {step.type === 'web_input' && (
+              <div className="grid grid-cols-2 gap-2">
+                {form.select('input_mode', '输入方式', 'fill', [
                   { value: 'fill', label: 'Fill 直接填值' },
                   { value: 'type', label: 'Type 拟真逐字' },
                   { value: 'paste', label: 'Paste 粘贴' },
                 ])}
                 {form.number('delay_ms', '间隔(ms)', 35, { className: "af-input font-mono" })}
               </div>
-              <div className="flex gap-4 text-xs text-[#3f3f46]">
-                <label className="flex items-center gap-1.5">{form.checkbox('clear_before')} 先清空</label>
-                <label className="flex items-center gap-1.5">{form.checkbox('press_enter')} 回车</label>
-              </div>
-            </>
-          )}
-          {step.type === 'web_extract' && (
-            <div className="space-y-2.5">
-              <div className="grid grid-cols-2 gap-2.5">
-                {form.select('extract_type', '提取类型', 'inner_text', [
-                  { value: 'inner_text', label: '元素文本' },
-                  { value: 'all_texts', label: '全部列表' },
-                  { value: 'value', label: '输入框值' },
-                  { value: 'attr', label: '元素属性' },
-                  { value: 'html', label: 'HTML' },
-                ])}
-                {form.text('save_to', '存入变量', 'web_data')}
-              </div>
-              <CleanFields p={p} updateParam={updateParam} clipboard />
-            </div>
-          )}
-          {step.type === 'web_select' && (
-            <div className="grid grid-cols-2 gap-2">
-              {form.text('value', 'Value')}
-              {form.text('label', '或 Label', '', { className: "af-input text-xs" })}
-            </div>
-          )}
+            )}
+            {step.type === 'web_extract' && <CleanFields p={p} updateParam={updateParam} clipboard />}
+          </details>
         </div>
       )}
 

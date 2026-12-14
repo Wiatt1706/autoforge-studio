@@ -13,7 +13,7 @@ from app.api.schedules import create_schedule, update_schedule
 from app.core.approval_engine import ApprovalManager
 from app.core.scheduler import cron_trigger
 from app.database import Database
-from app.models import ApprovalResolveRequest, ScheduleCreate, ScheduleUpdate, WorkflowCreate
+from app.models import ApprovalResolveRequest, DataPoolCreate, ScheduleCreate, ScheduleUpdate, WorkflowCreate
 
 
 class TemporaryDB(Database):
@@ -24,6 +24,40 @@ class TemporaryDB(Database):
 
 
 class OperationsTests(TestCase):
+    def test_pool_pages_and_scoped_delete(self):
+        with TemporaryDirectory() as tmp, patch('app.database.DB_PATH', Path(tmp)/'test.db'):
+            db = TemporaryDB()
+            pool = db.create_pool(DataPoolCreate(name="orders", initial_items=["Café_50%"] + list(range(52))))
+            pid = pool["id"]
+            other = db.create_pool(DataPoolCreate(name="other", initial_items=["keep"]))["items"][0]
+            taken = db.pop_pool_item(pid, "Job_1")
+            first = db.get_pool(pid, page=1)
+            self.assertEqual((first["matches"], first["pages"], len(first["items"])), (53, 2, 50))
+            self.assertEqual(db.get_pool(pid, page=999)["items"][-1]["id"], taken["id"])
+            self.assertEqual(db.get_pool(pid, page=2, status="available")["matches"], 52)
+            for query in ["CAFÉ_50%", "job_1", "%"]:
+                page = db.get_pool(pid, page=3, status="consumed", query=query)
+                self.assertEqual((page["matches"], page["page"]), (1, 1))
+                self.assertEqual(db.get_pool(pid, page=1, status="available", query=query)["matches"], 0)
+            with self.assertRaises(ValueError):
+                db.delete_pool_items(pid, [taken["id"], other["id"]])
+            self.assertEqual(len(db.get_pool(pid)["items"]), 53)
+            db.delete_pool_items(pid, [item["id"] for item in first["items"]])
+            self.assertEqual(db.get_pool(pid, page=2)["page"], 1)
+            self.assertEqual(db.get_pool("other")["total_count"], 1)
+
+    def test_pool_edit_keeps_order_and_rejects_stale_or_consumed_records(self):
+        with TemporaryDirectory() as tmp, patch('app.database.DB_PATH', Path(tmp)/'test.db'):
+            db = TemporaryDB()
+            pool = db.create_pool(DataPoolCreate(name="input", initial_items=["one", "two"]))
+            pid, first = pool["id"], pool["items"][0]["id"]
+            self.assertTrue(db.edit_pool_item(pid, first, "one", {"value": "changed"}))
+            self.assertFalse(db.edit_pool_item(pid, first, "one", "stale edit"))
+            taken = db.pop_pool_item(pid, "run")
+            self.assertEqual((taken["id"], taken["value"]), (first, {"value": "changed"}))
+            self.assertFalse(db.edit_pool_item(pid, first, taken["raw_text"], "used"))
+            self.assertEqual(db.pop_pool_item(pid)["value"], "two")
+
     def test_weekdays(self):
         for expr, day in [('0 9 * * 1-5', 14), ('0 9 * * 0', 13), ('0 9 * * 7', 13), ('0 9 * * mon', 14)]:
             trigger = cron_trigger(expr)

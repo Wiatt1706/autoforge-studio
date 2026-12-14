@@ -5,7 +5,7 @@ import {
 } from '../../api/connection'
 import { t } from '../../locale'
 import { clientRoute } from '../../runtime'
-import type { ActiveRunInfo } from '../../types'
+import type { ActiveRunInfo, ApprovalItem } from '../../types'
 import { requestAlertPermissions, triggerUrgentNotification } from '../../utils/mobileNotify'
 import { RunfoldIcon } from '../ui/BrandIcons'
 import { ConsoleHome, deviceStatus, pendingCount } from './ConsoleHome'
@@ -49,7 +49,7 @@ function pageFromHistory(hosts: SavedPCHost[]): DevicePage | null {
 export function MobileApp() {
   const [hosts, setHosts] = useState(initialHosts)
   const [page, setPage] = useState(() => pageFromHistory(hosts))
-  const [remote, setRemote] = useState<{run?: ActiveRunInfo; code?: string} | null>(null)
+  const [remote, setRemote] = useState<{run?: ActiveRunInfo; approval?: ApprovalItem; code?: string} | null>(null)
   const [detailVersion, setDetailVersion] = useState(0)
   const [toast, setToast] = useState<{msg:string; ok:boolean} | null>(null)
   const timer = useRef<number>()
@@ -159,7 +159,9 @@ export function MobileApp() {
           inbox={run => switchTab('approvals','assist:' + run.run_id)}/>
       </>
       case 'approvals': return <>
-        <MobileInbox device={device} actions={actions} focus={page.focus} takeOver={run => setRemote({run})}/>
+        <MobileInbox device={device} actions={actions} focus={page.focus}
+          takeOver={run => setRemote({run})}
+          takeOverApproval={approval => setRemote({approval})}/>
         {desktop}
       </>
       case 'pools': return <MobilePools page={page} device={device} actions={actions} navigate={navigate}/>
@@ -170,9 +172,13 @@ export function MobileApp() {
   }
 
   return <div className="companion mc-shell">
-    {remote && host && !locked && <RemoteDesktop host={host.name} run={remote.run} initialCode={remote.code}
+    {remote && host && !locked && <RemoteDesktop host={host.name} run={remote.run} approval={remote.approval} logs={device.logs} initialCode={remote.code}
       onPair={raw => {setRemote(null); connections.pair(raw)}}
       exit={() => setRemote(null)}
+      onResolved={ok => {
+        void refresh(host.id)
+        showToast(ok ? t('已完成接管，电脑将继续执行', 'Resumed on computer') : t('已拒绝并通知电脑', 'Rejected'), ok)
+      }}
       paused={() => {setRemote(null); showToast(t('已申请接管，等待当前动作结束','Takeover requested'))}}/>}
     <header className="mc-header">
       {host ? <>

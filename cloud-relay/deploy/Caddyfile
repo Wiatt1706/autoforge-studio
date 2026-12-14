@@ -1,0 +1,13 @@
+{$RELAY_DOMAIN} {
+    # Caddy automatically provisions and renews Let's Encrypt TLS certificates.
+    encode zstd gzip
+
+    # Reverse proxy all HTTP + WebSocket (/ws/device, /ws/stream, /d/*/api/remote/stream, /d/*/ws/events)
+    reverse_proxy 127.0.0.1:18800 {
+        flush_interval -1
+        transport http {
+            read_timeout 3600s
+            write_timeout 3600s
+        }
+    }
+}

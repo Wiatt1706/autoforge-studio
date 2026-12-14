@@ -76,12 +76,12 @@
   .chat-top {min-height:38px}
 }
 
-/* The editor can lose width to either side panel independently of the viewport. */
+/* Compact single-row RunToolbar — zero excess vertical footprint */
 .run-strip {
   --ink:#234bc9; --accent:#4166ee; --wash:228 237 255;
   container:runstrip / inline-size;
   flex:none;
-  padding:8px 12px;
+  padding:4px 10px;
   background:linear-gradient(115deg, #eef4ff, #f7faff88 60%, #e7f2ff);
   border-bottom:1px solid #dce5f4;
 }
@@ -91,50 +91,50 @@
 .run-glass {
   position:relative;
   border:1px solid #fffffff2;
-  border-radius:15px;
+  border-radius:10px;
   overflow:hidden;
-  padding:10px 12px 12px;
-  background:linear-gradient(110deg,rgb(var(--wash) / .62),#ffffffbd 38%,#ffffff9c);
-  backdrop-filter:blur(24px) saturate(145%);
-  box-shadow:0 3px 12px #29466d0c, 0 0 0 1px #3952770c, inset 0 1px #fff;
+  padding:5px 10px 7px;
+  background:linear-gradient(110deg,rgb(var(--wash) / .56),#ffffffc7 38%,#ffffffa8);
+  backdrop-filter:blur(20px) saturate(140%);
+  box-shadow:0 2px 8px #29466d0a, 0 0 0 1px #3952770c, inset 0 1px #fff;
 }
-.run-line { display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:12px; align-items:center }
+.run-line { display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:8px; align-items:center }
 .run-status {
   display:inline-flex;
   align-items:center;
   flex:none;
-  gap:5px;
-  padding:6px 9px;
-  border-radius:9px;
+  gap:4px;
+  padding:3px 7px;
+  border-radius:7px;
   background:rgb(var(--wash));
   color:var(--ink);
-  font-size:12px;
+  font-size:11px;
   font-weight:650;
 }
-.run-controls { display:flex; align-items:center; flex-wrap:wrap; gap:5px }
-.run-controls button { border-radius:9px; height:30px }
+.run-controls { display:flex; align-items:center; flex-wrap:wrap; gap:4px }
+.run-controls button { border-radius:7px; height:26px; font-size:11.5px }
 .run-message {
   color:var(--ink);
-  background:rgb(var(--wash) / .65);
-  border-radius:8px;
-  margin-top:8px;
-  padding:6px 10px;
-  max-height:70px;
+  background:rgb(var(--wash) / .6);
+  border-radius:6px;
+  margin-top:5px;
+  padding:4px 8px;
+  max-height:48px;
   overflow:auto;
   overflow-wrap:anywhere;
   white-space:pre-wrap;
   user-select:text;
-  font-size:12px;
+  font-size:11.5px;
 }
-.run-track { position:absolute; inset:auto 0 0; height:3px; background:#dbe5f3a8 }
+.run-track { position:absolute; inset:auto 0 0; height:2.5px; background:#dbe5f3a8 }
 .run-track div { height:100%; background:var(--accent); transition:width .2s ease-out }
 @container runstrip (max-width: 780px) {
-  .run-line { grid-template-columns:minmax(0,1fr) auto; gap:8px }
+  .run-line { grid-template-columns:minmax(0,1fr) auto; gap:6px }
   .run-controls { grid-column:1/-1 }
 }
 @container runstrip (max-width: 490px) {
-  .run-controls button { font-size:11px; padding-inline:7px; gap:4px }
+  .run-controls button { font-size:11px; padding-inline:6px; gap:3px }
   .run-controls > span { display:none }
-  .run-glass { padding:8px 8px 10px }
-  .run-status { padding:5px 7px }
+  .run-glass { padding:5px 7px 7px }
+  .run-status { padding:3px 6px }
 }

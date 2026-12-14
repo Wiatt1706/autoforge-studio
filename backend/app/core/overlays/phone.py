@@ -62,7 +62,12 @@ def open_panel(panel: RecorderPanel):
 
     apr_mode_seg = CanvasSegmentControl(
         body,
-        options=[("text_input", "手机回复文本反写"), ("click_point", "手机点图回传点击"), ("confirm", "仅批准/拒绝")],
+        options=[
+            ("text_input", "回复文本反写"),
+            ("remote_takeover", "手机接管屏幕"),
+            ("click_point", "点图回传点击"),
+            ("confirm", "批准/拒绝"),
+        ],
         initial="text_input",
     )
     apr_mode_seg.pack(anchor="w", pady=(0, 8))
@@ -73,12 +78,30 @@ def open_panel(panel: RecorderPanel):
     def send_live():
         if apr_state["waiting"]:
             return
+        t = apr_mode_seg.get()
+        if t == "remote_takeover":
+            step = {
+                "name": f"📱 {title_in.get().strip() or '手机接管屏幕处理'}",
+                "type": "human_approval",
+                "params": {
+                    "title": title_in.get().strip() or "请接管屏幕完成滑块/人工验证",
+                    "prompt": "在手机上接管当前屏幕操作完成后，点击「完成并继续」恢复流程",
+                    "approval_type": "remote_takeover",
+                    "capture_mode": "region" if apr_state["region"] else "full_screen",
+                    "region": apr_state["region"],
+                    "save_to": "client_feedback",
+                    "timeout_sec": 300,
+                    "on_reject": "fail",
+                },
+            }
+            close_me(resume=False)
+            panel.post_bg("/api/tools/recorder/insert-step", {"steps": [step]}, lambda _r: panel.resume())
+            return
         apr_state["waiting"] = True
         status_lbl.config(text="已推送到手机，等待手机端回复中...", fg=C_VIOLET_INK)
-        t = apr_mode_seg.get()
         payload = {
-            "title": title_in.get().strip() or "请查看截图并反馈",
-            "prompt": "手机回复后将自动写入桌面并继续录制",
+            "title": title_in.get().strip() or ("请接管屏幕完成验证后继续" if t == "remote_takeover" else "请查看截图并反馈"),
+            "prompt": "在手机上接管屏幕操作完成后点「完成并继续」" if t == "remote_takeover" else "手机回复后将自动写入桌面并继续录制",
             "approval_type": t,
             "capture_mode": "region" if apr_state["region"] else "full_screen",
             "region": apr_state["region"],

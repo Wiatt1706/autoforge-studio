@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import time
+import zlib
 
 import cv2
 import numpy as np
@@ -20,14 +20,23 @@ _PROFILES = {
     "clear": (1920, 86, 18, 450_000),
     "balanced": (1440, 80, 14, 300_000),
     "economy": (960, 70, 9, 125_000),
+    # Free-tier soft floor: keeps remote takeover readable & responsive when high-speed relay quota is spent.
+    "floor": (720, 60, 7, 45_000),
 }
 
 
 def _tiles(pixels):
-    """Keep only digests between captures, never a raw copy of the desktop."""
+    """Keep only fast 64-bit digests between captures, never a raw copy of the desktop."""
     h, w = pixels.shape[:2]
-    return tuple(hashlib.sha256(np.ascontiguousarray(pixels[y:y+_TILE, x:x+_TILE])).digest()
-                 for y in range(0, h, _TILE) for x in range(0, w, _TILE))
+    out = []
+    crc32 = zlib.crc32
+    adler32 = zlib.adler32
+    ascontig = np.ascontiguousarray
+    for y in range(0, h, _TILE):
+        for x in range(0, w, _TILE):
+            buf = ascontig(pixels[y:y+_TILE, x:x+_TILE])
+            out.append((crc32(buf), adler32(buf)))
+    return tuple(out)
 
 
 def _changes(before, after, w, h, atlas):
@@ -172,12 +181,17 @@ class DesktopStream:
         async with self.capturing:
             if not self.active():
                 raise PermissionError
+            from app.core.relay_client import relay_client
+            floor_active = relay_client.relay_floor()
             profile = self.session.track.profile
-            limit, quality, fps, budget = _PROFILES.get(profile, _PROFILES["balanced"])
-            if not self.session.pointer.held:
-                self._compact = profile == "economy" and time.monotonic() < self._slow_until
-            if self._compact:
-                limit, quality = 720, 58
+            if floor_active:
+                limit, quality, fps, budget = _PROFILES["floor"]
+            else:
+                limit, quality, fps, budget = _PROFILES.get(profile, _PROFILES["balanced"])
+                if not self.session.pointer.held:
+                    self._compact = profile == "economy" and time.monotonic() < self._slow_until
+                if self._compact:
+                    limit, quality = 720, 58
             if self.session.idle:
                 fps = 5
             gap = max(1 / fps, self._pacing)
@@ -221,7 +235,8 @@ class DesktopStream:
             if jpg and not rect:
                 self._refresh = self.last_frame + 20
             info = {**self.session.sample(), "image": self._image, "inline_ack": True,
-                    "partial": True, "atlas": True, "profile": profile}
+                    "partial": True, "atlas": True, "profile": profile,
+                    **({"floor": True} if floor_active else {})}
             if isinstance(rect, list):
                 info.update(base=base, tiles=rect)
             elif rect:
@@ -230,7 +245,8 @@ class DesktopStream:
             packet = iv + self.video.encrypt(iv, meta + b"\n" + jpg, None)
             self._sent_at[self.sent] = time.monotonic()
             self._sent_at.pop(self.sent-3, None)
-            self._pacing = .6 if fingerprint is None else min(.16, len(packet) / budget)
+            max_pace = .5 if floor_active else .16
+            self._pacing = .6 if fingerprint is None else min(max_pace, len(packet) / budget)
             return packet
 
     async def serve(self, ws):

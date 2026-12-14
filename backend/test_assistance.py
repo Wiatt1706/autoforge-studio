@@ -280,7 +280,7 @@ class RemoteTests(unittest.TestCase):
         self.enterContext(patch.object(remote.db, "get_global_config", return_value=config))
         save = self.enterContext(patch.object(remote.db, "save_global_config"))
         invite = remote.grant(remote.Grant(action="invite"))
-        self.assertFalse(invite["clipboard"])
+        self.assertTrue(invite["clipboard"])
         save.assert_called_once_with(config)
         self.assertTrue(config.mobile_pin and invite["keyboard"] and invite["shortcuts"] and invite["direct"])
         nonce, client = access.challenge(), "b"*64
@@ -386,6 +386,21 @@ class RemoteTests(unittest.TestCase):
         self.assertFalse(p.reserve_text(dict(msg,seq=3,text="a\n")))
         self.assertFalse(p.reserve_text(dict(msg,seq=4,mode="paste")))
         self.assertFalse(p.reserve_text(dict(msg,seq=5,mode="other")))
+        ps = Pointer(100,100,engine,keyboard=True,shortcuts=True)
+        self.assertTrue(ps.reserve_text(dict(msg,seq=1,mode="paste",text="第一行\n第二行\t"+"字"*300)))
+        self.assertFalse(ps.reserve_text(dict(msg,seq=2,mode="paste",text="a"*8193)))
+
+    def test_smooth_scroll_delta_and_bounds(self):
+        engine = Mock()
+        p = Pointer(640,360,engine)
+        p.apply(dict(op="scroll",seq=1,gesture=0,x=.5,y=.5,delta=-60))
+        engine.scroll.assert_called_with(clicks=0,delta=-60,horizontal=False,smooth=False)
+        p.apply(dict(op="scroll",seq=2,gesture=0,x=.5,y=.5,delta=240,horizontal=True))
+        engine.scroll.assert_called_with(clicks=0,delta=240,horizontal=True,smooth=False)
+        engine.scroll.reset_mock()
+        for seq, extra in [(3, dict(delta=0)), (4, dict(delta=900)), (5, dict(amount=0)), (6, dict(amount=20))]:
+            p.apply(dict(op="scroll",seq=seq,gesture=0,x=.5,y=.5,**extra))
+        engine.scroll.assert_not_called()
 
     def test_chords_are_atomic_scoped_and_validated(self):
         engine = Mock()
@@ -784,6 +799,158 @@ class DesktopStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(session.clipboard_task)
         session.end()
 
+    async def test_clipboard_push_and_chunked_file_transfer(self):
+        import hashlib
+        from urllib.parse import quote
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from app.core import remote_media
+
+        temp_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        sample_file = temp_dir / "report.txt"
+        sample_file.write_bytes(b"hello-from-pc-" * 200)
+        recv_dir = temp_dir / "recv"
+        recv_dir.mkdir()
+
+        access = DesktopAccess()
+        code = access.enable(keyboard=True, direct=True, shortcuts=True, clipboard=True)
+        p_nonce = access.challenge()
+        client_id = "c" * 64
+        access.pair(p_nonce, client_id, signature(code, p_nonce, "pair", client_id))
+        key = signature(code, p_nonce, "device", client_id)
+
+        self.enterContext(patch.object(remote, "access", access))
+        self.enterContext(patch.object(remote_media, "access", access))
+        self.enterContext(patch.object(remote.db, "get_global_config", return_value=SimpleNamespace(mobile_pin="123456")))
+        self.enterContext(patch.object(remote, "_receive_dir", return_value=recv_dir))
+        self.enterContext(patch.object(remote_media, "interactive_desktop", return_value=True))
+        user = self.enterContext(patch.object(remote_media, "user32"))
+        user.GetClipboardSequenceNumber.return_value = 42
+        set_text = self.enterContext(patch.object(remote_media, "set_clipboard_text", return_value=True))
+        set_files = self.enterContext(patch.object(remote_media, "set_clipboard_files", return_value=True))
+        self.enterContext(patch("app.core.remote_text.is_remote_desktop_foreground", return_value=False))
+        self.enterContext(patch("app.core.remote_text.time.sleep"))
+
+        session = self.make_session()
+        session.key = key
+        session.pointer.keyboard = True
+        session.pointer.shortcuts = True
+        session.clipboard = True
+        session.pointer.engine._send_vk_scancode.return_value = True
+        access.session = session
+
+        app = FastAPI()
+        app.include_router(remote.router)
+        headers = {"X-AutoForge-Pin": "123456"}
+        with TestClient(app) as client:
+            # 1. Phone -> PC multiline clipboard push + instant Ctrl+V
+            body_text = "验证码 987654\n第二行内容"
+            digest = hashlib.sha256(body_text.encode("utf-8")).hexdigest()
+            proof = signature(key, session.nonce, "clipboard-push", "1", "1", digest)
+            res = client.post("/api/remote/clipboard/push", headers=headers, json={
+                "nonce": session.nonce, "proof": proof, "text": body_text, "seq": 1, "paste": True,
+            })
+            self.assertEqual(res.status_code, 200, res.text)
+            self.assertTrue(res.json()["pasted"])
+            self.assertEqual(session.clipboard_own_seq, 42)
+            set_text.assert_called_once_with(body_text)
+            # Replay must be rejected
+            self.assertEqual(client.post("/api/remote/clipboard/push", headers=headers, json={
+                "nonce": session.nonce, "proof": proof, "text": body_text, "seq": 1, "paste": True,
+            }).status_code, 409)
+
+            # 2. PC -> Phone copied file chunked download
+            fid = "0123456789abcdef"
+            session.clipboard_files[fid] = {
+                "id": fid, "path": str(sample_file), "name": "report.txt",
+                "size": sample_file.stat().st_size, "version": 42,
+            }
+            dl_proof = signature(key, session.nonce, "clipboard-download", fid, "42", "0")
+            dl = client.post("/api/remote/clipboard/download", headers=headers, json={
+                "nonce": session.nonce, "proof": dl_proof, "item_id": fid, "version": 42, "offset": 0, "length": 10000,
+            })
+            self.assertEqual(dl.status_code, 200)
+            self.assertEqual(dl.content, sample_file.read_bytes())
+            # Unknown file id must be rejected
+            bad_proof = signature(key, session.nonce, "clipboard-download", "fedcba9876543210", "42", "0")
+            self.assertEqual(client.post("/api/remote/clipboard/download", headers=headers, json={
+                "nonce": session.nonce, "proof": bad_proof, "item_id": "fedcba9876543210", "version": 42, "offset": 0,
+            }).status_code, 404)
+
+            # 3. Phone -> PC chunked upload + CF_HDROP clipboard finalize + sanitization
+            part1, part2 = b"phone-file-", b"payload-ok"
+            uid = "upload123456"
+            for offset, chunk, done in [(0, part1, "0"), (len(part1), part2, "1")]:
+                c_digest = hashlib.sha256(chunk).hexdigest()
+                u_proof = signature(key, session.nonce, "file-upload", uid, str(offset), c_digest)
+                up = client.post("/api/remote/files/upload", headers={
+                    **headers,
+                    "Content-Type": "application/octet-stream",
+                    "X-Remote-Nonce": session.nonce,
+                    "X-Remote-Proof": u_proof,
+                    "X-Upload-Id": uid,
+                    "X-File-Name": quote("../../photo:test.jpg"),
+                    "X-Upload-Offset": str(offset),
+                    "X-Upload-Total": str(len(part1) + len(part2)),
+                    "X-Upload-Done": done,
+                }, content=chunk)
+                self.assertEqual(up.status_code, 200, up.text)
+            fin_proof = signature(key, session.nonce, "file-finalize", uid, "1")
+            fin = client.post("/api/remote/files/finalize", headers=headers, json={
+                "nonce": session.nonce, "proof": fin_proof, "upload_ids": [uid], "copy_to_clipboard": True, "paste": True,
+            })
+            self.assertEqual(fin.status_code, 200, fin.text)
+            saved_name = fin.json()["files"][0]["name"]
+            self.assertEqual(saved_name, "photo_test.jpg")
+            self.assertEqual((recv_dir / saved_name).read_bytes(), part1 + part2)
+            set_files.assert_called_once_with([str(recv_dir / saved_name)])
+            self.assertTrue(fin.json()["pasted"])
+
+            # 4. Multi-monitor switching updates screen origin and pointer mapping
+            session.monitors = [
+                {"left": 0, "top": 0, "width": 1920, "height": 1080, "primary": True},
+                {"left": 1920, "top": 0, "width": 1280, "height": 720, "primary": False},
+            ]
+            mon_proof = signature(key, session.nonce, "monitor", "1")
+            mon = client.post("/api/remote/monitor", headers=headers, json={
+                "nonce": session.nonce, "proof": mon_proof, "index": 1,
+            })
+            self.assertEqual(mon.status_code, 200, mon.text)
+            self.assertEqual(session.screen.origin, (1920, 0))
+            session.pointer.apply(dict(op="position", seq=10, gesture=0, x=.5, y=.5))
+            self.assertEqual(session.pointer.engine.move_to.call_args.args, (1920 + round(.5 * 1279), round(.5 * 719)))
+
+            # 5. Window listing & focus switcher
+            fake_wins = [
+                {"hwnd": 101, "title": "Chrome - 控制台", "class_name": "Chrome_WidgetWin_1",
+                 "process": "chrome.exe", "minimized": False, "foreground": True},
+                {"hwnd": 202, "title": "微信", "class_name": "WeChatMainWndForPC",
+                 "process": "WeChat.exe", "minimized": True, "foreground": False},
+                {"hwnd": 303, "title": "Program Manager", "class_name": "Progman",
+                 "process": "explorer.exe", "minimized": False, "foreground": False},
+            ]
+            with patch("app.core.window_engine.list_windows", return_value=fake_wins), \
+                    patch("app.core.window_engine.activate_window", return_value=fake_wins[1]) as act:
+                w_proof = signature(key, session.nonce, "windows")
+                w_res = client.post("/api/remote/windows", headers=headers, json={
+                    "nonce": session.nonce, "proof": w_proof,
+                })
+                self.assertEqual(w_res.status_code, 200)
+                self.assertEqual([w["hwnd"] for w in w_res.json()["windows"]], [101, 202])
+
+                f_proof = signature(key, session.nonce, "window-focus", "202", "0")
+                f_res = client.post("/api/remote/windows/focus", headers=headers, json={
+                    "nonce": session.nonce, "proof": f_proof, "hwnd": 202, "show_desktop": False,
+                })
+                self.assertEqual(f_res.status_code, 200)
+                act.assert_called_once()
+                # Unknown hwnd is rejected
+                bad_f = signature(key, session.nonce, "window-focus", "999", "0")
+                self.assertEqual(client.post("/api/remote/windows/focus", headers=headers, json={
+                    "nonce": session.nonce, "proof": bad_f, "hwnd": 999, "show_desktop": False,
+                }).status_code, 404)
+        session.end()
+
     async def test_close_while_pacing_never_starts_another_capture(self):
         import asyncio
         from app.core import remote_stream
@@ -922,6 +1089,118 @@ class DesktopStreamTests(unittest.IsolatedAsyncioTestCase):
         stream._refresh = 0
         self.assertEqual(await read(), (7, True))
         self.assertEqual(session.screen.read.call_count, 7)
+
+    async def test_resolution_change_resyncs_without_ending_session(self):
+        from app.core import remote_media, remote_stream
+        self.enterContext(patch.object(remote_media.access, "valid", return_value=True))
+        self.enterContext(patch.object(remote_media, "interactive_desktop", return_value=True))
+        session = self.make_session()
+        size_box = [(100, 100)]
+        self.enterContext(patch.object(remote_media, "desktop_size", side_effect=lambda: size_box[0]))
+        session.heartbeat = time.monotonic()
+        session.stream = remote_stream.DesktopStream(session)
+        session.stream._fingerprint = ("old",)
+        size_box[0] = (1920, 1080)
+        tick = session.sample()["tick"]
+        session.receive(dict(op="alive", tick=tick), False)
+        self.assertFalse(session.closed.is_set())
+        self.assertEqual(session.size, (1920, 1080))
+        self.assertIsNone(session.stream._fingerprint)
+        session.end()
+
+    async def test_free_tier_relay_floor_downgrades_gracefully_without_disconnect(self):
+        import asyncio
+        import json
+        import numpy as np
+        from app.core import remote_stream
+        from app.core.relay_client import relay_client
+
+        pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        session = Mock(key="a"*64, nonce="b"*32, idle=False, pool=None, loop=asyncio.get_running_loop())
+        session.track.profile = "clear"
+        session.closed.is_set.return_value = False
+        session.sample.return_value = {"tick": 100}
+        session.screen.read.return_value.to_ndarray.return_value = pixels[:720, :1280]
+        self.enterContext(patch.object(remote_stream.access, "valid", return_value=True))
+        self.enterContext(patch.object(relay_client, "relay_floor", return_value=True))
+        stream = remote_stream.DesktopStream(session)
+        packet = await stream.frame()
+        raw = stream.video.decrypt(packet[:12], packet[12:], None)
+        meta = json.loads(raw.split(b"\n", 1)[0])
+        self.assertTrue(meta.get("floor"))
+        self.assertEqual(session.screen.read.call_args.args[1], 720)
+
+
+class ApprovalRemoteTakeoverTests(unittest.TestCase):
+    def test_claim_remote_accepts_approval_takeover_and_resumes_on_resolve(self):
+        import threading
+        from app.core.approval_engine import ApprovalManager
+        from app.models import ApprovalResolveRequest
+
+        r = WorkflowRunner()
+        h = ActiveRunHandle("run_apr", "wf1", "滑块验证流程")
+        r._active_runs["run_apr"] = h
+        r._desktop_run_id = "run_apr"
+
+        mgr = ApprovalManager()
+        connected = {"active": False}
+        created_id = {"id": ""}
+        released = Mock()
+
+        def on_created(rec):
+            created_id["id"] = rec["id"]
+            h.approval_takeover = {
+                "id": rec["id"],
+                "title": rec["title"],
+                "prompt": rec.get("prompt", ""),
+                "approval_type": "remote_takeover",
+            }
+
+        result_holder = {}
+
+        def worker():
+            result_holder["res"] = mgr.request_approval(
+                run_id="run_apr",
+                workflow_id="wf1",
+                workflow_name="滑块验证流程",
+                title="请拖动滑块验证",
+                prompt="滑块完成后点击继续",
+                approval_type="remote_takeover",
+                capture_mode="none",
+                timeout_sec=5,
+                on_created=on_created,
+                takeover_active=lambda: r.is_remote_connected_for("run_apr"),
+            )
+
+        t = threading.Thread(target=worker, daemon=True)
+        t.start()
+        for _ in range(50):
+            if created_id["id"]:
+                break
+            time.sleep(0.02)
+        aid = created_id["id"]
+        self.assertTrue(aid)
+
+        # Wrong ticket must be rejected
+        with self.assertRaises(RuntimeError):
+            r.claim_remote("run_apr", "wrong-ticket", released, direct=False)
+
+        # Matching approval ticket is allowed even when direct=False
+        r.claim_remote("run_apr", aid, released, direct=False)
+        self.assertTrue(r.is_remote_connected_for("run_apr"))
+        connected["active"] = True
+
+        # Releasing and resolving wakes the waiting step cleanly
+        r.release_remote(released)
+        self.assertFalse(r.is_remote_connected_for("run_apr"))
+        mgr.resolve_approval(
+            aid,
+            ApprovalResolveRequest(approved=True, text="remote_takeover_done", extra_vars={"taken_over": True}),
+        )
+        t.join(timeout=3.0)
+        self.assertFalse(t.is_alive())
+        self.assertTrue(result_holder["res"]["approved"])
+        self.assertTrue(result_holder["res"]["extra_vars"]["taken_over"])
 
 
 if __name__ == "__main__":

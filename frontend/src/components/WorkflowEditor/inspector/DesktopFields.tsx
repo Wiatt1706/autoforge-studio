@@ -17,53 +17,84 @@ export function DesktopFields({
         <div className="space-y-3">
           <button onClick={() => handlePickPoint('coord')} disabled={!!busyTool} className="w-full af-btn-primary py-2 text-xs">
             {busyTool === 'coord' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Crosshair className="w-4 h-4" />}
-            屏幕十字准星取点（同时捕获窗口与相对坐标）
+            屏幕取点
           </button>
-          <div className="flex flex-wrap gap-3 text-xs text-[#3f3f46]">
-            <label className="flex items-center gap-1.5 cursor-pointer">
-              <input type="checkbox" checked={!!p.relative_to_window} onChange={(e) => updateParams({ relative_to_window: e.target.checked, ...(e.target.checked ? { relative_to_card: false } : {}) })} />
-              相对窗口坐标
-            </label>
-            {step.type === 'mouse_click' && (
-              <label className="flex items-center gap-1.5 cursor-pointer text-[#15803d] font-medium">
-                <input type="checkbox" checked={!!p.relative_to_card} onChange={(e) => updateParams({ relative_to_card: e.target.checked, ...(e.target.checked ? { relative_to_window: false } : {}) })} />
-                相对当前循环卡片偏移（卡片内多处填值/点击）
-              </label>
-            )}
+          <div className="px-3 py-2 rounded-xl bg-[#f8fafd] border border-[#e6ebf2] text-xs text-[#334155] flex items-center justify-between gap-2">
+            <span className="truncate">
+              {p.relative_to_card && step.type === 'mouse_click'
+                ? `卡片偏移 Δ(${p.card_offset_x ?? 0}, ${p.card_offset_y ?? 0})`
+                : p.relative_to_window
+                ? `窗口相对 (${p.rel_x ?? 0}, ${p.rel_y ?? 0})${p.window_title ? ` · ${p.window_title}` : ''}`
+                : `屏幕坐标 (${p.x ?? 0}, ${p.y ?? 0})`}
+            </span>
           </div>
-          {p.relative_to_card && step.type === 'mouse_click' ? (
-            <div className="p-2.5 rounded-xl bg-[#f0fdf4] border border-[#bbf7d0] space-y-2">
-              <div className="text-[11px] text-[#166534]">运行时会自动加到当前循环卡片的锚点坐标 (card_x, card_y) 上，滚屏与不等高卡片也精准命中。</div>
+          {step.type === 'mouse_click' && (
+            <div className="flex gap-1 rounded-xl bg-slate-100 p-1">
+              {[
+                { key: 'left1', label: '左键单击', button: 'left', clicks: 1 },
+                { key: 'left2', label: '左键双击', button: 'left', clicks: 2 },
+                { key: 'right1', label: '右键单击', button: 'right', clicks: 1 },
+              ].map((preset) => {
+                const active = (p.button || 'left') === preset.button && Number(p.clicks ?? 1) === preset.clicks
+                return (
+                  <button
+                    key={preset.key}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => updateParams({ button: preset.button, clicks: preset.clicks })}
+                    className="flex-1 rounded-lg py-1.5 text-xs text-slate-600 hover:text-blue-700 aria-pressed:bg-white aria-pressed:text-blue-700 aria-pressed:shadow-xs transition"
+                  >
+                    {preset.label}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+          <details className="af-fold space-y-2.5">
+            <summary>坐标与定位微调（高级）</summary>
+            <div className="flex flex-wrap gap-3 text-xs text-[#3f3f46]">
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input type="checkbox" checked={!!p.relative_to_window} onChange={(e) => updateParams({ relative_to_window: e.target.checked, ...(e.target.checked ? { relative_to_card: false } : {}) })} />
+                相对窗口坐标
+              </label>
+              {step.type === 'mouse_click' && (
+                <label className="flex items-center gap-1.5 cursor-pointer text-[#15803d] font-medium">
+                  <input type="checkbox" checked={!!p.relative_to_card} onChange={(e) => updateParams({ relative_to_card: e.target.checked, ...(e.target.checked ? { relative_to_window: false } : {}) })} />
+                  相对当前循环卡片偏移
+                </label>
+              )}
+            </div>
+            {p.relative_to_card && step.type === 'mouse_click' ? (
               <div className="grid grid-cols-2 gap-2">
                 {form.number('card_offset_x', '卡片偏移 ΔX', 0)}
                 {form.number('card_offset_y', '卡片偏移 ΔY', 0)}
               </div>
-            </div>
-          ) : p.relative_to_window ? (
-            <>
-              {renderWindowPicker('window_title', '基准窗口标题')}
+            ) : p.relative_to_window ? (
+              <>
+                {renderWindowPicker('window_title', '基准窗口标题')}
+                <div className="grid grid-cols-2 gap-2">
+                  {form.number('rel_x', '相对 X', 0, { className: "af-input font-mono" })}
+                  {form.number('rel_y', '相对 Y', 0, { className: "af-input font-mono" })}
+                </div>
+              </>
+            ) : (
               <div className="grid grid-cols-2 gap-2">
-                {form.number('rel_x', '相对 X', 0, { className: "af-input font-mono" })}
-                {form.number('rel_y', '相对 Y', 0, { className: "af-input font-mono" })}
+                {form.number('x', '屏幕 X', 0, { className: "af-input font-mono" })}
+                {form.number('y', '屏幕 Y', 0, { className: "af-input font-mono" })}
               </div>
-            </>
-          ) : (
-            <div className="grid grid-cols-2 gap-2">
-              {form.number('x', '屏幕 X', 0, { className: "af-input font-mono" })}
-              {form.number('y', '屏幕 Y', 0, { className: "af-input font-mono" })}
-            </div>
-          )}
-          {step.type === 'mouse_click' && (
-            <div className="grid grid-cols-3 gap-2">
-              {form.select('button', '按键', 'left', [
-                { value: 'left', label: '左键' },
-                { value: 'right', label: '右键' },
-                { value: 'middle', label: '中键' },
-              ])}
-              {form.number('clicks', '次数', 1, { min: 1, max: 5, className: "af-input font-mono" })}
-              {form.number('jitter_px', '抖动(px)', 0, { min: 0, max: 30, className: "af-input font-mono" })}
-            </div>
-          )}
+            )}
+            {step.type === 'mouse_click' && (
+              <div className="grid grid-cols-3 gap-2">
+                {form.select('button', '按键', 'left', [
+                  { value: 'left', label: '左键' },
+                  { value: 'right', label: '右键' },
+                  { value: 'middle', label: '中键' },
+                ])}
+                {form.number('clicks', '次数', 1, { min: 1, max: 5, className: "af-input font-mono" })}
+                {form.number('jitter_px', '抖动(px)', 0, { min: 0, max: 30, className: "af-input font-mono" })}
+              </div>
+            )}
+          </details>
         </div>
       )}
 
@@ -213,45 +244,67 @@ export function DesktopFields({
 
       {(step.type === 'uia_click' || step.type === 'uia_set_text' || step.type === 'uia_get_text') && (
         <div className="space-y-3">
-          <button onClick={() => handlePickPoint('uia')} disabled={!!busyTool} className="w-full af-btn-primary py-2 text-xs"><Crosshair className="w-4 h-4" /> 点击桌面控件自动拾取 UIA 属性</button>
-          {renderWindowPicker('window_title', '所属窗口标题')}
-          <div className="grid grid-cols-2 gap-2">
-            {form.text('control_name', '控件名称 Name')}
-            {form.text('automation_id', 'AutomationId')}
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            {form.text('control_type', '控件类型')}
-            {form.number('timeout_sec', '超时（秒）', 5, { className: "af-input font-mono" })}
-          </div>
+          <button onClick={() => handlePickPoint('uia')} disabled={!!busyTool} className="w-full af-btn-primary py-2 text-xs"><Crosshair className="w-4 h-4" /> 拾取桌面控件</button>
+          {(p.control_name || p.automation_id || p.window_title) && (
+            <div className="px-3 py-2 rounded-xl bg-[#f8fafd] border border-[#e6ebf2] text-xs text-[#334155] space-y-0.5">
+              <div className="font-medium truncate">{p.control_name || p.automation_id || '已绑定控件'}</div>
+              {p.window_title && <div className="text-[11px] text-[#64748b] truncate">窗口：{p.window_title}</div>}
+            </div>
+          )}
           {step.type === 'uia_set_text' && <div><label className="af-label">写入文本</label><textarea rows={3} className="af-input font-mono text-xs" value={p.text ?? ''} onChange={(e) => updateParam('text', e.target.value)} /></div>}
           {step.type === 'uia_get_text' && form.text('save_to', '保存到变量', 'ctrl_text', { className: "af-input font-mono" })}
+          <details className="af-fold space-y-2.5">
+            <summary>控件属性与超时（高级）</summary>
+            {renderWindowPicker('window_title', '所属窗口标题')}
+            <div className="grid grid-cols-2 gap-2">
+              {form.text('control_name', '控件名称 Name')}
+              {form.text('automation_id', 'AutomationId')}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {form.text('control_type', '控件类型')}
+              {form.number('timeout_sec', '超时（秒）', 5, { className: "af-input font-mono" })}
+            </div>
+          </details>
         </div>
       )}
 
       {(step.type === 'image_click' || step.type === 'image_wait') && (
         <div className="space-y-3">
-          <button onClick={() => handleCropTemplate(true)} disabled={!!busyTool} className="w-full af-btn-primary py-2 text-xs"><Crop className="w-4 h-4" /> 框选屏幕区域保存为找图模板</button>
+          <button onClick={() => handleCropTemplate(true)} disabled={!!busyTool} className="w-full af-btn-primary py-2 text-xs"><Crop className="w-4 h-4" /> 框选屏幕图像作为目标</button>
           <div>
-            <label className="af-label">选择模板图像</label>
+            <label className="af-label">目标图像模板</label>
             {form.select('template', null, '', [
               { value: '', label: '-- 请选择或框选新建模板 --' },
               ...templates.map((t) => ({ value: t.filename, label: `${t.name} (${t.width}×${t.height})` })),
             ])}
             {p.template && <div className="mt-2 p-2 bg-[#f4f5f7] rounded-xl flex justify-center"><img src={`/media/templates/${p.template}`} alt="template" className="max-h-24 object-contain rounded" /></div>}
           </div>
-          <div className="grid grid-cols-2 gap-2">
-            {form.number('confidence', '相似度', 0.82, { step: "0.02", min: 0.4, max: 0.99, className: "af-input font-mono" })}
-            {form.number('timeout_sec', '超时（秒）', 8, { className: "af-input font-mono" })}
-          </div>
-          {renderWindowPicker('window_title', '限定窗口（留空全屏）')}
+          <details className="af-fold space-y-2.5">
+            <summary>相似度、超时与窗口（高级）· 相似度 {p.confidence ?? 0.82}</summary>
+            <div className="grid grid-cols-2 gap-2">
+              {form.number('confidence', '相似度', 0.82, { step: "0.02", min: 0.4, max: 0.99, className: "af-input font-mono" })}
+              {form.number('timeout_sec', '超时（秒）', 8, { className: "af-input font-mono" })}
+            </div>
+            {renderWindowPicker('window_title', '限定窗口（留空全屏）')}
+          </details>
         </div>
       )}
 
       {(step.type === 'ocr_click' || step.type === 'ocr_read') && (
         <div className="space-y-3">
-          {step.type === 'ocr_click' && (
-            <>
-              {form.text('query', '查找并点击的屏幕文字', '', { className: "af-input" })}
+          {step.type === 'ocr_click' && form.text('query', '查找并点击的屏幕文字', '', { className: "af-input", placeholder: "输入屏幕上显示的文字" })}
+          {step.type === 'ocr_read' && (
+            <div className="space-y-2.5">
+              <button type="button" onClick={() => handleCropTemplate(false)} disabled={!!busyTool} className="af-btn-secondary w-full text-xs">
+                <Crop className="w-3.5 h-3.5 text-[#d97706]" />
+                {p.region ? `重选识别区域 (${p.region.width}×${p.region.height})` : '框选识别区域（默认全屏）'}
+              </button>
+              {form.text('save_to', '识别文字存入变量', 'screen_text', { className: "af-input font-mono" })}
+            </div>
+          )}
+          <details className="af-fold space-y-2.5">
+            <summary>识别范围与匹配规则（高级）</summary>
+            {step.type === 'ocr_click' && (
               <div className="grid grid-cols-2 gap-2">
                 {form.number('timeout_sec', '超时（秒）', 8, { className: "af-input font-mono" })}
                 <div className="flex items-end gap-3 pb-1.5 text-xs text-[#3f3f46]">
@@ -259,29 +312,13 @@ export function DesktopFields({
                   <label className="flex items-center gap-1">{form.checkbox('use_regex')} 正则</label>
                 </div>
               </div>
-            </>
-          )}
-          {renderWindowPicker('window_title', '限定窗口（留空全屏）')}
-          {step.type === 'ocr_read' && (
-            <div className="space-y-2.5">
-              <div className="af-subcard p-2.5 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] text-[#3f3f46] font-medium">巡检识别区域（可选，留空识别整个窗口/全屏）</span>
-                  {p.region && (
-                    <button type="button" onClick={() => updateParam('region', null)} className="text-[10.5px] text-[#71717a] hover:text-[#dc2626]">
-                      清除框选
-                    </button>
-                  )}
-                </div>
-                <button type="button" onClick={() => handleCropTemplate(false)} disabled={!!busyTool} className="af-btn-secondary w-full text-xs">
-                  <Crop className="w-3.5 h-3.5 text-[#d97706]" />
-                  {p.region ? `重选区域 (${p.region.left},${p.region.top} · ${p.region.width}×${p.region.height})` : '✂ 框选局部巡检区域'}
-                </button>
-              </div>
-              {form.text('save_to', '识别文字存入变量', 'screen_text', { className: "af-input font-mono" })}
-              <CleanFields p={p} updateParam={updateParam} clipboard />
-            </div>
-          )}
+            )}
+            {renderWindowPicker('window_title', '限定窗口（留空全屏）')}
+            {step.type === 'ocr_read' && p.region && (
+              <button type="button" onClick={() => updateParam('region', null)} className="text-xs text-[#dc2626] hover:underline">清除区域框选</button>
+            )}
+            {step.type === 'ocr_read' && <CleanFields p={p} updateParam={updateParam} clipboard />}
+          </details>
         </div>
       )}
 

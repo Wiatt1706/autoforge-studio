@@ -5,6 +5,7 @@ import { api, type WorkflowPlan } from '../../api/client'
 import { editorContext, prepareEdit, resolveStepNames, type EditorChange } from './editorCommands'
 import type { WorkflowStep } from '../../types'
 import { Button } from '../ui/button'
+import { PopoverAnchor } from '@radix-ui/react-popover'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
 
 interface Editor {
@@ -17,6 +18,10 @@ interface Props {
   editor?: Editor
   target?: string
   mobile?: boolean
+  trigger?: React.ReactNode
+  launcher?: { anchor: React.RefObject<HTMLButtonElement>; open: boolean; setOpen: (value: boolean) => void }
+  align?: 'start' | 'center' | 'end'
+  side?: 'top' | 'right' | 'bottom' | 'left'
   onApply: (plan: WorkflowPlan, replace: boolean) => void | Promise<void>
 }
 
@@ -54,7 +59,7 @@ function Preview({ steps }: { steps: WorkflowStep[] }) {
   )
 }
 
-export function WorkflowAssistant({ target, mobile, editor, onApply }: Props) {
+export function WorkflowAssistant({ target, mobile, editor, trigger, launcher, align, side, onApply }: Props) {
   const [editing, setEditing] = useState(!!editor?.steps.length)
   const [pending, setPending] = useState<EditorChange>()
   const [reply, setReply] = useState('')
@@ -63,7 +68,9 @@ export function WorkflowAssistant({ target, mobile, editor, onApply }: Props) {
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const transcript = useRef<HTMLDivElement>(null)
   const inEditor = editing && !!editor
-  const [open, setOpen] = useState(false)
+  const [localOpen, setLocalOpen] = useState(false)
+  const open = launcher?.open ?? localOpen
+  const setOpen = launcher?.setOpen ?? setLocalOpen
   const [input, setInput] = useState('')
   const [request, setRequest] = useState('')
   const [question, setQuestion] = useState('')
@@ -179,12 +186,17 @@ export function WorkflowAssistant({ target, mobile, editor, onApply }: Props) {
 
   return (
     <Popover open={open} onOpenChange={changeOpen}>
-      <PopoverTrigger asChild>
-        <Button size="sm" variant="tonalBlue" className={mobile ? 'w-full h-11' : ''}>
-          <Sparkles size={14} />{mobile ? tr('让工作站生成流程', 'Create with AI') : tr('AI 编排', 'AI assistant')}
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent align={mobile ? 'center' : 'start'}
+      {launcher ? <PopoverAnchor virtualRef={launcher.anchor}/> : <PopoverTrigger asChild>
+        {trigger || (
+          <Button size="sm" variant="tonalBlue" className={mobile ? 'w-full h-11' : ''}>
+            <Sparkles size={14} />{mobile ? tr('让工作站生成流程', 'Create with AI') : tr('AI 编排', 'AI assistant')}
+          </Button>
+        )}
+      </PopoverTrigger>}
+      <PopoverContent onCloseAutoFocus={launcher ? e => {
+        e.preventDefault()
+        launcher.anchor.current?.focus()
+      } : undefined} align={align ?? (mobile ? 'center' : 'start')} side={side}
         className="w-[380px] max-w-[94vw] max-h-[min(78dvh,var(--radix-popover-content-available-height))] overflow-auto p-4 text-xs space-y-3">
         <div className="flex items-center gap-2">
           <strong className="text-sm">{tr('流程助手', 'Workflow assistant')}</strong>

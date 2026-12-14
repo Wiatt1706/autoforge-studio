@@ -33,7 +33,7 @@ export function DesktopShare({initial,close,settings,refresh,test}:Props) {
   const [share,setShare]=useState<ShareStatus>()
   const [direct,setDirect]=useState(true)
   const [keyboard,setKeyboard]=useState(true)
-  const [clipboard,setClipboard]=useState(false)
+  const [clipboard,setClipboard]=useState(true)
   const [working,setWorking]=useState('')
   const [error,setError]=useState('')
   const [syncError,setSyncError]=useState('')
@@ -183,8 +183,8 @@ export function DesktopShare({initial,close,settings,refresh,test}:Props) {
                   hint={paired && share?.keyboard && !share.shortcuts ? t('原授权仅支持文字和基础按键','Basic keys only') :
                     t('文字和 Win、Ctrl、Shift、Alt 组合键','Text and Win, Ctrl, Shift, Alt shortcuts')}
                   on={locked?!!share?.keyboard:keyboard} change={v=>paired?perform('permissions',{keyboard:v,direct:!!share?.direct}):setKeyboard(v)} locked={pending || live || !!working}/>
-                <Permission icon={ClipboardCopy} title={t('读取电脑剪贴板','Read PC clipboard')}
-                  hint={t('远控期间可将电脑复制的文字同步到手机','Share copied text with the phone during remote control')}
+                <Permission icon={ClipboardCopy} title={t('剪贴板与文件互传','Clipboard & file transfer')}
+                  hint={t('远控期间自动双向同步文字，并支持图片和文件互传','Sync copied text and transfer images or files during remote control')}
                   on={locked?!!share?.clipboard:clipboard} change={v=>paired?perform('permissions',{
                     keyboard:!!share?.keyboard,direct:!!share?.direct,shortcuts:!!share?.shortcuts,clipboard:v
                   }):setClipboard(v)} locked={pending || live || !!working}/>

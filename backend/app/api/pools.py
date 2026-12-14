@@ -3,7 +3,7 @@ import csv
 import io
 import json
 from fastapi import Body
-from typing import Any
+from typing import Any, Literal
 from fastapi import APIRouter, HTTPException
 
 from app.core.runner import broadcaster
@@ -84,8 +84,9 @@ def list_pools():
 
 
 @router.get("/{pool_id}")
-def get_pool(pool_id: str):
-    p = db.get_pool(pool_id, include_items=True)
+def get_pool(pool_id: str, page: int | None = None, query: str = "",
+             status: Literal["", "available", "consumed"] = ""):
+    p = db.get_pool(pool_id, page=page, query=query, status=status)
     if not p:
         raise HTTPException(status_code=404, detail="配置数据池不存在")
     return p
@@ -104,8 +105,8 @@ def create_pool(data: DataPoolCreate):
 
 
 @router.put("/{pool_id}")
-def update_pool(pool_id: str, data: DataPoolUpdate):
-    pool = db.update_pool(pool_id, data)
+def update_pool(pool_id: str, data: DataPoolUpdate, summary: bool = False):
+    pool = db.update_pool(pool_id, data, summary=summary)
     if not pool:
         raise HTTPException(status_code=404, detail="配置数据池不存在")
     broadcaster.emit("pool_updated", {"pool_id": pool["id"], "name": pool["name"]})
@@ -151,10 +152,34 @@ def reset_pool(pool_id: str, summary: bool = False):
 
 
 @router.post("/{pool_id}/clear-consumed")
-def clear_consumed(pool_id: str):
-    pool = db.clear_consumed_items(pool_id)
+def clear_consumed(pool_id: str, summary: bool = False):
+    pool = db.clear_consumed_items(pool_id, summary=summary)
     broadcaster.emit("pool_updated", {"pool_id": pool_id})
     return pool
+
+
+@router.put("/{pool_id}/items/{item_id}")
+def edit_item(pool_id: str, item_id: str, previous: str = Body(), value: Any = Body()):
+    if value is None or (isinstance(value, str) and not value.strip()):
+        raise HTTPException(422, "记录不能为空")
+    try:
+        changed = db.edit_pool_item(pool_id, item_id, previous, value)
+    except ValueError as exc:
+        raise HTTPException(422, "数据格式无效") from exc
+    if not changed:
+        raise HTTPException(409, "记录已变更或已取用，请刷新后重试 / Record changed or consumed. Refresh and retry.")
+    broadcaster.emit("pool_updated", {"pool_id": pool_id})
+    return {"ok": True}
+
+
+@router.post("/{pool_id}/delete-items")
+def delete_items(pool_id: str, item_ids: list[str] = Body(embed=True, min_length=1, max_length=50)):
+    try:
+        db.delete_pool_items(pool_id, item_ids)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    broadcaster.emit("pool_updated", {"pool_id": pool_id})
+    return {"deleted": len(item_ids)}
 
 
 @router.delete("/items/{item_id}")

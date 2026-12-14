@@ -2,25 +2,32 @@ import { t as tr } from '../../locale'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowUpRight,
-  BookOpenCheck,
+  Blocks,
+  Check,
+  ChevronDown,
   ChevronsDownUp,
   ChevronsUpDown,
-  CircleDot,
-  Code2,
+  GitBranch,
   GripVertical,
   Layers,
   Plus,
+  Power,
   Redo2,
+  Repeat,
+  RotateCcw,
   RotateCw,
   Search,
+  Trash2,
   Undo2,
   X,
 } from 'lucide-react'
 import type { DiagnosticIssue, StepExecState, Workflow, WorkflowStep } from '../../types'
 import { Button } from '../ui/button'
+import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip'
 import { ActionPickerPopover } from './ActionPickerPopover'
-import { BranchCurveRail, FLOW_GUTTER_W, getRailIndent, getRailX } from './GitRailColumn'
+import { FlowRails, FLOW_GUTTER_W, getRailIndent } from './GitRailColumn'
+import { DRAG_THRESHOLD, scrollAtEdge, useMarquee } from './useMarquee'
 import { StepNodeCard, type StepFlowCallbacks } from './StepNodeCard'
 import {
   buildFlattenedFlowRows,
@@ -37,6 +44,17 @@ import {
 } from './stepTree'
 import { cn } from '../../lib/utils'
 
+export interface PackActions {
+  count: number
+  onSelectAll: () => void
+  onClear: () => void
+  onExtractComponent: () => void
+  onPack: (containerType: 'loop_list' | 'loop' | 'condition_if' | 'random_choice' | 'step_group') => void
+  onToggleEnabled: () => void
+  onDelete: () => void
+  onExit: () => void
+}
+
 interface StepFlowCanvasProps {
   collapsedIds: Set<string>
   setCollapsedIds: React.Dispatch<React.SetStateAction<Set<string>>>
@@ -51,14 +69,18 @@ interface StepFlowCanvasProps {
   diagnostics?: DiagnosticIssue[]
   packMode: boolean
   packIds: Set<string>
+  packActions?: PackActions
+  onTogglePackMode?: () => void
+  recordButton?: React.ReactNode
+  newlyRecordedIds?: Set<string>
+  totalStepCount?: number
+  hasRunStates?: boolean
+  onClearRunStates?: () => void
   canUndo: boolean
   canRedo: boolean
   isSplitView?: boolean
   onUndo: () => void
   onRedo: () => void
-  onStartRecording: () => void
-  onOpenBlueprints?: () => void
-  onSwitchToCode?: () => void
   callbacks: Omit<StepFlowCallbacks, 'onToggleCollapse' | 'onToggleExpandSubWorkflow'>
 }
 
@@ -100,23 +122,6 @@ interface DragSession {
   sourceByList: Map<string, number[]>
 }
 
-/** 指针移动超过该距离才判定为拖拽，保证点击/选择不受影响 */
-const DRAG_THRESHOLD = 4
-/** 距上下边缘多少像素内开始自动滚动 */
-const AUTO_SCROLL_EDGE = 72
-const AUTO_SCROLL_MAX = 22
-
-/** Dragging rows and drawing a selection use identical edge scrolling. */
-function scrollAtEdge(container: HTMLElement, cr: DOMRect, y: number) {
-  const top = cr.top + AUTO_SCROLL_EDGE
-  const bottom = cr.bottom - AUTO_SCROLL_EDGE
-  const distance = y < top ? y - top : y > bottom ? y - bottom : 0
-  if (!distance) return false
-  const ratio = Math.min(1, Math.abs(distance) / AUTO_SCROLL_EDGE)
-  const before = container.scrollTop
-  container.scrollTop += Math.sign(distance) * Math.max(2, Math.round(ratio * AUTO_SCROLL_MAX))
-  return container.scrollTop !== before
-}
 /** 悬停折叠容器多久后自动展开，方便把步骤拖进去 */
 const AUTO_EXPAND_DELAY = 550
 
@@ -136,14 +141,18 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
   diagnostics = [],
   packMode,
   packIds,
+  packActions,
+  onTogglePackMode,
+  recordButton,
+  newlyRecordedIds,
+  totalStepCount,
+  hasRunStates = false,
+  onClearRunStates,
   canUndo,
   canRedo,
   isSplitView = false,
   onUndo,
   onRedo,
-  onStartRecording,
-  onOpenBlueprints,
-  onSwitchToCode,
   callbacks,
 }) => {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null)
@@ -180,15 +189,7 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
     end: (commit: boolean, target: DropIndicator | null) => void
     schedule: () => void
   } | null>(null)
-  // 多选编排：画布框选（坐标统一使用内容坐标系，随滚动稳定；贴边自动滚动）
-  const [marqueeActive, setMarqueeActive] = useState(false)
-  /** 框选起点（内容坐标），滚动时保持不动 */
-  const marqueeAnchorRef = useRef<{ x: number; y: number } | null>(null)
-  const marqueeBoxRef = useRef<{ x0: number; y0: number; x1: number; y1: number } | null>(null)
-  const marqueeElRef = useRef<HTMLDivElement | null>(null)
-  const marqueePointerRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 })
-  const marqueeRafRef = useRef<number | null>(null)
-  const marqueeAdditiveRef = useRef(false)
+  const marquee = useMarquee(packMode, packIds, callbacks.onSetPackIds)
 
   const breakpointIds = useMemo(() => {
     const ids: string[] = []
@@ -361,6 +362,7 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
         return
       }
 
+      if (packMode) return
       if (e.key === 'F9') {
         const focused = target?.closest('.af-line')?.closest<HTMLElement>('[data-step-id]')
         const id = focused?.dataset.stepId || selectedStepId
@@ -784,148 +786,24 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
     }
   }, [])
 
-  /** 指针位置 -> 内容坐标系（以滚动容器可视区为原点，叠加当前滚动量，滚动时稳定） */
-  const toCanvasPoint = (clientX: number, clientY: number) => {
-    const container = scrollContainerRef.current
-    if (!container) return null
-    const cr = container.getBoundingClientRect()
-    const x = Math.min(Math.max(clientX - cr.left, 0), container.clientWidth)
-    const y = Math.min(Math.max(clientY - cr.top, 0), container.clientHeight)
-    return { x: x + container.scrollLeft, y: y + container.scrollTop }
-  }
-
-  /** 直接改选框 DOM，避免框选/自动滚动期间逐帧触发整棵流程重渲染 */
-  const applyMarqueeBox = (box: { x0: number; y0: number; x1: number; y1: number }) => {
-    marqueeBoxRef.current = box
-    const el = marqueeElRef.current
-    if (!el) return
-    el.style.left = `${Math.min(box.x0, box.x1)}px`
-    el.style.top = `${Math.min(box.y0, box.y1)}px`
-    el.style.width = `${Math.abs(box.x1 - box.x0)}px`
-    el.style.height = `${Math.abs(box.y1 - box.y0)}px`
-  }
-
-  /** 锚点固定 + 最新指针 + 当前滚动 重算选框：滚动时起点不会跟着视口漂移 */
-  const syncMarqueeBox = () => {
-    const anchor = marqueeAnchorRef.current
-    const p = toCanvasPoint(marqueePointerRef.current.x, marqueePointerRef.current.y)
-    if (!anchor || !p) return
-    applyMarqueeBox({ x0: anchor.x, y0: anchor.y, x1: p.x, y1: p.y })
-  }
-
-  const scheduleMarqueeFrame = () => {
-    if (marqueeRafRef.current !== null) return
-    marqueeRafRef.current = requestAnimationFrame(runMarqueeFrame)
-  }
-
-  const runMarqueeFrame = () => {
-    marqueeRafRef.current = null
-    const container = scrollContainerRef.current
-    if (!container || !marqueeAnchorRef.current) return
-    const cr = container.getBoundingClientRect()
-    const { y } = marqueePointerRef.current
-
-    const scrolled = scrollAtEdge(container, cr, y)
-
-    syncMarqueeBox()
-    // 仍在边缘且还能继续滚动时保持帧循环，选框随内容一起延伸
-    if (scrolled) scheduleMarqueeFrame()
-  }
-
-  // 画布按下：卡片上 = 准备拖拽（移动超过阈值才真正开始）；空白处 = 框选（仅多选编排模式）
+  // In multi-select, only the body of an already selected step starts a move.
+  // Its gutter always selects, so a gesture can start on a breakpoint or run across one.
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return
+    if (e.button !== 0 || !e.isPrimary || dragSessionRef.current) return
     const target = e.target as HTMLElement
-    // 按钮/输入框/断点圆点等交互元素不参与拖拽与框选
-    if (
-      target.closest(
-        'button, input, textarea, select, a, [role="button"], [contenteditable="true"], [data-no-drag]'
-      )
-    )
-      return
-    const rowEl = target.closest<HTMLElement>('[data-step-id]')
-    if (rowEl?.dataset.stepId && !rowEl.dataset.readonlySubwf) {
-      const id = rowEl.dataset.stepId
-      // 多选时拖动任一选中项 = 整体移动；拖动未选中项 = 只移动它
-      const ids =
-        packMode && packIds.has(id) ? [id, ...Array.from(packIds).filter((x) => x !== id)] : [id]
-      dragPendingRef.current = { ids, x: e.clientX, y: e.clientY }
-      pointerRef.current = { x: e.clientX, y: e.clientY }
+    const line = target.closest('[data-select-line]')
+    if (!line && target.closest('button, input, textarea, select, a, [role="button"], [contenteditable="true"], [data-no-drag]')) return
+    if (target.closest('[data-readonly-subwf], [data-no-marquee]')) return
+    const id = target.closest<HTMLElement>('[data-step-id]')?.dataset.stepId
+    if (packMode && (!id || !packIds.has(id) || line || target.closest('[data-rail-cell]') ||
+      e.shiftKey || e.ctrlKey || e.metaKey)) {
+      marquee.begin(e, id)
       return
     }
-    if (!packMode || !callbacks.onSetPackIds) return
-    if (target.closest('[data-step-id], [data-readonly-subwf], [data-no-marquee]')) return
-    const start = toCanvasPoint(e.clientX, e.clientY)
-    if (!start) return
-    marqueeAnchorRef.current = start
-    marqueePointerRef.current = { x: e.clientX, y: e.clientY }
-    marqueeAdditiveRef.current = e.ctrlKey || e.metaKey || e.shiftKey
-    setMarqueeActive(true)
-    applyMarqueeBox({ x0: start.x, y0: start.y, x1: start.x, y1: start.y })
-    e.currentTarget.setPointerCapture(e.pointerId)
-    e.preventDefault()
-  }
-
-  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!marqueeAnchorRef.current) return
-    marqueePointerRef.current = { x: e.clientX, y: e.clientY }
-    syncMarqueeBox()
-    const container = scrollContainerRef.current
-    if (!container) return
-    const cr = container.getBoundingClientRect()
-    // 贴边后启动自动滚动帧循环，即使指针不再移动也能持续延伸选框
-    if (e.clientY < cr.top + AUTO_SCROLL_EDGE || e.clientY > cr.bottom - AUTO_SCROLL_EDGE) {
-      scheduleMarqueeFrame()
-    }
-  }
-
-  const handleCanvasPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!marqueeAnchorRef.current) return
-    // 用最终指针位置与当前滚动量结算，保证自动滚动后选框仍然精确
-    marqueePointerRef.current = { x: e.clientX, y: e.clientY }
-    syncMarqueeBox()
-    const box = marqueeBoxRef.current
-    marqueeAnchorRef.current = null
-    marqueeBoxRef.current = null
-    setMarqueeActive(false)
-    if (marqueeRafRef.current !== null) {
-      cancelAnimationFrame(marqueeRafRef.current)
-      marqueeRafRef.current = null
-    }
-    const additive = marqueeAdditiveRef.current
-    const container = scrollContainerRef.current
-    if (!container || !box) return
-    const dx = Math.abs(box.x1 - box.x0)
-    const dy = Math.abs(box.y1 - box.y0)
-    if (dx < 4 && dy < 4) {
-      // 空白处单击：退出多选（按住 Ctrl/Shift 时保留）
-      if (!additive) callbacks.onSetPackIds?.([])
-      return
-    }
-    const cr = container.getBoundingClientRect()
-    const sx = container.scrollLeft
-    const sy = container.scrollTop
-    const left = Math.min(box.x0, box.x1)
-    const right = Math.max(box.x0, box.x1)
-    const top = Math.min(box.y0, box.y1)
-    const bottom = Math.max(box.y0, box.y1)
-    const picked: string[] = []
-    container.querySelectorAll<HTMLElement>('[data-step-id]').forEach((el) => {
-      const r = el.getBoundingClientRect()
-      const elLeft = r.left - cr.left + sx
-      const elRight = r.right - cr.left + sx
-      const elTop = r.top - cr.top + sy
-      const elBottom = r.bottom - cr.top + sy
-      if (elRight >= left && elLeft <= right && elBottom >= top && elTop <= bottom) {
-        const id = el.dataset.stepId
-        if (id) picked.push(id)
-      }
-    })
-    // 子流程预览卡片没有 data-step-id，天然不会被框选
-    const next = additive ? Array.from(new Set([...packIds, ...picked])) : picked
-    callbacks.onSetPackIds?.(next)
-    // 防止 pointerup 之后产生点击选中
-    if (picked.length > 0) e.stopPropagation()
+    if (!id) return
+    const ids = packMode ? [id, ...Array.from(packIds).filter(x => x !== id)] : [id]
+    dragPendingRef.current = { ids, x: e.clientX, y: e.clientY }
+    pointerRef.current = { x: e.clientX, y: e.clientY }
   }
 
   // 拖拽跟随浮标上的标题（抓手所在步骤）
@@ -936,126 +814,227 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
 
   return (
     <div className="flex-1 flex flex-col min-w-0 min-h-0 af-flow-canvas-bg">
-      {/* Sticky Single-Row Minimal Canvas Utility Strip */}
+      {/* Sticky Single-Row Minimal Canvas Step-Operations Strip (in-place switch for Multi-Select, zero vertical jump!) */}
       {workflow.steps.length > 0 && (
-        <div className="shrink-0 px-3.5 py-1.5 bg-white/90 backdrop-blur-md border-b border-[#e5e7ef] flex items-center justify-between gap-2 z-10">
-          <div className="flex items-center gap-1.5 min-w-0 flex-1">
-            <div className={cn('relative min-w-[76px]', isSplitView ? 'flex-1 max-w-[190px]' : 'flex-1 max-w-[240px]')}>
-              <Search className="w-3.5 h-3.5 text-[#94a3b8] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                value={searchQuery}
-                onChange={(e) => {
-                  setSearchQuery(e.target.value)
-                  setActiveMatchIdx(0)
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') {
-                    e.preventDefault()
-                    e.stopPropagation()
-                    e.nativeEvent.stopImmediatePropagation()
-                    setSearchQuery('')
-                    setActiveMatchIdx(0)
-                    e.currentTarget.blur()
-                    return
-                  }
-                  if (e.key === 'Enter' && matchCount > 0) {
-                    e.preventDefault()
-                    const dir = e.shiftKey ? -1 : 1
-                    setActiveMatchIdx((prev) => (prev + dir + matchCount) % matchCount)
-                  }
-                }}
-                placeholder={tr('筛选步骤 / 变量...', 'Find step or variable…')}
-                title="Enter 下一个命中 · Shift+Enter 上一个 · Esc 退出搜索"
-                className="w-full h-7 pl-8 pr-6 rounded-lg bg-[#f4f5f8] border border-transparent focus:border-[#2563eb]/45 focus:bg-white text-[11.5px] text-[#18181b] placeholder:text-[#94a3b8] focus:outline-none focus:ring-2 focus:ring-[#2563eb]/12 transition"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchQuery('')
-                    setActiveMatchIdx(0)
-                  }}
-                  className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-[#94a3b8] hover:text-[#18181b]"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              )}
+        <div className={cn(
+          'af-canvas-tools shrink-0 px-3 py-1.5 border-b border-slate-200 flex items-center justify-between gap-2 z-10',
+          packMode ? 'bg-[#eff6ff]/95 border-[#bfdbfe]' : 'bg-white/95'
+        )}>
+          {packMode && packActions ? (
+            <div className="af-pack-tools flex items-center justify-between gap-2 w-full min-w-0 flex-wrap text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-blue-800 font-medium whitespace-nowrap" role="status" title="拖动框选 · Shift 加选 · 拖动已选步骤排序">
+                  {tr('已选', 'Selected')} <strong ref={marquee.count} className="font-mono tabular-nums">{packActions.count}</strong>
+                </span>
+              </div>
+              <div className="flex items-center gap-1 flex-wrap">
+                <Button variant="outline" size="xs" onClick={packActions.onSelectAll} title="全选 (Ctrl/⌘+A)">
+                  <Check className="w-3 h-3 text-[#2563eb]" /> 全选
+                </Button>
+                <Button variant="ghost" size="xs" disabled={packActions.count === 0} onClick={packActions.onClear}>
+                  清空
+                </Button>
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <Button variant="outline" size="xs" disabled={packActions.count === 0}>
+                      <Repeat className="w-3 h-3 text-[#059669]" /> 打包为 <ChevronDown className="w-3 h-3 opacity-60" />
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent align="end" className="w-48 p-1.5 space-y-0.5">
+                    <button type="button" className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs hover:bg-slate-100 text-left" onClick={() => packActions.onPack('loop_list')}>
+                      <Repeat className="w-3.5 h-3.5 text-[#059669]" /> 遍历卡片循环
+                    </button>
+                    <button type="button" className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs hover:bg-slate-100 text-left" onClick={() => packActions.onPack('loop')}>
+                      <Repeat className="w-3.5 h-3.5 text-[#6d28d9]" /> 通用循环
+                    </button>
+                    <button type="button" className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs hover:bg-slate-100 text-left" onClick={() => packActions.onPack('condition_if')}>
+                      <GitBranch className="w-3.5 h-3.5 text-[#d97706]" /> 条件分支 IF
+                    </button>
+                    <button type="button" className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs hover:bg-slate-100 text-left" onClick={() => packActions.onPack('step_group')}>
+                      <Layers className="w-3.5 h-3.5 text-[#2563eb]" /> 组成步骤组
+                    </button>
+                    <button type="button" className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs hover:bg-slate-100 text-left" onClick={() => packActions.onPack('random_choice')}>
+                      <Repeat className="w-3.5 h-3.5 text-[#7c3aed]" /> 随机入口
+                    </button>
+                    <div className="my-1 border-t border-slate-100" />
+                    <button type="button" className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs hover:bg-indigo-50 text-[#4338ca] text-left" onClick={packActions.onExtractComponent}>
+                      <Blocks className="w-3.5 h-3.5" /> 抽离为复用组件
+                    </button>
+                  </PopoverContent>
+                </Popover>
+                <Button variant="outline" size="xs" aria-label="启用或禁用" title="启用或禁用" disabled={packActions.count === 0} onClick={packActions.onToggleEnabled}>
+                  <Power className="w-3.5 h-3.5" /><span>启用 / 禁用</span>
+                </Button>
+                <Button variant="destructive" size="xs" aria-label={tr('删除', 'Delete')} title={tr('删除', 'Delete')} disabled={packActions.count === 0} onClick={packActions.onDelete}>
+                  <Trash2 size={14}/><span>{tr('删除', 'Delete')}</span>
+                </Button>
+                <Button variant="ghost" size="xs" onClick={packActions.onExit}>
+                  退出
+                </Button>
+              </div>
             </div>
+          ) : (
+            <>
+              <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                <ActionPickerPopover
+                  title="向流程末尾插入步骤"
+                  onSelect={(t) => callbacks.onInsertAt(null, null, t)}
+                  trigger={
+                    <Button variant="outline" size="xs" className="h-7 px-2 shrink-0" aria-label={tr('插入步骤', 'Add step')}>
+                      <Plus className="w-3.5 h-3.5 text-[#2563eb]" />
+                      <span className="af-tool-text hidden sm:inline">{tr('插入步骤', 'Add step')}</span>
+                    </Button>
+                  }
+                />
+                <div className={cn('relative min-w-[76px]', isSplitView ? 'flex-1 max-w-[170px]' : 'flex-1 max-w-[210px]')}>
+                  <Search className="w-3.5 h-3.5 text-[#94a3b8] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    value={searchQuery}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value)
+                      setActiveMatchIdx(0)
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        e.nativeEvent.stopImmediatePropagation()
+                        setSearchQuery('')
+                        setActiveMatchIdx(0)
+                        e.currentTarget.blur()
+                        return
+                      }
+                      if (e.key === 'Enter' && matchCount > 0) {
+                        e.preventDefault()
+                        const dir = e.shiftKey ? -1 : 1
+                        setActiveMatchIdx((prev) => (prev + dir + matchCount) % matchCount)
+                      }
+                    }}
+                    placeholder={tr('筛选步骤 / 变量...', 'Find step or variable…')}
+                    title="Enter 下一个命中 · Shift+Enter 上一个 · Esc 退出搜索"
+                    className="w-full h-7 pl-8 pr-6 rounded-lg bg-[#f4f5f8] border border-transparent focus:border-[#2563eb]/45 focus:bg-white text-[11.5px] text-[#18181b] placeholder:text-[#94a3b8] focus:outline-none focus:ring-2 focus:ring-[#2563eb]/12 transition"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchQuery('')
+                        setActiveMatchIdx(0)
+                      }}
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-[#94a3b8] hover:text-[#18181b]"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
 
-            {searchQuery && (
-              <span
-                className="text-[10.5px] font-mono text-[#b45309] bg-[#fffbeb] border border-[#fde68a] px-1.5 py-0.5 rounded whitespace-nowrap shrink-0"
-                title="Enter 下一个 / Shift+Enter 上一个"
-              >
-                {matchCount > 0 ? `${activeMatchIdx + 1}/${matchCount}` : 0} 命中
-              </span>
-            )}
+                {searchQuery && (
+                  <span
+                    className="text-[10.5px] font-mono text-[#b45309] bg-[#fffbeb] border border-[#fde68a] px-1.5 py-0.5 rounded whitespace-nowrap shrink-0"
+                    title="Enter 下一个 / Shift+Enter 上一个"
+                  >
+                    {matchCount > 0 ? `${activeMatchIdx + 1}/${matchCount}` : 0} 命中
+                  </span>
+                )}
 
-            {/* Undo / Redo */}
-            <div className="inline-flex items-center rounded-lg bg-[#f4f5f8] border border-[#e6e8ef] p-0.5 shrink-0">
-              <Tooltip>
-                <TooltipTrigger asChild>
+                {/* Undo / Redo */}
+                {(canUndo || canRedo) && (
+                  <div className="inline-flex items-center rounded-lg bg-[#f4f5f8] border border-[#e6e8ef] p-0.5 shrink-0">
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <button
+                          type="button"
+                          aria-label={tr('撤销', 'Undo')} disabled={!canUndo}
+                          onClick={onUndo}
+                          className="p-1 rounded-md text-[#52525b] hover:bg-white hover:text-[#18181b] disabled:opacity-30 transition"
+                        >
+                          <Undo2 className="w-3.5 h-3.5" />
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent>撤销 (Ctrl+Z)</TooltipContent>
+                    </Tooltip>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <button
+                          type="button"
+                          aria-label={tr('重做', 'Redo')} disabled={!canRedo}
+                          onClick={onRedo}
+                          className="p-1 rounded-md text-[#52525b] hover:bg-white hover:text-[#18181b] disabled:opacity-30 transition"
+                        >
+                          <Redo2 className="w-3.5 h-3.5" />
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent>重做 (Ctrl+Y)</TooltipContent>
+                    </Tooltip>
+                  </div>
+                )}
+
+                {/* Expand / Collapse All Containers */}
+                {allContainerIds.length > 0 && (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <button
+                        type="button"
+                        aria-label={allCollapsed ? '展开分支' : '折叠分支'}
+                        onClick={handleToggleCollapseAll}
+                        className="inline-flex items-center gap-1 h-7 px-2 rounded-lg bg-white border border-[#e4e6ed] text-[11px] font-medium text-[#52525b] hover:bg-[#f8f9fc] whitespace-nowrap shrink-0 transition"
+                      >
+                        {allCollapsed ? <ChevronsUpDown className="w-3 h-3 shrink-0" /> : <ChevronsDownUp className="w-3 h-3 shrink-0" />}
+                        {!isSplitView && <span className="af-tool-text hidden md:inline">{allCollapsed ? '展开分支' : '折叠分支'}</span>}
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent>{allCollapsed ? '展开全部循环与条件分支' : '折叠全部循环与条件分支'}</TooltipContent>
+                  </Tooltip>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 text-[11px] text-[#64748b] select-none shrink-0">
+                {hasRunStates && onClearRunStates && (
                   <button
                     type="button"
-                    disabled={!canUndo}
-                    onClick={onUndo}
-                    className="p-1 rounded-md text-[#52525b] hover:bg-white hover:text-[#18181b] disabled:opacity-30 transition"
+                    aria-label="清除标记" onClick={onClearRunStates}
+                    className="inline-flex items-center gap-1 h-6 px-2 rounded-md text-[11px] text-[#64748b] hover:text-[#18181b] hover:bg-[#f1f5f9] transition"
+                    title="清除上次运行的耗时与状态标记"
                   >
-                    <Undo2 className="w-3.5 h-3.5" />
+                    <RotateCcw className="w-3 h-3" />
+                    <span className="af-tool-text hidden md:inline">清除标记</span>
                   </button>
-                </TooltipTrigger>
-                <TooltipContent>撤销 (Ctrl+Z)</TooltipContent>
-              </Tooltip>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    disabled={!canRedo}
-                    onClick={onRedo}
-                    className="p-1 rounded-md text-[#52525b] hover:bg-white hover:text-[#18181b] disabled:opacity-30 transition"
+                )}
+                {breakpointIds.length > 0 && (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <button
+                        type="button"
+                        onClick={jumpToNextBreakpoint}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#fef2f2] border border-[#fecaca] text-[#dc2626] font-mono text-[10.5px] font-semibold hover:bg-[#fee2e2] whitespace-nowrap transition"
+                      >
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#dc2626]" />
+                        {breakpointIds.length} 断点
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent>定位到下一个断点</TooltipContent>
+                  </Tooltip>
+                )}
+                {onTogglePackMode && (
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    className="h-7 px-2"
+                    aria-label={tr('多选', 'Select')} onClick={onTogglePackMode}
+                    title="多选步骤，批量打包进循环/条件或启停/删除"
                   >
-                    <Redo2 className="w-3.5 h-3.5" />
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent>重做 (Ctrl+Y)</TooltipContent>
-              </Tooltip>
-            </div>
-
-            {/* Expand / Collapse All Containers */}
-            {allContainerIds.length > 0 && (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    onClick={handleToggleCollapseAll}
-                    className="inline-flex items-center gap-1 h-7 px-2 rounded-lg bg-white border border-[#e4e6ed] text-[11px] font-medium text-[#52525b] hover:bg-[#f8f9fc] whitespace-nowrap shrink-0 transition"
-                  >
-                    {allCollapsed ? <ChevronsUpDown className="w-3 h-3 shrink-0" /> : <ChevronsDownUp className="w-3 h-3 shrink-0" />}
-                    {!isSplitView && <span className="hidden sm:inline">{allCollapsed ? '展开分支' : '折叠分支'}</span>}
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent>{allCollapsed ? '展开全部循环与条件分支' : '折叠全部循环与条件分支'}</TooltipContent>
-              </Tooltip>
-            )}
-          </div>
-
-          <div className="flex items-center gap-1.5 text-[11px] text-[#64748b] select-none shrink-0">
-            {breakpointIds.length > 0 && (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    onClick={jumpToNextBreakpoint}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#fef2f2] border border-[#fecaca] text-[#dc2626] font-mono text-[10.5px] font-semibold hover:bg-[#fee2e2] whitespace-nowrap transition"
-                  >
-                    <span className="w-1.5 h-1.5 rounded-full bg-[#dc2626]" />
-                    {breakpointIds.length} 断点
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent>定位到下一个断点</TooltipContent>
-              </Tooltip>
-            )}
-          </div>
+                    <Repeat className="w-3 h-3 text-[#059669]" />
+                    <span className="af-tool-text hidden sm:inline">{tr('多选', 'Select')}</span>
+                  </Button>
+                )}
+                {typeof totalStepCount === 'number' && (
+                  <span className="af-step-count text-[11px] font-mono text-slate-500 tabular-nums hidden sm:inline">
+                    {totalStepCount} {tr('步', 'steps')}
+                  </span>
+                )}
+              </div>
+            </>
+          )}
         </div>
       )}
 
@@ -1066,87 +1045,55 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
           className={cn(
             'relative flex-1 overflow-y-auto pr-3 py-2 bg-white',
             packMode && !dragging && 'cursor-crosshair',
-            (marqueeActive || dragging) && 'select-none'
+            (packMode || dragging) && 'select-none',
+            packMode && 'af-selecting'
           )}
           onPointerDown={handleCanvasPointerDown}
-          onPointerMove={handleCanvasPointerMove}
-          onPointerUp={handleCanvasPointerUp}
-          onPointerCancel={handleCanvasPointerUp}
-          onScroll={() => {
-            // 框选期间滚动（滚轮或自动滚动）时按内容坐标系重算选框
-            if (marqueeAnchorRef.current) syncMarqueeBox()
-          }}
+          {...marquee.handlers}
         >
           <div>
           {workflow.steps.length === 0 ? (
-            <div className="mt-4 rounded-2xl border border-[#e4e6ed] bg-white p-10 text-center shadow-[0_6px_24px_-12px_rgba(15,23,42,0.06)] space-y-5">
-              <div className="w-12 h-12 rounded-xl bg-[#eff6ff] border border-[#dbeafe] text-[#2563eb] mx-auto flex items-center justify-center">
-                <Layers className="w-6 h-6" />
-              </div>
-              <div className="space-y-1.5">
-                <h3 className="text-[15px] font-semibold text-[#18181b]">添加第一个步骤</h3>
-                <p className="text-xs text-[#64748b] max-w-md mx-auto leading-relaxed">
-                  可以录制操作、选择动作，或用上方的 AI 编排描述任务。
-                </p>
-              </div>
-              <div className="flex items-center justify-center gap-2 flex-wrap pt-1">
-                <Button variant="brand" onClick={onStartRecording}>
-                  <CircleDot className="w-4 h-4" /> 开始录制
-                </Button>
+            <div className="mx-auto flex flex-col items-center px-4 py-[clamp(36px,16vh,160px)] text-center">
+              <div className="mb-4 rounded-2xl bg-blue-50 p-3 text-blue-600"><Layers size={23}/></div>
+              <h3 className="text-base font-semibold text-slate-900">{tr('添加第一个步骤', 'Add your first step')}</h3>
+              <p className="mt-1.5 text-[13px] text-slate-500">
+                {tr('录制一次实际操作，或从动作列表中选择。', 'Record what you do or choose an action from the list.')}
+              </p>
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                {recordButton}
                 <ActionPickerPopover
-                  title="选择第一步动作"
+                  title={tr('选择第一步动作', 'Choose the first action')}
                   onSelect={(t) => callbacks.onInsertAt(null, null, t)}
                   trigger={
                     <Button variant="outline">
-                      <Plus className="w-4 h-4 text-[#2563eb]" /> 手动添加步骤
+                      <Plus size={15}/>{tr('手动添加步骤', 'Add a step manually')}
                     </Button>
                   }
                 />
-                {onOpenBlueprints && (
-                  <Button variant="outline" onClick={onOpenBlueprints}>
-                    <BookOpenCheck className="w-4 h-4 text-[#059669]" /> 导入标准案例
-                  </Button>
-                )}
-                {onSwitchToCode && (
-                  <Button variant="ghost" onClick={onSwitchToCode}>
-                    <Code2 className="w-4 h-4 text-[#6d28d9]" /> 直接写 Python
-                  </Button>
-                )}
               </div>
+              {(canUndo || canRedo) && <div className="flex gap-1 mt-4">
+                {canUndo && <Button variant="ghost" size="sm" onClick={onUndo}><Undo2 size={14}/>{tr('撤销', 'Undo')}</Button>}
+                {canRedo && <Button variant="ghost" size="sm" onClick={onRedo}><Redo2 size={14}/>{tr('重做', 'Redo')}</Button>}
+              </div>}
             </div>
           ) : (
-            <div>
-              {/* Start Cap anchored cleanly on Track 0 */}
-              <div className="flex items-center h-7 select-none">
-                <div className="shrink-0" style={{ width: FLOW_GUTTER_W }} />
-                <div className="relative shrink-0 h-full" style={{ width: rootRailIndent }}>
-                  <svg className="w-full h-full overflow-visible" aria-hidden="true">
-                    <line x1={getRailX(0)} y1="50%" x2={getRailX(0)} y2="100%" stroke="#cbd5e1" strokeWidth={1.75} />
-                    <circle cx={getRailX(0)} cy={14} r={5.5} fill="#2563eb" />
-                    <polygon points={`${getRailX(0) - 1.5},11 ${getRailX(0) - 1.5},17 ${getRailX(0) + 3},14`} fill="#ffffff" />
-                  </svg>
-                </div>
-                <div className="flex items-center gap-2 text-[11px] text-[#64748b] min-w-0">
-                  <span className="font-semibold text-[#18181b] shrink-0">{tr('流程起点', 'Start')}</span>
-                  <span className="text-[10.5px] text-[#94a3b8] truncate">
-                    {isSplitView ? tr('点击行号设置断点', 'Click a number to add a breakpoint') : tr('点击行号设置断点 · 双击名称改名 · 拖动步骤排序', 'Click a number for a breakpoint · Double-click to rename · Drag to reorder')}
-                  </span>
-                </div>
+            <div className="af-flow-list relative isolate mb-8" data-pack-mode={packMode || undefined}>
+              <FlowRails rows={flowRows}/>
+              <div className="flex items-center h-7 select-none" style={{ paddingLeft: FLOW_GUTTER_W + rootRailIndent + 5 }}>
+                <span className="text-[11px] font-medium tracking-wide text-slate-500">{tr('开始', 'Start')}</span>
               </div>
 
-              {/* Flat Git-Branch Rows */}
               {flowRows.map((row) => {
                 if (row.kind === 'step') {
+                  const isFresh = newlyRecordedIds?.has(row.step.id)
                   return (
+                    <div key={row.key} className={cn(isFresh && 'af-new-step')}>
                     <StepNodeCard
-                      key={row.key}
                       rowKey={row.key}
                       step={row.step}
                       index={row.index}
                       siblingCount={row.siblingCount}
-                      depth={row.depth}
                       track={row.track}
-                      activeRails={row.activeRails}
                       lineNumber={row.lineNumber}
                       parentId={row.parentId}
                       branch={row.branch}
@@ -1169,6 +1116,7 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
                       dimmed={dimmed.has(row.step.id)}
                       callbacks={fullCallbacks}
                     />
+                    </div>
                   )
                 }
 
@@ -1177,63 +1125,29 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
                   const isLaneDrop = !row.isDashed && dropTarget?.laneKey === laneKey
                   const isDimmed = dimmed.has(row.parentStep.id)
                   return (
-                    <div
-                      key={row.key}
-                      className={cn(
-                        'flex items-center h-7 select-none',
-                        isDimmed && 'opacity-40 saturate-50'
-                      )}
+                    <div key={row.key} data-rail-turn="fork"
+                      className={cn('flex items-center h-7 select-none', isDimmed && 'opacity-40')}
+                      style={{ paddingLeft: FLOW_GUTTER_W + getRailIndent(row.depth) + 5 }}
                       data-drop-lane={!row.isDashed ? laneKey : undefined}
                       data-drop-parent={!row.isDashed ? row.parentStep.id : undefined}
-                      data-drop-branch={!row.isDashed ? row.branch : undefined}
-                    >
-                      <div className="shrink-0" style={{ width: FLOW_GUTTER_W }} />
-                      <BranchCurveRail
-                        railWidth={getRailIndent(row.depth)}
-                        fromTrack={row.fromTrack}
-                        toTrack={row.toTrack}
-                        railColor={row.railColor}
-                        activeRails={row.activeRails}
-                        isDashed={row.isDashed}
-                        kind="fork"
-                      />
-                      <div
-                        className={cn(
-                          'flex-1 min-w-0 flex items-center justify-between gap-2 pl-1 pr-1 rounded-lg transition',
-                          isLaneDrop && 'bg-[#eff6ff] ring-1 ring-[#3b82f6]/50'
-                        )}
-                      >
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span
-                            className="w-1.5 h-1.5 rounded-full shrink-0"
-                            style={{ backgroundColor: row.railColor }}
-                          />
-                          <span className="text-[11px] font-medium text-[#475569] truncate">{row.label}</span>
-                          <span className="font-mono text-[10px] text-[#94a3b8]">({row.count})</span>
-                        </div>
-
-                        {row.isDashed && row.subWorkflowId ? (
-                          <button
-                            type="button"
-                            onClick={() => callbacks.onOpenSubWorkflow?.(row.subWorkflowId!)}
-                            className="inline-flex items-center gap-0.5 text-[10.5px] font-medium text-[#4f46e5] hover:underline shrink-0"
-                          >
-                            <span>进入编辑「{row.subWorkflowName}」</span>
-                            <ArrowUpRight className="w-3 h-3" />
+                      data-drop-branch={!row.isDashed ? row.branch : undefined}>
+                      <div className={cn('flex items-center gap-2 flex-1 min-w-0 rounded-md',
+                        isLaneDrop && 'bg-blue-50 ring-1 ring-blue-300')}>
+                        <span className="truncate text-[11.5px] font-medium text-slate-600">{row.label}</span>
+                        {row.count > 0 && <span className="text-[11px] font-mono tabular-nums text-slate-500">{row.count}</span>}
+                        {row.isDashed && row.subWorkflowId && !packMode ? (
+                          <button type="button" onClick={() => callbacks.onOpenSubWorkflow?.(row.subWorkflowId!)}
+                            className="af-branch-action" title={`进入编辑「${row.subWorkflowName}」`} aria-label="进入组件">
+                            <ArrowUpRight size={14}/>
                           </button>
-                        ) : !row.isDashed ? (
+                        ) : !row.isDashed && !packMode && row.count > 0 ? (
                           <ActionPickerPopover
                             title={`向「${row.label}」添加步骤`}
-                            align="end"
-                            onSelect={(t) => callbacks.onInsertAt(row.parentStep.id, row.branch, t)}
-                            trigger={
-                              <button
-                                type="button"
-                                className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md bg-white/90 hover:bg-white border border-[#e4e6ed] hover:border-[#2563eb]/50 text-[10.5px] font-medium text-[#52525b] hover:text-[#1d4ed8] transition"
-                              >
-                                <Plus className="w-3 h-3" /> 添加步骤
-                              </button>
-                            }
+                            onSelect={t => callbacks.onInsertAt(row.parentStep.id, row.branch, t)}
+                            trigger={<button type="button" className="af-branch-action"
+                              title={`向「${row.label}」添加步骤`} aria-label={`向「${row.label}」添加步骤`}>
+                              <Plus size={14}/>
+                            </button>}
                           />
                         ) : null}
                       </div>
@@ -1244,126 +1158,53 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
                 if (row.kind === 'branch_empty') {
                   const laneKey = `${row.parentStep.id}:${row.branch}:empty`
                   const isLaneDrop = !row.isDashed && dropTarget?.laneKey === laneKey
-                  const isDimmed = dimmed.has(row.parentStep.id)
                   return (
-                    <div
-                      key={row.key}
-                      className={cn('flex items-stretch', isDimmed && 'opacity-40 saturate-50')}
+                    <div key={row.key} className={cn('flex items-center h-9', dimmed.has(row.parentStep.id) && 'opacity-40')}
+                      style={{ paddingLeft: FLOW_GUTTER_W + getRailIndent(row.depth) + 5 }}
                       data-drop-lane={!row.isDashed ? laneKey : undefined}
                       data-drop-parent={!row.isDashed ? row.parentStep.id : undefined}
-                      data-drop-branch={!row.isDashed ? row.branch : undefined}
-                    >
-                      <div className="shrink-0" style={{ width: FLOW_GUTTER_W }} />
-                      <div className="relative shrink-0" style={{ width: getRailIndent(row.depth) }}>
-                        <svg className="absolute inset-0 w-full h-full overflow-visible" aria-hidden="true">
-                          {row.activeRails.map((r) => (
-                            <line
-                              key={r.track}
-                              x1={getRailX(r.track)}
-                              y1="0%"
-                              x2={getRailX(r.track)}
-                              y2="100%"
-                              stroke={r.color}
-                              strokeWidth={r.track === row.track ? 1.75 : 1.35}
-                              strokeOpacity={r.track === row.track ? 0.85 : 0.55}
-                              strokeDasharray={r.dashed ? '3 3' : undefined}
-                            />
-                          ))}
-                        </svg>
-                      </div>
-                      <div className="flex-1 min-w-0 py-1">
-                        <div
-                          className={cn(
-                            'px-3 py-2 rounded-lg border border-dashed text-[11px] transition',
-                            isLaneDrop
-                              ? 'border-[#2563eb] bg-[#eff6ff] text-[#1d4ed8] font-medium'
-                              : 'border-[#dfe3ec] bg-white/60 text-[#94a3b8]'
-                          )}
-                        >
-                          {isLaneDrop ? '松开鼠标即可放入此分支' : row.label}
-                        </div>
-                      </div>
+                      data-drop-branch={!row.isDashed ? row.branch : undefined}>
+                      {row.isDashed || packMode || dragging ? (
+                        <span className={cn('flex-1 border border-dashed rounded-md text-[11px] px-2 py-1.5',
+                          isLaneDrop ? 'border-blue-400 text-blue-700 bg-blue-50' : 'border-slate-200 text-slate-500')}>
+                          {isLaneDrop ? '松开放入' : dragging && !row.isDashed ? '拖入步骤' : '暂无步骤'}
+                        </span>
+                      ) : (
+                        <ActionPickerPopover title="添加分支步骤"
+                          onSelect={t => callbacks.onInsertAt(row.parentStep.id, row.branch, t)}
+                          trigger={<button type="button" className="af-add-step" aria-label={`向「${row.parentStep.name}」添加步骤`}>
+                            <Plus size={14}/>{row.label}
+                          </button>}/>
+                      )}
                     </div>
                   )
                 }
 
-                // row.kind === 'branch_footer' (Git merge curve back into parent trunk)
                 return (
-                  <div
-                    key={row.key}
-                    className={cn(
-                      'flex items-center h-7 select-none',
-                      dimmed.has(row.parentStep.id) && 'opacity-40 saturate-50'
+                  <div key={row.key} data-rail-turn="merge"
+                    className="flex items-center h-6 select-none text-slate-400"
+                    style={{ paddingLeft: FLOW_GUTTER_W + getRailIndent(row.depth) + 5 }}>
+                    {row.isLoop && <span title="继续下一轮"><RotateCw size={13}/></span>}
+                    {row.showAddElse && !packMode && (
+                      <ActionPickerPopover title="添加否则分支"
+                        onSelect={t => callbacks.onInsertAt(row.parentStep.id, 'else_children', t)}
+                        trigger={<button type="button" className="inline-flex gap-1 items-center rounded-md px-1 py-0.5 text-[11px] text-slate-500 hover:bg-amber-50 hover:text-amber-800"
+                          aria-label="添加否则分支"><Plus size={12}/>否则</button>}/>
                     )}
-                  >
-                    <div className="shrink-0" style={{ width: FLOW_GUTTER_W }} />
-                    <BranchCurveRail
-                      railWidth={getRailIndent(row.depth)}
-                      fromTrack={row.fromTrack}
-                      toTrack={row.toTrack}
-                      activeRails={row.activeRails}
-                      railColor={row.railColor}
-                      isDashed={row.isDashed}
-                      kind="merge"
-                    />
-                    <div className="flex-1 min-w-0 flex items-center justify-between gap-2 pl-1 text-[10.5px] text-[#94a3b8]">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        {row.isLoop && row.loopHint && (
-                          <span className="inline-flex items-center gap-1 truncate">
-                            <RotateCw className="w-2.5 h-2.5 shrink-0" style={{ color: row.railColor }} />
-                            <span className="truncate">{row.loopHint}</span>
-                          </span>
-                        )}
-                        {row.isDashed && row.subWorkflowName && (
-                          <span className="text-[#818cf8] truncate">↵ 返回主流程继续执行</span>
-                        )}
-                      </div>
-
-                      {row.showAddElse && (
-                        <ActionPickerPopover
-                          title="添加 ELSE 否则分支步骤"
-                          align="end"
-                          onSelect={(t) => callbacks.onInsertAt(row.parentStep.id, 'else_children', t)}
-                          trigger={
-                            <button
-                              type="button"
-                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-white/80 hover:bg-[#fffbeb] border border-[#e4e6ed] hover:border-[#fcd34d] text-[10px] font-medium text-[#71717a] hover:text-[#b45309] transition shrink-0"
-                            >
-                              <Plus className="w-2.5 h-2.5" /> 添加 ELSE 分支
-                            </button>
-                          }
-                        />
-                      )}
-                    </div>
                   </div>
                 )
               })}
 
-              {/* End Cap + Quick Append Strip anchored cleanly on Track 0 */}
-              <div className="flex items-center pt-2 pb-10" data-drop-end="1">
-                <div className="shrink-0" style={{ width: FLOW_GUTTER_W }} />
-                <div className="relative shrink-0 h-9" style={{ width: rootRailIndent }}>
-                  <svg className="w-full h-full overflow-visible" aria-hidden="true">
-                    <line x1={getRailX(0)} y1="-8" x2={getRailX(0)} y2="50%" stroke="#cbd5e1" strokeWidth={1.75} />
-                    <circle cx={getRailX(0)} cy={18} r={4} fill="#ffffff" stroke="#cbd5e1" strokeWidth={2} />
-                  </svg>
-                </div>
-
+              <div className="flex items-center h-10" data-drop-end="1"
+                style={{ paddingLeft: FLOW_GUTTER_W + rootRailIndent + 5 }}>
                 <div className="flex-1 flex items-center gap-1.5 flex-wrap" data-drop-body>
-                  <ActionPickerPopover
+                  {!packMode && <ActionPickerPopover
                     title={tr('在流程末尾追加新步骤', 'Append a step')}
-                    onSelect={(t) => callbacks.onInsertAt(null, null, t)}
-                    align="start"
-                    trigger={
-                      <button
-                        type="button"
-                        className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-xl border border-dashed border-[#cbd5e1] hover:border-[#2563eb] bg-white hover:bg-[#f4f8ff] text-xs font-medium text-[#475569] hover:text-[#1d4ed8] transition"
-                      >
-                        <Plus className="w-3.5 h-3.5" /> {tr('追加新步骤', 'Add a step')}
-                      </button>
-                    }
-                  />
-
+                    onSelect={t => callbacks.onInsertAt(null, null, t)}
+                    trigger={<button type="button" className="af-add-step">
+                      <Plus size={14}/>{tr('追加步骤', 'Add a step')}
+                    </button>}/>
+                  }
                 </div>
               </div>
             </div>
@@ -1381,19 +1222,7 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
             </div>
           )}
 
-          {/* 框选矩形（仅多选编排模式）：内容坐标系，随滚动与内容同步位移；rAF 直接改样式不触发重渲染 */}
-          {marqueeActive && marqueeBoxRef.current && (
-            <div
-              ref={marqueeElRef}
-              className="pointer-events-none absolute z-30 rounded-md border border-[#2563eb]/70 bg-[#2563eb]/10"
-              style={{
-                left: Math.min(marqueeBoxRef.current.x0, marqueeBoxRef.current.x1),
-                top: Math.min(marqueeBoxRef.current.y0, marqueeBoxRef.current.y1),
-                width: Math.abs(marqueeBoxRef.current.x1 - marqueeBoxRef.current.x0),
-                height: Math.abs(marqueeBoxRef.current.y1 - marqueeBoxRef.current.y0),
-              }}
-            />
-          )}
+          <div ref={marquee.box} hidden aria-hidden className="af-marquee pointer-events-none absolute top-0 left-0 z-30 rounded border border-blue-500/70 bg-blue-500/[.06]"/>
         </div>
       </div>
 

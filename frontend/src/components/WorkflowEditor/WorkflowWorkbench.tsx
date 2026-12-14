@@ -1,39 +1,27 @@
+import type { CreationOptions } from '../Blueprints/BlueprintsView'
 import { WorkflowSidebar } from './WorkflowSidebar'
 import { WorkflowSettingsModal } from './WorkflowSettingsModal'
-import { ScanEye } from 'lucide-react'
+import { defaultRecorderOptions, RecordButton, RecordingSession, type RecorderStatus } from './RecorderControls'
+import { RunButton, WorkflowMenu, type EditorViewMode } from './WorkflowCommands'
 import { t as tr } from '../../locale'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowLeft,
-  Blocks,
-  Bug,
   Check,
   CheckCircle2,
   ChevronRight,
-  ChevronDown,
-  CircleDot,
-  Code2,
-  Columns2,
   Download,
-  GitBranch,
   Info,
   Layers,
   Loader2,
   PanelLeft,
-  PanelRight,
-  Pause,
-  Play,
   Plus,
-  Power,
-  Repeat,
-  RotateCcw,
   Save,
+  ScanEye,
+  Upload,
   Settings2,
-  ShieldAlert,
-  SlidersHorizontal,
-  Square,
-  Trash2,
+  Sparkles,
   X,
   XCircle,
   Zap,
@@ -42,7 +30,6 @@ import { api } from '../../api/client'
 import { createNewStep } from '../../constants/actions'
 import type { ActiveRunInfo, StepExecState, Workflow, WorkflowDiagnosis, WorkflowStep } from '../../types'
 import { WorkflowAssistant } from './WorkflowAssistant'
-import { ActionPickerPopover } from './ActionPickerPopover'
 import { RunToolbar } from './RunToolbar'
 import { StepFlowCanvas } from './StepFlowCanvas'
 import {
@@ -67,10 +54,7 @@ import {
 } from './stepTree'
 import { Button } from '../ui/button'
 import { Badge } from '../ui/badge'
-import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
-import { Switch } from '../ui/switch'
 import { SimpleSelect } from '../ui/select'
-import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip'
 import { cn } from '../../lib/utils'
 
 const StepInspector = React.lazy(() => import('./StepInspector').then(m => ({ default: m.StepInspector })))
@@ -84,16 +68,16 @@ interface Props {
   stepStates: Record<string, StepExecState>
   onClearRunStates?: () => void
   onOpenApprovals: () => void
+  onOpenLogs?: () => void
+  logsCount?: number
   recorderTick: number
   onSelect: (id: string) => void
   onRefresh: () => Promise<void>
   onInspect: () => void
-  onOpenBlueprints?: () => void
+  onNewWorkflow: (options: CreationOptions) => void
   onRunStarted: (runId: string) => void
   onNotify: (msg: string, level?: 'info' | 'success' | 'warn' | 'error') => void
 }
-
-type EditorViewMode = 'steps' | 'split' | 'code'
 
 const MAX_HISTORY = 40
 
@@ -104,10 +88,12 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   stepStates,
   onOpenApprovals,
   onClearRunStates,
+  onOpenLogs,
+  logsCount,
   recorderTick,
   onSelect,
   onRefresh,
-  onInspect, onOpenBlueprints,
+  onInspect, onNewWorkflow,
   onRunStarted,
   onNotify,
 }) => {
@@ -126,10 +112,9 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   const [showLeftList, setShowLeftList] = useState(true)
   const [leftWidth, setLeftWidth] = useState(240)
   const [inspectorWidth, setInspectorWidth] = useState(378)
-  const [mobileActions, setMobileActions] = useState(false)
-  const [showInspector, setShowInspector] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1280 : true
-  )
+  const moreButtonRef = useRef<HTMLButtonElement>(null)
+  const [menu, setMenu] = useState<'more' | 'waits' | 'assistant' | null>(null)
+  const [showInspector, setShowInspector] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
   const [varsJsonText, setVarsJsonText] = useState('{}')
   const [diag, setDiag] = useState<WorkflowDiagnosis | null>(null)
@@ -170,7 +155,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   // 快捷键：Ctrl/⌘+A 全选 · Delete/Backspace 删除选中 · Esc 逐级退出（清选择 → 退多选 → 取消步骤激活）
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (document.querySelector('.settings-shell, .studio-drawer')) return
+      if (e.defaultPrevented || recordingRef.current || document.querySelector('.settings-shell, .studio-drawer, .ops-dialog')) return
       const el = document.activeElement as HTMLElement | null
       const typing = !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)
       if (typing) return
@@ -209,26 +194,14 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [packMode, packIds, selectedStepId])
 
-  // High-fidelity Recorder state & options
-  const [recording, setRecording] = useState(false)
-  const [recPaused, setRecPaused] = useState(false)
-  const [recSaveFailed, setRecSaveFailed] = useState(false)
-  const [recCount, setRecCount] = useState(0)
-  const [recLastStep, setRecLastStep] = useState('')
-  const [recScope, setRecScope] = useState<{ branch: 'main' | 'then' | 'else' | 'loop'; step_id: string; label: string }>({
-    branch: 'main',
-    step_id: '',
-    label: '主流程',
-  })
-  const [recLiveVars, setRecLiveVars] = useState<Record<string, string>>({})
-  const [recOpts, setRecOpts] = useState({
-    record_delays: true,
-    min_delay_ms: 400,
-    delay_mode: 'inline' as 'wait_step' | 'inline',
-    auto_window_activate: true,
-    use_relative_coords: false,
-    capture_thumbnails: true,
-  })
+  const [recStatus, setRecStatus] = useState<RecorderStatus | null>(null)
+  const [recBusy, setRecBusy] = useState(false)
+  const recording = recStatus !== null
+  const recordingRef = useRef(false)
+  recordingRef.current = recording
+  const [postRecordSummary, setPostRecordSummary] = useState<{ count: number; stepIds: Set<string> } | null>(null)
+  const preRecordIdsRef = useRef<Set<string>>(new Set())
+  const [recOpts, setRecOpts] = useState(defaultRecorderOptions)
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const currentWf = workflows.find((w) => w.id === selectedId) || workflows[0] || null
@@ -277,7 +250,10 @@ export const WorkflowWorkbench: React.FC<Props> = ({
       setDirty(false)
       setCodeDirty(false)
       setCodeSyncError(null)
-      setSelectedStepId(cloned.steps?.[0]?.id || null)
+      setSelectedStepId(null)
+      setShowInspector(false)
+      setMenu(null)
+      setPostRecordSummary(null)
       setDiag(null)
       setDiagOpen(false)
       setUndoStack([])
@@ -292,7 +268,6 @@ export const WorkflowWorkbench: React.FC<Props> = ({
           .then((res) => {
             if (draftRef.current?.steps === cloned.steps && res.ok && res.steps.length) {
               setDraft((prev) => (prev && prev.id === cloned.id ? { ...prev, steps: res.steps } : prev))
-              setSelectedStepId(res.steps[0]?.id || null)
             }
           })
           .catch(() => {})
@@ -307,14 +282,25 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   // Reload fresh workflow directly from server after recorder finishes
   useEffect(() => {
     if (recorderTick > 0 && draft?.id) {
+      const prevIds = preRecordIdsRef.current.size
+        ? preRecordIdsRef.current
+        : new Set(collectAllStepIds(draftRef.current?.steps || []))
       api
         .getWorkflow(draft.id)
         .then(async (fresh) => {
+          const allNewIds = collectAllStepIds(fresh.steps || []).filter((id) => !prevIds.has(id))
+          preRecordIdsRef.current = new Set()
           setDraft(fresh)
           setDirty(false)
           setCodeDirty(false)
           setCodeSyncError(null)
-          if (fresh.steps?.length) setSelectedStepId(fresh.steps[fresh.steps.length - 1].id)
+          if (allNewIds.length > 0) {
+            setPostRecordSummary({ count: allNewIds.length, stepIds: new Set(allNewIds) })
+            setSelectedStepId(allNewIds[allNewIds.length - 1])
+            setFlowScrollTick((t) => t + 1)
+          } else if (fresh.steps?.length) {
+            setSelectedStepId(fresh.steps[fresh.steps.length - 1].id)
+          }
           if (viewModeRef.current === 'code' || viewModeRef.current === 'split') {
             await renderCodeForSteps(fresh.steps || [])
           } else {
@@ -332,7 +318,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     }
   }, [])
 
-  // Poll recorder live status
+  // An execution can hand off directly to recording, including from a debug pause.
   useEffect(() => {
     let disposed = false
     let pending = false
@@ -342,21 +328,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
       try {
         const st = await api.recorderStatus()
         if (disposed) return
-        setRecording(!!st.recording)
-        setRecPaused(!!st.paused)
-        setRecSaveFailed(!!st.save_failed)
-        setRecCount(st.step_count || 0)
-        setRecLastStep(st.last_step || '')
-        setRecLiveVars(st.live_vars || {})
-        if (st.active_scope) {
-          setRecScope({
-            branch: st.active_scope.branch || 'main',
-            step_id: st.active_scope.step_id || '',
-            label: st.active_scope.label || '主流程',
-          })
-        } else {
-          setRecScope({ branch: 'main', step_id: '', label: '主流程' })
-        }
+        setRecStatus(st.recording ? st : null)
       } catch {
         // Keep the last confirmed status during a transient disconnect.
       } finally {
@@ -369,7 +341,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
       disposed = true
       clearInterval(timer)
     }
-  }, [recording, recorderTick])
+  }, [recording, recorderTick, activeRun?.run_id])
 
   const patchDraft = useCallback((patch: Partial<Workflow>) => {
     setDraft((prev) => (prev ? { ...prev, ...patch } : prev))
@@ -380,9 +352,14 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   /** Commit a steps tree mutation with undo history + live code refresh in Split/Code views */
   const commitSteps = useCallback(
     (nextSteps: WorkflowStep[], opts?: { pushHistory?: boolean; immediateCode?: boolean }) => {
+      if (recordingRef.current) {
+        onNotify('录制中已锁定步骤编辑，完成或放弃录制后再修改', 'warn')
+        return
+      }
       const cur = draftRef.current
       if (!cur) return
       if (cur.steps === nextSteps) return
+      setPostRecordSummary(null)
       ++syncVersion.current
       clearTimeout(codeSyncTimerRef.current)
       clearTimeout(stepsToCodeTimerRef.current)
@@ -495,9 +472,6 @@ export const WorkflowWorkbench: React.FC<Props> = ({
       const synced = await syncCodeIntoDraft(false)
       if (!synced) return
       setViewMode('steps')
-      if (!selectedStepId && synced.steps.length) {
-        setSelectedStepId(synced.steps[0].id)
-      }
     } else {
       // Split <-> Code: sync pending code if needed, keep code buffer hot
       if (codeDirty) {
@@ -565,10 +539,10 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   // Ctrl+S shortcut
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (document.querySelector('.settings-shell, .studio-drawer')) return
+      if (document.querySelector('.settings-shell, .studio-drawer, .ops-dialog')) return
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault()
-        if (draft) handleSave()
+        if (draft && !recordingRef.current) handleSave()
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -693,16 +667,19 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     }
   }
 
-  const handleCreateWorkflow = async (asComponent = false): Promise<Workflow | null> => {
+  const openCreation = async (options: CreationOptions = {}) => {
+    if ((dirty || codeDirty) && !(await handleSave({ silent: true }))) return
+    onNewWorkflow(options)
+  }
+
+  const createComponent = async () => {
     try {
       const compCount = workflows.filter((w) => w.category === '组件流程').length
       const created = await api.createWorkflow({
-        name: asComponent ? `组件 ${compCount + 1}` : `新建流程 ${workflows.length + 1}`,
-        description: asComponent
-          ? '可复用积木组件流程，可在任意主流程中通过「调用子流程」嵌套组合'
-          : '支持可视化步骤流与 Python 代码双向同体编排',
-        category: asComponent ? '组件流程' : '自定义',
-        tags: asComponent ? ['组件'] : [],
+        name: `组件 ${compCount + 1}`,
+        description: '可复用积木组件流程，可在任意主流程中通过「调用子流程」嵌套组合',
+        category: '组件流程',
+        tags: ['组件'],
         mode: 'steps',
         steps: [],
         script_code: '',
@@ -722,7 +699,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
       } else {
         setCodeText('')
       }
-      onNotify(`已创建${asComponent ? '组件流程' : ''}「${created.name}」`, 'success')
+      onNotify(`已创建组件流程「${created.name}」`, 'success')
       return created
     } catch (e: any) {
       onNotify(e.message, 'error')
@@ -863,42 +840,54 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     }
   }
 
-  const toggleRecording = async (discard = false) => {
-    if (!draft) return
-    if (!recording) {
-      const saved = dirty || codeDirty ? await handleSave() : draft
-      if (!saved) return
-      try {
-        await api.recorderStart({
+  const toggleRecording = async (discard = false, insertAfterStepId: string | null = null) => {
+    if (!draft || recBusy) return
+    setRecBusy(true)
+    try {
+      if (!recording) {
+        const saved = dirty || codeDirty ? await handleSave() : draft
+        if (!saved) return
+        preRecordIdsRef.current = new Set(collectAllStepIds(saved.steps || []))
+        setPostRecordSummary(null)
+        setPackMode(false)
+        setPackIds([])
+        const status = await api.recorderStart({
           ...recOpts,
           ignore_studio: true,
           show_pill: true,
           target_workflow_id: saved.id,
-          insert_after_step_id: null,
+          insert_after_step_id: insertAfterStepId,
         })
-        setRecording(true)
-        setRecCount(0)
-        setRecLastStep('')
-        onNotify('录制已开启，切到目标窗口操作。点「步骤」可检查最近动作，按 Esc 完成。', 'info')
-      } catch (e: any) {
-        onNotify(e.message, 'error')
-      }
-    } else {
-      try {
+        setShowInspector(false)
+        setDiagOpen(false)
+        setRecStatus(status)
+      } else {
+        const prevIds = preRecordIdsRef.current.size
+          ? preRecordIdsRef.current
+          : new Set(collectAllStepIds(draft.steps || []))
         const res = await api.recorderStop(discard)
-        setRecording(false)
-        setRecSaveFailed(false)
-        setRecPaused(false)
+        setRecStatus(null)
+        preRecordIdsRef.current = new Set()
         if (discard) {
           onNotify('已放弃本次录制', 'info')
           return
         }
+        if (res.workflow && res.workflow.id !== draft.id) {
+          await onRefresh()
+          onSelect(res.workflow.id)
+          return
+        }
         if (res.workflow) {
+          const allNewIds = collectAllStepIds(res.workflow.steps || []).filter((id) => !prevIds.has(id))
           setDraft(res.workflow)
           setDirty(false)
           setCodeDirty(false)
           setCodeSyncError(null)
-          if (res.workflow.steps?.length) {
+          if (allNewIds.length > 0) {
+            setPostRecordSummary({ count: allNewIds.length, stepIds: new Set(allNewIds) })
+            setSelectedStepId(allNewIds[allNewIds.length - 1])
+            setFlowScrollTick((t) => t + 1)
+          } else if (res.workflow.steps?.length) {
             setSelectedStepId(res.workflow.steps[res.workflow.steps.length - 1].id)
           }
           if (viewMode === 'code' || viewMode === 'split') {
@@ -908,17 +897,21 @@ export const WorkflowWorkbench: React.FC<Props> = ({
           }
           await onRefresh()
         } else if (res.steps?.length) {
+          recordingRef.current = false
           const nextSteps = [...draft.steps, ...res.steps]
           commitSteps(nextSteps, { immediateCode: true })
+          setPostRecordSummary({ count: res.steps.length, stepIds: new Set(res.steps.map((s) => s.id)) })
         }
         if (res.step_count > 0) {
           onNotify(`录制完成，已自动生成并保存 ${res.step_count} 个步骤`, 'success')
         } else {
           onNotify('本次未捕获到桌面点击或按键操作', 'warn')
         }
-      } catch (e: any) {
-        onNotify(e.message, 'error')
       }
+    } catch (e: any) {
+      onNotify(e.message, 'error')
+    } finally {
+      setRecBusy(false)
     }
   }
 
@@ -1165,13 +1158,24 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   }
 
   const totalStepCount = useMemo(() => draft ? countAllSteps(draft.steps) : 0, [draft?.steps])
-  const [waitMenu, setWaitMenu] = useState(false)
-  const waitPlans = useMemo(() => waitMenu && draft ? [
+  const inspectWaits = !!(menu || postRecordSummary)
+  const waitPlans = useMemo(() => inspectWaits && draft ? [
     { label: tr('合并固定等待', 'Merge fixed waits'), hint: tr('合入下一动作，保留总时长', 'Keep total delay before the next action'),
       ...optimizeWaitSteps(draft.steps, draft.settings.default_delay_ms, 'merge') },
     { label: tr('改用智能等待', 'Use smart waits'), hint: tr('将至少 800 ms 的停顿改为就绪后继续', 'Optimize pauses of at least 800 ms'),
       ...optimizeWaitSteps(draft.steps, draft.settings.default_delay_ms, 'smart') },
-  ] : [], [waitMenu, draft?.steps, draft?.settings.default_delay_ms, tr])
+  ] : [], [inspectWaits, draft?.steps, draft?.settings.default_delay_ms, tr])
+  const canOptimize = !isCurrentWfRunning && !codeDirty && !codeSyncing && !codeSyncError && waitPlans.some(plan => plan.count)
+  const firstStep = totalStepCount === 0 && viewMode !== 'code'
+  const recordButton = draft && !isCurrentWfRunning && (
+    <RecordButton first={totalStepCount === 0} selected={selectedStep} busy={recBusy || saving}
+      recOpts={recOpts} setRecOpts={setRecOpts}
+      start={after => toggleRecording(false, after)}
+      replay={() => launchRun({
+        stop_after_step_id: selectedStep?.id || draft.steps[draft.steps.length - 1]?.id,
+        then_record: true,
+      })}/>
+  )
 
   // Shared Diagnostics Bottom Drawer (works identically across Steps, Split, and Code!)
   const diagnosticsDrawer = diagOpen && diag && (
@@ -1243,19 +1247,24 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     <div className="h-full flex min-h-0 bg-[#f6f7fa]">
       <input ref={fileInputRef} type="file" accept=".json" className="hidden" onChange={handleImportJson} />
       <WorkflowSidebar
-        workflows={workflows} activeId={draft?.id} visible={showLeftList} width={leftWidth}
+        workflows={workflows} activeId={draft?.id} visible={showLeftList && !recording} width={leftWidth}
         onResize={startPanelResize('left')} onImport={() => fileInputRef.current?.click()}
-        onOpenBlueprints={onOpenBlueprints} onCreate={handleCreateWorkflow} onSelect={onSelect}
+        onCreate={openCreation} onSelect={onSelect}
         onNavigate={id => { setParentNavStack([]); onSelect(id) }} onDeleted={() => setDraft(null)}
         onRefresh={onRefresh} onNotify={onNotify}
       />
 
       {/* Main Editor Workspace */}
-      {!draft ? (
+      {recStatus && draft ? (
+        <RecordingSession status={recStatus} busy={recBusy}
+          name={workflows.find(w => w.id === recStatus.target_workflow_id)?.name ?? draft.name}
+          after={recStatus.insert_after_step_id ? findStepInTree(draft.steps, recStatus.insert_after_step_id)?.name : undefined}
+          finish={discard => toggleRecording(discard)} onError={message => onNotify(message, 'error')}/>
+      ) : !draft ? (
         <div className="flex-1 flex flex-col items-center justify-center text-[#64748b] gap-3 p-6 af-flow-canvas-bg">
           <Layers className="w-10 h-10 text-[#cbd5e1]" />
           <div className="text-sm font-medium text-[#18181b]">{tr('选择一个流程，或立即新建开始录制', 'Choose a workflow or create one to record')}</div>
-          <Button variant="brand" onClick={() => handleCreateWorkflow(false)}>
+          <Button variant="brand" onClick={() => openCreation()}>
             <Plus className="w-4 h-4" /> {tr('新建自动化流程', 'Create workflow')}
           </Button>
           <Button variant="outline" onClick={onInspect}><ScanEye size={14}/>{tr("拾取工具","Inspector")}</Button>
@@ -1263,26 +1272,20 @@ export const WorkflowWorkbench: React.FC<Props> = ({
         </div>
       ) : (
         <div className="flex-1 flex flex-col min-w-0 min-h-0">
-          {/* Top Unified Header Bar */}
-          <div className="px-2 sm:px-4 py-2 bg-white border-b border-[#e5e7ef] flex items-center justify-between gap-2 flex-wrap">
-            <div className="flex flex-wrap items-center gap-2 min-w-0 basis-full xl:basis-[340px] flex-grow">
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="iconSm"
-                    onClick={() => setShowLeftList((v) => !v)}
-                    className="hidden lg:inline-flex"
-                  >
-                    <PanelLeft className="w-4 h-4" />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>{showLeftList ? tr('收起流程列表', 'Hide workflows') : tr('展开流程列表', 'Show workflows')}</TooltipContent>
-              </Tooltip>
+          <div role="region" aria-label={tr('流程工具栏', 'Workflow toolbar')}
+            className="px-2 sm:px-3 py-2 bg-white border-b border-slate-200 flex items-center justify-between gap-1.5 sm:gap-3">
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+              {!showLeftList && (
+                <Button variant="ghost" size="iconSm" className="hidden lg:inline-flex shrink-0"
+                  aria-label={tr('展开流程列表', 'Show workflows')} title={tr('展开流程列表', 'Show workflows')}
+                  onClick={() => setShowLeftList(true)}>
+                  <PanelLeft size={16}/>
+                </Button>
+              )}
 
-              <div className="lg:hidden w-32 sm:w-40">
+              <div className="lg:hidden min-w-0 flex-1 sm:max-w-48">
                 <SimpleSelect
-                  className="h-8 text-xs font-medium"
+                  className="h-7 text-xs font-medium"
                   value={draft.id}
                   onValueChange={onSelect}
                   options={workflows.map((w) => ({ value: w.id, label: w.name }))}
@@ -1305,204 +1308,44 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                   title={`返回上级流程「${parentNavStack[parentNavStack.length - 1].name}」`}
                 >
                   <ArrowLeft className="w-3 h-3" />
-                  <span className="max-w-[110px] truncate">{parentNavStack[parentNavStack.length - 1].name}</span>
+                  <span className="hidden md:block max-w-[100px] truncate">{parentNavStack[parentNavStack.length - 1].name}</span>
                 </button>
               )}
 
               <input
-                className="bg-transparent text-[14.5px] font-semibold text-[#18181b] focus:outline-none focus:bg-[#f4f5f8] rounded-xl px-2 py-1 min-w-[90px] flex-1 max-w-[260px] transition"
+                aria-label={tr('流程名称', 'Workflow name')}
+                className="hidden lg:block bg-transparent text-[14px] font-semibold text-[#18181b] focus:outline-none hover:bg-slate-50 focus:bg-[#f4f5f8] rounded-lg px-2 py-1 min-w-0 flex-1 max-w-sm transition"
                 title={draft.name}
                 value={draft.name}
                 onChange={(e) => patchDraft({ name: e.target.value })}
               />
 
-              {/* 3-Mode Synchronized View Switcher: Steps <-> Split Linkage <-> Code */}
-              <div
-                className="inline-flex items-center p-0.5 rounded-xl bg-[#f1f3f7] border border-[#e3e6ee] shrink-0"
-                title="步骤流、分屏联动与 Python 代码实时同体同步"
-              >
-                {[
-                  { id: 'steps' as const, label: tr('步骤流', 'Steps'), icon: Layers },
-                  { id: 'split' as const, label: tr('分屏联动','Split'), icon: Columns2 },
-                  { id: 'code' as const, label: tr('代码', 'Code'), icon: Code2 },
-                ].map((m) => {
-                  const MIcon = m.icon
-                  const active = viewMode === m.id
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => handleSwitchView(m.id)}
-                      className={cn(
-                        'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[9px] text-[11.5px] font-medium transition-all',
-                        active
-                          ? 'bg-white text-[#1d4ed8] shadow-[0_1px_3px_rgba(15,23,42,0.1)]'
-                          : 'text-[#64748b] hover:text-[#18181b]'
-                      )}
-                    >
-                      <MIcon className="w-3.5 h-3.5" />
-                      <span>{m.label}</span>
-                    </button>
-                  )
-                })}
-              </div>
-
-              {(saving || dirty || autoSavedAt) && (
-                <span className="shrink-0 text-xs text-slate-500" role="status"
-                  title={saving || dirty ? '正在自动保存' : `已保存 ${autoSavedAt}`}>
-                  {saving || dirty ? <Loader2 size={13} className="animate-spin" /> : <Check size={14} />}
-                </span>
-              )}
-            </div>
-
-            {/* Right Execution & Utility Actions */}
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <Popover open={mobileActions} onOpenChange={setMobileActions}>
-                <PopoverTrigger asChild>
-                  <Button variant="outline" size="sm" className="lg:hidden" aria-label="更多流程操作">更多<ChevronDown size={13}/></Button>
-                </PopoverTrigger>
-                <PopoverContent align="start" className="w-44 grid gap-1">
-                  {[
-                    {label:tr('新建流程', 'New workflow'), action:() => handleCreateWorkflow(false)},
-                    {label:tr('新建组件', 'New component'), action:() => handleCreateWorkflow(true)},
-                    {label:tr('导入流程', 'Import'), action:() => fileInputRef.current?.click()},
-                    {label:'导出流程', action:handleExportJson},
-                    {label:'流程设置', action:() => setShowSettings(true)},
-                    {label:'流程体检', action:runDiagnosis},
-                  ].map(({label,action}) => <button key={label} className="text-left rounded-lg p-2 text-xs hover:bg-slate-100"
-                    onClick={() => {setMobileActions(false); void action()}}>{label}</button>)}
-                </PopoverContent>
-              </Popover>
-              <div className="hidden lg:flex items-center gap-1">
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button variant="ghost" size="iconSm" onClick={handleExportJson}>
-                    <Download className="w-3.5 h-3.5" />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>{tr('导出流程 JSON', 'Export JSON')}</TooltipContent>
-              </Tooltip>
-              <Button variant="ghost" size="sm" onClick={() => setShowSettings(true)}>
-                <Settings2 className="w-3.5 h-3.5" /> {tr('设置', 'Settings')}
-              </Button>
-              <Button variant="ghost" size="sm" onClick={runDiagnosis} disabled={diagBusy}>
-                {diagBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldAlert className="w-3.5 h-3.5 text-[#16a34a]" />}
-                {tr('体检', 'Check')}
-                {diag && (diag.summary.errors > 0 || diag.summary.warnings > 0) && (
-                  <Badge variant={diag.summary.errors > 0 ? 'rose' : 'amber'} className="ml-0.5 font-mono">
-                    {diag.summary.errors + diag.summary.warnings}
-                  </Badge>
-                )}
-              </Button>
-
-              </div>
-              <Button variant="secondary" size="sm" onClick={() => handleSave()} disabled={saving} className="ml-0.5">
-                {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} {tr('保存','Save')}
-              </Button>
-              {!isCurrentWfRunning && <>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => launchRun({ debug_mode: true, pause_on_error: true })}
-                title="调试运行：自动收起主窗变成悬浮调试条，人工动键鼠即刻断点，支持接管续录"
-              >
-                <Bug className="w-3.5 h-3.5 text-[#b45309]" /> {tr('调试', 'Debug')}
-              </Button>
-              <Button variant="brand" size="sm" onClick={() => launchRun({})}>
-                <Play className="w-3.5 h-3.5 fill-current" /> {tr('运行', 'Run')}
-              </Button>
-              </>}
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button variant="ghost" size="iconSm" onClick={() => setShowInspector((v) => !v)}>
-                    <PanelRight className={cn('w-4 h-4', showInspector && 'text-[#2563eb]')} />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>{showInspector ? '收起右侧属性面板' : '展开右侧属性面板'}</TooltipContent>
-              </Tooltip>
-            </div>
-          </div>
-
-          {/* Live Interactive Debugger Control Ribbon */}
-          {isCurrentWfRunning && activeRun && (
-            <RunToolbar key={activeRun.run_id} run={activeRun} openApprovals={onOpenApprovals}
-              dirty={dirty || codeDirty} save={handleSave} notify={onNotify}
-              follow={followRun} setFollow={setFollowRun}
-              locate={id => {
-                const path = findStepBreadcrumb(draft.steps, id)
-                if (viewMode !== 'steps' || window.innerWidth < 1280) setShowInspector(false)
-                if (path) setCollapsedIds(prev => {
-                  const next = new Set(prev)
-                  path.slice(0, -1).forEach(({ step }) => next.delete(step.id))
-                  return next
-                })
-                setSelectedStepId(id)
-                setFlowScrollTick(t => t + 1)
-                setCodeFocusTick(t => t + 1)
-              }}
-            />
-          )}
-
-          {/* 运行结束后残留状态的手动复位入口（异常/完成想回到干净画布时使用） */}
-          {!isCurrentWfRunning && Object.keys(stepStates).length > 0 && (
-            <div className="px-4 py-1.5 bg-[#f8fafc] border-b border-[#e5e7ef] flex items-center justify-between gap-2">
-              <span className="text-[11px] text-[#64748b] truncate">已保留上次运行的耗时与状态标记</span>
-              <Button variant="ghost" size="xs" onClick={onClearRunStates}>
-                <RotateCcw className="w-3 h-3" /> 清除运行状态
-              </Button>
-            </div>
-          )}
-
-          {/* Unified Recording & Flow Action Bar */}
-          <div className={cn('record-strip px-4 py-2 bg-[#fafbfd] border-b border-[#e5e7ef] space-y-2',
-            isCurrentWfRunning && !activeRun?.paused && !recording && !packMode && 'hidden')}>
-            <div className="flex items-center gap-2 flex-wrap">
-              {(!isCurrentWfRunning || recording) && <Button
-                variant={recording ? 'record' : 'recordSoft'}
-                size="sm"
-                onClick={() => toggleRecording(false)}
-              >
-                {recording ? <Square className="w-3.5 h-3.5 fill-current" /> : <CircleDot className="w-3.5 h-3.5" />}
-                {recording ? (recSaveFailed ? tr('重试保存', 'Retry save') : tr('完成并保存', 'Finish and save')) : tr('开始录制', 'Record')}
-              </Button>}
-
-              {recording && (
-                <>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={recSaveFailed}
-                    onClick={() => (recPaused ? api.recorderResume() : api.recorderPause()).catch(e => onNotify(e.message, 'error'))}
-                  >
-                    {recPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-                    {recPaused ? tr('继续录', 'Resume') : tr('暂停', 'Pause')}
-                  </Button>
-                  <Button variant="ghost" size="sm" onClick={() => toggleRecording(true)}>
-                    {tr('放弃', 'Discard')}
-                  </Button>
-                </>
-              )}
-
-              {!recording && <Button variant="outline" size="sm" onClick={onInspect}><ScanEye size={14}/>{tr("拾取工具","Inspector")}</Button>}
-              {!isCurrentWfRunning && !recording && draft.steps.length > 0 && (
-                <Button
-                  variant="tonalBlue"
-                  size="sm"
-                  onClick={() =>
-                    launchRun({
-                      stop_after_step_id: selectedStepId || draft.steps[draft.steps.length - 1]?.id,
-                      then_record: true,
-                    })
-                  }
-                  title="自动把前置步骤跑完后，原地无缝接着录后续步骤"
-                >
-                  <Play className="w-3 h-3 fill-current" />
-                  <span>{tr('跑完接录', 'Run & record')}</span>
+              {viewMode !== 'steps' && (
+                <Button size="xs" variant="tonalBlue" onClick={() => handleSwitchView('steps')}
+                  className="max-sm:px-1.5" aria-label={tr('返回步骤流', 'Back to steps')} title={tr('返回步骤流', 'Back to steps')}>
+                  <Layers size={14}/><span className="hidden sm:inline">{tr('返回步骤流', 'Back to steps')}</span>
                 </Button>
               )}
 
-              {!isCurrentWfRunning && viewMode !== 'code' && !recording && !packMode && (
-                <WorkflowAssistant key={draft.id} target={selectedStep?.name}
+              {(saving || dirty || codeDirty || autoSavedAt) && (
+                <span role="status" className="hidden sm:inline-flex shrink-0 text-xs items-center gap-1 text-slate-500"
+                  title={autoSavedAt && !dirty && !codeDirty ? tr(`已保存 ${autoSavedAt}`, `Saved ${autoSavedAt}`) : undefined}>
+                  {saving ? <Loader2 size={13} className="animate-spin" /> : dirty || codeDirty
+                    ? tr('未保存', 'Unsaved') : <><Check size={13}/>{tr('已保存', 'Saved')}</>}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+              {!isCurrentWfRunning && (
+                <WorkflowAssistant
+                  key={draft.id}
+                  target={selectedStep?.name}
+                  side="bottom"
+                  align="end"
+                  launcher={{
+                    anchor: moreButtonRef, open: menu === 'assistant',
+                    setOpen: open => setMenu(open ? 'assistant' : null),
+                  }}
                   editor={{
                     steps: draft.steps,
                     selectedId: selectedStep?.id ?? null,
@@ -1545,246 +1388,81 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                     setSelectedStepId(plan.steps[0].id)
                     setFlowScrollTick(t => t + 1)
                     onNotify('已应用草稿，可用 Ctrl+Z 撤销', 'success')
-                  }} />
-              )}
-              <ActionPickerPopover
-                title="向流程末尾插入步骤"
-                onSelect={(t) => flowCallbacks.onInsertAt(null, null, t)}
-                trigger={
-                  <Button variant="outline" size="sm">
-                    <Plus className="w-3.5 h-3.5 text-[#2563eb]" /> {tr('插入步骤', 'Add step')}
-                  </Button>
-                }
-              />
-
-              {viewMode !== 'code' && !recording && draft.steps.length > 0 && (
-                <Button
-                  variant={packMode ? 'tonalBlue' : 'outline'}
-                  size="sm"
-                  onClick={() => {
-                    if (packMode) {
-                      setPackMode(false)
-                      setPackIds([])
-                    } else {
-                      setPackMode(true)
-                      setPackIds([])
-                      onNotify('多选模式已开启：勾选步骤后可打包成循环/条件分支，或批量启停/删除', 'info')
-                    }
                   }}
-                  title="多选平铺步骤，一键打包进循环/条件容器或批量操作"
-                >
-                  <Repeat className="w-3.5 h-3.5 text-[#059669]" />
-                  {packMode ? tr('退出多选', 'Exit selection') : tr('多选编排', 'Select')}
-                </Button>
+                />
               )}
-
-              {viewMode !== 'code' && !recording && !packMode && draft.steps.length > 0 && (
-                <Popover open={waitMenu} onOpenChange={setWaitMenu}>
-                  <PopoverTrigger asChild>
-                    <Button variant="outline" size="sm" disabled={codeDirty || codeSyncing || !!codeSyncError}>
-                      <Zap className="w-3.5 h-3.5 text-[#d97706]" /> {tr('精简等待', 'Optimize waits')}
-                    </Button>
-                  </PopoverTrigger>
-                  <PopoverContent align="end" className="w-72 space-y-1">
-                    {waitPlans.map(plan => (
-                      <button key={plan.label} type="button" disabled={!plan.count}
-                        className="block text-left w-full rounded-lg px-3 py-2 hover:bg-blue-50 disabled:opacity-50 disabled:hover:bg-transparent"
-                        onClick={() => {
-                          commitSteps(plan.steps, { immediateCode: true })
-                          if (selectedStepId) setSelectedStepId(plan.focus.get(selectedStepId) ?? selectedStepId)
-                          setWaitMenu(false)
-                          onNotify(tr(`已更新 ${plan.count} 处等待，可撤销`, `Updated ${plan.count} waits. Undo is available.`), 'success')
-                        }}>
-                        <span className="flex justify-between text-xs font-semibold">{plan.label}<span>{plan.count}</span></span>
-                        <span className="text-[11px] text-slate-500">{plan.hint}</span>
-                      </button>
-                    ))}
-                    <p className="border-t px-3 pt-2 pb-1 text-[11px] text-slate-500">
-                      {tr('包含循环和分支。跳过禁用、断点、注释和随机等待。', 'Includes loops and branches. Skips disabled steps, breakpoints, comments and random delays.')}
-                    </p>
-                  </PopoverContent>
-                </Popover>
+              {!firstStep && recordButton}
+              {!isCurrentWfRunning && (totalStepCount > 0 || codeDirty) && (
+                <RunButton run={() => launchRun({})} debug={() => launchRun({ debug_mode: true, pause_on_error: true })}
+                  diagnose={runDiagnosis} diagnosing={diagBusy}
+                  issues={diag ? diag.summary.errors + diag.summary.warnings : 0}/>
               )}
-
-              {!isCurrentWfRunning && <Popover>
-                <PopoverTrigger asChild>
-                  <Button variant="ghost" size="sm" className="ml-auto">
-                    <SlidersHorizontal className="w-3.5 h-3.5" />
-                    <span className="hidden md:inline">{tr('录制偏好', 'Recorder')}</span>
+              <WorkflowMenu buttonRef={moreButtonRef} viewMode={viewMode} changeView={handleSwitchView}
+                open={menu === 'more' || menu === 'waits'}
+                setOpen={open => setMenu(open ? 'more' : null)}
+                groups={[
+                  [
+                    { label: tr('流程设置', 'Workflow settings'), icon: Settings2, action: () => setShowSettings(true) },
+                    showLeftList && { label: tr('隐藏流程列表', 'Hide workflows'), icon: PanelLeft, action: () => setShowLeftList(false), className: 'hidden lg:flex' },
+                    !isCurrentWfRunning && { label: tr('AI 编排', 'AI assistant'), icon: Sparkles, action: () => setMenu('assistant') },
+                    { label: tr('拾取工具', 'Inspector'), icon: ScanEye, action: onInspect },
+                    canOptimize && { label: tr('精简等待', 'Optimize waits'), icon: Zap, action: () => setMenu('waits') },
+                  ],
+                  [
+                    { label: tr('保存', 'Save'), icon: Save, action: () => handleSave(), disabled: saving, hint: 'Ctrl+S' },
+                    { label: tr('新建流程', 'New workflow'), icon: Plus, action: () => openCreation(), className: showLeftList ? 'lg:hidden' : '' },
+                    { label: tr('新建组件', 'New component'), icon: Layers, action: createComponent },
+                    { label: tr('导入流程', 'Import'), icon: Upload, action: () => fileInputRef.current?.click(), className: showLeftList ? 'lg:hidden' : '' },
+                    { label: tr('导出流程 JSON', 'Export JSON'), icon: Download, action: handleExportJson },
+                  ],
+                ]}>
+                {menu === 'waits' && <>
+                  <Button variant="ghost" size="xs" onClick={() => setMenu('more')}>
+                    <ArrowLeft size={13}/>{tr('精简等待', 'Optimize waits')}
                   </Button>
-                </PopoverTrigger>
-                <PopoverContent align="end" className="w-72 p-3.5 space-y-3">
-                  <div className="text-xs font-semibold text-[#18181b]">{tr('录制偏好', 'Recorder')}</div>
-                  <div className="space-y-2.5 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[#3f3f46]">{tr('保留停顿', 'Keep pauses')}</span>
-                      <Switch
-                        checked={recOpts.record_delays}
-                        onCheckedChange={(v) => setRecOpts({ ...recOpts, record_delays: v })}
-                      />
-                    </div>
-                    {recOpts.record_delays && (
-                      <label className="flex items-center justify-between gap-2 text-zinc-600">
-                        {tr('停顿方式', 'Pause mode')}
-                        <select className="rounded-md border border-zinc-200 bg-white px-2 py-1"
-                          value={recOpts.delay_mode}
-                          onChange={e => setRecOpts({ ...recOpts, delay_mode: e.target.value === 'inline' ? 'inline' : 'wait_step' })}>
-                          <option value="wait_step">{tr('独立等待步骤', 'Separate wait')}</option>
-                          <option value="inline">{tr('合入下一步', 'Before next step')}</option>
-                        </select>
-                      </label>
-                    )}
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[#3f3f46]">{tr('记录窗口切换', 'Track windows')}</span>
-                      <Switch
-                        checked={recOpts.auto_window_activate}
-                        onCheckedChange={(v) => setRecOpts({ ...recOpts, auto_window_activate: v })}
-                      />
-                    </div>
-                    <details className="af-fold">
-                      <summary>{tr('截图与定位', 'Screenshots and positioning')}</summary>
-                    <div className="flex items-center justify-between gap-2 mt-3 mb-3">
-                      <span className="text-[#3f3f46]">{tr('保存点击截图', 'Capture clicks')}</span>
-                      <Switch
-                        checked={recOpts.capture_thumbnails}
-                        onCheckedChange={(v) => setRecOpts({ ...recOpts, capture_thumbnails: v })}
-                      />
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[#3f3f46]">{tr('相对窗口定位', 'Relative to window')}</span>
-                      <Switch
-                        checked={recOpts.use_relative_coords}
-                        onCheckedChange={(v) => setRecOpts({ ...recOpts, use_relative_coords: v })}
-                      />
-                    </div>
-                    </details>
-                  </div>
-                </PopoverContent>
-              </Popover>}
-
-              <span className="text-[11px] font-mono text-[#94a3b8] tabular-nums hidden sm:inline">
-                {totalStepCount} {tr('步','steps')}
-              </span>
+                  {waitPlans.map(plan => (
+                    <button key={plan.label} type="button" disabled={!plan.count}
+                      className="block text-left w-full rounded-lg px-3 py-2 hover:bg-blue-50 disabled:opacity-50 disabled:hover:bg-transparent"
+                      onClick={() => {
+                        commitSteps(plan.steps, { immediateCode: true })
+                        if (selectedStepId) setSelectedStepId(plan.focus.get(selectedStepId) ?? selectedStepId)
+                        setMenu(null)
+                        onNotify(tr(`已更新 ${plan.count} 处等待，可撤销`, `Updated ${plan.count} waits. Undo is available.`), 'success')
+                      }}>
+                      <span className="flex justify-between text-xs font-semibold">{plan.label}<span>{plan.count}</span></span>
+                      <span className="text-[11px] text-slate-500">{plan.hint}</span>
+                    </button>
+                  ))}
+                  <p className="border-t px-3 pt-2 pb-1 text-[11px] text-slate-500">
+                    {tr('包含循环和分支。跳过禁用、断点、注释和随机等待。', 'Includes loops and branches. Skips disabled steps, breakpoints, comments and random delays.')}
+                  </p>
+                </>}
+              </WorkflowMenu>
             </div>
-
-            {/* Upgraded Multi-Select Batch Action Banner */}
-            {packMode && viewMode !== 'code' && (
-              <div className="px-3.5 py-2 rounded-xl bg-[#eff6ff] border border-[#bfdbfe] flex items-center justify-between gap-2 text-xs flex-wrap">
-                <span className="text-[#1e3a8a] font-medium">
-                  已选 <strong className="font-mono">{packIds.length}</strong> 步 — 空白处拖拽框选 · Shift 点击加选 · Ctrl/⌘+A 全选 · 拖动任意选中项整体移动 · Esc 逐级退出
-                </span>
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    onClick={() => setPackIds(collectAllStepIds(draft.steps))}
-                    title="全选所有层级步骤 (Ctrl/⌘+A)"
-                  >
-                    <Check className="w-3 h-3 text-[#2563eb]" /> 全选
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    disabled={packIds.length === 0}
-                    onClick={() => setPackIds([])}
-                    title="清空选择 (Esc)"
-                  >
-                    清空
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    disabled={packIds.length === 0}
-                    onClick={handleExtractSelectedAsComponent}
-                    title="将选中的连续步骤抽离成一个独立可复用组件流程，并在此处替换为「调用子流程」"
-                  >
-                    <Blocks className="w-3 h-3 text-[#4338ca]" /> 抽离为组件
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    disabled={packIds.length === 0}
-                    onClick={() => handlePackSelectedIntoContainer('loop_list')}
-                  >
-                    <Repeat className="w-3 h-3 text-[#059669]" /> 遍历卡片循环
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    disabled={packIds.length === 0}
-                    onClick={() => handlePackSelectedIntoContainer('loop')}
-                  >
-                    <Repeat className="w-3 h-3 text-[#6d28d9]" /> 通用循环
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    disabled={packIds.length === 0}
-                    onClick={() => handlePackSelectedIntoContainer('condition_if')}
-                  >
-                    <GitBranch className="w-3 h-3 text-[#d97706]" /> 条件 IF
-                  </Button>
-                  <Button variant="outline" size="xs" disabled={!packIds.length} onClick={() => handlePackSelectedIntoContainer('step_group')}>组成步骤组</Button>
-                  <Button variant="outline" size="xs" disabled={!packIds.length} onClick={() => handlePackSelectedIntoContainer('random_choice')}>随机入口</Button>
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    disabled={packIds.length === 0}
-                    onClick={handleBatchToggleEnabled}
-                  >
-                    <Power className="w-3 h-3 text-[#16a34a]" /> 启/禁
-                  </Button>
-                  <Button
-                    variant="destructive"
-                    size="xs"
-                    disabled={packIds.length === 0}
-                    onClick={handleBatchDelete}
-                  >
-                    <Trash2 className="w-3 h-3" /> {tr('删除', 'Delete')}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => {
-                      setPackMode(false)
-                      setPackIds([])
-                    }}
-                  >
-                    取消
-                  </Button>
-                </div>
-              </div>
-            )}
-
-            {/* Active Recording Banner */}
-            {recording && (
-              <div className="flex items-center gap-3 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs text-zinc-600 flex-wrap">
-                <div className="flex items-center gap-2 shrink-0 font-medium text-zinc-900" role="status">
-                  <span className={cn('size-2 rounded-full ring-4', recPaused ? 'bg-amber-500 ring-amber-50' : 'bg-red-500 ring-red-50')} />
-                  {recSaveFailed ? tr('保存失败，请重试', 'Retry save') : recPaused ? tr('已暂停', 'Paused') : tr('录制中', 'Recording')} · {recCount} {tr('步','steps')}
-                </div>
-                {!recSaveFailed && recScope.branch !== 'main' && (
-                  <button type="button" className="rounded-md bg-blue-50 px-2 py-1 text-blue-700 hover:bg-blue-100"
-                    onClick={() => api.recorderScope('pop').catch(e => onNotify(e.message, 'error'))}>
-                    {recScope.branch === 'loop' ? '循环' : recScope.branch === 'else' ? '否则' : '条件满足'} · 返回上层
-                  </button>
-                )}
-                <span className="flex-1 truncate min-w-24" title={recLastStep}>
-                  {recLastStep || tr('请在目标窗口操作', 'Interact with the target window')}
-                </span>
-                {!!Object.keys(recLiveVars).length && <span>{Object.keys(recLiveVars).length} 个变量</span>}
-                <button type="button" disabled={!recCount || recSaveFailed} onClick={() => api.recorderUndo().catch(e => onNotify(e.message, 'error'))}
-                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 hover:bg-zinc-100 disabled:opacity-40">
-                  <RotateCcw className="size-3" /> {tr('撤销录制', 'Undo')}
-                </button>
-                {!recPaused && <span className="text-zinc-400">{tr('Esc 完成', 'Esc to finish')}</span>}
-              </div>
-            )}
           </div>
 
-          {/* Main Workspace Area: Steps Flow / Resizable Split Linkage / Code Editor + Inspector */}
+          {isCurrentWfRunning && activeRun ? (
+            <RunToolbar key={activeRun.run_id} run={activeRun} openApprovals={onOpenApprovals}
+              onOpenLogs={onOpenLogs} logsCount={logsCount}
+              dirty={dirty || codeDirty} save={handleSave} notify={onNotify}
+              follow={followRun} setFollow={setFollowRun}
+              locate={id => {
+                const path = findStepBreadcrumb(draft.steps, id)
+                if (viewMode !== 'steps' || window.innerWidth < 1280) setShowInspector(false)
+                if (path) setCollapsedIds(prev => {
+                  const next = new Set(prev)
+                  path.slice(0, -1).forEach(({ step }) => next.delete(step.id))
+                  return next
+                })
+                setSelectedStepId(id)
+                setFlowScrollTick(t => t + 1)
+                setCodeFocusTick(t => t + 1)
+              }}
+            />
+          ) : null}
+
           <div className="flex-1 flex min-h-0 relative">
-            <div ref={splitContainerRef} className="flex-1 flex flex-col min-w-0 min-h-0">
+            <div ref={splitContainerRef} className="flex-1 flex flex-col min-w-0 min-h-0 relative">
               <div className="flex-1 flex min-w-0 min-h-0">
                 {/* Step Flow Canvas (visible in 'steps' and 'split') */}
                 {(viewMode === 'steps' || viewMode === 'split') && (
@@ -1806,14 +1484,31 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                       diagnostics={diag?.issues || []}
                       packMode={packMode}
                       packIds={packIdSet}
+                      packActions={{
+                        count: packIds.length,
+                        onSelectAll: () => setPackIds(collectAllStepIds(draft.steps)),
+                        onClear: () => setPackIds([]),
+                        onExtractComponent: handleExtractSelectedAsComponent,
+                        onPack: handlePackSelectedIntoContainer,
+                        onToggleEnabled: handleBatchToggleEnabled,
+                        onDelete: handleBatchDelete,
+                        onExit: () => { setPackMode(false); setPackIds([]) },
+                      }}
+                      onTogglePackMode={() => {
+                        setPackMode(true)
+                        setPackIds([])
+                        setShowInspector(false)
+                      }}
+                      recordButton={firstStep ? recordButton : null}
+                      newlyRecordedIds={postRecordSummary?.stepIds}
+                      totalStepCount={totalStepCount}
+                      hasRunStates={!isCurrentWfRunning && Object.keys(stepStates).length > 0}
+                      onClearRunStates={onClearRunStates}
                       canUndo={undoStack.length > 0}
                       canRedo={redoStack.length > 0}
                       isSplitView={viewMode === 'split'}
                       onUndo={handleUndo}
                       onRedo={handleRedo}
-                      onStartRecording={() => toggleRecording(false)}
-                      onOpenBlueprints={onOpenBlueprints}
-                      onSwitchToCode={() => handleSwitchView('code')}
                       callbacks={flowCallbacks}
                     />
                   </div>
@@ -1884,10 +1579,42 @@ export const WorkflowWorkbench: React.FC<Props> = ({
               </div>
 
               {diagnosticsDrawer}
+
+              {/* Post-Record Non-Intrusive Review Floating Pill */}
+              {postRecordSummary && !isCurrentWfRunning && (
+                <div className="absolute bottom-3 max-w-[95%] w-max left-1/2 -translate-x-1/2 z-20 flex flex-wrap justify-center items-center gap-2 px-3 py-1.5 rounded-xl bg-white/95 backdrop-blur-md border border-emerald-200 shadow-lg text-xs text-slate-700">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                  <span className="font-medium text-emerald-800 whitespace-nowrap">
+                    {tr(`本次新录 ${postRecordSummary.count} 步`, `Recorded ${postRecordSummary.count} steps`)}
+                  </span>
+                  {canOptimize && <button
+                    type="button"
+                    onClick={() => { setMenu('waits'); setPostRecordSummary(null) }}
+                    className="px-2 py-0.5 rounded-full bg-amber-50 hover:bg-amber-100 text-amber-800 font-medium transition whitespace-nowrap"
+                  >
+                    {tr('精简等待', 'Optimize waits')}
+                  </button>}
+                  <button
+                    type="button"
+                    onClick={() => { setPostRecordSummary(null); void launchRun({}) }}
+                    className="px-2 py-0.5 rounded-full bg-blue-50 hover:bg-blue-100 text-blue-700 font-medium transition whitespace-nowrap"
+                  >
+                    {tr('立即试跑', 'Test run')}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="关闭录制提示"
+                    onClick={() => setPostRecordSummary(null)}
+                    className="p-0.5 rounded-full text-slate-400 hover:text-slate-700"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Right Step Inspector — Docked in Steps mode on xl+, clean slide-over drawer in Split/Code or narrow screens */}
-            {showInspector && (
+            {showInspector && selectedStep && (
               <>
                 <div
                   className={cn(
@@ -1899,7 +1626,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 />
                 <div
                   className={cn(
-                    isCurrentWfRunning ? 'absolute top-0 max-w-[92%]' : 'fixed top-14 max-w-[92vw]',
+                    isCurrentWfRunning ? 'absolute top-0 max-w-[92%]' : 'fixed top-11 max-w-[92vw]',
                     'right-0 bottom-0 z-40 shrink-0 border-l border-[#e5e7ef] bg-white shadow-2xl flex flex-col',
                     // `relative` (not `static`) so the drag handle anchors to the panel itself
                     viewMode === 'steps' && 'xl:relative xl:top-0 xl:right-auto xl:bottom-auto xl:z-auto xl:shadow-none'

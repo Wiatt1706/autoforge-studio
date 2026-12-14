@@ -60,11 +60,22 @@ export function useDesktopText(send:(op:string,extra:object)=>number){
     change(next)
     if(deferred.current)ack(deferred.current)
   }
-  function submit(batch:boolean){
+  function submit(batch:boolean, fastPaste?:(text:string)=>Promise<boolean>){
     const text=value.current
     if(!text||composing.current||pending.current)return
-    if(Array.from(text).length>128){
-      stop('每次最多输入 128 个字符，已保留完整草稿，请分段发送')
+    const multiline=/[\r\n\t]/.test(text)
+    const length=Array.from(text).length
+    if((multiline||(mode==='paste'&&length>128))&&fastPaste){
+      setSending(true)
+      setWarning('')
+      void fastPaste(text).then(ok=>{
+        setSending(false)
+        if(ok&&value.current.startsWith(text))change(value.current.slice(text.length))
+      })
+      return
+    }
+    if(length>128){
+      stop('每次最多输入 128 个字符，已保留完整草稿，请分段发送或用「粘贴手机」')
       return
     }
     if(!confirmed){

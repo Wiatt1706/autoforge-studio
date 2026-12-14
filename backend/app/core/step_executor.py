@@ -605,38 +605,68 @@ class StepExecutor(ABC):
 
         # ---- 6. Human Approval & Consumable Data Pools ----
         if t == "human_approval":
+            from app.core.runner import runner as _runner
+
+            apr_type = str(p.get("approval_type", "text_input"))
+            allow_takeover = apr_type == "remote_takeover" or p.get("allow_takeover", True) is not False
+            default_capture = "full_screen" if apr_type == "remote_takeover" else "full_screen"
+            capture_mode = str(p.get("capture_mode") or default_capture)
+
             if handle:
                 handle.paused_reason = "approval"
                 handle.step_states[step.id] = {"status": "waiting_approval"}
                 handle.refresh_hud(detail=str(p.get("title") or step.name))
-            log_fn(f"📱 已截屏并发送审批/验证码请求至客户端「{p.get('title', step.name)}」，挂起等待回传...", "warn", step.id, step.name)
+            log_fn(
+                f"📱 已发送{'远程接管屏幕' if apr_type == 'remote_takeover' else '审批/人工协助'}请求至手机端「{p.get('title', step.name)}」，挂起等待处理...",
+                "warn",
+                step.id,
+                step.name,
+            )
 
             opts = p.get("options") or []
             if isinstance(opts, str):
                 opts = [o.strip() for o in opts.split(",") if o.strip()]
 
-            apr_res = approval_manager.request_approval(
-                run_id=ctx.run_id,
-                workflow_id=workflow_id,
-                workflow_name=handle.workflow_name if handle else "",
-                title=str(p.get("title") or step.name),
-                prompt=str(p.get("prompt", "")),
-                approval_type=str(p.get("approval_type", "text_input")),
-                options=opts,
-                capture_mode=str(p.get("capture_mode", "full_screen")),
-                window_title=str(p.get("window_title", "")),
-                region=p.get("region"),
-                web_selector=str(p.get("web_selector", "")),
-                web_session=ctx.web,
-                step_id=step.id,
-                step_name=step.name,
-                timeout_sec=int(p.get("timeout_sec", 300)),
-                notify_webhook=str(p.get("notify_webhook", "")),
-                stop_checker=handle.check_stop if handle else None,
-            )
-            if handle:
-                handle.paused_reason = ""
-                handle.refresh_hud()
+            def _bind_takeover(rec: dict[str, Any]) -> None:
+                if handle and allow_takeover:
+                    handle.approval_takeover = {
+                        "id": rec["id"],
+                        "title": rec.get("title", ""),
+                        "prompt": rec.get("prompt", ""),
+                        "approval_type": apr_type,
+                    }
+                    handle.refresh_hud(detail=f"等待手机处理 · {rec.get('title') or step.name}")
+
+            try:
+                apr_res = approval_manager.request_approval(
+                    run_id=ctx.run_id,
+                    workflow_id=workflow_id,
+                    workflow_name=handle.workflow_name if handle else "",
+                    title=str(p.get("title") or step.name),
+                    prompt=str(p.get("prompt", "")),
+                    approval_type=apr_type,
+                    options=opts,
+                    capture_mode=capture_mode,
+                    window_title=str(p.get("window_title", "")),
+                    region=p.get("region"),
+                    web_selector=str(p.get("web_selector", "")),
+                    web_session=ctx.web,
+                    step_id=step.id,
+                    step_name=step.name,
+                    timeout_sec=int(p.get("timeout_sec", 300)),
+                    notify_webhook=str(p.get("notify_webhook", "")),
+                    stop_checker=handle.check_stop if handle else None,
+                    on_created=_bind_takeover,
+                    takeover_active=(lambda: _runner.is_remote_connected_for(ctx.run_id)) if handle else None,
+                )
+            finally:
+                if handle:
+                    handle.approval_takeover = None
+                    _runner.disconnect_remote_for(ctx.run_id)
+                    if handle.human_guard:
+                        handle.human_guard.arm_grace(0.75)
+                    handle.paused_reason = ""
+                    handle.refresh_hud()
 
             save_var = str(p.get("save_to") or "captcha_code")
             ctx.vars[save_var] = apr_res.get("text", "")

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ArrowUpRight, Bell, CircleDot, Clock3, Layers, LayoutGrid, Play } from 'lucide-react'
+import { ArrowUpRight, Bell, CircleDot, Clock3, Layers, Plus, Play } from 'lucide-react'
 import { api } from '../../api/client'
 import { t } from '../../locale'
 import type { DashboardStats, RunRecord, Workflow } from '../../types'
@@ -11,6 +11,7 @@ interface Props {
   workflows: Workflow[]
   runs: RunRecord[]
   onOpenWorkflow: (id: string) => void
+  onNewWorkflow: () => void
   onQuickRecord: () => Promise<void>
   onNavigate: (tab: string) => void
   onRunStarted: (runId: string) => void
@@ -18,7 +19,7 @@ interface Props {
 }
 
 export function DashboardView({ onRefresh, stats, workflows, runs, onOpenWorkflow,
-  onQuickRecord, onNavigate, onRunStarted, onNotify }: Props) {
+  onNewWorkflow, onQuickRecord, onNavigate, onRunStarted, onNotify }: Props) {
   const [recording, setRecording] = useState(false)
   const [all, setAll] = useState(false)
   async function start() {
@@ -41,7 +42,7 @@ export function DashboardView({ onRefresh, stats, workflows, runs, onOpenWorkflo
       configure={() => onNavigate('ai')}>
       <div className="home-actions">
         <button onClick={start} disabled={recording}><CircleDot color="#ec5268"/>{t('开始录制','Start recording')}</button>
-        <button onClick={() => onNavigate('blueprints')}><LayoutGrid/>{t('模板中心','Templates')}</button>
+        <button onClick={onNewWorkflow}><Plus/>{t('新建流程','New workflow')}</button>
         <button onClick={() => onNavigate('scheduler')}><Clock3/>{t('定时任务','Schedules')}</button>
         {!!stats?.pending_approvals && <button onClick={() => onNavigate('approvals')}><Bell/>{t('待审批','Approvals')} · {stats.pending_approvals}</button>}
       </div>

@@ -340,48 +340,46 @@ export function ListFields({
         />
       </div>
 
-      {/* ② 目标窗口 */}
-      {(p.source_mode || 'web_cards') === 'web_cards' ? (
-        <div className="space-y-2 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold text-[#52525b]">② 浏览器标签页</span>
-            <button
-              type="button"
-              onClick={handleRefreshTabs}
-              disabled={!!busyTool}
-              className="text-[10.5px] text-[#2563eb] hover:underline flex items-center gap-1"
-            >
-              {busyTool === 'tabs' ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
-              刷新标签页
-            </button>
-          </div>
-          <SimpleSelect
-            className="text-xs"
-            value={p.tab_index === null || p.tab_index === undefined ? '' : String(p.tab_index)}
-            onValueChange={(v) => updateParam('tab_index', v === '' ? null : Number(v))}
-            options={[
-              { value: '', label: '自动（运行时取当前活动标签页）' },
-              ...listTabs.map((t) => ({
-                value: String(t.index),
-                label: `#${t.index + 1} ${t.title || '(无标题)'} · ${(t.url || '').slice(0, 40)}`,
-              })),
-            ]}
-          />
-          {listTabsDetail && (
-            <div className="text-[10.5px] text-[#dc2626] leading-snug">
-              {listTabsDetail}（请用调试模式启动浏览器，或先点下方「启动调试浏览器」）
+      {/* ② 目标窗口（默认折叠，仅显示当前目标摘要） */}
+      <details className="af-fold space-y-2">
+        <summary>
+          目标{(p.source_mode || 'web_cards') === 'web_cards' ? '标签页' : '窗口'} ·{' '}
+          {(p.source_mode || 'web_cards') === 'web_cards'
+            ? (p.tab_match || (p.tab_index != null ? `标签 #${Number(p.tab_index) + 1}` : '自动当前页'))
+            : (p.window_title || '当前屏幕')}
+        </summary>
+        {(p.source_mode || 'web_cards') === 'web_cards' ? (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-medium text-[#52525b]">指定浏览器标签页</span>
+              <button
+                type="button"
+                onClick={handleRefreshTabs}
+                disabled={!!busyTool}
+                className="text-[10.5px] text-[#2563eb] hover:underline flex items-center gap-1"
+              >
+                {busyTool === 'tabs' ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+                刷新标签页
+              </button>
             </div>
-          )}
-          {form.text('tab_match', '标题或网址关键词', '', { className: "af-input text-xs", placeholder: "例如：BOSS直聘 或 zhipin.com" })}
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={handleRefreshTabs}
-              disabled={!!busyTool}
-              className="af-btn-secondary py-1.5 text-xs"
-            >
-              <RefreshCw className="w-3.5 h-3.5" /> 重新读取标签页
-            </button>
+            <SimpleSelect
+              className="text-xs"
+              value={p.tab_index === null || p.tab_index === undefined ? '' : String(p.tab_index)}
+              onValueChange={(v) => updateParam('tab_index', v === '' ? null : Number(v))}
+              options={[
+                { value: '', label: '自动（运行时取当前活动标签页）' },
+                ...listTabs.map((t) => ({
+                  value: String(t.index),
+                  label: `#${t.index + 1} ${t.title || '(无标题)'} · ${(t.url || '').slice(0, 40)}`,
+                })),
+              ]}
+            />
+            {listTabsDetail && (
+              <div className="text-[10.5px] text-[#dc2626] leading-snug">
+                {listTabsDetail}
+              </div>
+            )}
+            {form.text('tab_match', '标题或网址关键词', '', { className: "af-input text-xs", placeholder: "例如：BOSS直聘 或 zhipin.com" })}
             <button
               type="button"
               onClick={async () => {
@@ -396,39 +394,39 @@ export function ListFields({
                 }
               }}
               disabled={!!busyTool}
-              className="af-btn-secondary py-1.5 text-xs"
+              className="af-btn-secondary w-full py-1.5 text-xs"
             >
               <Globe className="w-3.5 h-3.5 text-[#2563eb]" /> 启动调试浏览器
             </button>
           </div>
-        </div>
-      ) : (
-        <div className="space-y-2 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold text-[#52525b]">② 目标窗口</span>
-            <button
-              type="button"
-              onClick={loadAuxData}
-              className="text-[10.5px] text-[#2563eb] hover:underline flex items-center gap-1"
-            >
-              <RefreshCw className="w-3 h-3" /> 刷新窗口
-            </button>
+        ) : (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-medium text-[#52525b]">指定桌面窗口</span>
+              <button
+                type="button"
+                onClick={loadAuxData}
+                className="text-[10.5px] text-[#2563eb] hover:underline flex items-center gap-1"
+              >
+                <RefreshCw className="w-3 h-3" /> 刷新窗口
+              </button>
+            </div>
+            <SimpleSelect
+              className="text-xs"
+              value={p.window_title ?? ''}
+              onValueChange={(v) => {
+                const w = windows.find((x) => x.title === v)
+                updateParams({ window_title: v, window_hwnd: w ? w.hwnd : 0 })
+              }}
+              options={[
+                { value: '', label: '不指定（当前屏幕 / 任意窗口）' },
+                ...windows.map((w) => ({ value: w.title, label: `${w.title}${w.process ? ` · ${w.process}` : ''}` })),
+              ]}
+            />
+            {form.text('window_title', '或填写窗口标题关键字', '', { className: "af-input text-xs", placeholder: "例如：微信 / 钉钉 / 用友 U8" })}
           </div>
-          <SimpleSelect
-            className="text-xs"
-            value={p.window_title ?? ''}
-            onValueChange={(v) => {
-              const w = windows.find((x) => x.title === v)
-              updateParams({ window_title: v, window_hwnd: w ? w.hwnd : 0 })
-            }}
-            options={[
-              { value: '', label: '不指定（当前屏幕 / 任意窗口）' },
-              ...windows.map((w) => ({ value: w.title, label: `${w.title}${w.process ? ` · ${w.process}` : ''}` })),
-            ]}
-          />
-          {form.text('window_title', '或手动填写窗口标题关键字', '', { className: "af-input text-xs", placeholder: "例如：微信 / 钉钉 / 用友 U8" })}
-        </div>
-      )}
+        )}
+      </details>
 
       {(p.source_mode || 'web_cards') === 'web_cards' && (
         <div className="space-y-2.5 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">
@@ -460,48 +458,43 @@ export function ListFields({
               )}
             </div>
           )}
-          {form.text('selector', '列表项选择器', '', { placeholder: "点上方「选择元素」自动生成，例如 .job-card-item" })}
-          <div className="p-2 rounded-lg bg-white border border-[#e4e6ed] space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold text-[#52525b]">每轮点击哪里</span>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={handlePickInnerTarget}
-                  disabled={!!busyTool}
-                  className="af-btn-secondary py-1 px-2 text-[10.5px]"
-                >
-                  {busyTool === 'pickinner' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Crosshair className="w-3 h-3" />}
-                  在页面中选择点击目标
-                </button>
-                {p.click_inner && (
+          <details className="af-fold space-y-2">
+            <summary>选择器、项内点击与返回方式（高级）</summary>
+            {form.text('selector', '列表项选择器', '', { placeholder: "点上方「选择元素」自动生成，例如 .job-card-item" })}
+            <div className="p-2 rounded-lg bg-white border border-[#e4e6ed] space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-[#52525b]">每轮点击哪里</span>
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => updateParam('click_inner', '')}
-                    className="text-[10.5px] text-[#71717a] hover:text-[#dc2626] flex items-center gap-0.5"
+                    onClick={handlePickInnerTarget}
+                    disabled={!!busyTool}
+                    className="af-btn-secondary py-1 px-2 text-[10.5px]"
                   >
-                    <X className="w-3 h-3" /> 恢复为整项
+                    {busyTool === 'pickinner' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Crosshair className="w-3 h-3" />}
+                    选择项内目标
                   </button>
-                )}
+                  {p.click_inner && (
+                    <button
+                      type="button"
+                      onClick={() => updateParam('click_inner', '')}
+                      className="text-[10.5px] text-[#71717a] hover:text-[#dc2626] flex items-center gap-0.5"
+                    >
+                      <X className="w-3 h-3" /> 恢复整项
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="text-[10.5px] text-[#52525b] leading-snug">
+                {p.click_inner ? `点击项内 ${p.click_inner}` : '默认点击高亮的循环项本身'}
               </div>
             </div>
-            <div className="text-[10.5px] text-[#52525b] leading-snug">
-              {p.click_inner ? (
-                <>
-                  当前：每轮点击项内的 <code className="font-mono text-[#15803d]">{p.click_inner}</code>
-                  {listPick?.innerCount ? `（${listPick.innerCount}/${listPick.count} 项命中）` : ''}
-                  ；未命中的项会自动退回点击整项。
-                </>
-              ) : (
-                <>当前：每轮直接点击高亮的循环项本身（与拾取时鼠标指着的元素一致）。</>
-              )}
-            </div>
-          </div>
-          {form.select('return_mode', '返回列表方式', 'none', [
-            { value: 'none', label: '使用循环体内录好的返回按钮（默认）' },
-            { value: 'close_new_tab', label: '自动关闭新开的详情页签并返回列表页' },
-            { value: 'browser_back', label: '自动执行浏览器后退返回列表页' },
-          ])}
+            {form.select('return_mode', '返回列表方式', 'none', [
+              { value: 'none', label: '使用循环体内录好的返回按钮（默认）' },
+              { value: 'close_new_tab', label: '自动关闭新开的详情页签并返回列表页' },
+              { value: 'browser_back', label: '自动执行浏览器后退返回列表页' },
+            ])}
+          </details>
         </div>
       )}
 
@@ -531,11 +524,14 @@ export function ListFields({
               )}
             </div>
           )}
-          <div className="grid grid-cols-2 gap-2">
-            {form.text('uia_control_type', '控件类型 (可多选，逗号分隔)', '', { placeholder: "ListItemControl,DataItemControl" })}
-            {form.text('uia_class_name', '类名 ClassName（可选）', '', { placeholder: "拾取后自动填写" })}
-          </div>
-          {form.text('uia_control_name', '名称正则（选填）', '', { placeholder: "留空 = 不过滤名称" })}
+          <details className="af-fold space-y-2">
+            <summary>控件匹配属性（高级）</summary>
+            <div className="grid grid-cols-2 gap-2">
+              {form.text('uia_control_type', '控件类型 (可多选)', '', { placeholder: "ListItemControl,DataItemControl" })}
+              {form.text('uia_class_name', '类名 ClassName', '', { placeholder: "拾取后自动填写" })}
+            </div>
+            {form.text('uia_control_name', '名称正则（选填）', '', { placeholder: "留空 = 不过滤名称" })}
+          </details>
         </div>
       )}
 

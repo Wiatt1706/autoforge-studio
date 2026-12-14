@@ -8,6 +8,123 @@ from playwright.sync_api import sync_playwright
 
 
 DIST = Path(__file__).resolve().parents[1] / "dist"
+# Resolve the installed peer from @monaco-editor/react for both pnpm and flat node_modules.
+MONACO = (DIST.parent / "node_modules/@monaco-editor/react").resolve().parents[1] / "monaco-editor/min/vs"
+
+
+def check_step_canvas(page, workflows, common, click, preview):
+    def step(id, name, kind, params, **other):
+        return dict(common, id=id, name=name, type=kind, params=params, **other)
+
+    steps = [
+        step("start", "打开订单后台", "web_goto", {"url": "https://orders.example.com"}),
+        step("batch", "遍历待处理订单", "loop", {"loop_mode": "data_pool", "pool_name": "本周订单",
+             "item_var": "order"}, children=[
+            step("lookup", "查询订单号", "text_input", {"text": "{{order.id}}", "press_enter": True}),
+            step("check", "核对付款状态", "condition_if",
+                 {"cond_type": "var_check", "var_name": "status", "op": "equals", "target": "已付款"},
+                 breakpoint=True, children=[
+                     step("group", "填写发货信息", "step_group", {}, children=[
+                         step("ship", "写入物流单号", "text_input", {"text": "{{order.tracking}}"}),
+                         step("submit", "确认发货", "key_press", {"key": "enter"}),
+                     ]),
+                 ], else_children=[step("skip", "等待状态更新", "wait", {"ms": 1200, "smart_wait": False})]),
+        ]),
+        step("export", "导出对账单", "call_workflow", {"workflow_id": "sub"}),
+    ]
+    workflows[0].update(name="订单发货与对账", steps=steps)
+    workflows.append(dict(workflows[0], id="sub", name="对账单导出", steps=[
+        step("subgroup", "导出报表", "step_group", {}, children=[]),
+    ]))
+    page.set_viewport_size({"width": 1440, "height": 960})
+    page.reload()
+    click("流程工坊")
+    canvas = page.locator(".af-flow-list")
+    canvas.wait_for()
+
+    def row(id):
+        return canvas.locator(f'[data-step-id="{id}"]')
+
+    def rails(expected):
+        page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+        geometry = canvas.evaluate("""host => {
+            const svg = host.querySelector('.af-flow-rails')
+            const turns = [...host.querySelectorAll('[data-rail-turn]')]
+            const stack = [], spans = []
+            turns.forEach(turn => {
+                const mid = turn.offsetTop + turn.offsetHeight / 2
+                if (turn.dataset.railTurn === 'fork') {
+                    const span = {start: mid}
+                    spans.push(span)
+                    stack.push(span)
+                } else stack.pop().end = mid
+            })
+            return [...svg.querySelectorAll('path')].map((path, index) => {
+                const {start, end} = spans[index]
+                const a = path.getPointAtLength(0), b = path.getPointAtLength(path.getTotalLength())
+                return Math.abs(a.x-b.x) < .01 && Math.abs(a.y-start) <= 14 && Math.abs(b.y-end) <= 12
+                    && getComputedStyle(path).strokeWidth === getComputedStyle(svg.querySelector('line')).strokeWidth
+            })
+        }""")
+        assert len(geometry) == expected and all(geometry), geometry
+
+    rails(4)
+    preview("editor-branches")
+    row("export").locator("[data-rail-cell] button").click()
+    rails(6)
+    assert canvas.locator("path[stroke-dasharray]").count() == 2
+    preview("editor-component")
+    row("batch").locator("[data-rail-cell] button").click()
+    rails(2)
+    row("batch").locator("[data-rail-cell] button").click()
+    row("export").locator("[data-rail-cell] button").click()
+    rails(4)
+    bp = row("check").locator(".af-line")
+    assert bp.get_attribute("aria-pressed") == "true"
+    click("多选")
+
+    def at(id, x=10):
+        rect = row(id).bounding_box()
+        return rect["x"] + x, rect["y"] + rect["height"] / 2
+
+    def selected():
+        return canvas.locator("[data-packed]").evaluate_all("rows => rows.map(row => row.dataset.stepId)")
+
+    bp.click()
+    assert selected() == ["check"], selected()
+    page.keyboard.press("F9")
+    page.mouse.move(*at("check"))
+    page.mouse.down()
+    page.mouse.move(*at("submit", 300), steps=6)
+    page.locator(".af-marquee").wait_for()
+    preview("editor-marquee")
+    page.mouse.up()
+    assert selected() == ["check", "group", "ship", "submit"], selected()
+    page.mouse.move(*at("skip"))
+    page.mouse.down()
+    page.mouse.move(*at("lookup", 30), steps=6)
+    page.mouse.up()
+    assert selected() == ["lookup", "check", "group", "ship", "submit", "skip"], selected()
+    preview("editor-selected")
+    page.mouse.move(*at("start", 200))
+    page.mouse.down()
+    page.mouse.move(*at("check"), steps=6)
+    page.keyboard.press("Escape")
+    page.mouse.up()
+    assert len(selected()) == 6
+    page.keyboard.down("Shift")
+    page.mouse.move(*at("start", 150))
+    page.mouse.down()
+    page.mouse.move(*at("batch"), steps=4)
+    page.mouse.up()
+    page.keyboard.up("Shift")
+    assert len(selected()) == 8
+    click("退出")
+    assert bp.get_attribute("aria-pressed") == "true"
+    bp.click()
+    assert bp.get_attribute("aria-pressed") == "false"
+    bp.click()
+    assert bp.get_attribute("aria-pressed") == "true"
 
 
 def check():
@@ -18,6 +135,7 @@ def check():
     run = dict(id="test", workflow_name="示例运行", status="completed", logs=[], variables={})
     workflows = []
     active_runs = []
+    recorder = dict(recording=False)
     share = {"paired":False, "busy":False, "binding":"", "pairing":False, "turn":False, "hotkey":"f12"}
     network = {"mobile_url":"http://pc.invalid/mobile?pin=123456", "device_name":"Studio-PC",
                "pin_enabled":True,"access_mode":"lan","lan_url":"http://pc.invalid/mobile?pin=123456"}
@@ -25,9 +143,27 @@ def check():
     def route(request_route):
         request = request_route.request
         url = urlsplit(request.url)
+        if url.hostname == "cdn.jsdelivr.net" and url.path.startswith("/npm/monaco-editor@") and "/min/vs/" in url.path:
+            file = (MONACO / url.path.split("/min/vs/", 1)[1]).resolve()
+            if file.is_relative_to(MONACO.resolve()) and file.is_file():
+                return request_route.fulfill(path=file, headers={"access-control-allow-origin": "*"})
         if url.hostname != "studio.invalid":
             return request_route.abort()
         if url.path.startswith("/api/"):
+            if url.path.startswith("/api/tools/recorder/"):
+                action = url.path.rsplit("/", 1)[1]
+                if action == "start":
+                    data = request.post_data_json
+                    recorder.update(recording=True, paused=False, save_failed=False, step_count=0, recent_steps=[],
+                                    target_workflow_id=data["target_workflow_id"], insert_after_step_id=data["insert_after_step_id"])
+                elif action in ("pause", "resume"):
+                    recorder.update(paused=action == "pause")
+                elif action == "undo":
+                    recorder.update(step_count=0, recent_steps=[])
+                elif action == "stop":
+                    recorder.update(recording=False)
+                    return request_route.fulfill(json=dict(workflow=workflows[0], step_count=0))
+                return request_route.fulfill(json=recorder)
             if url.path == "/api/workflows/demo" and request.method == "PUT":
                 workflows[0].update(request.post_data_json)
                 return request_route.fulfill(json=workflows[0])
@@ -84,10 +220,10 @@ def check():
         click("连接手机")
         page.get_by_role("button",name="开启跨网并生成二维码").wait_for()
         assert page.get_by_role("button",name="跨网",exact=True).get_attribute("aria-pressed")=="true"
+        assert page.get_by_role("switch",name="主动控制").get_attribute("aria-checked")=="true"
         assert page.get_by_role("switch",name="键盘输入").get_attribute("aria-checked")=="true"
-        clipboard=page.get_by_role("switch",name="读取电脑剪贴板")
-        assert clipboard.get_attribute("aria-checked")=="false"
-        clipboard.click()
+        clipboard=page.get_by_role("switch",name="剪贴板与文件互传")
+        assert clipboard.get_attribute("aria-checked")=="true"
         assert page.get_by_role("link",name="下载 Runfold 安卓版").get_attribute("href")=="https://runfold.top/#download"
         preview("desktop-pair")
         click("开启跨网并生成二维码")
@@ -174,6 +310,62 @@ def check():
                               variables={}, category="测试", tags=[], description="", mode="steps", script_code=""))
         page.reload()
         click("流程工坊")
+        bar = page.get_by_role("region", name="流程工具栏")
+        bar.get_by_role("button", name="录制", exact=True).wait_for()
+        assert bar.inner_text().split() == ["录制", "运行", "更多"], bar.inner_text()
+        assert not page.get_by_role("complementary", name="辅助工具坞").count()
+        preview("editor-toolbar")
+        for width in (390, 840, 1280):
+            page.set_viewport_size({"width": width, "height": 800})
+            assert bar.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+            bar.get_by_role("button", name="运行", exact=True).click(trial=True)
+            if width == 390:
+                preview("editor-narrow")
+        click("录制方式")
+        assert not page.get_by_role("button", name="插在当前步之后").count()
+        page.get_by_text("录制偏好", exact=True).click()
+        page.get_by_role("switch", name="保留停顿").wait_for()
+        preview("editor-record-options")
+        page.keyboard.press("Escape")
+        click("运行选项")
+        page.get_by_role("button", name="调试运行").wait_for()
+        page.get_by_role("button", name="流程体检").wait_for()
+        page.keyboard.press("Escape")
+        click("更多流程操作")
+        preview("editor-more")
+        click("隐藏流程列表")
+        click("展开流程列表")
+        click("更多流程操作")
+        click("AI 编排")
+        page.get_by_text("流程助手", exact=True).wait_for()
+        page.keyboard.press("Escape")
+        click("更多流程操作")
+        click("分屏")
+        page.locator(".monaco-editor").first.wait_for()
+        click("更多流程操作")
+        click("代码")
+        page.locator('[data-step-id="pause"]').wait_for(state="detached")
+        click("返回步骤流")
+        click("录制")
+        session = page.get_by_role("region", name="录制工具栏")
+        session.wait_for()
+        assert not bar.count() and not session.get_by_role("button", name="撤销").count()
+        assert recorder["insert_after_step_id"] is None and recorder["target_workflow_id"] == "demo"
+        recorder.update(recent_steps=[dict(key, name="按下回车")], step_count=1)
+        session.get_by_text("按下回车", exact=True).wait_for()
+        preview("editor-recording")
+        click("暂停")
+        click("继续")
+        session.get_by_role("button", name="暂停", exact=True).wait_for()
+        click("撤销")
+        session.get_by_text("按下回车", exact=True).wait_for(state="detached")
+        click("更多录制操作")
+        click("放弃录制")
+        page.get_by_role("alertdialog").get_by_text("取消").click()
+        assert recorder["recording"]
+        click("完成并保存")
+        bar.wait_for()
+        click("更多流程操作")
         click("精简等待")
         page.get_by_role("button", name="合并固定等待").click()
         page.locator('[data-step-id="pause"]').wait_for(state="detached")
@@ -182,7 +374,14 @@ def check():
         page.get_by_text("点开后智能等待", exact=True).wait_for()
         page.get_by_placeholder("例如「加载完成」或订单号").fill("详情已加载")
         page.get_by_text("框选文字区域", exact=True).wait_for()
-        click("设置")
+        click("录制方式")
+        insert = page.get_by_role("button", name="插在当前步之后")
+        insert.wait_for()
+        assert "订单列表" in insert.inner_text()
+        page.keyboard.press("Escape")
+        page.get_by_placeholder("例如「加载完成」或订单号").wait_for()
+        click("更多流程操作")
+        click("流程设置")
         click("添加异常条件")
         page.get_by_label("检测目标", exact=True).last.fill("业务审批待确认")
         page.get_by_label("单次运行网页动作上限").fill("15")
@@ -192,6 +391,17 @@ def check():
         assert workflows[0]["settings"]["web_action_limit"] == 15
         assert workflows[0]["settings"]["interruption_rules"][0]["value"] == "业务审批待确认"
         assert workflows[0]["settings"]["web_stop_text"] == "请完成安全验证\n访问频繁"
+        click("录制方式")
+        preview("editor-insert")
+        insert.click()
+        session.wait_for()
+        assert recorder["insert_after_step_id"] == "cards"
+        session.get_by_text("插在「订单列表」之后", exact=False).wait_for()
+        recorder.update(save_failed=True, paused=True)
+        session.get_by_role("button", name="重试保存").wait_for()
+        assert not session.get_by_role("button", name="继续").count()
+        click("重试保存")
+        bar.wait_for()
         search = dict(common, id="find", type="file_search", name="查找管理应用", params={})
         group = dict(common, id="branch", type="step_group", name="入口甲", params={}, children=[key])
         choice = dict(common, id="choice", type="random_choice", name="选择业务入口", params=dict(save_to="entry"),
@@ -257,6 +467,7 @@ def check():
         toolbar.get_by_text("继续", exact=True).wait_for()
         toolbar.get_by_text("单步", exact=True).wait_for()
         active_runs.clear()
+        check_step_canvas(page, workflows, common, click, preview)
         workflows.clear()
         page.goto("http://studio.invalid/?lang=en")
         page.get_by_placeholder("Describe a task or find an existing workflow…").fill("Hello")

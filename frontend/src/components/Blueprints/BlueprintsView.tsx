@@ -1,391 +1,192 @@
-import React, { useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
-  Globe,
-  Database,
-  ScanEye,
-  Monitor,
-  Code2,
-  Sparkles,
-  Download,
-  ExternalLink,
-  Search,
-  Layers,
-  CheckCircle2,
-  ChevronRight,
-  Lightbulb,
-  PackagePlus,
-  Loader2,
+  ArrowRight, CheckCircle2, Code2, Database, FilePlus2, Globe, Layers, Monitor, PackagePlus,
+  ScanEye, Search, Sparkles, Workflow as FlowIcon, type LucideIcon,
 } from 'lucide-react'
-import type { BlueprintCase, Workflow, WorkflowStep } from '../../types'
+import { api } from '../../api/client'
 import { ACTION_MAP } from '../../constants/actions'
+import { t } from '../../locale'
+import type { BlueprintCase, Workflow, WorkflowStep } from '../../types'
+import { Back, Empty, OpsDialog, SearchBox, useConfirmation } from '../Operations'
+
+export interface CreationOptions {
+  folders?: string[]
+  assign?: (id: string, folder: string) => void
+}
 
 interface Props {
-  blueprints: BlueprintCase[]
   workflows: Workflow[]
-  onInstall: (bp: BlueprintCase) => Promise<void>
-  onInstallAll: () => Promise<void>
-  onOpenWorkflow: (id: string) => void
+  options: CreationOptions
+  onRefresh: () => Promise<void>
+  onOpen: (id: string) => void
+  onClose: () => void
+  onNotify: (message: string, level: 'success' | 'error' | 'info') => void
 }
 
-const ICON_MAP: Record<string, any> = {
-  globe: Globe,
-  database: Database,
-  eye: ScanEye,
-  monitor: Monitor,
-  code: Code2,
-  sparkles: Sparkles,
+const icons: Record<string, LucideIcon> = {
+  globe: Globe, database: Database, eye: ScanEye, monitor: Monitor, code: Code2, sparkles: Sparkles,
 }
 
-const ACCENT_MAP: Record<string, string> = {
-  globe: 'text-sky-300 bg-sky-500/12 border-sky-400/25',
-  database: 'text-emerald-300 bg-emerald-500/12 border-emerald-400/25',
-  eye: 'text-amber-300 bg-amber-500/12 border-amber-400/25',
-  monitor: 'text-blue-300 bg-blue-500/12 border-blue-400/25',
-  code: 'text-violet-300 bg-violet-500/12 border-violet-400/25',
-  sparkles: 'text-fuchsia-300 bg-fuchsia-500/12 border-fuchsia-400/25',
+function Steps({ steps }: { steps: WorkflowStep[] }) {
+  return <ol className="template-steps">
+    {steps.map((step, index) => <li key={step.id || index}>
+      <div><span>{index + 1}</span><b>{step.name}</b><small>{ACTION_MAP[step.type]?.label || step.type}</small></div>
+      {step.comment && <p>{step.comment}</p>}
+      {!!step.children?.length && <>
+        <small>{step.type === 'condition_if' ? t('满足条件', 'Then') : step.type === 'random_choice'
+          ? t('随机执行一个入口','Choose one') : step.type === 'step_group' ? t('组内步骤','Group') : t('循环体','Loop')}</small>
+        <Steps steps={step.children}/>
+      </>}
+      {!!step.else_children?.length && <><small>{t('否则','Else')}</small><Steps steps={step.else_children}/></>}
+    </li>)}
+  </ol>
 }
 
-const StepTreePreview: React.FC<{ steps: WorkflowStep[]; depth?: number }> = ({ steps, depth = 0 }) => (
-  <div className={depth > 0 ? 'ml-4 pl-3 border-l border-white/[0.08] space-y-1.5 mt-1.5' : 'space-y-2'}>
-    {steps.map((s, idx) => {
-      const def = ACTION_MAP[s.type]
-      return (
-        <div key={s.id || idx} className="af-subcard px-3 py-2">
-          <div className="flex items-center gap-2">
-            <span className="w-5 h-5 rounded-md bg-white/[0.06] text-[10.5px] font-mono text-slate-400 flex items-center justify-center shrink-0 tabular-nums">
-              {idx + 1}
-            </span>
-            <span className="text-xs font-medium text-slate-100 truncate">{s.name}</span>
-            <span className="ml-auto text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/[0.05] text-slate-400 shrink-0">
-              {def?.label || s.type}
-            </span>
-          </div>
-          {s.comment && <p className="text-[11px] text-slate-400 mt-1 pl-7 leading-relaxed">{s.comment}</p>}
-          {s.children?.length > 0 && (
-            <div className="mt-1.5">
-              <div className="text-[10px] text-sky-400/80 pl-7 mb-1">
-                {s.type === 'condition_if' ? '满足条件执行 (THEN)' : s.type === 'random_choice' ? '随机执行一个入口' : s.type === 'step_group' ? '组内顺序执行' : '循环体步骤'}
-              </div>
-              <StepTreePreview steps={s.children} depth={depth + 1} />
-            </div>
-          )}
-          {s.else_children?.length > 0 && (
-            <div className="mt-1.5">
-              <div className="text-[10px] text-amber-400/80 pl-7 mb-1">否则执行 (ELSE)</div>
-              <StepTreePreview steps={s.else_children} depth={depth + 1} />
-            </div>
-          )}
-        </div>
-      )
-    })}
+function Preview({ bp }: { bp: BlueprintCase }) {
+  const [guide, setGuide] = useState(false)
+  const pool = bp.companion_pool
+  return <div className="scroll ops-body stack">
+    <div>
+      <div className="tools mb-2"><span className="badge info">{bp.category}</span><small>{bp.difficulty}</small></div>
+      <h3>{bp.name}</h3>
+      <p className="mt-2">{bp.summary}</p>
+    </div>
+    <div className="tools">{bp.capabilities.map(label => <span className="badge" key={label}>{label}</span>)}</div>
+    {pool && <div className="tools note ok"><Database size={15}/>{t('配套数据池','Includes pool')} · {pool.name}</div>}
+    <div className="segments">
+      <button aria-pressed={!guide} onClick={() => setGuide(false)}>
+        {bp.mode === 'script' ? t('脚本预览','Script') : t('步骤预览','Steps') + ' · ' + bp.workflow.steps.length}
+      </button>
+      <button aria-pressed={guide} onClick={() => setGuide(true)}>{t('使用指引','Guide')}</button>
+    </div>
+    {guide ? <>
+      <strong>{t('设计亮点','Highlights')}</strong>
+      <ul className="list-disc pl-5 space-y-1">{bp.highlights.map(h => <li key={h}>{h}</li>)}</ul>
+      <strong>{t('使用建议','Getting started')}</strong>
+      <ol className="list-decimal pl-5 space-y-1">{bp.usage_tips.map(tip => <li key={tip}>{tip}</li>)}</ol>
+      {pool && <div className="stack">
+        <strong>{pool.name} · {pool.mode}</strong>
+        <p>{pool.description}</p>
+        <pre className="code-block">{pool.items.length ? JSON.stringify(pool.items, null, 2) : t('初始为空，运行时写入。','Filled during the run.')}</pre>
+      </div>}
+    </> : bp.mode === 'script' ? <pre className="code-block">{bp.workflow.script_code}</pre> : <Steps steps={bp.workflow.steps}/>}
   </div>
-)
+}
 
-export const BlueprintsView: React.FC<Props> = ({
-  blueprints,
-  workflows,
-  onInstall,
-  onInstallAll,
-  onOpenWorkflow,
-}) => {
-  const [category, setCategory] = useState('全部')
+export function CreateWorkflowDialog({ workflows, options, onRefresh, onOpen, onClose, onNotify }: Props) {
+  const [templates, setTemplates] = useState<BlueprintCase[]>()
+  const [error, setError] = useState('')
+  const [retry, setRetry] = useState(0)
+  const [category, setCategory] = useState('')
   const [query, setQuery] = useState('')
-  const [preview, setPreview] = useState(false)
-  const [selectedId, setSelectedId] = useState<string>(blueprints[0]?.id || '')
-  const [detailTab, setDetailTab] = useState<'structure' | 'guide'>('structure')
-  const [busyId, setBusyId] = useState<string>('')
+  const [selected, select] = useState('')
+  const [detail, showDetail] = useState(false)
+  const [folder, setFolder] = useState('')
+  const [busy, setBusy] = useState(false)
+  const { ask, dialog } = useConfirmation()
+  useEffect(() => {
+    let live = true
+    setError('')
+    api.listBlueprints().then(list => { if (live) setTemplates(list) })
+      .catch(e => { if (live) setError(e.message) })
+    return () => { live = false }
+  }, [retry])
 
-  const categories = useMemo(
-    () => ['全部', ...Array.from(new Set(blueprints.map((b) => b.category)))],
-    [blueprints]
-  )
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    return blueprints.filter((b) => {
-      if (category !== '全部' && b.category !== category) return false
-      if (!q) return true
-      return (
-        b.name.toLowerCase().includes(q) ||
-        b.summary.toLowerCase().includes(q) ||
-        b.capabilities.some((c) => c.toLowerCase().includes(q))
-      )
-    })
-  }, [blueprints, category, query])
-
-  const activeBp = filtered.find((b) => b.id === selectedId) || filtered[0] || blueprints[0] || null
-
-  const findInstalledWorkflow = (bp: BlueprintCase) =>
-    workflows.find((w) => w.name === bp.workflow.name)
-
-  const handleInstallOne = async (bp: BlueprintCase) => {
-    setBusyId(bp.id)
+  const list = (templates || []).filter(bp => (!category || bp.category === category)
+    && [bp.name, bp.summary, bp.category, ...bp.capabilities].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
+  const active = list.find(bp => bp.id === selected) || list[0]
+  const installed = (bp: BlueprintCase) => workflows.find(w => w.name === bp.workflow.name)
+  const existing = active && installed(active)
+  async function create(bp?: BlueprintCase) {
+    if (busy) return
+    setBusy(true)
     try {
-      await onInstall(bp)
-    } finally {
-      setBusyId('')
-    }
+      const result = bp && await api.installBlueprint(bp.id)
+      const wf = result?.workflow ?? await api.createWorkflow({
+        name: t('新建流程 ', 'New workflow ') + (workflows.length + 1),
+        description: t('支持可视化步骤流与 Python 代码双向同体编排', 'Visual workflow with Python sync'),
+        category: '自定义', mode: 'steps', steps: [],
+      })
+      if (folder) options.assign?.(wf.id, folder)
+      await onRefresh()
+      onOpen(wf.id)
+      onNotify(t('已创建 ', 'Created ') + wf.name + (result?.pool_created
+        ? t('，已添加数据池 ', ' · Added pool ') + result.pool_name : ''), 'success')
+    } catch (e) {
+      onNotify(String(e), 'error')
+    } finally { setBusy(false) }
+  }
+  const importAll = t('导入全部','Import all')
+  async function installAll() {
+    setBusy(true)
+    try {
+      const result = await api.installAllBlueprints()
+      await onRefresh()
+      onNotify(t('已导入 ', 'Imported ') + result.count + t('，已跳过 ', ' · Skipped ') + result.skipped.length, 'success')
+    } catch (e) {
+      onNotify(String(e), 'error')
+    } finally { setBusy(false) }
   }
 
-  const handleInstallAll = async () => {
-    setBusyId('__all__')
-    try {
-      await onInstallAll()
-    } finally {
-      setBusyId('')
-    }
-  }
-
-  return (
-    <div className="h-full flex flex-col overflow-hidden">
-      {/* Top Filter & Action Bar */}
-      <div className="px-3 sm:px-6 py-3 border-b border-white/[0.06] flex items-center justify-between gap-3 flex-wrap">
-        <div className="af-segmented overflow-x-auto max-w-full">
-          {categories.map((cat) => (
-            <button
-              key={cat}
-              onClick={() => {setCategory(cat); setPreview(false)}}
-              className={`af-segmented-item shrink-0 ${category === cat ? 'af-segmented-item-active' : ''}`}
-            >
-              {cat}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex items-center gap-2">
-          <div className="relative min-w-0 flex-1 sm:w-56">
-            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-2.5" />
-            <input
-              className="af-input pl-8 py-1.5 text-xs"
-              placeholder="搜索案例或能力关键词..."
-              value={query}
-              onChange={(e) => {setQuery(e.target.value); setPreview(false)}}
-            />
+  return <OpsDialog title={t('新建流程', 'New workflow')} icon={FlowIcon} close={onClose} busy={busy} variant="create-workflow">
+    <div className="ops-split" data-detail={detail && !!active}>
+      <div className="ops-list">
+        <div className="stack p-3">
+          <button className="blank-workflow" disabled={busy} onClick={() => create()}>
+            <FilePlus2/>{t('创建空白流程','Create blank workflow')}<ArrowRight className="ml-auto"/>
+          </button>
+          {!!options.folders?.length && <select aria-label={t('保存到分组','Save to group')} value={folder}
+            onChange={e => setFolder(e.target.value)}>
+            <option value="">{t('未分组','Ungrouped')}</option>
+            {options.folders.map(f => <option key={f}>{f}</option>)}
+          </select>}
+          <div className="bar">
+            <strong>{t('流程模板', 'Templates')} · {list.length}</strong>
+            <select aria-label={t('模板分类','Category')} value={category} onChange={e => setCategory(e.target.value)}>
+              <option value="">{t('全部分类','All categories')}</option>
+              {[...new Set(templates?.map(bp => bp.category))].map(cat => <option key={cat}>{cat}</option>)}
+            </select>
           </div>
-          <button
-            onClick={handleInstallAll}
-            disabled={!!busyId}
-            className="af-btn-secondary text-xs py-1.5 px-3 shrink-0"
-          >
-            {busyId === '__all__' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <PackagePlus className="w-3.5 h-3.5 text-sky-400" />}
-            导入全部
+          <SearchBox value={query} change={setQuery} label={t('搜索模板或功能', 'Find templates or features')}/>
+        </div>
+        <div className="scroll list-rows">
+          {error ? <div className="note bad">{error} <button onClick={() => setRetry(n => n + 1)}>{t('重试','Retry')}</button></div>
+            : !templates ? <p role="status">{t('加载中…','Loading…')}</p>
+            : !list.length && <Empty icon={Search} title={t('没有匹配的模板','No matching templates')}>
+              <button onClick={() => { setQuery(''); setCategory('') }}>{t('清除筛选','Clear filters')}</button>
+            </Empty>}
+          {list.map(bp => {
+            const Icon = icons[bp.icon] || Layers
+            return <button className="ops-row" key={bp.id} aria-current={bp === active} disabled={busy}
+              onClick={() => { select(bp.id); showDetail(true) }}>
+              <span className="tile" data-icon={bp.icon}><Icon/></span>
+              <span className="row-text">
+                <strong>{bp.name}</strong>
+                <small>{bp.category} · {bp.difficulty} {installed(bp) && <CheckCircle2 className="text-emerald-600"/>}</small>
+              </span>
+            </button>
+          })}
+        </div>
+        <div className="ops-bottom">
+          <button className="ghost" disabled={busy || !templates?.length}
+            onClick={() => ask(importAll, t('将所有模板导入未分组，跳过已存在的同名流程。','Import all templates as ungrouped workflows and skip existing names.'), installAll, false)}>
+            <PackagePlus/>{importAll}
           </button>
         </div>
       </div>
-
-      {/* Master-Detail Split */}
-      <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
-        {/* Left: Blueprint Cards List */}
-        <div className={`lg:block lg:col-span-5 border-r border-slate-200 overflow-y-auto p-3 sm:p-5 space-y-3 ${preview && activeBp ? 'hidden' : ''}`}>
-          {filtered.length === 0 ? (
-            <div className="af-card p-10 text-center text-xs text-slate-500">没有匹配的标准案例</div>
-          ) : (
-            filtered.map((bp) => {
-              const Icon = ICON_MAP[bp.icon] || Layers
-              const accent = ACCENT_MAP[bp.icon] || ACCENT_MAP.globe
-              const active = activeBp?.id === bp.id
-              const installedWf = findInstalledWorkflow(bp)
-              return (
-                <div
-                  key={bp.id}
-                  role="button" tabIndex={0}
-                  onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.click() }}
-                  onClick={() => {setSelectedId(bp.id); setPreview(true)}}
-                  className={`p-4 rounded-2xl border cursor-pointer transition duration-150 ${
-                    active
-                      ? 'bg-[#e8f0fe] border-[#1a73e8]/60 shadow-sm'
-                      : 'bg-white border-slate-200/90 hover:border-slate-300 hover:shadow-sm'
-                  }`}
-                >
-                  <div className="flex items-start gap-3">
-                    <div className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${accent}`}>
-                      <Icon className="w-4 h-4" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[13.5px] font-semibold text-white truncate">{bp.name}</span>
-                        <ChevronRight className={`w-4 h-4 shrink-0 transition ${active ? 'text-sky-400 translate-x-0.5' : 'text-slate-600'}`} />
-                      </div>
-                      <div className="flex items-center gap-1.5 mt-1 text-[11px] text-slate-400">
-                        <span>{bp.category}</span>
-                        <span>·</span>
-                        <span>{bp.difficulty}</span>
-                        <span>·</span>
-                        <span className="font-mono text-slate-500">
-                          {bp.mode === 'script' ? 'Python SDK' : `${bp.workflow.steps.length} 顶层步骤`}
-                        </span>
-                        {installedWf && (
-                          <span className="ml-auto inline-flex items-center gap-1 text-emerald-400 text-[10.5px]">
-                            <CheckCircle2 className="w-3 h-3" /> 已导入
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs text-slate-400 mt-2 line-clamp-2 leading-relaxed">{bp.summary}</p>
-                      <div className="flex flex-wrap gap-1.5 mt-2.5">
-                        {bp.capabilities.map((cap) => (
-                          <span
-                            key={cap}
-                            className="px-2 py-0.5 rounded-md bg-white/[0.045] border border-white/[0.06] text-[10.5px] text-slate-300"
-                          >
-                            {cap}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )
-            })
-          )}
-        </div>
-
-        {/* Right: Detailed Architecture & Step/Code Inspector */}
-        <div className={`lg:block lg:col-span-7 overflow-y-auto p-3 sm:p-6 ${preview && activeBp ? '' : 'hidden'}`}>
-          <button className="lg:hidden text-blue-700 text-xs mb-3" onClick={() => setPreview(false)}>← 返回模板列表</button>
-          {!activeBp ? (
-            <div className="h-full flex items-center justify-center text-sm text-slate-500">选择左侧案例查看完整步骤与最佳实践</div>
-          ) : (
-            (() => {
-              const Icon = ICON_MAP[activeBp.icon] || Layers
-              const accent = ACCENT_MAP[activeBp.icon] || ACCENT_MAP.globe
-              const installedWf = findInstalledWorkflow(activeBp)
-              return (
-                <div className="max-w-3xl space-y-5">
-                  {/* Blueprint Header Island */}
-                  <div className="af-card p-5 space-y-4">
-                    <div className="flex items-start justify-between gap-4 flex-wrap">
-                      <div className="flex items-start gap-3.5 min-w-0">
-                        <div className={`w-11 h-11 rounded-2xl border flex items-center justify-center shrink-0 ${accent}`}>
-                          <Icon className="w-5 h-5" />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <h2 className="text-base font-semibold text-white">{activeBp.name}</h2>
-                            <span className="text-[11px] px-2 py-0.5 rounded-full bg-white/[0.06] text-slate-300 border border-white/[0.08]">
-                              {activeBp.difficulty}
-                            </span>
-                          </div>
-                          <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">{activeBp.summary}</p>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0">
-                        {installedWf && (
-                          <button
-                            onClick={() => onOpenWorkflow(installedWf.id)}
-                            className="af-btn-secondary text-xs py-2 px-3"
-                          >
-                            <ExternalLink className="w-3.5 h-3.5 text-emerald-400" /> 打开已有流程
-                          </button>
-                        )}
-                        <button
-                          onClick={() => handleInstallOne(activeBp)}
-                          disabled={!!busyId}
-                          className="af-btn-primary text-xs py-2 px-4"
-                        >
-                          {busyId === activeBp.id ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <Download className="w-3.5 h-3.5" />
-                          )}
-                          {installedWf ? '再导入一份副本' : '一键导入并编辑'}
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Key Highlights */}
-                    <div className="af-subcard p-3.5 space-y-1.5">
-                      <div className="text-[11px] font-medium text-sky-300 mb-1">设计亮点与最佳实践</div>
-                      {activeBp.highlights.map((h, i) => (
-                        <div key={i} className="flex items-start gap-2 text-xs text-slate-300 leading-relaxed">
-                          <span className="w-1.5 h-1.5 rounded-full bg-sky-400/80 mt-1.5 shrink-0" />
-                          <span>{h}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Detail Sub-tabs */}
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="af-segmented">
-                      <button
-                        onClick={() => setDetailTab('structure')}
-                        className={`af-segmented-item ${detailTab === 'structure' ? 'af-segmented-item-active' : ''}`}
-                      >
-                        {activeBp.mode === 'script' ? 'Python SDK 脚本预览' : '完整步骤结构预览'}
-                      </button>
-                      <button
-                        onClick={() => setDetailTab('guide')}
-                        className={`af-segmented-item ${detailTab === 'guide' ? 'af-segmented-item-active' : ''}`}
-                      >
-                        使用指引{activeBp.companion_pool ? ' & 配套数据池' : ''}
-                      </button>
-                    </div>
-                    {activeBp.companion_pool && (
-                      <span className="text-[11px] text-[#15803d] flex items-center gap-1">
-                        <Database className="w-3.5 h-3.5" /> 导入自动附带数据池「{activeBp.companion_pool.name}」
-                      </span>
-                    )}
-                  </div>
-
-                  {detailTab === 'structure' ? (
-                    <div className="af-card p-4">
-                      {activeBp.mode === 'script' ? (
-                        <pre className="p-3.5 rounded-xl bg-[#f8fafd] border border-slate-200 font-mono text-[12px] text-[#202124] overflow-x-auto leading-relaxed">
-                          {activeBp.workflow.script_code}
-                        </pre>
-                      ) : (
-                        <StepTreePreview steps={activeBp.workflow.steps} />
-                      )}
-                    </div>
-                  ) : (
-                    <div className="space-y-4">
-                      <div className="af-card p-5 space-y-2.5">
-                        <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                          <Lightbulb className="w-4 h-4 text-amber-400" /> 上手改造指引
-                        </div>
-                        <ol className="space-y-2 text-xs text-slate-300 list-decimal list-inside leading-relaxed">
-                          {activeBp.usage_tips.map((tip, i) => (
-                            <li key={i}>{tip}</li>
-                          ))}
-                        </ol>
-                      </div>
-
-                      {activeBp.companion_pool && (
-                        <div className="af-card p-5 space-y-3">
-                          <div className="flex items-center justify-between">
-                            <div className="flex items-center gap-2 text-xs font-semibold text-white">
-                              <Database className="w-4 h-4 text-emerald-400" />
-                              配套样本数据池：{activeBp.companion_pool.name}
-                            </div>
-                            <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-emerald-500/12 text-emerald-300 border border-emerald-500/25">
-                              {activeBp.companion_pool.mode === 'consume_once' ? '用完即消' : activeBp.companion_pool.mode}
-                            </span>
-                          </div>
-                          <p className="text-xs text-slate-400">{activeBp.companion_pool.description}</p>
-                          {activeBp.companion_pool.items.length > 0 ? (
-                            <div className="space-y-1.5">
-                              {activeBp.companion_pool.items.map((it, idx) => (
-                                <div key={idx} className="af-subcard px-3 py-2 font-mono text-[11.5px] text-slate-200 overflow-x-auto">
-                                  {JSON.stringify(it)}
-                                </div>
-                              ))}
-                            </div>
-                          ) : (
-                            <div className="af-subcard px-3 py-2.5 text-xs text-slate-500">
-                              初始为空队列，由本流程在运行时自动采集回灌写入。
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )
-            })()
-          )}
-        </div>
+      <div className="ops-detail">
+        <Back label={t('返回模板列表','Back to templates')} onClick={() => showDetail(false)}/>
+        {active ? <>
+          <Preview key={active.id} bp={active}/>
+          <div className="ops-bottom tools justify-end">
+            {existing && <button disabled={busy} onClick={() => onOpen(existing.id)}>{t('打开已有流程','Open existing')}</button>}
+            <button className="primary" disabled={busy} onClick={() => create(active)}>
+              {existing ? t('创建副本', 'Create copy') : t('使用此模板', 'Use template')}<ArrowRight/>
+            </button>
+          </div>
+        </> : <Empty icon={Layers} title={t('选择模板查看详情','Select a template to preview')}/>}
       </div>
     </div>
-  )
+    {dialog}
+  </OpsDialog>
 }

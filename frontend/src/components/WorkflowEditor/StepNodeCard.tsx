@@ -6,8 +6,8 @@ import {
   ArrowRight,
   ArrowUp,
   ArrowUpRight,
+  Check,
   CheckCircle2,
-  ChevronDown,
   Clock,
   Code2,
   Copy,
@@ -27,7 +27,7 @@ import { getStepVisualMeta } from '../ui/BrandIcons'
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
 import { ActionPickerPopover } from './ActionPickerPopover'
-import { FLOW_GUTTER_W, StepRailCell, getRailIndent } from './GitRailColumn'
+import { FLOW_GUTTER_W, getRailIndent, StepRailCell } from './GitRailColumn'
 import {
   buildStepVisualSummary,
   formatDurationCompact,
@@ -36,7 +36,6 @@ import {
 import {
   collectFoldedSummary,
   stepMatchesQuery,
-  type ActiveRail,
   type BranchKey,
 } from './stepTree'
 import { cn } from '../../lib/utils'
@@ -68,9 +67,7 @@ interface FlatStepRowProps {
   step: WorkflowStep
   index: number
   siblingCount: number
-  depth: number
   track: number
-  activeRails: ActiveRail[]
   lineNumber?: number
   parentId: string | null
   branch: BranchKey | null
@@ -139,7 +136,7 @@ const HTTP_METHOD_STYLES: Record<string, string> = {
 function StepChipsRow({ chips }: { chips: StepChip[] }) {
   if (!chips.length) return null
   return (
-    <div className="flex items-center flex-wrap gap-1.5 mt-1 min-w-0">
+    <div className="af-step-chips flex items-center flex-wrap gap-1 mt-0.5 min-w-0">
       {chips.map((chip, idx) => {
         switch (chip.kind) {
           case 'coord':
@@ -321,9 +318,7 @@ export const StepNodeCard = React.memo(function StepNodeCard({
   step,
   index,
   siblingCount,
-  depth,
   track,
-  activeRails,
   lineNumber,
   parentId,
   branch,
@@ -356,7 +351,7 @@ export const StepNodeCard = React.memo(function StepNodeCard({
   const accent = summary.accent
   const p = step.params || {}
 
-  const isSelected = !isReadOnlySubWf && selected
+  const isSelected = !isReadOnlySubWf && !packMode && selected
   const isPacked = !isReadOnlySubWf && packMode && packed
   const [isHoveredSelf, setHoveredSelf] = useState(false)
   const isCodeHovered = !isReadOnlySubWf && codeHovered && !isSelected
@@ -368,7 +363,6 @@ export const StepNodeCard = React.memo(function StepNodeCard({
   const isSearchMatch = searchQuery.trim().length > 0 && stepMatchesQuery(step, searchQuery)
   const isSearchActive = !isReadOnlySubWf && searchActive
   const isLast = index === siblingCount - 1
-  const railIndent = getRailIndent(depth)
   const isContainer = tier === 'container'
   const isCallWorkflow = step.type === 'call_workflow' && !isReadOnlySubWf
   const targetSubWf = isCallWorkflow && p.workflow_id ? allWorkflows.find((w) => w.id === p.workflow_id) : undefined
@@ -381,7 +375,7 @@ export const StepNodeCard = React.memo(function StepNodeCard({
   const selectThis = (e: React.MouseEvent) => {
     e.stopPropagation()
     if (isReadOnlySubWf) {
-      if (subWorkflowId) callbacks.onOpenSubWorkflow?.(subWorkflowId)
+      if (!packMode && subWorkflowId) callbacks.onOpenSubWorkflow?.(subWorkflowId)
       return
     }
     if (packMode) {
@@ -413,7 +407,14 @@ export const StepNodeCard = React.memo(function StepNodeCard({
   }
 
   const unifiedGutter = isReadOnlySubWf ? (
-    <span className="grid place-items-center text-xs text-indigo-400" style={{ width: FLOW_GUTTER_W }}>↳</span>
+    <span className="grid shrink-0 place-items-center text-xs text-indigo-400" style={{ width: FLOW_GUTTER_W }}>↳</span>
+  ) : packMode ? (
+    <button type="button" className="af-line af-select-line" role="checkbox" data-select-line
+      style={{ width: FLOW_GUTTER_W }} aria-checked={isPacked} data-breakpoint={step.breakpoint || undefined}
+      aria-label={`选择第 ${lineNumber} 行${step.breakpoint ? '，有断点' : ''}`} onClick={selectThis}>
+      <span className="af-select-mark"><Check size={11} strokeWidth={3}/></span>
+      {lineNumber}
+    </button>
   ) : (
     <button type="button" aria-label={`第 ${lineNumber} 行断点`} aria-pressed={!!step.breakpoint}
       title={`第 ${lineNumber} 行 · ${step.breakpoint ? '取消' : '设置'}断点 (F9)`}
@@ -424,14 +425,14 @@ export const StepNodeCard = React.memo(function StepNodeCard({
     </button>
   )
   const rail = (
-    <StepRailCell railWidth={railIndent} track={track} activeRails={activeRails}
+    <StepRailCell track={track}
       expanded={hasChildrenOpen}
       onToggle={isContainer ? () => callbacks.onToggleCollapse(isReadOnlySubWf ? rowKey : step.id)
         : targetSubWf ? () => callbacks.onToggleExpandSubWorkflow?.(step.id) : undefined} />
   )
 
   // ---- Floating Glass Action Dock (Strictly per hovered card!) ----
-  const floatingDock = (isHoveredSelf || isSelected) && !isReadOnlySubWf && !dragging && (
+  const floatingDock = (isHoveredSelf || isSelected) && !isReadOnlySubWf && !packMode && !dragging && (
     <div
       data-no-drag="1"
       onClick={(e) => e.stopPropagation()}
@@ -609,16 +610,16 @@ export const StepNodeCard = React.memo(function StepNodeCard({
     ) : (
       <span
         onDoubleClick={(e) => {
-          if (isReadOnlySubWf) return
+          if (packMode || isReadOnlySubWf) return
           e.stopPropagation()
           setNameDraft(step.name)
           setEditingName(true)
         }}
-        title={isReadOnlySubWf ? `来自组件「${subWorkflowName}」` : `${step.name}（双击可快速重命名）`}
+        title={packMode ? undefined : isReadOnlySubWf ? `来自组件「${subWorkflowName}」` : `${step.name}（双击可快速重命名）`}
         className={cn(
-          'text-[12.5px] leading-[18px] text-[#18181b] truncate',
+          'text-[13px] leading-5 text-[#202c42] truncate',
           isContainer || isCallWorkflow ? 'font-semibold' : 'font-medium',
-          !isReadOnlySubWf && 'cursor-text',
+          !isReadOnlySubWf && !packMode && 'cursor-text',
           !step.enabled && 'line-through text-[#94a3b8]'
         )}
       >
@@ -631,18 +632,21 @@ export const StepNodeCard = React.memo(function StepNodeCard({
     'data-readonly-subwf': isReadOnlySubWf ? '1' : undefined,
     'data-flow-key': rowKey,
     'data-row-kind': 'step',
+    style: { '--rail-inset': `${getRailIndent(track)}px` } as React.CSSProperties,
+    'data-packed': isPacked || undefined,
     'data-drop-row': isReadOnlySubWf ? undefined : '1',
     'data-drop-parent': isReadOnlySubWf ? undefined : parentId ?? '',
     'data-drop-branch': isReadOnlySubWf ? undefined : branch ?? '',
     'data-drop-index': isReadOnlySubWf ? undefined : index,
     onMouseEnter(e: React.MouseEvent) {
       e.stopPropagation()
+      if (packMode) return
       setHoveredSelf(true)
       if (!isReadOnlySubWf) callbacks.onHoverStep?.(step.id)
     },
     onMouseLeave() {
       setHoveredSelf(false)
-      if (!isReadOnlySubWf) callbacks.onHoverStep?.(null)
+      if (!packMode && !isReadOnlySubWf) callbacks.onHoverStep?.(null)
     },
   }
 
@@ -657,14 +661,14 @@ export const StepNodeCard = React.memo(function StepNodeCard({
       >
         {unifiedGutter}
         {rail}
-        <div className="flex-1 min-w-0 py-1 flex items-center gap-1.5" data-drop-body>
+        <div className="flex-1 min-w-0 pl-[5px] py-1.5 flex items-center gap-1.5" data-drop-body>
           <div
             onClick={selectThis}
             className={cn(
               'inline-flex items-center gap-1.5 h-6 pl-1.5 pr-2.5 rounded-full border text-[11px] leading-none cursor-pointer transition select-none',
               stName === 'running'
                 ? 'border-[#2563eb] bg-[#eff6ff] text-[#1d4ed8]'
-                : isSelected
+                : isSelected || isPacked
                 ? 'border-[#2563eb] bg-[#eff6ff] text-[#1d4ed8] ring-2 ring-[#2563eb]/12'
                 : isCodeHovered
                 ? 'border-[#6366f1] bg-[#eef2ff] text-[#4338ca]'
@@ -674,7 +678,7 @@ export const StepNodeCard = React.memo(function StepNodeCard({
               !step.enabled && 'opacity-45 line-through'
             )}
           >
-            {!isReadOnlySubWf ? (
+            {!isReadOnlySubWf && !packMode ? (
               <Tooltip>
                 <TooltipTrigger asChild>
                   <button
@@ -700,20 +704,20 @@ export const StepNodeCard = React.memo(function StepNodeCard({
                 <TooltipContent>{p.smart_wait ? '智能等待（点击切固定等待）' : '固定等待（点击升级智能等待）'}</TooltipContent>
               </Tooltip>
             ) : (
-              <Clock className="w-3 h-3 text-[#94a3b8]" />
+              p.smart_wait ? <Zap size={12}/> : <Clock size={12}/>
             )}
             {p.smart_wait ? (
               <>
                 <span className="font-medium text-[#b45309] text-[10.5px]">智能</span>
                 <span className="font-mono tabular-nums font-medium text-[#27272a]">≤{formatDurationCompact(waitLimitMs)}</span>
-                <span className="font-mono tabular-nums text-[10px] text-[#94a3b8]">原 {formatDurationCompact(recordedMs)}</span>
+
               </>
             ) : (
               <span className="font-mono tabular-nums font-medium">{formatDurationCompact(recordedMs)}</span>
             )}
           </div>
 
-          {!isReadOnlySubWf && (
+          {!isReadOnlySubWf && !packMode && (
             <div className={cn('inline-flex items-center gap-0.5 transition-opacity', isHoveredSelf || isSelected ? 'opacity-100' : 'opacity-0')}>
               {callbacks.onOpenCodeForStep && (
                 <button
@@ -763,7 +767,7 @@ export const StepNodeCard = React.memo(function StepNodeCard({
   return (
     <div
       {...rowProps}
-      className={cn('relative flex items-stretch', isSelected && 'bg-blue-50/50')}
+      className="relative flex items-stretch"
     >
       {unifiedGutter}
       {rail}
@@ -772,8 +776,8 @@ export const StepNodeCard = React.memo(function StepNodeCard({
         <div
           onClick={selectThis}
           className={cn(
-            'relative w-full rounded-lg border cursor-pointer transition-colors',
-            compact ? 'pl-1 pr-2 py-1.5' : 'px-3 py-2',
+            'af-step-body relative w-full rounded-lg border cursor-pointer transition-colors',
+            compact ? 'pl-1 pr-2 py-[5px]' : 'px-3 py-2',
             isReadOnlySubWf
               ? 'bg-[#fafbff] border-dashed border-[#c7d2fe] hover:border-[#818cf8]'
               : stName === 'running'
@@ -784,55 +788,37 @@ export const StepNodeCard = React.memo(function StepNodeCard({
               ? 'bg-[#fffcf0] border-[#f59e0b] ring-2 ring-[#fde68a]/60'
               : stName === 'waiting_approval'
               ? 'bg-[#fdf7ff] border-[#c084fc]'
-              : isPacked
-              ? 'bg-[#f5f9ff] border-[#2563eb]/70 ring-2 ring-[#2563eb]/30 shadow-[0_4px_14px_-6px_rgba(37,99,235,0.25)]'
               : isSelected
-              ? 'bg-blue-50 border-blue-200'
+              ? 'bg-[#f1f5ff] border-[#c8d7fa]'
               : isCodeHovered
               ? 'bg-[#f8faff] border-[#6366f1]/55 ring-1 ring-[#6366f1]/20'
               : isSearchActive
               ? 'bg-[#fffbeb] border-[#f59e0b] ring-2 ring-[#f59e0b]/45'
               : isSearchMatch
               ? 'bg-[#fffef5] border-[#f59e0b]/70 ring-1 ring-[#fde68a]'
-              : 'border-transparent hover:bg-slate-50',
+              : 'border-transparent hover:bg-slate-50 hover:border-slate-200/70',
             !step.enabled && 'opacity-45 grayscale-[35%]',
             isDraggingSelf && 'opacity-40 saturate-50 scale-[0.99]'
           )}
         >
           {floatingDock}
 
-          <div className="flex items-start gap-2 min-w-0">
-            <div className="flex items-center gap-1 pt-[1px] shrink-0">
-              {!isReadOnlySubWf && (
+          <div className="flex items-center min-w-0 gap-2.5">
+            <div className="flex items-center shrink-0">
+              {isPacked && (
                 <span
-                  className={cn(
-                    'absolute right-1 bottom-1 text-slate-400 cursor-grab',
-                    isHoveredSelf ? 'opacity-100' : 'opacity-0'
-                  )}
-                  title="拖拽排序或拖入任意分支"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-blue-500 cursor-grab"
+                  title="拖动已选步骤"
                 >
                   <GripVertical className="w-3.5 h-3.5" />
                 </span>
-              )}
-
-              {packMode && !isReadOnlySubWf && (
-                <input
-                  type="checkbox"
-                  checked={packed}
-                  onChange={(e) => {
-                    e.stopPropagation()
-                    callbacks.onTogglePackId(step.id)
-                  }}
-                  onClick={(e) => e.stopPropagation()}
-                  className="w-3.5 h-3.5 shrink-0 cursor-pointer accent-[#2563eb] rounded mr-0.5"
-                />
               )}
 
               {/* Restrained flat semantic icon square */}
               <div
                 className={cn(
                   'rounded-lg border flex items-center justify-center shrink-0',
-                  compact ? 'w-6 h-6' : 'w-7 h-7',
+                  compact ? 'size-[26px]' : 'size-7',
                   accent.iconBg,
                   accent.iconText,
                   accent.iconBorder
@@ -842,16 +828,21 @@ export const StepNodeCard = React.memo(function StepNodeCard({
               </div>
             </div>
 
-            <div className="flex-1 min-w-0">
-              {/* Row 1: Title + Status/Diagnostic/Sub-workflow controls + Tag */}
+            <div className="af-step-summary flex-1 min-w-0">
               <div className="flex items-center gap-1.5 min-w-0">
                 {renderEditableTitle()}
+                {isFoldedContainer && foldedInfo && (
+                  <span className="shrink-0 rounded bg-slate-100 px-1.5 text-[11px] leading-5 tabular-nums text-slate-600"
+                    title={`已折叠 ${foldedInfo.total} 步，含 ${foldedInfo.nestedContainers} 个嵌套`}>
+                    {foldedInfo.total} {tr('步', 'steps')}
+                  </span>
+                )}
                 {diagnosticBadge}
                 {timingBadge}
 
                 <div className="ml-auto flex items-center gap-1.5 shrink-0">
                   {/* Inline Sub-Workflow Component Controls: Preview & Jump-to-Edit */}
-                  {isCallWorkflow && targetSubWf && (
+                  {!packMode && isCallWorkflow && targetSubWf && (
                     <>
                       <button
                         type="button"
@@ -883,39 +874,8 @@ export const StepNodeCard = React.memo(function StepNodeCard({
                 </div>
               </div>
 
-              {/* Row 2: Rich Structured Parameter Chips */}
-              <StepChipsRow chips={summary.chips} />
-
-              {/* Distinct Folded Summary Strip when a Container is Collapsed */}
-              {isFoldedContainer && foldedInfo && (
-                <div
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    callbacks.onToggleCollapse(step.id)
-                  }}
-                  className="mt-2 pt-1.5 border-t border-dashed border-[#e2e6ef] flex items-center justify-between gap-2 text-[11px]"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#f1f5f9] text-[#475569] font-mono text-[10px] font-medium shrink-0">
-                      已折叠 ·{' '}
-                      {step.type === 'condition_if'
-                        ? `THEN ${foldedInfo.thenCount}${foldedInfo.elseCount ? ` / ELSE ${foldedInfo.elseCount}` : ''}`
-                        : `${foldedInfo.total} 步`}
-                      {foldedInfo.nestedContainers > 0 ? ` · 含 ${foldedInfo.nestedContainers} 嵌套` : ''}
-                    </span>
-                    {foldedInfo.dotColors.length > 0 && (
-                      <span className="inline-flex items-center gap-1" title="内部包含的步骤类型">
-                        {foldedInfo.dotColors.map((hex, di) => (
-                          <span key={di} className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: hex }} />
-                        ))}
-                      </span>
-                    )}
-                  </div>
-                  <span className="inline-flex items-center gap-0.5 text-[10.5px] font-medium text-[#2563eb] hover:underline shrink-0">
-                    展开 <ChevronDown className="w-3 h-3" />
-                  </span>
-                </div>
-              )}
+              {(step.type !== 'step_group' || step.children.some(child => !child.enabled)) &&
+                <StepChipsRow chips={summary.chips} />}
 
               {/* Syntax-Tinted Mini Code Preview for Python Script / Eval JS */}
               {summary.codePreview && summary.codePreview.lines.length > 0 && !compact && (
@@ -945,7 +905,7 @@ export const StepNodeCard = React.memo(function StepNodeCard({
         </div>
 
         {/* Clean Between-Step Micro Insert Button (Top Seam) */}
-        {!isReadOnlySubWf && !dragging && (
+        {!isReadOnlySubWf && !packMode && !dragging && (
           <div
             className={cn(
               'pointer-events-none absolute -top-2 inset-x-0 z-10 flex items-center justify-center transition-opacity duration-150',
@@ -963,7 +923,7 @@ export const StepNodeCard = React.memo(function StepNodeCard({
                   className="pointer-events-auto inline-flex items-center gap-0.5 h-4 px-2 rounded-full bg-white border border-[#dce1eb] shadow-[0_1px_4px_rgba(15,23,42,0.08)] text-[10px] font-medium text-[#64748b] hover:bg-[#2563eb] hover:border-[#2563eb] hover:text-white transition"
                 >
                   <Plus className="w-2.5 h-2.5" />
-                  <span>插入</span>
+
                 </button>
               }
             />

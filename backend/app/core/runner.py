@@ -128,6 +128,7 @@ class ActiveRunHandle:
         self.debug_action: str = "continue"  # continue | step_over | retry | skip
         self.paused_reason: str = ""  # "" | "manual" | "breakpoint" | "step_over" | "error" | "approval" | "human_intervention"
         self.assistance: Optional[dict[str, Any]] = None
+        self.approval_takeover: Optional[dict[str, Any]] = None
         self.assist_check = threading.Event()
         self.manual_assist = False
         self.current_step_id: str = ""
@@ -475,16 +476,33 @@ class WorkflowRunner(StepExecutor):
                 raise RuntimeError("电脑正在被控制、试跑或录制")
             if run_id:
                 h = self._active_runs.get(run_id)
-                if (not h or not h.assistance or h.assistance["id"] != ticket
-                        or h.assist_check.is_set() or h.stop_event.is_set()):
+                has_assist = bool(h and h.assistance and h.assistance["id"] == ticket and not h.assist_check.is_set())
+                has_apr = bool(h and h.approval_takeover and h.approval_takeover["id"] == ticket)
+                if not h or (not has_assist and not has_apr) or h.stop_event.is_set():
                     raise RuntimeError("协助已结束或正在复查")
-                if h.assistance.get("manual") and not direct:
+                if has_assist and h.assistance.get("manual") and not direct:
                     raise RuntimeError("电脑未授权主动控制")
             if self._desktop_run_id and self._desktop_run_id != run_id:
                 raise RuntimeError("电脑正在执行任务，请等待任务结束或发出协助请求")
             if run_id:
-                h.assistance["expires_at"] = None
+                if h.assistance and h.assistance["id"] == ticket:
+                    h.assistance["expires_at"] = None
             self._remote_run, self._remote_end = run_id, end
+
+    def is_remote_connected_for(self, run_id: str) -> bool:
+        with self._lock:
+            return bool(run_id and self._remote_end and self._remote_run == run_id)
+
+    def disconnect_remote_for(self, run_id: str) -> None:
+        end: Optional[Callable[[], None]] = None
+        with self._lock:
+            if run_id and self._remote_run == run_id and self._remote_end:
+                end = self._remote_end
+        if end:
+            try:
+                end()
+            except Exception:
+                pass
 
     def release_remote(self, end: Callable[[], None]) -> None:
         with self._lock:

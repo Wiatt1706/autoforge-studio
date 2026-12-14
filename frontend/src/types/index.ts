@@ -238,7 +238,7 @@ export interface ApprovalItem {
   step_name: string
   title: string
   prompt: string
-  approval_type: 'text_input' | 'confirm' | 'choice' | 'click_point'
+  approval_type: 'remote_takeover' | 'text_input' | 'confirm' | 'choice' | 'click_point'
   options: string[]
   screenshot_filename?: string | null
   image_meta: { orig_width?: number; orig_height?: number; offset_x?: number; offset_y?: number }

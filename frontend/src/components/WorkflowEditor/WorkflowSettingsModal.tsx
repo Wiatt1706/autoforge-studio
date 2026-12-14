@@ -55,6 +55,10 @@ export function WorkflowSettingsModal({
           </button>
         </div>
         <div className="p-5 overflow-y-auto space-y-5 text-sm">
+          <label className="block lg:hidden">
+            <span className="af-label">{tr('流程名称', 'Workflow name')}</span>
+            <input className="af-input" value={draft.name} onChange={e => patchDraft({ name: e.target.value })} />
+          </label>
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="af-label">分类</label>

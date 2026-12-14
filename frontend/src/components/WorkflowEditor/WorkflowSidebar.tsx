@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import {
-  Blocks, BookOpenCheck, ChevronDown, Copy, Folder, FolderOpen, FolderPlus, Layers,
+  Blocks, ChevronDown, Copy, Folder, FolderOpen, FolderPlus, Layers,
   PanelLeftClose, PanelLeftOpen, Plus, Search, Trash2, Upload,
 } from 'lucide-react'
+import type { CreationOptions } from '../Blueprints/BlueprintsView'
 import { api } from '../../api/client'
 import { t as tr } from '../../locale'
 import { cn } from '../../lib/utils'
@@ -18,8 +19,7 @@ interface Props {
   width: number
   onResize: React.MouseEventHandler
   onImport: () => void
-  onOpenBlueprints?: () => void
-  onCreate: (asComponent?: boolean) => Promise<Workflow | null>
+  onCreate: (options: CreationOptions) => void
   onSelect: (id: string) => void
   onNavigate: (id: string) => void
   onDeleted: () => void
@@ -57,7 +57,7 @@ function readLocal<T>(key: string, fallback: T): T {
 }
 
 export function WorkflowSidebar({
-  workflows, activeId, visible, width, onResize, onImport, onOpenBlueprints,
+  workflows, activeId, visible, width, onResize, onImport,
   onCreate, onSelect, onNavigate, onDeleted, onRefresh, onNotify,
 }: Props) {
   const [wfSearch, setWfSearch] = useState('')
@@ -71,7 +71,6 @@ export function WorkflowSidebar({
   const [folderPickerWfId, setFolderPickerWfId] = useState<string | null>(null)
   const [renamingFolder, setRenamingFolder] = useState<string | null>(null)
   const [dragOverFolder, setDragOverFolder] = useState<string | null>(null)
-  const [createMenuOpen, setCreateMenuOpen] = useState(false)
 
   const handleDuplicate = async (id: string) => {
     try {
@@ -131,14 +130,11 @@ export function WorkflowSidebar({
   }, [wfFolderMap])
 
   useEffect(() => {
-    if (!folderPickerWfId && !createMenuOpen) return
-    const close = () => {
-      setFolderPickerWfId(null)
-      setCreateMenuOpen(false)
-    }
+    if (!folderPickerWfId) return
+    const close = () => setFolderPickerWfId(null)
     window.addEventListener('click', close)
     return () => window.removeEventListener('click', close)
-  }, [folderPickerWfId, createMenuOpen])
+  }, [folderPickerWfId])
 
   const UNGROUPED = '__ungrouped__'
   const groupedWorkflows = useMemo(() => {
@@ -173,12 +169,7 @@ export function WorkflowSidebar({
     setFolderPickerWfId(null)
   }
 
-  /** Create a new workflow and place it directly into the chosen folder */
-  const createInFolder = async (folder: string) => {
-    setCreateMenuOpen(false)
-    const created = await onCreate(false)
-    if (created && folder) assignWorkflowToFolder(created.id, folder)
-  }
+  const create = () => onCreate({ folders, assign: assignWorkflowToFolder })
 
   const nextFolderName = () => {
     let i = folders.length + 1
@@ -374,7 +365,8 @@ export function WorkflowSidebar({
           <Tooltip>
             <TooltipTrigger asChild>
               <button
-                onClick={() => onCreate(false)}
+                onClick={create}
+                aria-label={tr('新建流程', 'New workflow')}
                 className="p-1.5 rounded-lg text-[#2563eb] hover:bg-[#eff6ff] transition"
               >
                 <Plus className="w-4 h-4" />
@@ -382,19 +374,6 @@ export function WorkflowSidebar({
             </TooltipTrigger>
             <TooltipContent side="right">{tr('新建流程', 'New workflow')}</TooltipContent>
           </Tooltip>
-          {onOpenBlueprints && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  onClick={onOpenBlueprints}
-                  className="p-1.5 rounded-lg text-[#64748b] hover:bg-[#f4f5f8] hover:text-[#2563eb] transition"
-                >
-                  <BookOpenCheck className="w-4 h-4" />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="right">从标准案例导入</TooltipContent>
-            </Tooltip>
-          )}
           <Tooltip>
             <TooltipTrigger asChild>
               <button
@@ -451,16 +430,6 @@ export function WorkflowSidebar({
                   </TooltipTrigger>
                   <TooltipContent>{tr('新建分组', 'New group')}</TooltipContent>
                 </Tooltip>
-                {onOpenBlueprints && (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <button onClick={onOpenBlueprints} className="p-1.5 rounded-lg text-[#64748b] hover:bg-[#f4f5f8] hover:text-[#2563eb] transition">
-                        <BookOpenCheck className="w-3.5 h-3.5" />
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent>从标准案例导入</TooltipContent>
-                  </Tooltip>
-                )}
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <button onClick={onImport} className="p-1.5 rounded-lg text-[#64748b] hover:bg-[#f4f5f8] hover:text-[#18181b] transition">
@@ -488,52 +457,9 @@ export function WorkflowSidebar({
                 onChange={(e) => setWfSearch(e.target.value)}
               />
             </div>
-            <div className="relative">
-              <Button
-                variant="brand"
-                size="sm"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  setCreateMenuOpen((v) => !v)
-                }}
-                className="w-full rounded-xl"
-              >
-                <Plus className="w-3.5 h-3.5" /> {tr('新建流程', 'New workflow')}
-              </Button>
-              {createMenuOpen && (
-                <div
-                  className="absolute left-0 right-0 z-20 mt-1 rounded-lg border border-[#e5e7ef] bg-white py-1 shadow-lg"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <div className="px-2.5 py-1 text-[10px] text-[#94a3b8]">保存到分组</div>
-                  <button
-                    onClick={() => createInFolder('')}
-                    className="w-full px-2.5 py-1 text-left text-[11.5px] text-[#475569] hover:bg-[#f4f5f8]"
-                  >
-                    未分组
-                  </button>
-                  {folders.map((f) => (
-                    <button
-                      key={f}
-                      onClick={() => createInFolder(f)}
-                      className="w-full px-2.5 py-1 text-left text-[11.5px] text-[#475569] hover:bg-[#f4f5f8] truncate"
-                    >
-                      {f}
-                    </button>
-                  ))}
-                  <div className="my-1 h-px bg-[#eef0f5]" />
-                  <button
-                    onClick={() => {
-                      setCreateMenuOpen(false)
-                      createFolder()
-                    }}
-                    className="w-full px-2.5 py-1 text-left text-[11.5px] text-[#2563eb] hover:bg-[#f4f5f8]"
-                  >
-                    + 新建分组…
-                  </button>
-                </div>
-              )}
-            </div>
+            <Button variant="brand" size="sm" onClick={create} className="w-full rounded-xl">
+              <Plus className="w-3.5 h-3.5" /> {tr('新建流程', 'New workflow')}
+            </Button>
           </div>
 
           <div className="flex-1 overflow-y-auto px-2.5 py-2 space-y-1.5">

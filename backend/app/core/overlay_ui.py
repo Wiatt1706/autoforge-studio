@@ -183,7 +183,7 @@ def main_hud_light(workflow_name: str, api_base: str, run_id: str) -> None:
     start = time.monotonic()
     current = {"step": "准备执行", "reason": "running"}
     expanded = False
-    compact = False
+    compact = True
     notice = ""
     notice_until = 0.0
     last_style = None
@@ -192,7 +192,7 @@ def main_hud_light(workflow_name: str, api_base: str, run_id: str) -> None:
     outer.pack(fill="both", expand=True)
     rail = tk.Frame(outer, bg=C_BLUE, width=px(4))
     rail.pack(side="left", fill="y")
-    bar = tk.Frame(outer, bg=C_BG, padx=px(12), pady=px(9))
+    bar = tk.Frame(outer, bg=C_BG, padx=px(9), pady=px(6))
     bar.pack(fill="x")
     grip = tk.Canvas(bar, width=px(10), height=px(24), bg=C_BG, highlightthickness=0)
     grip.pack(side="left", padx=(0, px(9)))
@@ -265,6 +265,7 @@ def main_hud_light(workflow_name: str, api_base: str, run_id: str) -> None:
         nonlocal expanded, compact
         if compact:
             compact = False
+            expanded = True
         else:
             expanded = not expanded
         render()
@@ -285,8 +286,8 @@ def main_hud_light(workflow_name: str, api_base: str, run_id: str) -> None:
             send("resume" if current.get("paused") else "pause")
 
     def button(parent, text, command, **style):
-        return CanvasPillButton(parent, text, command, height=px(31), radius=px(15),
-                                padx=px(10), font_size=9, **style)
+        return CanvasPillButton(parent, text, command, height=px(27), radius=px(13),
+                                padx=px(9), font_size=9, **style)
 
     more = button(actions, "更多", toggle, fg=C_SEC, border=C_BORDER)
     more.pack(side="left", padx=px(4))
@@ -306,8 +307,8 @@ def main_hud_light(workflow_name: str, api_base: str, run_id: str) -> None:
     hint.pack(side="right")
 
     root.update_idletasks()
-    width = min(sw - 28, px(716))
-    root.geometry(f"{width}x{px(66)}+{(sw - width)//2}+12")
+    width = min(sw - 28, px(440))
+    root.geometry(f"{width}x{px(44)}+{(sw - width)//2}+12")
     hwnd = _apply_google_light_glass(root, alpha=0.95, no_activate=True)
     if hwnd:
         try:
@@ -346,7 +347,7 @@ def main_hud_light(workflow_name: str, api_base: str, run_id: str) -> None:
             else:
                 meta.pack(anchor="w", pady=(px(3), 0))
                 timer.pack(side="left", before=divider)
-            width = min(sw - 28, px(490 if compact else 716))
+            width = min(sw - 28, px(440 if compact else 640))
             caption, icon = ("继续", "play") if paused else ("暂停", "pause")
             if reason == "error":
                 caption, icon = "重试", "undo"
@@ -375,8 +376,8 @@ def main_hud_light(workflow_name: str, api_base: str, run_id: str) -> None:
         prog = _hud_text(current.get("progress"))
         context = _hud_text(current.get("context"))
         note = _hud_text(current.get("detail"))
-        parts = [f"步骤 {prog}" if prog else "", note if reason == "waiting" else "", context, _hud_text(workflow_name)]
-        subtitle = notice or "   ·   ".join(part for part in parts if part)
+        parts = [f"步骤 {prog}" if prog else "", context, note if reason == "waiting" else "", _hud_text(workflow_name)]
+        subtitle = notice or " · ".join(part for part in parts if part)
         meta.configure(text=_fit_hud_text(small, subtitle, budget), fg=C_RED_INK if notice else C_MUTED)
         fraction = 0
         if re.fullmatch(r"\d+/\d+", prog):
@@ -473,17 +474,17 @@ def main_recorder_pill_light(api_base: str) -> None:
 
     sw = root.winfo_screenwidth()
     sh = root.winfo_screenheight()
-    # Width adapts dynamically as pills appear/update
-    root.geometry(f"+{max(12, (sw - 860) // 2)}+12")
+    # Starts as a slim single-row pill; tools row unfolds on demand so it never blocks target apps.
+    root.geometry(f"+{max(12, (sw - 520) // 2)}+12")
 
     outer = tk.Frame(root, bg=C_BG, highlightbackground=C_BORDER, highlightthickness=1)
     outer.pack(fill="both", expand=True)
 
-    bar = tk.Frame(outer, bg=C_BG, padx=13, pady=10)
+    bar = tk.Frame(outer, bg=C_BG, padx=10, pady=6)
     bar.pack(fill="x")
-    tk.Frame(outer, height=1, bg=C_BORDER).pack(fill="x", padx=10)
-    tools = tk.Frame(outer, bg=C_BG, padx=9, pady=7)
-    tools.pack(fill="x")
+    tools_sep = tk.Frame(outer, height=1, bg=C_BORDER)
+    tools = tk.Frame(outer, bg=C_BG, padx=8, pady=5)
+    tools_open = {"value": False}
 
     # Magnetic edge-snapping drag handle (glides attached docked tab drawer smoothly along with toolbar!)
     drag = {"x": 0, "y": 0}
@@ -573,7 +574,7 @@ def main_recorder_pill_light(api_base: str) -> None:
     count_lbl.bind("<B1-Motion>", do_drag)
     count_lbl.bind("<ButtonRelease-1>", end_drag)
 
-    step_lbl = tk.Label(left_box, text=tr("请操作目标窗口", "Switch to target app"), fg=C_MUTED, bg=C_BG, font=(UI_FONT, 8), width=23, anchor="w", cursor="fleur")
+    step_lbl = tk.Label(left_box, text=tr("请操作目标窗口", "Switch to target app"), fg=C_MUTED, bg=C_BG, font=(UI_FONT, 8), width=16, anchor="w", cursor="fleur")
     step_lbl.pack(side="left")
     step_lbl.bind("<Button-1>", start_drag)
     step_lbl.bind("<B1-Motion>", do_drag)
@@ -960,18 +961,50 @@ def main_recorder_pill_light(api_base: str) -> None:
             return
         post_bg("/api/tools/recorder/undo")
 
-    CanvasPillButton(bar, text=tr("完成", "Finish"), icon="check", command=finish_recording, radius=15,
-                     bg=C_BLUE, hover_bg=C_BLUE_HOVER, fg="#FFFFFF", bold=True).pack(side="right")
+    def sync_pill_size():
+        root.update_idletasks()
+        nw = outer.winfo_reqwidth()
+        nh = outer.winfo_reqheight()
+        if nw != root.winfo_width() or nh != root.winfo_height():
+            nx = min(root.winfo_x(), max(0, sw - nw - 8))
+            ny = min(root.winfo_y(), max(0, sh - nh - 48))
+            root.geometry(f"{nw}x{nh}+{nx}+{ny}")
+            sync_drawer_pos()
+
+    def toggle_tools(force=None):
+        want = (not tools_open["value"]) if force is None else bool(force)
+        if want == tools_open["value"]:
+            return
+        tools_open["value"] = want
+        if want:
+            tools_sep.pack(fill="x", padx=10)
+            tools.pack(fill="x")
+            tools_toggle_btn.configure_style(text=tr("收起", "Hide"), bg=C_BLUE_TINT, fg=C_BLUE_INK, border=C_BLUE_BORDER)
+        else:
+            if active_drawer.get("win"):
+                close_active_drawer(resume=True)
+            tools.pack_forget()
+            tools_sep.pack_forget()
+            tools_toggle_btn.configure_style(text=tr("工具 ▾", "Tools ▾"), bg=C_SUB, fg=C_SEC, border=C_BORDER)
+        sync_pill_size()
+
+    CanvasPillButton(bar, text=tr("完成", "Finish"), icon="check", command=finish_recording, height=27, radius=13,
+                     padx=10, bg=C_BLUE, hover_bg=C_BLUE_HOVER, fg="#FFFFFF", bold=True).pack(side="right")
     pause_btn = CanvasPillButton(bar, text=tr("暂停", "Pause"), icon="pause", command=toggle_pause,
-                                 fg=C_SEC, radius=15, padx=12)
+                                 fg=C_SEC, height=27, radius=13, padx=9)
     pause_btn.pack(side="right", padx=3)
-    CanvasPillButton(bar, text=tr("撤销", "Undo"), icon="undo", command=undo, radius=8,
-                     fg=C_SEC, padx=9).pack(side="right")
+    CanvasPillButton(bar, text=tr("撤销", "Undo"), icon="undo", command=undo, height=27, radius=8,
+                     fg=C_SEC, padx=7).pack(side="right")
+    tools_toggle_btn = CanvasPillButton(
+        bar, text=tr("工具 ▾", "Tools ▾"), command=toggle_tools, height=27, radius=10,
+        bg=C_SUB, hover_bg=C_HOVER, fg=C_SEC, border=C_BORDER, padx=9,
+    )
+    tools_toggle_btn.pack(side="right", padx=(6, 4))
 
     def tool(kind, text, icon, command):
         style = dict(bg=C_BG, hover_bg=C_MUTED_BG, fg=C_SEC, border=C_BG, bold=False)
         btn = CanvasPillButton(tools, text=text, icon=icon, command=lambda: open_tool(command),
-                               icon_color=C_BLUE_INK, radius=11, padx=9, **style)
+                               icon_color=C_BLUE_INK, height=26, radius=10, padx=8, **style)
         btn.pack(side="left", expand=True)
         tab_buttons[kind] = (btn, style)
         return btn
@@ -987,9 +1020,9 @@ def main_recorder_pill_light(api_base: str) -> None:
 
     # Apply Win11 rounded shadow + true WS_EX_NOACTIVATE (never closes target popups!)
     root.update_idletasks()
-    pill_h = outer.winfo_reqheight()
     w0 = outer.winfo_reqwidth()
-    root.geometry(f"{w0}x{pill_h}+{max(12, (sw - w0) // 2)}+12")
+    h0 = outer.winfo_reqheight()
+    root.geometry(f"{w0}x{h0}+{max(12, (sw - w0) // 2)}+12")
     _apply_google_light_glass(root, alpha=0.96, no_activate=True)
 
     # Keep only one status request in flight.
@@ -1097,12 +1130,7 @@ def main_recorder_pill_light(api_base: str) -> None:
                             state["last_var_cnt"] = vcnt
                             vars_btn.configure_style(text=tr("变量", "Variables") + (f" {vcnt}" if vcnt else ""))
 
-                        root.update_idletasks()
-                        nw = outer.winfo_reqwidth()
-                        if nw != root.winfo_width():
-                            nx = min(root.winfo_x(), max(0, sw - nw - 8))
-                            root.geometry(f"{nw}x{pill_h}+{nx}+{max(0, root.winfo_y())}")
-                            sync_drawer_pos()
+                        sync_pill_size()
 
                     root.after(0, _apply)
                 except Exception:

@@ -2,7 +2,7 @@ import { checkRun } from '../../api/remote'
 import { useEffect, useState } from 'react'
 import {
   AlertCircle, CheckCircle2, CircleDot, Clock3, Crosshair, Hourglass, LocateFixed, Pause,
-  Play, RotateCcw, Search, SkipForward, Square, StepForward, Variable, X,
+  Play, RotateCcw, Search, SkipForward, Square, StepForward, Terminal, Variable, X,
 } from 'lucide-react'
 import { api } from '../../api/client'
 import { cn } from '../../lib/utils'
@@ -15,6 +15,8 @@ type Props = {
   follow: boolean
   setFollow: (enabled: boolean) => void
   openApprovals: () => void
+  onOpenLogs?: () => void
+  logsCount?: number
   dirty: boolean
   save: () => Promise<unknown>
   locate: (stepId: string) => void
@@ -64,7 +66,7 @@ function Variables({ values, close }: { values: Record<string, unknown>, close: 
   </div>
 }
 
-export function RunToolbar({ run, follow, setFollow, openApprovals, dirty, save, locate, notify }: Props) {
+export function RunToolbar({ run, follow, setFollow, openApprovals, onOpenLogs, logsCount, dirty, save, locate, notify }: Props) {
   const variables = run.variables ?? {}
   const [showVars, setShowVars] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -111,13 +113,13 @@ export function RunToolbar({ run, follow, setFollow, openApprovals, dirty, save,
       <div className="run-line">
         <button type="button" disabled={!run.current_step_id} onClick={() => run.current_step_id && locate(run.current_step_id)}
           title={tr('定位当前步骤', 'Locate step') + ' · ' + name + '\n' + description}
-          className="flex min-w-0 items-center gap-2.5 rounded-lg text-left enabled:hover:bg-white/60">
-          <span className="run-status" role="status"><StatusIcon size={13} strokeWidth={2.4} />{status}</span>
-          <span className="min-w-0">
-            <span className="flex items-center gap-1.5 text-[13px] font-semibold text-slate-900">
-              <bdi className="truncate">{name}</bdi><Crosshair className="size-3.5 shrink-0 text-slate-400" />
+          className="flex min-w-0 items-center gap-2 rounded-lg text-left enabled:hover:bg-white/60">
+          <span className="run-status" role="status"><StatusIcon size={12} strokeWidth={2.4} />{status}</span>
+          <span className="flex min-w-0 items-center gap-1.5 truncate">
+            <span className="flex items-center gap-1 text-[12.5px] font-semibold text-slate-900 min-w-0">
+              <bdi className="truncate">{name}</bdi><Crosshair className="size-3 shrink-0 text-slate-400" />
             </span>
-            {description && <span className="block truncate text-[11.5px] tabular-nums text-slate-600" title={description}>{description}</span>}
+            {description && <span className="hidden sm:inline truncate text-[11px] tabular-nums text-slate-500" title={description}>· {description}</span>}
           </span>
         </button>
         <RunClock elapsed={run.elapsed_sec || 0} />
@@ -128,9 +130,14 @@ export function RunToolbar({ run, follow, setFollow, openApprovals, dirty, save,
             <LocateFixed size={14} />{tr('跟随', 'Follow')}
           </Button>
           <Button size="xs" variant="ghost" aria-expanded={showVars} onClick={() => setShowVars(!showVars)}
-            className={cn('px-2', showVars && 'bg-blue-100/70 text-blue-700')}>
-            <Variable size={15} />{tr('变量', 'Variables')} {Object.keys(variables).length}
+            className={cn('px-1.5', showVars && 'bg-blue-100/70 text-blue-700')}>
+            <Variable size={14} />{tr('变量', 'Variables')} {Object.keys(variables).length}
           </Button>
+          {onOpenLogs && (
+            <Button size="xs" variant="ghost" onClick={onOpenLogs} className="px-1.5" title={tr('查看实时日志', 'Toggle live logs')}>
+              <Terminal size={13} />{logsCount ? logsCount : ''}
+            </Button>
+          )}
           <span className="mx-1 h-4 border-l border-slate-300/80" />
           {assist && <Button size="xs" variant="brand" disabled={blocked} onClick={()=>send(()=>checkRun(run))}>
             {assist.retry?'确认重试':'处理后复查'}</Button>}

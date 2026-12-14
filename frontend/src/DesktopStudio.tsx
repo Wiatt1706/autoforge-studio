@@ -16,7 +16,6 @@ import {
   Smartphone,
   X,
   Search,
-  Sparkles,
   Chrome,
   ArrowRight,
   Command,
@@ -27,7 +26,6 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './comp
 import { Button } from './components/ui/button'
 import type {
   ApprovalItem,
-  BlueprintCase,
   DashboardStats,
   DataPool,
   MobileInfo,
@@ -38,6 +36,7 @@ import type {
   UpdateCheckResult,
   Workflow,
 } from './types'
+import type { CreationOptions } from './components/Blueprints/BlueprintsView'
 import { DashboardView } from './components/Dashboard/DashboardView'
 import { SettingsModal, SECTIONS, type SettingsSection } from './components/SettingsModal'
 import { APP_VERSION } from './constants/release'
@@ -46,7 +45,7 @@ import { checkRun, localShare } from './api/remote'
 
 const WorkflowWorkbench = React.lazy(() => import('./components/WorkflowEditor/WorkflowWorkbench').then(m => ({ default: m.WorkflowWorkbench })))
 const ScreenToolsView = React.lazy(() => import('./components/ScreenTools/ScreenToolsView').then(m => ({ default: m.ScreenToolsView })))
-const BlueprintsView = React.lazy(() => import('./components/Blueprints/BlueprintsView').then(m => ({ default: m.BlueprintsView })))
+const CreateWorkflowDialog = React.lazy(() => import('./components/Blueprints/BlueprintsView').then(m => ({ default: m.CreateWorkflowDialog })))
 const ApprovalsPoolsView = React.lazy(() => import('./components/ApprovalsPools/ApprovalsPoolsView').then(m => ({ default: m.ApprovalsPoolsView })))
 const SchedulerView = React.lazy(() => import('./components/Scheduler/SchedulerView').then(m => ({ default: m.SchedulerView })))
 const RunsView = React.lazy(() => import('./components/Runs/RunsView').then(m => ({ default: m.RunsView })))
@@ -68,7 +67,7 @@ export default function DesktopStudioApp() {
   const [activeTab, setActiveTab] = useState<StudioTab>('dashboard')
   const navigation = useNavigation()
   const [workflows, setWorkflows] = useState<Workflow[]>([])
-  const [blueprints, setBlueprints] = useState<BlueprintCase[]>([])
+  const [creating, setCreating] = useState<CreationOptions | null>(null)
   const [schedules, setSchedules] = useState<Schedule[]>([])
   const [runs, setRuns] = useState<RunRecord[]>([])
   const [approvals, setApprovals] = useState<ApprovalItem[]>([])
@@ -139,9 +138,8 @@ export default function DesktopStudioApp() {
 
   const refreshAll = useCallback(async () => {
     try {
-      const [wfs, bps, schs, rns, st, aprs, pls] = await Promise.all([
+      const [wfs, schs, rns, st, aprs, pls] = await Promise.all([
         api.listWorkflows(),
-        api.listBlueprints().catch(() => [] as BlueprintCase[]),
         api.listSchedules(),
         api.listRuns(60),
         api.getStats(),
@@ -149,7 +147,6 @@ export default function DesktopStudioApp() {
         api.listPools(),
       ])
       setWorkflows(wfs)
-      if (bps.length) setBlueprints(bps)
       setSchedules(schs)
       setRuns(rns)
       setStats(st)
@@ -205,7 +202,7 @@ export default function DesktopStudioApp() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (showMobileModal && e.key === 'Escape') setShowMobileModal(false)
-      if (settingsOpen || navigation.drawer || showMobileModal) return
+      if (settingsOpen || navigation.drawer || showMobileModal || document.querySelector('.ops-dialog')) return
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         setCmdOpen((prev) => !prev)
@@ -241,23 +238,6 @@ export default function DesktopStudioApp() {
     }
   }
 
-  const handleInstallBlueprint = async (bp: BlueprintCase, openAfter = true) => {
-    try {
-      const res = await api.installBlueprint(bp.id)
-      await refreshAll()
-      if (openAfter) {
-        setSelectedWorkflowId(res.workflow.id)
-        setActiveTab('editor')
-      }
-      notify(
-        `已导入「${res.workflow.name}」${res.pool_created ? `，并自动创建样本数据池「${res.pool_name}」` : ''}`,
-        'success'
-      )
-    } catch (e: any) {
-      notify(`导入失败: ${e.message}`, 'error')
-    }
-  }
-
   // Live WebSocket telemetry stream
   useEffect(() => {
     let ws: WebSocket | null = null
@@ -268,7 +248,6 @@ export default function DesktopStudioApp() {
         if (evt.type === 'remote_changed') {
           setSharing(evt.data.busy)
         } else if (evt.type === 'run_started') {
-          setConsoleOpen(true)
           setSelectedRunId(evt.data.run_id)
           refreshAll()
         } else if (['run_progress', 'step_started', 'step_finished', 'debug_paused'].includes(evt.type)) {
@@ -367,7 +346,8 @@ export default function DesktopStudioApp() {
   const activeRuns = stats?.active_runs || []
   const editorRun = activeRuns.find(run => run.workflow_id === selectedWorkflowId)
   const headerRun = (activeTab === 'editor' && editorRun) || activeRuns[0]
-  const pendingApprovals = stats?.pending_approvals || approvals.filter((a) => a.status === 'pending').length
+  const pendingApprovals = (stats?.pending_approvals ?? approvals.filter(a => a.status === 'pending').length)
+    + activeRuns.filter(run => run.assistance).length
 
   const quickStartRecording = async () => {
     try {
@@ -491,21 +471,13 @@ export default function DesktopStudioApp() {
           setActiveTab('editor')
         },
       })),
-      ...blueprints.map((bp) => ({
-        id: `bp_${bp.id}`,
-        group: t('一键导入标准案例','Templates'),
-        title: `${t('导入：','Import ')}${bp.name}`,
-        sub: `${bp.category} · ${bp.capabilities.join(' / ')}`,
-        icon: Sparkles,
-        action: () => handleInstallBlueprint(bp, true),
-      })),
     ]
     const q = cmdQuery.trim().toLowerCase()
     if (!q) return list.slice(0, 14)
     return list
       .filter((x) => x.title.toLowerCase().includes(q) || x.sub.toLowerCase().includes(q) || x.group.toLowerCase().includes(q) || x.keywords?.toLowerCase().includes(q))
       .slice(0, 16)
-  }, [cmdQuery, workflows, blueprints, updateInfo, openSettings, checkDesktopUpdate])
+  }, [cmdQuery, workflows, updateInfo, openSettings, checkDesktopUpdate])
 
   useEffect(() => {
     if (cmdOpen) document.querySelector('[data-command-active="true"]')?.scrollIntoView({block:'nearest'})
@@ -547,8 +519,8 @@ export default function DesktopStudioApp() {
           手机正在控制主屏幕 · Ctrl + Shift + F12 急停
           <button className="rounded-full bg-white px-3 py-1 text-blue-800" onClick={()=>localShare('disconnect').then(refreshShare).catch(e=>notify(e.message,'error'))}>断开本次连接</button>
         </div>}
-        {/* Top Global Header Bar — Structured Architectural Divider + Minimalist Icon Utility Rail */}
-        <header className="h-14 shrink-0 px-2 sm:px-4 bg-white border-b border-slate-200 flex items-center justify-between gap-1 sm:gap-4">
+        {/* Top Global Header Bar — Slim Architectural Header */}
+        <header className="h-11 shrink-0 px-2 sm:px-3.5 bg-white border-b border-slate-200 flex items-center justify-between gap-1 sm:gap-3">
           <div className="flex items-center gap-1 sm:gap-3 min-w-0">
             {navigation.trigger}
             {headerRun ? (
@@ -602,7 +574,7 @@ export default function DesktopStudioApp() {
               }}
               aria-label="全局搜索"
               className="flex items-center justify-center gap-2 h-8 w-8 md:px-3 rounded-lg md:bg-slate-50 hover:bg-slate-100 md:border border-slate-200 text-xs text-slate-500 md:w-52 lg:w-64"
-              title="按 Ctrl+K 快速搜索流程、标准案例与工具"
+              title="按 Ctrl+K 快速搜索流程、页面与工具"
             >
               <Search className="w-3.5 h-3.5 text-[#5f6368] shrink-0" />
               <span className="hidden md:inline truncate">{t('搜索流程、页面和指令','Search workflows')}</span>
@@ -685,6 +657,7 @@ export default function DesktopStudioApp() {
                   setSelectedWorkflowId(id)
                   setActiveTab('editor')
                 }}
+                onNewWorkflow={() => setCreating({})}
                 onQuickRecord={quickStartRecording}
                 onNavigate={(tab) => {
                   if (tab === 'ai') {
@@ -697,7 +670,6 @@ export default function DesktopStudioApp() {
                 }}
                 onRunStarted={(rid) => {
                   setSelectedRunId(rid)
-                  setConsoleOpen(true)
                 }}
                 onNotify={notify}
               />
@@ -714,42 +686,29 @@ export default function DesktopStudioApp() {
                 onSelect={setSelectedWorkflowId}
                 onRefresh={refreshAll}
                 onInspect={() => setInspecting(true)}
-                onOpenBlueprints={() => setActiveTab('blueprints')}
+                onNewWorkflow={setCreating}
+                onOpenLogs={() => setConsoleOpen(v => !v)}
+                logsCount={liveLogs.length}
                 onRunStarted={(rid) => {
                   setSelectedRunId(rid)
-                  setConsoleOpen(true)
                 }}
                 onNotify={notify}
               />
             )}
-            {activeTab === 'blueprints' && (
-              <BlueprintsView
-                blueprints={blueprints}
-                workflows={workflows}
-                onInstall={(bp) => handleInstallBlueprint(bp, true)}
-                onInstallAll={async () => {
-                  try {
-                    const res = await api.installAllBlueprints()
-                    await refreshAll()
-                    notify(
-                      res.count > 0
-                        ? `已成功导入 ${res.count} 套标准案例${res.skipped.length ? `（跳过已存在 ${res.skipped.length} 套）` : ''}`
-                        : '全部 6 套标准案例已在你的流程库中',
-                      res.count > 0 ? 'success' : 'info'
-                    )
-                  } catch (e: any) {
-                    notify(e.message, 'error')
-                  }
-                }}
-                onOpenWorkflow={(id) => {
+            {creating && <React.Suspense fallback={null}>
+              <CreateWorkflowDialog options={creating} workflows={workflows} onRefresh={refreshAll}
+                onClose={() => setCreating(null)} onNotify={notify}
+                onOpen={(id) => {
+                  setCreating(null)
                   setSelectedWorkflowId(id)
                   setActiveTab('editor')
                 }}
               />
-            )}
+            </React.Suspense>}
             {(activeTab === 'approvals' || activeTab === 'pools') && (
               <ApprovalsPoolsView subTab={activeTab}
                 approvals={approvals}
+                activeRuns={activeRuns}
                 pools={pools}
                 onRefresh={refreshAll}
                 onOpenMobileModal={openMobileModal}
@@ -780,6 +739,7 @@ export default function DesktopStudioApp() {
                 }}
                 runs={runs}
                 queue={stats?.queue}
+                activeRuns={activeRuns}
                 selectedRunId={selectedRunId}
                 onSelectRun={setSelectedRunId}
                 onRefresh={refreshAll}

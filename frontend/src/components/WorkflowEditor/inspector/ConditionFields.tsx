@@ -5,30 +5,19 @@ import type { StepFields } from './useStepFields'
 export function ConditionFields({ p, form, updateParam, handleCropTemplate, templates, busyTool }: StepFields) {
   const condType = (p.cond_type || 'expr') as 'var_check' | 'screen_text' | 'screen_image' | 'web_element' | 'expr'
   return (
-    <div className="space-y-3 p-3.5 rounded-2xl bg-[#f8fafd] border border-[#e4e4e7]">
-      <div className="flex items-center justify-between">
-        <div className="text-xs font-semibold text-[#18181b]">分支规则</div>
-        <label className="flex items-center gap-1.5 text-[11px] text-[#52525b] cursor-pointer">
-          {form.checkbox('negate')}
-          结果取反 (NOT)
-        </label>
-      </div>
-      <div className="text-[11px] text-[#52525b] leading-relaxed">
-        条件成立时执行「满足」，否则执行「否则」。
-      </div>
-
+    <div className="space-y-3">
       <div>
-        <label className="af-label">判断依据</label>
+        <label className="af-label">判断依据（成立走「满足」，不成立走「否则」）</label>
         <SimpleSelect
           className="text-xs"
           value={condType}
           onValueChange={(v) => updateParam('cond_type', v)}
           options={[
-            { value: 'var_check', label: '变量 / 当前卡片文字（如 card_text 包含/不包含）' },
-            { value: 'screen_text', label: '屏幕或当前卡片内是否出现文字（实时 OCR）' },
-            { value: 'screen_image', label: '屏幕或当前卡片内是否出现图标/图片' },
-            { value: 'web_element', label: '网页元素是否存在 / 文本包含（CDP）' },
-            { value: 'expr', label: '自定义 Python 条件表达式（高级）' },
+            { value: 'var_check', label: '变量或当前卡片文字' },
+            { value: 'screen_text', label: '屏幕出现指定文字 (OCR)' },
+            { value: 'screen_image', label: '屏幕出现指定图标/图片' },
+            { value: 'web_element', label: '网页元素存在或包含文字' },
+            { value: 'expr', label: 'Python 条件表达式（高级）' },
           ]}
         />
       </div>
@@ -141,6 +130,14 @@ export function ConditionFields({ p, form, updateParam, handleCropTemplate, temp
       {condType === 'expr' && (
         form.text('expression', 'Python 条件表达式', '', { placeholder: "any(k in str(vars.get('card_text', '')) for k in ['在线'])" })
       )}
+
+      <details className="af-fold">
+        <summary>取反与附加设置（高级）{p.negate ? ' · 已取反' : ''}</summary>
+        <label className="flex items-center gap-2 text-xs text-[#3f3f46] cursor-pointer">
+          {form.checkbox('negate')}
+          条件结果取反 (NOT)
+        </label>
+      </details>
     </div>
   )
 }

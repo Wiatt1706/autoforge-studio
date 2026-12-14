@@ -1,14 +1,14 @@
-import { req, resolveApiBase } from './client'
+import { getStoredPin, req, resolveApiBase } from './client'
 import { desktopStream } from './desktopStream'
 import { clientRoute } from '../runtime'
-import type { ActiveRunInfo } from '../types'
+import type { ActiveRunInfo, ApprovalItem } from '../types'
 
 const local = { 'X-Runfold-Local': 'studio' }
 export interface ShareStatus {
   pairing: boolean; paired: boolean; busy: boolean; code?: string; keyboard: boolean; shortcuts?: boolean
   direct: boolean; binding: string; turn: boolean; hotkey?: string; clipboard?:boolean
 }
-export const localShare = (action?: 'invite'|'permissions'|'disconnect'|'revoke',keyboard=true,direct=true,binding='',shortcuts=keyboard,clipboard=false) => req<ShareStatus>('/api/remote/local', {
+export const localShare = (action?: 'invite'|'permissions'|'disconnect'|'revoke',keyboard=true,direct=true,binding='',shortcuts=keyboard,clipboard=true) => req<ShareStatus>('/api/remote/local', {
   headers: local, cache: 'no-store', signal:AbortSignal.timeout(10000),
   ...(action ? {method:'POST', body: JSON.stringify({action,binding,keyboard,direct,shortcuts,clipboard})} : {}),
 })
@@ -25,6 +25,12 @@ export function checkRun(run: ActiveRunInfo, signal?:AbortSignal) {
 }
 
 const hex = (data: Uint8Array) => Array.from(data, n => n.toString(16).padStart(2,'0')).join('')
+const sha256Hex = async (data: Uint8Array | string) => {
+  const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data
+  const copy = new Uint8Array(bytes.byteLength)
+  copy.set(bytes)
+  return hex(new Uint8Array(await crypto.subtle.digest('SHA-256', copy.buffer)))
+}
 const importSecret = (secret:string) => crypto.subtle.importKey('raw',new TextEncoder().encode(secret),
   {name:'HMAC',hash:'SHA-256'},false,['sign'])
 
@@ -152,6 +158,34 @@ export async function requestPause(runId:string,code:string,signal:AbortSignal) 
   await post('request/'+runId,{nonce,proof:await sign(key,nonce,'pause',runId)},signal)
 }
 
+export interface RemoteWindowItem {
+  hwnd: number
+  title: string
+  process: string
+  minimized: boolean
+  foreground: boolean
+}
+
+export interface DesktopTransfer {
+  pushClipboard: (text: string, paste?: boolean) => Promise<{ ok: boolean; version: number; pasted: boolean }>
+  fetchClipboardText: (version: number) => Promise<{ ok: boolean; text: string; version: number }>
+  downloadClipboardItem: (
+    itemId: string,
+    version: number,
+    totalSize: number,
+    fallbackName: string,
+    onProgress?: (pct: number) => void,
+  ) => Promise<{ blob: Blob; name: string }>
+  uploadFiles: (
+    files: File[],
+    paste?: boolean,
+    onProgress?: (pct: number, currentName: string) => void,
+  ) => Promise<{ ok: boolean; files: { name: string; size: number }[]; folder: string; clipboard_copied: boolean; pasted: boolean; version: number }>
+  switchMonitor: (index: number) => Promise<{ ok: boolean; monitor: number; monitors: number }>
+  listWindows: () => Promise<{ ok: boolean; windows: RemoteWindowItem[] }>
+  focusWindow: (hwnd: number, showDesktop?: boolean) => Promise<{ ok: boolean; title?: string }>
+}
+
 interface PeerLink {
   kind:'rtc'
   resumeId:string
@@ -160,42 +194,199 @@ interface PeerLink {
   pc: RTCPeerConnection
   control: RTCDataChannel
   motion: RTCDataChannel
+  transfer: DesktopTransfer
   close: () => Promise<void>
 }
 
-export type DesktopLink=PeerLink | (Awaited<ReturnType<typeof desktopStream>> & {resumeId:string;close:()=>Promise<void>})
+export type DesktopLink=PeerLink | (Awaited<ReturnType<typeof desktopStream>> & {resumeId:string;transfer:DesktopTransfer;close:()=>Promise<void>})
 
-function gather(pc: RTCPeerConnection, signal: AbortSignal, relayOnly:boolean): Promise<void> {
+function gather(pc: RTCPeerConnection, signal: AbortSignal, relayOnly:boolean, local=false, hasTurn=false): Promise<void> {
   if (pc.iceGatheringState === 'complete' || signal.aborted) return Promise.resolve()
   return new Promise(resolve => {
-    // A non-trickle offer cannot acquire additional candidates after signing.
-    // Give slow TURN connections extra time only if still missing a usable route.
+    // A non-trickle offer cannot acquire additional candidates after signing,
+    // but waiting for every dead VPN/NIC interface to time out adds 4.5-7.5s.
+    // Settle shortly after we observe the needed candidate class instead.
     let timer:ReturnType<typeof setTimeout>
+    let settle:ReturnType<typeof setTimeout>|undefined
+    let hasHost=false, hasSrflx=false, hasRelay=false
     const finish = () => {
       clearTimeout(timer)
+      if (settle) clearTimeout(settle)
       pc.removeEventListener('icegatheringstatechange', change)
+      pc.removeEventListener('icecandidate', onCandidate)
       signal.removeEventListener('abort', finish)
       resolve()
+    }
+    const scheduleSettle = (ms:number) => {
+      if (settle) clearTimeout(settle)
+      settle = setTimeout(finish, ms)
+    }
+    const onCandidate = (ev: RTCPeerConnectionIceEvent) => {
+      const cand = ev.candidate?.candidate || ''
+      if (!cand) { finish(); return }
+      if (/\btyp host\b/.test(cand)) hasHost = true
+      if (/\btyp (srflx|prflx)\b/.test(cand)) hasSrflx = true
+      if (/\btyp relay\b/.test(cand)) hasRelay = true
+      if (relayOnly) {
+        if (hasRelay) scheduleSettle(180)
+        return
+      }
+      if (local && hasHost) {
+        scheduleSettle(150)
+        return
+      }
+      if (hasSrflx && (!hasTurn || hasRelay)) {
+        scheduleSettle(150)
+      } else if (hasSrflx && hasTurn) {
+        // Give TURN a brief grace window so relay fallback rides along in the signed SDP.
+        scheduleSettle(450)
+      } else if (hasRelay) {
+        scheduleSettle(350)
+      }
     }
     const change = () => { if (pc.iceGatheringState === 'complete') finish() }
     timer=setTimeout(()=>{
       const sdp=pc.localDescription?.sdp||''
-      if(relayOnly ? / typ relay\b/.test(sdp) : / typ (srflx|relay)\b/.test(sdp))finish()
-      else timer=setTimeout(finish,3000)
-    },4500)
+      if(relayOnly ? / typ relay\b/.test(sdp) : (local ? / typ host\b/.test(sdp) : / typ (srflx|relay)\b/.test(sdp)))finish()
+      else timer=setTimeout(finish,1800)
+    },2200)
     signal.addEventListener('abort', finish)
     pc.addEventListener('icegatheringstatechange', change)
+    pc.addEventListener('icecandidate', onCandidate)
   })
 }
 
 export async function connectDesktop(code: string, run: ActiveRunInfo | undefined, signal: AbortSignal,
-  attach: (link: DesktopLink) => void, relayOnly = false, resume='', preferStream=false) {
+  attach: (link: DesktopLink) => void, relayOnly = false, resume='', preferStream=false, approval?: ApprovalItem) {
   const {key,nonce,stream,ice:configured,resume:supported} = await credentials(code,signal)
   if(resume&&!supported)throw new Error('电脑端不支持恢复原连接，请手动重新连接')
   const resumeId=supported?(resume||nonce):''
   const continuity=resume?['resume',resume]:[]
-  const run_id = run?.run_id || '', ticket = run?.assistance?.id || ''
+  const run_id = approval?.run_id || run?.run_id || '', ticket = approval?.id || run?.assistance?.id || ''
   const proof=(...parts:string[])=>sign(key,nonce,...parts)
+  let pushSeq = 0
+  const CHUNK_BYTES = 3 * 1024 * 1024
+  const transfer: DesktopTransfer = {
+    async pushClipboard(text, paste = false) {
+      const seq = ++pushSeq
+      const digest = await sha256Hex(text)
+      return post('clipboard/push', {
+        nonce, text, seq, paste,
+        proof: await proof('clipboard-push', String(seq), paste ? '1' : '0', digest),
+      }, signal)
+    },
+    async fetchClipboardText(version) {
+      return post('clipboard/text', {
+        nonce, version,
+        proof: await proof('clipboard-text', String(version)),
+      }, signal)
+    },
+    async downloadClipboardItem(itemId, version, totalSize, fallbackName, onProgress) {
+      const chunks: BlobPart[] = []
+      let offset = 0
+      let total = totalSize
+      let name = fallbackName
+      let mime = 'application/octet-stream'
+      const baseUrl = resolveApiBase()
+      const pin = getStoredPin()
+      while (true) {
+        signal.throwIfAborted()
+        const body = JSON.stringify({
+          nonce, item_id: itemId, version, offset, length: CHUNK_BYTES,
+          proof: await proof('clipboard-download', itemId, String(version), String(offset)),
+        })
+        const res = await fetch(`${baseUrl}/api/remote/clipboard/download`, {
+          method: 'POST', signal, cache: 'no-store', redirect: 'error',
+          headers: { 'Content-Type': 'application/json', ...(pin ? { 'X-AutoForge-Pin': pin } : {}) },
+          body,
+        })
+        if (!res.ok) {
+          let detail = `下载失败 (${res.status})`
+          try { const j = await res.json(); if (j?.detail) detail = j.detail } catch { /* ignore */ }
+          throw new Error(detail)
+        }
+        const headerName = res.headers.get('X-File-Name')
+        if (headerName) { try { name = decodeURIComponent(headerName) } catch { name = headerName } }
+        const headerSize = Number(res.headers.get('X-File-Size') || '0')
+        if (headerSize > 0) total = headerSize
+        mime = res.headers.get('Content-Type') || mime
+        const buf = await res.arrayBuffer()
+        chunks.push(buf)
+        offset += buf.byteLength
+        if (total > 0) onProgress?.(Math.min(100, Math.round((offset / total) * 100)))
+        if (!buf.byteLength || (total > 0 && offset >= total)) break
+      }
+      onProgress?.(100)
+      return { blob: new Blob(chunks, { type: mime }), name }
+    },
+    async uploadFiles(files, paste = false, onProgress) {
+      const baseUrl = resolveApiBase()
+      const pin = getStoredPin()
+      const totalAll = Math.max(1, files.reduce((s, f) => s + Math.max(1, f.size), 0))
+      let sentAll = 0
+      const uploadIds: string[] = []
+      for (const file of files) {
+        signal.throwIfAborted()
+        const uploadId = hex(crypto.getRandomValues(new Uint8Array(10)))
+        const total = file.size
+        let offset = 0
+        do {
+          signal.throwIfAborted()
+          const slice = file.slice(offset, offset + CHUNK_BYTES)
+          const buf = new Uint8Array(await slice.arrayBuffer())
+          const done = offset + buf.byteLength >= total
+          const digest = await sha256Hex(buf)
+          const p = await proof('file-upload', uploadId, String(offset), digest)
+          const res = await fetch(`${baseUrl}/api/remote/files/upload`, {
+            method: 'POST', signal, cache: 'no-store', redirect: 'error',
+            headers: {
+              'Content-Type': 'application/octet-stream',
+              ...(pin ? { 'X-AutoForge-Pin': pin } : {}),
+              'X-Remote-Nonce': nonce,
+              'X-Remote-Proof': p,
+              'X-Upload-Id': uploadId,
+              'X-File-Name': encodeURIComponent(file.name || 'file'),
+              'X-Upload-Offset': String(offset),
+              'X-Upload-Total': String(total),
+              'X-Upload-Done': done ? '1' : '0',
+            },
+            body: buf,
+          })
+          if (!res.ok) {
+            let detail = `上传失败 (${res.status})`
+            try { const j = await res.json(); if (j?.detail) detail = j.detail } catch { /* ignore */ }
+            throw new Error(detail)
+          }
+          offset += buf.byteLength
+          sentAll += Math.max(done && total === 0 ? 1 : 0, buf.byteLength)
+          onProgress?.(Math.min(99, Math.round((sentAll / totalAll) * 100)), file.name)
+        } while (offset < total)
+        uploadIds.push(uploadId)
+      }
+      const res = await post<{ ok: boolean; files: { name: string; size: number }[]; folder: string; clipboard_copied: boolean; pasted: boolean; version: number }>(
+        'files/finalize',
+        {
+          nonce, upload_ids: uploadIds, copy_to_clipboard: true, paste,
+          proof: await proof('file-finalize', uploadIds.join(','), paste ? '1' : '0'),
+        },
+        signal,
+      )
+      onProgress?.(100, files[files.length - 1]?.name || '')
+      return res
+    },
+    async switchMonitor(index) {
+      return post('monitor', { nonce, index, proof: await proof('monitor', String(index)) }, signal)
+    },
+    async listWindows() {
+      return post('windows', { nonce, proof: await proof('windows') }, signal)
+    },
+    async focusWindow(hwnd, showDesktop = false) {
+      return post('windows/focus', {
+        nonce, hwnd, show_desktop: showDesktop,
+        proof: await proof('window-focus', String(hwnd), showDesktop ? '1' : '0'),
+      }, signal)
+    },
+  }
   let servers:RTCIceServer[]=[]
   const canStream=!!stream && !relayOnly
   let directStream=canStream&&(preferStream||!globalThis.RTCPeerConnection)
@@ -241,7 +432,7 @@ export async function connectDesktop(code: string, run: ActiveRunInfo | undefine
     }
     const connection=await desktopStream(nonce,proof,signal)
     signal.throwIfAborted()
-    attach({...connection,close,resumeId,async start(render,fail){
+    attach({...connection,close,resumeId,transfer,async start(render,fail){
       try{
         const response=await post<{proof:string}>('stream',{
           nonce,run_id,ticket,upgrade,resume,proof:upgrade?await proof('fallback'):await proof('stream',run_id,ticket,...continuity),
@@ -271,9 +462,10 @@ export async function connectDesktop(code: string, run: ActiveRunInfo | undefine
       throw e
     }
     signal.throwIfAborted()
-    const current:PeerLink={kind:'rtc',pc,control,motion,close,local,resumeId}
+    const current:PeerLink={kind:'rtc',pc,control,motion,transfer,close,local,resumeId}
     attach(current)
-    await gather(pc,signal,relayOnly)
+    const hasTurn = servers.some(s => Boolean(s.credential))
+    await gather(pc,signal,relayOnly,local,hasTurn)
     signal.throwIfAborted()
     const sdp = pc.localDescription!.sdp
     if(relayOnly&&!/ typ relay\b/.test(sdp))throw new Error('未连上视频中继，请取消仅用中继，或检查电脑端 TURN 设置')

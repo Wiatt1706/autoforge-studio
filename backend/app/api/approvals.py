@@ -32,6 +32,16 @@ def resolve_approval(approval_id: str, req: ApprovalResolveRequest):
         raise HTTPException(status_code=404, detail="审批任务不存在")
 
 
+@router.post("/{approval_id}/refresh-screenshot")
+def refresh_approval_screenshot(approval_id: str):
+    try:
+        return approval_manager.refresh_screenshot(approval_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="审批任务不存在")
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"刷新截图失败: {exc}")
+
+
 @router.delete("/{approval_id}")
 def delete_approval(approval_id: str):
     if not db.delete_approval(approval_id):

@@ -446,7 +446,9 @@ export function buildStepVisualSummary(
       const out = String(p.save_to || 'client_feedback')
       outputVar = out
       const typeLabel =
-        p.approval_type === 'text_input'
+        p.approval_type === 'remote_takeover'
+          ? '手机接管屏幕'
+          : p.approval_type === 'text_input'
           ? '回复反写'
           : p.approval_type === 'click_point'
           ? '点图回传'
@@ -454,6 +456,12 @@ export function buildStepVisualSummary(
           ? '多选审批'
           : '确认审批'
       chips.push({ kind: 'flag', label: typeLabel, tone: 'fuchsia' })
+      if (p.approval_type === 'remote_takeover') {
+        const title = String(p.title || '').trim()
+        if (title) chips.push({ kind: 'text', value: title })
+        plainText = title ? `手机接管屏幕 · ${title}` : '手机接管屏幕'
+        break
+      }
       if (p.capture_mode && p.capture_mode !== 'none') {
         const capMap: Record<string, string> = {
           region: '区域截图',

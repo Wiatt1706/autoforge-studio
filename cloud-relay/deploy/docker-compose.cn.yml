@@ -1,0 +1,48 @@
+# Domestic China BGP Node (Alibaba / Tencent ECS pay-by-traffic + shared traffic package)
+# Startup cost: ~¥150-220/month base + pay only for actual relay egress (~¥0.45/GB with traffic pack).
+services:
+  relay:
+    build: ../go-relay
+    container_name: runfold-relay-cn
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      - PORT=18800
+      - AUTOFORGE_RELAY_SECRET=${AUTOFORGE_RELAY_SECRET}
+      - RUNFOLD_STUN_URLS=${RUNFOLD_STUN_URLS}
+      - RUNFOLD_TURN_URLS=${RUNFOLD_TURN_URLS}
+      - RUNFOLD_TURN_SECRET=${RUNFOLD_TURN_SECRET}
+      - RUNFOLD_RELAY_FREE_QUOTA_MB=${RUNFOLD_RELAY_FREE_QUOTA_MB:-1024}
+      - RUNFOLD_RELAY_FLOOR_KBPS=${RUNFOLD_RELAY_FLOOR_KBPS:-360}
+      - RUNFOLD_UNLIMITED_DEVICES=${RUNFOLD_UNLIMITED_DEVICES:-}
+      - AUTOFORGE_PROXY_TIMEOUT=35
+
+  coturn:
+    image: coturn/coturn:4.6-alpine
+    container_name: runfold-coturn-cn
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./turnserver.conf:/etc/coturn/turnserver.conf:ro
+    command:
+      - -c
+      - /etc/coturn/turnserver.conf
+      - --realm=${RELAY_DOMAIN}
+      - --static-auth-secret=${RUNFOLD_TURN_SECRET}
+      - --external-ip=${PUBLIC_IPV4}
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: runfold-caddy-cn
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      - RELAY_DOMAIN=${RELAY_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

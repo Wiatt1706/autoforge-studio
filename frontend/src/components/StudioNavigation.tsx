@@ -2,7 +2,7 @@ import { t } from '../locale'
 import { useEffect, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import {
-  LayoutDashboard, Workflow, BookOpenCheck, CalendarClock, ScanEye, History,
+  LayoutDashboard, Workflow, CalendarClock, ScanEye, History,
   Database, Inbox, Settings, X, PanelLeftClose, PanelLeftOpen, Menu, type LucideIcon,
 } from 'lucide-react'
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip'
@@ -14,14 +14,13 @@ export const destinations = {
   scheduler: {label:t('定时任务','Schedules'), icon:CalendarClock, desc:t('管理自动运行计划','Manage scheduled workflows')},
   runs: {label:t('运行记录','Run history'), icon:History, desc:t('执行历史、队列与日志','Inspect the queue, errors and logs')},
   approvals: {label:t('人工协助','Approvals'), icon:Inbox, desc:t('审批、截图反馈与手机协助','Review and respond to requests')},
-  blueprints: {label:t('模板中心','Templates'), icon:BookOpenCheck, desc:t('从模板和案例创建流程','Start from a template')},
   pools: {label:t('数据池','Data pools'), icon:Database, desc:t('导入与维护批量数据','Manage workflow inputs')},
   lab: {label:t('拾取工具','Inspector'), icon:ScanEye, desc:t('屏幕取点、控件定位和浏览器调试','Inspect controls, images, OCR and the browser')},
 } satisfies Record<string, {label:string; icon:LucideIcon; desc:string}>
 export type StudioTab = keyof typeof destinations
 
 export const groups: {label:string; items:StudioTab[]}[] = [
-  {label:t('工作区','Workspace'),items:['dashboard','editor','blueprints','pools']},
+  {label:t('工作区','Workspace'),items:['dashboard','editor','pools']},
   {label:t('运行管理','Operations'),items:['approvals','runs','scheduler']},
 ]
 

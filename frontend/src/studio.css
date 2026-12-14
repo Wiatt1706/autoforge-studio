@@ -12,7 +12,7 @@
   transition: width .21s cubic-bezier(.22,.8,.25,1);
 }
 .studio-nav[data-small=true] { --rail: 66px; }
-.studio-brand { height: 56px; flex: none; padding: 0 17px; display: flex; align-items: center; gap: 10px; }
+.studio-brand { height: 44px; flex: none; padding: 0 17px; display: flex; align-items: center; gap: 10px; }
 .studio-label { white-space: nowrap; transition: opacity .14s .05s; }
 [data-small=true] .studio-label { opacity: 0; pointer-events: none; transition-delay: 0s; }
 .studio-nav section + section { margin-top: 19px; }

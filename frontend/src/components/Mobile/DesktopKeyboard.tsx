@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
-import { ChevronDown, CornerDownLeft, Delete, Grid2X2, SendHorizontal, X } from 'lucide-react'
+import { Bookmark, ChevronDown, ClipboardCopy, ClipboardPaste, CornerDownLeft, Delete, FileUp, Grid2X2, SendHorizontal, X } from 'lucide-react'
+import { QuickPhrasesPanel } from './RemotePanels'
 import type { useDesktopText } from './useDesktopText'
 
 const modifiers=['Ctrl','Shift','Alt','Win']
@@ -23,18 +24,30 @@ type Props={
   field:RefObject<HTMLInputElement>
   shortcuts:boolean
   batchText:boolean
+  clipboardAllowed:boolean
+  fileTransfer:boolean
+  pcPreview:string
   text:ReturnType<typeof useDesktopText>
   ready:boolean
   close:()=>void
   send:(op:string,extra:object)=>boolean
+  onCopied:()=>void
+  onPullClipboard:()=>void
+  onPastePhone:()=>Promise<boolean>
+  onFastPaste:(value:string)=>Promise<boolean>
+  onPickFiles:()=>void
 }
 
 // Only complete chords enter the reliable channel. The PC releases each key
 // in reverse order, even when the mobile keyboard closes during a shortcut.
-export function DesktopKeyboard({field,shortcuts,batchText,text,ready,close,send}:Props) {
+export function DesktopKeyboard({
+  field,shortcuts,batchText,clipboardAllowed,fileTransfer,pcPreview,
+  text,ready,close,send,onCopied,onPullClipboard,onPastePhone,onFastPaste,onPickFiles,
+}:Props) {
   const {draft,composing,sending,mode,realtime}=text
   const [mods,setMods]=useState<string[]>([])
   const [more,setMore]=useState(false)
+  const [phrases,setPhrases]=useState(false)
   const [warning,setWarning]=useState('')
   const [feedback,setFeedback]=useState('')
   const [selecting,setSelecting]=useState(false)
@@ -53,6 +66,9 @@ export function DesktopKeyboard({field,shortcuts,batchText,text,ready,close,send
     const ok=!selected.length&&basic.includes(key)
       ? send('key',{key})
       : shortcuts&&send('chord',{modifiers:selected,key})
+    if(ok&&selected.length===1&&selected[0]==='ctrl'&&(key==='c'||key==='x')){
+      onCopied()
+    }
     setMods([])
     setWarning(ok?'':'画面未就绪，按键未发送')
     clearTimeout(timer.current)
@@ -64,7 +80,7 @@ export function DesktopKeyboard({field,shortcuts,batchText,text,ready,close,send
     if(composing.current)return
     if(armed||!draft){stroke('enter');return}
     setWarning('')
-    text.submit(batchText)
+    text.submit(batchText, shortcuts&&fileTransfer?onFastPaste:undefined)
     focus()
   }
   function arm(mod:string){
@@ -76,6 +92,28 @@ export function DesktopKeyboard({field,shortcuts,batchText,text,ready,close,send
   }
 
   return <section className="rf-typing" aria-label="电脑键盘">
+    {(clipboardAllowed||shortcuts)&&<div className="rf-transfer-strip" onMouseDown={e=>e.preventDefault()}>
+      {shortcuts&&<button type="button" className="rf-transfer-primary" disabled={!ready||sending}
+        title="将手机剪贴板内容直接粘贴到电脑当前位置"
+        onClick={()=>{setWarning('');void onPastePhone().finally(focus)}}>
+        <ClipboardPaste size={14}/><span>粘贴手机</span>
+      </button>}
+      {clipboardAllowed&&<button type="button" disabled={!ready}
+        title={pcPreview?`电脑剪贴板：${pcPreview}`:'读取电脑当前复制的内容到手机'}
+        onClick={()=>{setWarning('');onPullClipboard();focus()}}>
+        <ClipboardCopy size={14}/><span>{pcPreview?'复制：'+pcPreview:'取电脑复制'}</span>
+      </button>}
+      {fileTransfer&&<button type="button" disabled={!ready}
+        title="选择手机图片或文件传到电脑并加入剪贴板"
+        onClick={()=>{setWarning('');onPickFiles()}}>
+        <FileUp size={14}/><span>传文件</span>
+      </button>}
+      {shortcuts&&fileTransfer&&<button type="button" aria-pressed={phrases}
+        title="仅保存在本机的常用短语，点一下直接粘贴"
+        onClick={()=>{setPhrases(v=>!v);setMore(false);focus()}}>
+        <Bookmark size={14}/><span>短语</span>
+      </button>}
+    </div>}
     {text.confirmed&&<div className="rf-text-modes" onMouseDown={e=>e.preventDefault()}>
       <div role="group" aria-label="文字输入方式">
         {(['auto','keys','paste'] as const).map(method=>
@@ -91,7 +129,10 @@ export function DesktopKeyboard({field,shortcuts,batchText,text,ready,close,send
         onClick={()=>{text.setRealtime(!realtime);focus()}}>实时输入</button>
     </div>}
     {shortcuts&&<div className="rf-key-panel" onMouseDown={e=>e.preventDefault()}>
-      {more?<div className="rf-key-grid">
+      {phrases?<QuickPhrasesPanel disabled={!ready||sending} onSend={snippet=>{
+        setWarning('')
+        void onFastPaste(snippet).finally(focus)
+      }}/>:more?<div className="rf-key-grid">
         {special.map(([key,label])=><button key={key} onClick={()=>stroke(key)}>{label}</button>)}
         {armed&&Array.from(symbols,key=><button key={key} onClick={()=>stroke(key)}>{key}</button>)}
       </div>:armed?<div className="rf-letters">
@@ -113,7 +154,7 @@ export function DesktopKeyboard({field,shortcuts,batchText,text,ready,close,send
       <button onClick={()=>stroke('esc')}>Esc</button>
       <button onClick={()=>stroke('tab')}>Tab</button>
       <button aria-label="退格" onClick={()=>stroke('backspace')}><Delete size={17}/></button>
-      {shortcuts?<button aria-label="更多按键" aria-pressed={more} onClick={()=>{setMore(!more);focus()}}><Grid2X2 size={17}/></button>:
+      {shortcuts?<button aria-label="更多按键" aria-pressed={more} onClick={()=>{setMore(!more);setPhrases(false);focus()}}><Grid2X2 size={17}/></button>:
         <button aria-label="回车" onClick={()=>stroke('enter')}><CornerDownLeft size={17}/></button>}
     </div>
     <form onSubmit={e=>{e.preventDefault();submit()}}>
@@ -121,6 +162,15 @@ export function DesktopKeyboard({field,shortcuts,batchText,text,ready,close,send
         spellCheck={false} enterKeyHint="send" aria-label="电脑输入"
         placeholder={armed?mods.map(s=>s[0].toUpperCase()+s.slice(1)).join(' + ')+' + …':'在电脑当前焦点输入'}
         value={armed?'':draft}
+        onPaste={e=>{
+          if(armed||!shortcuts||!fileTransfer)return
+          const clip=e.clipboardData?.getData('text/plain')||''
+          if(clip&&(/[\r\n]/.test(clip)||Array.from(clip).length>128)){
+            e.preventDefault()
+            setWarning('')
+            void onFastPaste(clip).finally(focus)
+          }
+        }}
         onCompositionStart={()=>{composing.current=true;setSelecting(true)}}
         onCompositionEnd={e=>{
           setSelecting(false)
@@ -156,7 +206,7 @@ export function DesktopKeyboard({field,shortcuts,batchText,text,ready,close,send
         </button>}
       <button type="button" aria-label="收起键盘" onClick={close}><ChevronDown size={20}/></button>
     </form>
-    {mode==='paste'&&<p>将覆盖电脑剪贴板，向日葵需开启剪贴板同步</p>}
+    {mode==='paste'&&<p>将覆盖电脑剪贴板，支持长文本与多行内容直接粘贴</p>}
     {sending?<output className="rf-key-feedback">等待电脑确认…</output>:
       warning||text.warning?<p role="alert">{warning||text.warning}</p>:armed&&mods.length===1&&mods[0]==='win'?
       <button className="rf-win-only" onMouseDown={e=>e.preventDefault()} onClick={()=>stroke('win',[])}>单按 Win 打开开始菜单</button>:

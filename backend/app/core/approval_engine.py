@@ -101,6 +101,8 @@ class ApprovalManager:
         timeout_sec: int = 300,
         notify_webhook: str = "",
         stop_checker: Optional[Callable[[], None]] = None,
+        on_created: Optional[Callable[[dict[str, Any]], None]] = None,
+        takeover_active: Optional[Callable[[], bool]] = None,
     ) -> dict[str, Any]:
         shot_file: Optional[str] = None
         image_meta: dict[str, Any] = {}
@@ -162,14 +164,24 @@ class ApprovalManager:
         with self._lock:
             self._slots[aid] = slot
 
+        if on_created:
+            try:
+                on_created(record)
+            except Exception:
+                pass
+
         self._emit("approval_created", record)
         self._send_push_notification(record, override_url=notify_webhook)
 
-        deadline = time.time() + max(5, int(timeout_sec))
+        wait_budget = max(5, int(timeout_sec))
+        deadline = time.time() + wait_budget
         try:
             while time.time() <= deadline:
                 if stop_checker:
                     stop_checker()
+                if takeover_active and takeover_active():
+                    # While mobile is actively taking over the screen, freeze timeout countdown.
+                    deadline = time.time() + wait_budget
                 if slot.event.wait(timeout=0.18):
                     return slot.payload or {"approved": False, "status": "cancelled", "text": ""}
             with self._lock:
@@ -244,6 +256,29 @@ class ApprovalManager:
             slot.event.set()
         self._emit("approval_resolved", updated or {"id": approval_id, "status": status})
         return updated or {"id": approval_id, "status": status}
+
+    def refresh_screenshot(self, approval_id: str) -> dict[str, Any]:
+        """Re-capture desktop preview for a pending approval so mobile can inspect current screen."""
+        rec = db.get_approval(approval_id)
+        if not rec:
+            raise KeyError("审批任务不存在")
+        if rec["status"] != "pending":
+            return rec
+        fname = f"apr_{int(time.time() * 1000)}.png"
+        cap = capture_to_file(filename=fname, save_dir=APPROVALS_DIR)
+        meta = dict(rec.get("image_meta") or {})
+        meta.update(
+            {
+                "orig_width": cap["width"],
+                "orig_height": cap["height"],
+                "offset_x": cap["left"],
+                "offset_y": cap["top"],
+                "capture_mode": "full_screen",
+            }
+        )
+        updated = db.update_approval_screenshot(approval_id, cap["filename"], meta) or rec
+        self._emit("approval_created", updated)
+        return updated
 
 
 approval_manager = ApprovalManager()

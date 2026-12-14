@@ -4,12 +4,13 @@ import React, { useEffect, useState } from 'react'
 import Editor from '@monaco-editor/react'
 import {
   Play, CheckCircle2, XCircle, Loader2, Sliders, FastForward, StepForward, CircleDot, X, Zap,
-  Code2, ChevronRight,
+  Code2, ChevronRight, MoreHorizontal,
 } from 'lucide-react'
 import { ACTION_MAP } from '../../constants/actions'
 import { api } from '../../api/client'
 import type { StepExecState, Workflow, WorkflowSettings, WorkflowStep } from '../../types'
 import { Button } from '../ui/button'
+import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
 import { SimpleSelect } from '../ui/select'
 import { getStepVisualMeta } from '../ui/BrandIcons'
 import { getStepAccent } from './stepRegistry'
@@ -120,26 +121,22 @@ export function StepInspector(props: InspectorProps) {
         )}
 
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className={cn('w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.8)]', accMeta.iconBg, accMeta.iconText, accMeta.iconBorder)}>
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <div className={cn('w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.8)]', accMeta.iconBg, accMeta.iconText, accMeta.iconBorder)}>
               <StepIconComp className="w-4 h-4" />
             </div>
             <div className="min-w-0 flex-1">
-              <div className="text-[14px] font-semibold text-[#18181b] truncate">{tr(def?.label || step.type,step.type.replace(/_/g,' '))}</div>
+              <input
+                aria-label="步骤名称"
+                className="w-full bg-transparent text-[13.5px] font-semibold text-[#18181b] hover:bg-white focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2563eb]/20 rounded-md px-1 -ml-1 py-0.5 truncate transition"
+                value={step.name}
+                onChange={(e) => onChange({ ...step, name: e.target.value })}
+                title="点击可直接修改步骤名称"
+              />
+              <div className="text-[10.5px] text-[#71717a] truncate">{tr(def?.label || step.type, step.type.replace(/_/g, ' '))}</div>
             </div>
           </div>
           <div className="flex items-center gap-1 shrink-0">
-            {onOpenCode && (
-              <Button
-                variant="outline"
-                size="xs"
-                onClick={() => onOpenCode(step.id)}
-                title="在分屏/代码视图中定位此步骤对应的 Python 代码"
-              >
-                <Code2 className="w-3 h-3 text-[#2563eb]" />
-                {tr('代码', 'Code')}
-              </Button>
-            )}
             <Button
               variant="outline"
               size="xs"
@@ -150,6 +147,32 @@ export function StepInspector(props: InspectorProps) {
               {busyTool === 'test' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Play className="w-3 h-3 text-[#16a34a]" />}
               {tr('试跑', 'Test')}
             </Button>
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button variant="ghost" size="iconSm" aria-label={tr('更多调试操作', 'More debug actions')} title={tr('调试、接录与代码定位', 'Debug, record & code')}>
+                  <MoreHorizontal className="w-4 h-4" />
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-44 p-1.5 space-y-0.5 text-xs">
+                <button type="button" onClick={() => onRunToHere(step.id)} className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-slate-100 text-left">
+                  <StepForward className="w-3.5 h-3.5 text-[#0284c7]" /> 跑至此处
+                </button>
+                <button type="button" onClick={() => onRunFromHere(step.id)} className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-slate-100 text-left">
+                  <FastForward className="w-3.5 h-3.5 text-[#2563eb]" /> 从此运行
+                </button>
+                <button type="button" onClick={() => onReplayThenRecordAfter(step.id)} className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-rose-50 text-left">
+                  <CircleDot className="w-3.5 h-3.5 text-[#dc2626]" /> 跑完接录
+                </button>
+                {onOpenCode && (
+                  <>
+                    <div className="my-1 border-t border-slate-100" />
+                    <button type="button" onClick={() => onOpenCode(step.id)} className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-slate-100 text-left">
+                      <Code2 className="w-3.5 h-3.5 text-[#2563eb]" /> {tr('查看对应代码', 'View code')}
+                    </button>
+                  </>
+                )}
+              </PopoverContent>
+            </Popover>
             {onClose && (
               <Button variant="ghost" size="iconSm" onClick={onClose} title={tr('收起属性面板', 'Hide properties')}>
                 <X className="w-4 h-4" />
@@ -157,38 +180,10 @@ export function StepInspector(props: InspectorProps) {
             )}
           </div>
         </div>
-
-        {/* Context-Aware Debug Actions */}
-        <details className="text-xs text-slate-600">
-          <summary className="cursor-pointer hover:text-blue-700">{tr('调试与接录', 'Debug and record')}</summary>
-          <div className="grid grid-cols-3 gap-1.5 mt-2">
-          <button
-            onClick={() => onRunToHere(step.id)}
-            className="af-btn-secondary py-1.5 px-2 text-[11px]"
-            title="从头运行并在本步骤执行完后停下"
-          >
-            <StepForward className="w-3 h-3 text-[#0284c7]" /> 跑至此处
-          </button>
-          <button
-            onClick={() => onRunFromHere(step.id)}
-            className="af-btn-secondary py-1.5 px-2 text-[11px]"
-            title="跳过前面步骤，直接从本步骤往后运行"
-          >
-            <FastForward className="w-3 h-3 text-[#2563eb]" /> 从此运行
-          </button>
-          <button
-            onClick={() => onReplayThenRecordAfter(step.id)}
-            className="af-btn-secondary py-1.5 px-2 text-[11px]"
-            title="先自动复现到这一步，完成后自动进入衔接录制并插在此步后面"
-          >
-            <CircleDot className="w-3 h-3 text-[#dc2626]" /> 跑完接录
-          </button>
-          </div>
-        </details>
       </div>
 
       {/* Scrollable Body */}
-      <div key={step.id} className="flex-1 overflow-y-auto p-4 space-y-4">
+      <div key={step.id} className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
         {links.map(link => <button key={link.label} type="button" onClick={() => onLink(link.apply(), link.focus)}
           className="flex items-center gap-2 w-full p-2.5 rounded-xl text-left bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs">
           <Zap size={14}/>{tr(link.label,link.label.replace('合入下一步 · 执行前等待 ', 'Merge into next step · Wait '))}
@@ -201,19 +196,17 @@ export function StepInspector(props: InspectorProps) {
           </div>
         )}
 
-        {step.type !== 'human_approval' && <StepCheck rule={p.completion_check} web={step.type.startsWith('web_')} cdp={workflow.settings.cdp_url}
-          change={rule=>updateParam('completion_check',rule)}/>}
         {/* Click Visual Thumbnail Preview */}
         {step.thumbnail && (
-          <div className="p-2.5 rounded-xl bg-[#f8fafd] border border-slate-200 flex items-center gap-3">
+          <div className="p-2 rounded-xl bg-[#f8fafd] border border-slate-200 flex items-center gap-2.5">
             <img
               src={`/media/thumbnails/${step.thumbnail}`}
               alt="click anchor"
-              className="w-24 h-14 object-cover rounded-lg border border-slate-200 shrink-0"
+              className="w-20 h-12 object-cover rounded-lg border border-slate-200 shrink-0"
             />
-            <div className="text-[11px] text-[#5f6368]">
-              <div className="font-semibold text-[#202124]">点击位置</div>
-              <div className="mt-0.5">红圈标记录制位置</div>
+            <div className="text-[11px] text-[#5f6368] min-w-0">
+              <div className="font-semibold text-[#202124]">录制点击位置</div>
+              <div className="mt-0.5 truncate">红圈标记操作锚点</div>
             </div>
           </div>
         )}
@@ -291,20 +284,39 @@ export function StepInspector(props: InspectorProps) {
           </div>
         )}
 
-        <details className="af-fold">
-          <summary>{tr('名称与备注', 'Name and notes')}{step.comment && ' · 已备注'}</summary>
-          <input aria-label="步骤名称" className="af-input mb-2" value={step.name} onChange={e => onChange({...step, name:e.target.value})} />
-          <textarea aria-label="备注" rows={2} className="af-input text-xs" placeholder="备注（选填）" value={step.comment || ''} onChange={e => onChange({...step, comment:e.target.value})}/>
-        </details>
-        {def?.desc && <details className="af-fold"><summary>{tr('如何使用', 'How it works')}</summary><p className="text-xs leading-relaxed">{def.desc}</p></details>}
-
-        {/* Advanced Delay / Retry / Error Handling */}
-        <div className="pt-3 border-t border-[#f0f1f4]">
-          <button type="button" onClick={() => setShowAdvanced(!showAdvanced)} className="text-xs text-[#71717a] hover:text-[#1d4ed8] flex items-center gap-1.5 transition">
-            <Sliders className="w-3.5 h-3.5" /> {showAdvanced ? tr('收起执行设置', 'Hide advanced settings') : tr('停顿、重试与容错', 'Delays, retries and errors')}{!showAdvanced && step.delay_before_ms > 0 && ' · 等待 ' + step.delay_before_ms + ' ms'}
+        {/* Unified Progressive-Disclosure Advanced Execution Settings */}
+        <div className="pt-2.5 border-t border-[#f0f1f4] space-y-2">
+          <button
+            type="button"
+            onClick={() => setShowAdvanced(!showAdvanced)}
+            className="w-full text-xs text-[#64748b] hover:text-[#1d4ed8] flex items-center justify-between gap-2 py-1 transition"
+          >
+            <span className="flex items-center gap-1.5 font-medium">
+              <Sliders className="w-3.5 h-3.5" />
+              {showAdvanced ? tr('收起高级设置', 'Hide advanced') : tr('执行与容错（高级）', 'Advanced settings')}
+            </span>
+            {!showAdvanced && (
+              <span className="text-[10.5px] text-[#94a3b8] truncate">
+                {[
+                  p.completion_check && '完成检查',
+                  step.delay_before_ms > 0 && `停顿 ${step.delay_before_ms}ms`,
+                  step.retry_count > 0 && `重试 ${step.retry_count}次`,
+                  step.on_error !== 'fail' && (step.on_error === 'continue' ? '忽略错误' : '结束本轮'),
+                  step.comment && '已备注',
+                ].filter(Boolean).join(' · ') || '默认'}
+              </span>
+            )}
           </button>
           {showAdvanced && (
-            <div className="mt-3 space-y-2.5 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">
+            <div className="space-y-3 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">
+              {step.type !== 'human_approval' && (
+                <StepCheck
+                  rule={p.completion_check}
+                  web={step.type.startsWith('web_')}
+                  cdp={workflow.settings.cdp_url}
+                  change={(rule) => updateParam('completion_check', rule)}
+                />
+              )}
               <div className="grid grid-cols-2 gap-2">
                 <div><label className="af-label">执行前停顿(ms)</label><input type="number" className="af-input font-mono text-xs" value={step.delay_before_ms} onChange={(e) => onChange({ ...step, delay_before_ms: Number(e.target.value) })} /></div>
                 <div><label className="af-label">失败重试次数</label><input type="number" min={0} max={20} className="af-input font-mono text-xs" value={step.retry_count} onChange={(e) => onChange({ ...step, retry_count: Number(e.target.value) })} /></div>
@@ -322,6 +334,11 @@ export function StepInspector(props: InspectorProps) {
                   ]}
                 />
               </div>
+              <div>
+                <label className="af-label">步骤备注（选填）</label>
+                <textarea aria-label="备注" rows={2} className="af-input text-xs" placeholder="记录维护说明" value={step.comment || ''} onChange={e => onChange({...step, comment:e.target.value})}/>
+              </div>
+              {def?.desc && <p className="text-[11px] leading-relaxed text-[#64748b] pt-1 border-t border-[#eceef2]">{def.desc}</p>}
             </div>
           )}
         </div>

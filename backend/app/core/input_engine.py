@@ -56,8 +56,11 @@ SM_YVIRTUALSCREEN = 77
 SM_CXVIRTUALSCREEN = 78
 SM_CYVIRTUALSCREEN = 79
 
+CF_DIB = 8
 CF_UNICODETEXT = 13
+CF_HDROP = 15
 GMEM_MOVEABLE = 0x0002
+shell32 = ctypes.windll.shell32
 
 # Remote desktop / VM viewers that ignore KEYEVENTF_UNICODE and require hardware VK+SCANCODE / clipboard sync!
 REMOTE_DESKTOP_PROCESSES = {
@@ -189,6 +192,15 @@ class POINT(ctypes.Structure):
     _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
 
 
+class DROPFILES(ctypes.Structure):
+    _fields_ = [
+        ("pFiles", wintypes.DWORD),
+        ("pt", POINT),
+        ("fNC", wintypes.BOOL),
+        ("fWide", wintypes.BOOL),
+    ]
+
+
 user32.SendInput.argtypes = (wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
 user32.SendInput.restype = wintypes.UINT
 kernel32.GlobalAlloc.argtypes = (wintypes.UINT, ctypes.c_size_t)
@@ -203,6 +215,13 @@ user32.SetClipboardData.argtypes = (wintypes.UINT, wintypes.HANDLE)
 user32.SetClipboardData.restype = wintypes.HANDLE
 user32.GetClipboardData.argtypes = (wintypes.UINT,)
 user32.GetClipboardData.restype = wintypes.HANDLE
+user32.IsClipboardFormatAvailable.argtypes = (wintypes.UINT,)
+user32.IsClipboardFormatAvailable.restype = wintypes.BOOL
+user32.RegisterClipboardFormatW.argtypes = (wintypes.LPCWSTR,)
+user32.RegisterClipboardFormatW.restype = wintypes.UINT
+shell32.DragQueryFileW.argtypes = (wintypes.HANDLE, wintypes.UINT, wintypes.LPWSTR, wintypes.UINT)
+shell32.DragQueryFileW.restype = wintypes.UINT
+_CF_PNG = int(user32.RegisterClipboardFormatW("PNG") or 0)
 
 
 VK_MAP: dict[str, int] = {
@@ -370,6 +389,196 @@ def _copy_text(owner, text: str) -> bool:
                     kernel32.GlobalFree(wintypes.HGLOBAL(hmem))
         time.sleep(0.02)
     return False
+
+
+def inspect_clipboard(max_files: int = 20) -> dict:
+    """Inspect Windows clipboard kind & lightweight metadata (files/text/image)."""
+    import os
+    import struct
+
+    has_files = bool(user32.IsClipboardFormatAvailable(CF_HDROP))
+    has_text = bool(user32.IsClipboardFormatAvailable(CF_UNICODETEXT))
+    has_png = bool(_CF_PNG and user32.IsClipboardFormatAvailable(_CF_PNG))
+    has_dib = bool(user32.IsClipboardFormatAvailable(CF_DIB))
+    if not (has_files or has_text or has_png or has_dib):
+        return {"kind": "empty"}
+
+    if has_files:
+        for _ in range(6):
+            if user32.OpenClipboard(0):
+                try:
+                    handle = user32.GetClipboardData(CF_HDROP)
+                    if handle:
+                        total = int(shell32.DragQueryFileW(handle, 0xFFFFFFFF, None, 0))
+                        files = []
+                        for idx in range(min(total, max_files)):
+                            length = int(shell32.DragQueryFileW(handle, idx, None, 0))
+                            if length <= 0 or length > 4096:
+                                continue
+                            buf = ctypes.create_unicode_buffer(length + 1)
+                            if shell32.DragQueryFileW(handle, idx, buf, length + 1):
+                                path = buf.value
+                                try:
+                                    if os.path.isfile(path):
+                                        files.append({
+                                            "path": path,
+                                            "name": os.path.basename(path),
+                                            "size": int(os.path.getsize(path)),
+                                        })
+                                except OSError:
+                                    continue
+                        if files:
+                            return {"kind": "files", "files": files}
+                finally:
+                    user32.CloseClipboard()
+                break
+            time.sleep(0.015)
+
+    if has_text:
+        return {"kind": "text"}
+
+    if has_png or has_dib:
+        for _ in range(6):
+            if user32.OpenClipboard(0):
+                try:
+                    w = h = 0
+                    if has_png:
+                        handle = user32.GetClipboardData(_CF_PNG)
+                        if handle:
+                            size = int(kernel32.GlobalSize(handle))
+                            if size >= 24:
+                                ptr = kernel32.GlobalLock(handle)
+                                if ptr:
+                                    try:
+                                        head = ctypes.string_at(ptr, 24)
+                                        if head[:8] == b"\x89PNG\r\n\x1a\n":
+                                            w, h = struct.unpack(">II", head[16:24])
+                                    finally:
+                                        kernel32.GlobalUnlock(handle)
+                    if not (w and h) and has_dib:
+                        handle = user32.GetClipboardData(CF_DIB)
+                        if handle and int(kernel32.GlobalSize(handle)) >= 40:
+                            ptr = kernel32.GlobalLock(handle)
+                            if ptr:
+                                try:
+                                    head = ctypes.string_at(ptr, 16)
+                                    _, bw, bh = struct.unpack("<Iii", head[:12])
+                                    w, h = abs(bw), abs(bh)
+                                finally:
+                                    kernel32.GlobalUnlock(handle)
+                    if w > 0 and h > 0:
+                        return {"kind": "image", "width": w, "height": h}
+                finally:
+                    user32.CloseClipboard()
+                break
+            time.sleep(0.015)
+
+    return {"kind": "empty"}
+
+
+def get_clipboard_image_png(*, max_bytes: int = 16 * 1024 * 1024) -> bytes:
+    """Read an image from Windows clipboard and return encoded PNG bytes."""
+    import struct
+    import cv2
+    import numpy as np
+
+    for _ in range(10):
+        if user32.OpenClipboard(0):
+            try:
+                if _CF_PNG and user32.IsClipboardFormatAvailable(_CF_PNG):
+                    handle = user32.GetClipboardData(_CF_PNG)
+                    if handle:
+                        size = int(kernel32.GlobalSize(handle))
+                        if size > max_bytes:
+                            raise OverflowError("剪贴板图片过大")
+                        ptr = kernel32.GlobalLock(handle)
+                        if ptr:
+                            try:
+                                raw = ctypes.string_at(ptr, size)
+                                if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+                                    return raw
+                            finally:
+                                kernel32.GlobalUnlock(handle)
+                handle = user32.GetClipboardData(CF_DIB)
+                if not handle:
+                    return b""
+                size = int(kernel32.GlobalSize(handle))
+                if size < 40:
+                    return b""
+                if size > max_bytes * 4:
+                    raise OverflowError("剪贴板图片过大")
+                ptr = kernel32.GlobalLock(handle)
+                if not ptr:
+                    return b""
+                try:
+                    dib = ctypes.string_at(ptr, size)
+                finally:
+                    kernel32.GlobalUnlock(handle)
+                bi_size, _, _, _, bi_bit_count, bi_comp, _, _, _, bi_clr_used = struct.unpack("<IiiHHIIiiI", dib[:36])
+                palette = 0
+                if bi_bit_count <= 8:
+                    palette = (bi_clr_used or (1 << bi_bit_count)) * 4
+                elif bi_size == 40 and bi_comp == 3:
+                    palette = 12
+                off_bits = 14 + bi_size + palette
+                bmp_header = struct.pack("<2sIHHI", b"BM", 14 + len(dib), 0, 0, off_bits)
+                img = cv2.imdecode(np.frombuffer(bmp_header + dib, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+                if img is None:
+                    return b""
+                ok, encoded = cv2.imencode(".png", img)
+                if not ok:
+                    return b""
+                out = encoded.tobytes()
+                if len(out) > max_bytes:
+                    raise OverflowError("剪贴板图片过大")
+                return out
+            finally:
+                user32.CloseClipboard()
+        time.sleep(0.02)
+    return b""
+
+
+def set_clipboard_files(paths: list[str]) -> bool:
+    """Load local file paths onto the Windows clipboard as CF_HDROP for instant Ctrl+V."""
+    import os
+
+    clean = [os.path.abspath(p) for p in paths if p and os.path.exists(p)]
+    if not clean:
+        return False
+    user32.CreateWindowExW.restype = wintypes.HWND
+    owner = user32.CreateWindowExW(0, "STATIC", "", 0, 0, 0, 0, 0, wintypes.HWND(-3), None, None, None)
+    if not owner:
+        return False
+    try:
+        payload = ("\0".join(clean) + "\0\0").encode("utf-16-le")
+        drop = DROPFILES(pFiles=ctypes.sizeof(DROPFILES), pt=POINT(0, 0), fNC=0, fWide=1)
+        raw = bytes(drop) + payload
+        for _ in range(10):
+            if user32.OpenClipboard(wintypes.HWND(owner)):
+                hmem = None
+                try:
+                    hmem = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(raw))
+                    if not hmem:
+                        return False
+                    ptr = kernel32.GlobalLock(hmem)
+                    if not ptr:
+                        return False
+                    try:
+                        ctypes.memmove(ptr, raw, len(raw))
+                    finally:
+                        kernel32.GlobalUnlock(hmem)
+                    if not user32.EmptyClipboard() or not user32.SetClipboardData(CF_HDROP, hmem):
+                        return False
+                    hmem = None
+                    return True
+                finally:
+                    user32.CloseClipboard()
+                    if hmem:
+                        kernel32.GlobalFree(wintypes.HGLOBAL(hmem))
+            time.sleep(0.02)
+        return False
+    finally:
+        user32.DestroyWindow(wintypes.HWND(owner))
 
 
 class InputEngine:
@@ -541,11 +750,16 @@ class InputEngine:
         y: Optional[int] = None,
         horizontal: bool = False,
         smooth: bool = True,
+        delta: Optional[int] = None,
     ) -> None:
         self._check_stop()
         if x is not None and y is not None:
             self.move_to(x, y)
         flag = MOUSEEVENTF_HWHEEL if horizontal else MOUSEEVENTF_WHEEL
+        if delta is not None:
+            data = ctypes.c_uint32(int(delta)).value
+            _send_inputs(INPUT(type=INPUT_MOUSE, union=_INPUT_UNION(mi=MOUSEINPUT(0, 0, data, flag, 0, 0))))
+            return
         if not smooth or abs(clicks) <= 1:
             data = ctypes.c_uint32(clicks * 120).value
             _send_inputs(INPUT(type=INPUT_MOUSE, union=_INPUT_UNION(mi=MOUSEINPUT(0, 0, data, flag, 0, 0))))

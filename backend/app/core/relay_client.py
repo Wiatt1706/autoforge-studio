@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 import secrets
 import socket
 import threading
@@ -61,14 +62,50 @@ class CloudRelayClient:
         self._device_name = ""
         self._last_error = ""
         self._connected_at = 0.0
+        self._stun: list[str] = []
         self._turn: dict = {}
+        self._quota: dict[str, Any] = {}
+        self._stream_proxy = False
+
+    def stun_servers(self) -> list[dict]:
+        with self._lock:
+            if self._connected and self._stun:
+                return [{"urls": list(self._stun)}]
+        return []
 
     def media_server(self) -> dict | None:
         with self._lock:
             if (self._connected and self._relay_ws_url.startswith("wss://")
+                    and not self._quota.get("floor")
                     and self._turn.get("expires", 0) > time.time() + 60):
                 return {k: self._turn[k] for k in ("urls", "username", "credential")}
         return None
+
+    def relay_floor(self) -> bool:
+        with self._lock:
+            return bool(self._connected and self._quota.get("floor"))
+
+    def relay_quota(self) -> dict[str, Any]:
+        with self._lock:
+            return dict(self._quota) if self._connected and self._quota else {}
+
+    @staticmethod
+    def _parse_stun(data: Any) -> list[str]:
+        if isinstance(data, list):
+            return [u.strip() for u in data if isinstance(u, str) and u.strip().startswith("stun:")][:8]
+        return []
+
+    @staticmethod
+    def _parse_quota(data: Any) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            return {}
+        return {
+            "month": str(data.get("month") or "")[:16],
+            "used_bytes": int(data.get("used_bytes") or 0),
+            "limit_bytes": int(data.get("limit_bytes") or 0),
+            "floor": bool(data.get("floor")),
+            "floor_kbps": int(data.get("floor_kbps") or 0),
+        }
 
     @staticmethod
     def _parse_turn(data: Any) -> dict:
@@ -96,6 +133,9 @@ class CloudRelayClient:
                 "mobile_url": mobile_url,
                 "error": self._last_error,
                 "uptime_sec": int(time.time() - self._connected_at) if self._connected and self._connected_at else 0,
+                "stream_proxy": bool(self._connected and self._stream_proxy),
+                "relay_floor": bool(self._connected and self._quota.get("floor")),
+                "relay_quota": dict(self._quota) if self._connected and self._quota else None,
             }
 
     def get_mobile_url(self) -> Optional[str]:
@@ -167,7 +207,10 @@ class CloudRelayClient:
         self._connected = False
         self._ws = self._loop = None
         self._events = None
+        self._stun = []
         self._turn = {}
+        self._quota = {}
+        self._stream_proxy = False
         self._last_error = ""
 
     def forward_event(self, event_type: str, payload: dict[str, Any]) -> None:
@@ -190,6 +233,7 @@ class CloudRelayClient:
             delay = 1
             while not stop.is_set():
                 events = None
+                stream_tasks: set[asyncio.Task] = set()
                 try:
                     async with websockets.connect(full_ws, additional_headers=headers, open_timeout=10,
                                                   ping_interval=20, ping_timeout=15, max_size=16 * 1024 * 1024) as ws:
@@ -204,7 +248,10 @@ class CloudRelayClient:
                         with self._lock:
                             if stop.is_set():
                                 return
+                            self._stun = self._parse_stun(registration.get("stun"))
                             self._turn = self._parse_turn(registration.get("turn"))
+                            self._quota = self._parse_quota(registration.get("quota"))
+                            self._stream_proxy = bool(registration.get("stream_proxy"))
                             events = MobileOutbox(ws.send, ws.close, relayed=True)
                             self._events = events
                             self._connected = True
@@ -226,12 +273,25 @@ class CloudRelayClient:
                                 msg = json.loads(raw)
                             except Exception:
                                 continue
-                            if msg.get("type") == "pong":
+                            mtype = msg.get("type")
+                            if mtype == "pong":
                                 with self._lock:
                                     if not stop.is_set():
+                                        if "stun" in msg:
+                                            self._stun = self._parse_stun(msg.get("stun"))
                                         self._turn = self._parse_turn(msg.get("turn"))
-                            elif msg.get("type") == "http_req":
+                                        if "quota" in msg:
+                                            self._quota = self._parse_quota(msg.get("quota"))
+                            elif mtype == "http_req":
                                 asyncio.create_task(self._handle_http_req(ws, http_client, msg))
+                            elif mtype == "open_stream":
+                                sid = str(msg.get("stream_id") or "")
+                                if re.fullmatch(r"[a-f0-9]{16,64}", sid):
+                                    task = asyncio.create_task(
+                                        self._bridge_stream(base_ws_url, dev_id, sid, headers, stop)
+                                    )
+                                    stream_tasks.add(task)
+                                    task.add_done_callback(stream_tasks.discard)
                 except Exception as e:
                     with self._lock:
                         if stop.is_set():
@@ -243,16 +303,68 @@ class CloudRelayClient:
                         else:
                             self._last_error = "中继连接中断，请检查地址、网络或代理，正在重连"
                 finally:
+                    for task in list(stream_tasks):
+                        task.cancel()
+                    if stream_tasks:
+                        await asyncio.gather(*stream_tasks, return_exceptions=True)
                     with self._lock:
                         if not stop.is_set():
                             self._connected = False
+                            self._stun = []
                             self._turn = {}
+                            self._quota = {}
+                            self._stream_proxy = False
                             self._ws = None
                             self._events = None
                     if events:
                         await events.close()
                 await asyncio.to_thread(stop.wait, delay)
                 delay = min(30, delay * 2)
+
+    async def _bridge_stream(self, base_ws_url: str, dev_id: str, stream_id: str,
+                             headers: dict[str, str] | None, stop: threading.Event) -> None:
+        """Open a dedicated binary WS tunnel for a single remote desktop session."""
+        import websockets
+
+        stream_base = (
+            base_ws_url[:-len("/ws/device")]
+            if base_ws_url.endswith("/ws/device")
+            else base_ws_url.rsplit("/", 2)[0]
+        )
+        relay_stream_url = f"{stream_base}/ws/stream/{dev_id}/{stream_id}"
+        local_stream_url = f"ws://127.0.0.1:{SERVER_PORT}/api/remote/stream"
+        try:
+            async with websockets.connect(
+                relay_stream_url,
+                additional_headers=headers,
+                open_timeout=8,
+                ping_interval=20,
+                ping_timeout=15,
+                compression=None,
+                max_size=16 * 1024 * 1024,
+            ) as relay_ws, websockets.connect(
+                local_stream_url,
+                open_timeout=5,
+                ping_interval=None,
+                compression=None,
+                proxy=None,
+                max_size=16 * 1024 * 1024,
+            ) as local_ws:
+                async def pipe(src: Any, dst: Any) -> None:
+                    while not stop.is_set():
+                        frame = await src.recv()
+                        await dst.send(frame)
+
+                t1 = asyncio.create_task(pipe(relay_ws, local_ws))
+                t2 = asyncio.create_task(pipe(local_ws, relay_ws))
+                try:
+                    await asyncio.wait([t1, t2], return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    t1.cancel()
+                    t2.cancel()
+                    await asyncio.gather(t1, t2, return_exceptions=True)
+        except Exception:
+            pass
 
     async def _handle_http_req(self, ws: Any, client: httpx.AsyncClient, msg: dict[str, Any]) -> None:
         req_id = msg.get("req_id", "")

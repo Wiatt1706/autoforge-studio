@@ -195,6 +195,9 @@ class Database:
                     FOREIGN KEY (pool_id) REFERENCES data_pools(id) ON DELETE CASCADE
                 );
 
+                CREATE INDEX IF NOT EXISTS idx_pool_items_status_seq
+                    ON data_pool_items(pool_id, status, seq);
+
                 CREATE TABLE IF NOT EXISTS param_presets (
                     id TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
@@ -919,6 +922,20 @@ class Database:
             cur = conn.execute("DELETE FROM approvals WHERE id = ?", (approval_id,))
             return cur.rowcount > 0
 
+    def update_approval_screenshot(
+        self,
+        approval_id: str,
+        screenshot_filename: str,
+        image_meta: Optional[dict[str, Any]] = None,
+    ) -> Optional[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE approvals SET screenshot_filename = ?, image_meta_json = ? WHERE id = ?",
+                (screenshot_filename, json.dumps(image_meta or {}, ensure_ascii=False), approval_id),
+            )
+            row = conn.execute("SELECT * FROM approvals WHERE id = ?", (approval_id,)).fetchone()
+            return self._row_to_approval(row) if row else None
+
     # ---------- Consumable & Cycle Data Pools ----------
     def _pool_summary(self, conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
         pid = row["id"]
@@ -937,7 +954,8 @@ class Database:
             return [self._pool_summary(conn, r) for r in rows]
 
     def get_pool(self, pool_id_or_name: str, include_items: bool = True, *,
-                 mobile_page: int | None = None) -> Optional[dict[str, Any]]:
+                 mobile_page: int | None = None, page: int | None = None,
+                 query: str = "", status: str = "") -> Optional[dict[str, Any]]:
         with self._lock, self._connect() as conn:
             row = conn.execute(
                 "SELECT * FROM data_pools WHERE id = ? OR name = ?",
@@ -954,15 +972,34 @@ class Database:
                 items = conn.execute("""
                     SELECT id, status, substr(raw_text, 1, 200) AS raw_text
                     FROM data_pool_items WHERE pool_id = ?
-                    ORDER BY CASE WHEN status='available' THEN 0 ELSE 1 END, seq ASC
+                    ORDER BY status, seq
                     LIMIT ? OFFSET ?
                 """, (row["id"], size, (page - 1) * size))
                 return {**d, "items": [dict(item) for item in items], "page": page, "pages": pages}
             if include_items:
-                items = conn.execute(
-                    "SELECT * FROM data_pool_items WHERE pool_id = ? ORDER BY CASE WHEN status='available' THEN 0 ELSE 1 END, seq ASC",
-                    (row["id"],),
-                ).fetchall()
+                where = " WHERE pool_id = ?"
+                args: list[Any] = [row["id"]]
+                limit = ""
+                if page is not None:
+                    size = 50
+                    if status:
+                        where += " AND status = ?"
+                        args.append(status)
+                    if query.strip():
+                        # Literal matching, including %, _ and non-ASCII case pairs.
+                        conn.create_function("casefold", 1, str.casefold)
+                        where += " AND instr(casefold(raw_text || ' ' || coalesce(consumed_by_run_id, '')), ?) > 0"
+                        args.append(query.strip().casefold())
+                        matches = conn.execute("SELECT COUNT(*) FROM data_pool_items" + where, args).fetchone()[0]
+                    else:
+                        matches = d[(status or "total") + "_count"]
+                    pages = max(1, (matches + size - 1) // size)
+                    page = max(1, min(page, pages))
+                    d.update(page=page, pages=pages, matches=matches)
+                    limit = " LIMIT ? OFFSET ?"
+                    args.extend([size, (page - 1) * size])
+                # The two statuses sort available first, matching the covering index order.
+                items = conn.execute("SELECT * FROM data_pool_items" + where + " ORDER BY status, seq" + limit, args)
                 d["items"] = [
                     {
                         "id": it["id"],
@@ -997,7 +1034,7 @@ class Database:
                 )
         return self.get_pool(pid)  # type: ignore
 
-    def update_pool(self, pool_id: str, data: DataPoolUpdate) -> Optional[dict[str, Any]]:
+    def update_pool(self, pool_id: str, data: DataPoolUpdate, *, summary: bool = False) -> Optional[dict[str, Any]]:
         existing = self.get_pool(pool_id, include_items=False)
         if not existing:
             return None
@@ -1009,7 +1046,7 @@ class Database:
                 "UPDATE data_pools SET name = ?, description = ?, mode = ?, updated_at = ? WHERE id = ?",
                 (name, desc, mode, utc_now_iso(), existing["id"]),
             )
-        return self.get_pool(existing["id"])
+        return self.get_pool(existing["id"], include_items=not summary)
 
     def delete_pool(self, pool_id: str) -> bool:
         with self._lock, self._connect() as conn:
@@ -1113,11 +1150,33 @@ class Database:
             conn.execute("UPDATE data_pools SET cycle_cursor = 0, updated_at = ? WHERE id = ?", (utc_now_iso(), pool_id))
         return self.get_pool(pool_id, include_items=not summary) or {}
 
-    def clear_consumed_items(self, pool_id: str) -> dict[str, Any]:
+    def clear_consumed_items(self, pool_id: str, *, summary: bool = False) -> dict[str, Any]:
         with self._lock, self._connect() as conn:
             conn.execute("DELETE FROM data_pool_items WHERE pool_id = ? AND status = 'consumed'", (pool_id,))
             conn.execute("UPDATE data_pools SET updated_at = ? WHERE id = ?", (utc_now_iso(), pool_id))
-        return self.get_pool(pool_id) or {}
+        return self.get_pool(pool_id, include_items=not summary) or {}
+
+    def edit_pool_item(self, pool_id: str, item_id: str, previous: str, value: Any) -> bool:
+        encoded = json.dumps(value, ensure_ascii=False, allow_nan=False)
+        raw = value if isinstance(value, str) else encoded
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("""
+                UPDATE data_pool_items SET value_json = ?, raw_text = ?
+                WHERE pool_id = ? AND id = ? AND status = 'available' AND raw_text = ?
+            """, (encoded, raw, pool_id, item_id, previous))
+            if not cur.rowcount:
+                return False
+            conn.execute("UPDATE data_pools SET updated_at = ? WHERE id = ?", (utc_now_iso(), pool_id))
+            return True
+
+    def delete_pool_items(self, pool_id: str, item_ids: list[str]) -> None:
+        with self._lock, self._connect() as conn:
+            marks = ",".join("?" for _ in item_ids)
+            cur = conn.execute(f"DELETE FROM data_pool_items WHERE pool_id = ? AND id IN ({marks})",
+                               [pool_id, *item_ids])
+            if cur.rowcount != len(item_ids):
+                raise ValueError("记录已变更，请刷新后重试")
+            conn.execute("UPDATE data_pools SET updated_at = ? WHERE id = ?", (utc_now_iso(), pool_id))
 
     def delete_pool_item(self, item_id: str) -> bool:
         with self._lock, self._connect() as conn:

@@ -1,11 +1,20 @@
 import { getStoredPin, resolveApiBase } from './connection'
 
+export type ClipboardFileItem = { id:string; name:string; size:number }
+export type ClipboardImageItem = { id:string; width:number; height:number }
 export type DesktopSample = {
-  tick:number; keyboard:boolean; batch_text?:boolean; shortcuts:boolean; middle:boolean; x?:number; y?:number; local_pointer?:boolean; pointer_seq?:number
+  tick:number; keyboard:boolean; batch_text?:boolean; shortcuts:boolean; middle:boolean
+  smooth_scroll?:boolean; file_transfer?:boolean; monitors?:number; monitor?:number
+  x?:number; y?:number; local_pointer?:boolean; pointer_seq?:number
   image?:number; inline_ack?:boolean; profile?:'clear'|'balanced'|'economy'
   partial?:boolean; base?:number; patch?:[number,number]; atlas?:boolean; tiles?:number[]
   frame_ms?:number; local_busy?:boolean; text_ack?:{seq:number;status:string}
-  unavailable?:boolean; clipboard_version?:number; clipboard_result?:{seq:number;status:string;text?:string}
+  unavailable?:boolean; floor?:boolean
+  clipboard_version?:number; clipboard_self?:boolean
+  clipboard_kind?:'empty'|'text'|'files'|'image'
+  clipboard_files?:ClipboardFileItem[]
+  clipboard_image?:ClipboardImageItem
+  clipboard_result?:{seq:number;status:string;text?:string}
 }
 type Ack={frame:number;tick:number;profile:string;idle:boolean;partial:boolean;local_pointer:boolean;atlas?:boolean}
 type Message=Partial<Ack>&{op:string;reuse?:boolean;auto?:boolean;pipeline?:boolean}
@@ -159,7 +168,8 @@ export async function desktopStream(nonce:string,sign:Sign,signal:AbortSignal) {
         measured=now
         count=0
       }
-      render(image,meta,(polling?'HTTP':'WebSocket')+' · '+width+'×'+height+(fps?' · '+fps+' fps':''),bytes)
+      const tag = meta.floor ? ' · 省流保底' : ''
+      render(image,meta,(polling?'HTTP':'WebSocket')+' · '+width+'×'+height+(fps?' · '+fps+' fps':'')+tag,bytes)
     }finally{image?.close()}
   }
 
@@ -263,8 +273,8 @@ export async function desktopStream(nonce:string,sign:Sign,signal:AbortSignal) {
     fail=onError
     if(closed)return
     measured=lastDisplay=performance.now()
-    // The deployed cloud relay forwards HTTP, not arbitrary WebSockets.
-    if(base.pathname.startsWith('/d/'))return useHttp()
+    // Try full-duplex binary WebSocket first, including over /d/{device_id} cloud relays.
+    // Older relays without /api/remote/stream WS support gracefully fall back to HTTP via onclose/timeout.
     try{
       const proof=await sign('socket')
       if(closed)return

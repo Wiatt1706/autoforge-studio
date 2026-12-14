@@ -53,7 +53,7 @@ def write_text(engine: InputEngine, text: str, mode: str, target: tuple[int, int
         if not set_clipboard_text(text):
             return "clipboard"
         version = user32.GetClipboardSequenceNumber()
-        time.sleep(.4)
+        time.sleep(.4 if is_remote_desktop_foreground() else .04)
         if not ready():
             return "interrupted"
         if not version or user32.GetClipboardSequenceNumber() != version:

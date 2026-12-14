@@ -546,12 +546,6 @@ export function findStepAtCodeLine(ranges: Map<string, CodeStepRange>, lineNumbe
 // Flat Git-Branch Graph Model (Zero Nested Card Width Shrinkage!)
 // =========================================================================
 
-export interface ActiveRail {
-  track: number
-  color: string
-  dashed?: boolean
-}
-
 /** Simplified ancestor descriptor used by the sticky parent-chain header */
 export interface FlowAncestor {
   id: string
@@ -574,7 +568,6 @@ export type FlowRow =
       branch: BranchKey | null
       lineNumber?: number
       railColor: string
-      activeRails: ActiveRail[]
       hasChildrenOpen: boolean
       ancestors: FlowAncestor[]
       isReadOnlySubWf?: boolean
@@ -593,7 +586,6 @@ export type FlowRow =
       fromTrack: number
       toTrack: number
       railColor: string
-      activeRails: ActiveRail[]
       isDashed?: boolean
       subWorkflowId?: string
       subWorkflowName?: string
@@ -607,7 +599,6 @@ export type FlowRow =
       depth: number
       track: number
       railColor: string
-      activeRails: ActiveRail[]
       isDashed?: boolean
     }
   | {
@@ -616,13 +607,11 @@ export type FlowRow =
       parentStep: WorkflowStep
       branch: BranchKey
       isLoop: boolean
-      loopHint?: string
       showAddElse?: boolean
       depth: number
       fromTrack: number
       toTrack: number
       railColor: string
-      activeRails: ActiveRail[]
       isDashed?: boolean
       subWorkflowId?: string
       subWorkflowName?: string
@@ -691,7 +680,6 @@ export function buildFlattenedFlowRows({
     parentId: string | null,
     branch: BranchKey | null,
     railColor: string,
-    activeRails: ActiveRail[],
     ancestors: FlowAncestor[],
     readOnlyCtx?: { subWorkflowId: string; subWorkflowName: string; callerId: string }
   ) => {
@@ -730,7 +718,6 @@ export function buildFlattenedFlowRows({
         branch,
         lineNumber: readOnlyCtx ? undefined : lineNumbers.get(step.id),
         railColor,
-        activeRails,
         hasChildrenOpen,
         ancestors,
         isReadOnlySubWf: !!readOnlyCtx,
@@ -745,19 +732,12 @@ export function buildFlattenedFlowRows({
 
         const isIf = step.type === 'condition_if'
         const isLoop = step.type === 'loop' || step.type === 'loop_list'
-        // Rail colors identify the level/type, so both condition branches share one hue (amber);
-        // THEN vs ELSE is told apart by the header label and track position, not by color.
-        const primaryColor = isIf ? '#d6ad6b' : step.type === 'loop_list' ? '#10b981' : '#a89bdd'
-        const primaryLabel = step.type === 'random_choice' ? '随机执行一个入口'
-          : step.type === 'step_group' ? '按顺序执行'
-          : isIf
-          ? '满足条件'
-          : step.type === 'loop_list'
-          ? step.params?.click_before_children === false
-            ? '卡内相对操作'
-            : '每张卡片执行体'
-          : step.params?.loop_mode === 'data_pool'
-          ? '数据池每条执行'
+        const primaryColor = isIf ? '#dba65e' : step.type === 'loop_list' ? '#55ae99' : '#9989d4'
+        const primaryLabel = step.type === 'random_choice' ? '随机选择'
+          : step.type === 'step_group' ? '顺序执行'
+          : isIf ? '满足条件'
+          : step.type === 'loop_list' ? (step.params?.click_before_children === false ? '卡内操作' : '逐项执行')
+          : step.params?.loop_mode === 'data_pool' ? '逐条执行'
           : '循环体'
 
         const thenSteps = step.children || []
@@ -765,10 +745,6 @@ export function buildFlattenedFlowRows({
         const shouldRenderElse = !!def.hasElse && (elseSteps.length > 0 || (dragging && !readOnlyCtx))
 
         // Branch 1: THEN or Loop Body
-        const railsWithPrimary: ActiveRail[] = [
-          ...activeRails.filter((r) => r.track !== childTrack),
-          { track: childTrack, color: primaryColor, dashed: !!readOnlyCtx },
-        ]
 
         rows.push({
           kind: 'branch_header',
@@ -781,7 +757,6 @@ export function buildFlattenedFlowRows({
           fromTrack: ownTrack,
           toTrack: childTrack,
           railColor: primaryColor,
-          activeRails,
           isDashed: !!readOnlyCtx,
         })
 
@@ -791,11 +766,10 @@ export function buildFlattenedFlowRows({
             key: `${step.id}:empty:children:${readOnlyCtx?.callerId || ''}`,
             parentStep: step,
             branch: 'children',
-            label: isIf ? '暂无满足分支步骤 · 拖拽步骤到此处或点击添加' : '暂无循环体步骤 · 拖拽步骤到此处或点击添加',
+            label: readOnlyCtx ? '暂无步骤' : '添加步骤',
             depth: depth + 1,
             track: childTrack,
             railColor: primaryColor,
-            activeRails: railsWithPrimary,
             isDashed: !!readOnlyCtx,
           })
         } else {
@@ -805,7 +779,6 @@ export function buildFlattenedFlowRows({
             step.id,
             'children',
             primaryColor,
-            railsWithPrimary,
             [...ancestors, { id: step.id, name: step.name, type: step.type, track: ownTrack, color: primaryColor }],
             readOnlyCtx
           )
@@ -817,40 +790,29 @@ export function buildFlattenedFlowRows({
           parentStep: step,
           branch: 'children',
           isLoop,
-          loopHint: isLoop
-            ? step.type === 'loop_list'
-              ? '完成本卡后返回继续下一张'
-              : '完成本轮后返回进入下一轮'
-            : undefined,
           showAddElse: !!def.hasElse && !shouldRenderElse && !readOnlyCtx,
           depth: depth + 1,
           fromTrack: childTrack,
           toTrack: ownTrack,
           railColor: primaryColor,
-          activeRails,
           isDashed: !!readOnlyCtx,
         })
 
         // Branch 2: ELSE (rendered cleanly when populated or dragging!)
         if (shouldRenderElse) {
-          const elseColor = '#d6ad6b'
-          const railsWithElse: ActiveRail[] = [
-            ...activeRails.filter((r) => r.track !== childTrack),
-            { track: childTrack, color: elseColor, dashed: !!readOnlyCtx },
-          ]
+          const elseColor = primaryColor
 
           rows.push({
             kind: 'branch_header',
             key: `${step.id}:hdr:else:${readOnlyCtx?.callerId || ''}`,
             parentStep: step,
             branch: 'else_children',
-            label: '否则执行 (ELSE)',
+            label: '否则',
             count: elseSteps.length,
             depth: depth + 1,
             fromTrack: ownTrack,
             toTrack: childTrack,
             railColor: elseColor,
-            activeRails,
             isDashed: !!readOnlyCtx,
           })
 
@@ -860,11 +822,10 @@ export function buildFlattenedFlowRows({
               key: `${step.id}:empty:else:${readOnlyCtx?.callerId || ''}`,
               parentStep: step,
               branch: 'else_children',
-              label: '拖拽步骤放入 ELSE 分支',
+              label: '拖入步骤',
               depth: depth + 1,
               track: childTrack,
               railColor: elseColor,
-              activeRails: railsWithElse,
               isDashed: !!readOnlyCtx,
             })
           } else {
@@ -874,7 +835,6 @@ export function buildFlattenedFlowRows({
               step.id,
               'else_children',
               elseColor,
-              railsWithElse,
               [...ancestors, { id: step.id, name: step.name, type: step.type, track: ownTrack, color: elseColor }],
               readOnlyCtx
             )
@@ -890,7 +850,6 @@ export function buildFlattenedFlowRows({
             fromTrack: childTrack,
             toTrack: ownTrack,
             railColor: elseColor,
-            activeRails,
             isDashed: !!readOnlyCtx,
           })
         }
@@ -899,11 +858,7 @@ export function buildFlattenedFlowRows({
       // Unfurl inline Sub-Workflow Peek along a crisp dashed indigo Git branch!
       if (isSubWfExpanded && targetSubWf) {
         const subTrack = trackForDepth(depth + 1)
-        const subColor = '#6366f1'
-        const railsWithSub: ActiveRail[] = [
-          ...activeRails.filter((r) => r.track !== subTrack),
-          { track: subTrack, color: subColor, dashed: true },
-        ]
+        const subColor = '#8997d8'
         const subSteps = targetSubWf.steps || []
 
         rows.push({
@@ -917,7 +872,6 @@ export function buildFlattenedFlowRows({
           fromTrack: ownTrack,
           toTrack: subTrack,
           railColor: subColor,
-          activeRails,
           isDashed: true,
           subWorkflowId: targetSubWf.id,
           subWorkflowName: targetSubWf.name,
@@ -929,11 +883,10 @@ export function buildFlattenedFlowRows({
             key: `${step.id}:subwf:empty`,
             parentStep: step,
             branch: 'children',
-            label: '该子流程暂无步骤，点击上方「进入编辑」开始编排',
+            label: '暂无步骤',
             depth: depth + 1,
             track: subTrack,
             railColor: subColor,
-            activeRails: railsWithSub,
             isDashed: true,
           })
         } else {
@@ -943,7 +896,6 @@ export function buildFlattenedFlowRows({
             null,
             null,
             subColor,
-            railsWithSub,
             [...ancestors, { id: step.id, name: step.name, type: step.type, track: ownTrack, color: subColor }],
             {
               subWorkflowId: targetSubWf.id,
@@ -963,7 +915,6 @@ export function buildFlattenedFlowRows({
           fromTrack: subTrack,
           toTrack: ownTrack,
           railColor: subColor,
-          activeRails,
           isDashed: true,
           subWorkflowId: targetSubWf.id,
           subWorkflowName: targetSubWf.name,
@@ -972,7 +923,7 @@ export function buildFlattenedFlowRows({
     }
   }
 
-  walkList(steps, 0, null, null, '#cbd5e1', [{ track: 0, color: '#cbd5e1' }], [])
+  walkList(steps, 0, null, null, '#c5cede', [])
   return { rows }
 }
 

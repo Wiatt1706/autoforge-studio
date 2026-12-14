@@ -523,3 +523,93 @@ class RelayTests(unittest.TestCase):
             asyncio.run(relay._connect_forever("wss://relay.example/ws/device","pc_test","PC","key",stop))
             self.assertFalse(relay._connected)
             self.assertNotIn("secret=",connect.call_args.args[0])
+
+    def test_binary_stream_bridge_stun_broadcast_and_free_tier_soft_floor(self):
+        from fastapi import WebSocket as FastApiWS
+        path = Path(__file__).resolve().parent.parent / "cloud-relay" / "server.py"
+        with patch.dict(os.environ, {
+            "AUTOFORGE_RELAY_SECRET": "stream-key",
+            "RUNFOLD_STUN_URLS": "stun:cn-east.example:3478,stun:global.example:3478",
+            "RUNFOLD_TURN_SECRET": "turn-secret",
+            "RUNFOLD_TURN_URLS": "turn:cn-east.example:3478?transport=udp",
+            "RUNFOLD_RELAY_FREE_QUOTA_MB": "0.001",
+            "RUNFOLD_RELAY_FLOOR_KBPS": "360",
+            "NO_PROXY": "127.0.0.1",
+            "no_proxy": "127.0.0.1",
+        }):
+            hub_mod = runpy.run_path(str(path))
+            hub = hub_mod["app"]
+
+            # Local PC mock endpoint for /api/remote/stream sharing the loopback test server
+            @hub.websocket("/api/remote/stream")
+            async def fake_local_stream(ws: FastApiWS):
+                await ws.accept()
+                handshake = await ws.receive_text()
+                await ws.send_text("ack:" + handshake)
+                payload = await ws.receive_bytes()
+                await ws.send_bytes(b"frame:" + payload + (b"x" * 1600))
+                await ws.close()
+
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                port = sock.getsockname()[1]
+                server = uvicorn.Server(uvicorn.Config(hub, log_level="error", lifespan="off"))
+                thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+                thread.start()
+                relay = CloudRelayClient()
+                cfg = GlobalConfig(
+                    device_id="pc_free",
+                    device_name="FreePC",
+                    mobile_pin="135790",
+                    cloud_relay_url=f"ws://127.0.0.1:{port}/ws/device",
+                    cloud_relay_secret="stream-key",
+                )
+                try:
+                    with patch("app.core.relay_client.SERVER_PORT", port), patch.object(
+                        tunnel.db, "get_global_config", return_value=cfg
+                    ):
+                        for _ in range(200):
+                            if server.started:
+                                break
+                            time.sleep(.01)
+                        self.assertTrue(server.started)
+                        relay.start()
+                        for _ in range(300):
+                            if relay.status()["connected"]:
+                                break
+                            time.sleep(.01)
+                        st = relay.status()
+                        self.assertTrue(st["connected"], st["error"])
+                        self.assertTrue(st["stream_proxy"])
+                        self.assertFalse(relay.relay_floor())
+                        # Free users receive STUN servers for zero-cost P2P
+                        self.assertEqual(
+                            relay.stun_servers(),
+                            [{"urls": ["stun:cn-east.example:3478", "stun:global.example:3478"]}],
+                        )
+                        from websockets.sync.client import connect
+                        mobile_stream_url = f"ws://127.0.0.1:{port}/d/pc_free/api/remote/stream"
+                        with connect(mobile_stream_url, open_timeout=5) as phone_ws:
+                            phone_ws.send('{"nonce":"n1","proof":"p1"}')
+                            self.assertEqual(phone_ws.recv(timeout=5), 'ack:{"nonce":"n1","proof":"p1"}')
+                            phone_ws.send(b"input-bin")
+                            reply = phone_ws.recv(timeout=5)
+                            self.assertTrue(reply.startswith(b"frame:input-bin"))
+                            self.assertGreater(len(reply), 1500)
+
+                        # Metering should record bytes and enter soft-floor mode without disconnecting!
+                        metrics = httpx.get(f"http://127.0.0.1:{port}/api/devices/pc_free/metrics", trust_env=False).json()
+                        self.assertGreater(metrics["relay_bytes_out"], 1500)
+                        self.assertEqual(metrics["stream_sessions"], 1)
+                        self.assertTrue(metrics["quota"]["floor"])
+                        self.assertEqual(metrics["quota"]["floor_kbps"], 360)
+                        # Paid TURN credentials are withheld once free quota hits floor, while STUN stays available!
+                        self.assertEqual(hub_mod["turn_config"]("pc_free"), {})
+                        self.assertEqual(len(hub_mod["stun_config"]()), 2)
+                        relay.stop()
+                        relay._thread.join(timeout=4)
+                finally:
+                    with relay._lock:
+                        relay._stop_locked()
+                    server.should_exit = True
+                    thread.join(timeout=5)
