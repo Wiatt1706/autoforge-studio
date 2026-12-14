@@ -21,6 +21,10 @@ def signature(key: str, *parts: str) -> str:
     return hmac.new(key.encode(), "\n".join(parts).encode(), hashlib.sha256).hexdigest()
 
 
+class DesktopUnavailable(RuntimeError):
+    """The interactive desktop cannot currently be captured."""
+
+
 class DesktopAccess:
     """One paired phone. Only an unused pairing code and challenges expire."""
 
@@ -36,6 +40,10 @@ class DesktopAccess:
         self._nonces: dict[str, float] = {}
         self.keyboard = False
         self.shortcuts = False
+        self.clipboard = False
+        # Only the last accepted session can sign a continuation. This is
+        # intentionally volatile, unlike the long-lived device binding.
+        self.resume_id = ""
         self.session: Any = None
         if path and path.exists():
             try:
@@ -44,6 +52,7 @@ class DesktopAccess:
                     self.binding = saved["binding"]
                     self.keyboard = saved["keyboard"] is True
                     self.shortcuts = self.keyboard and saved.get("shortcuts") is True
+                    self.clipboard = saved.get("clipboard") is True
                     self.direct = saved["direct"] is True
                     self._key = saved["key"]
             except (OSError, ValueError, KeyError, TypeError):
@@ -57,34 +66,39 @@ class DesktopAccess:
         with self.lock:
             return {"pairing": bool(self._code and self._expires > time.monotonic()),
                     "paired": bool(self._key), "busy": self.busy, "binding": self.binding,
-                    "keyboard": self.keyboard, "shortcuts": self.shortcuts, "direct": self.direct}
+                    "keyboard": self.keyboard, "shortcuts": self.shortcuts, "direct": self.direct,
+                    "clipboard": self.clipboard}
 
-    def enable(self, *, keyboard: bool = False, direct: bool = True, shortcuts: bool = False) -> str:
+    def enable(self, *, keyboard: bool = False, direct: bool = True, shortcuts: bool = False,
+               clipboard: bool = False) -> str:
         with self.lock:
             if self.busy or self._key:
                 raise RuntimeError("请先撤销已绑定手机的权限")
             self._nonces.clear()
             self.keyboard = keyboard
             self.shortcuts = keyboard and shortcuts
+            self.clipboard = clipboard
             self.direct = direct
             self._code = "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(20))
             self._expires = time.monotonic() + 300
             return self._code
 
-    def _save(self, binding: str, key: str, direct: bool, keyboard: bool, shortcuts: bool) -> None:
+    def _save(self, binding: str, key: str, direct: bool, keyboard: bool, shortcuts: bool, clipboard: bool) -> None:
         if self._path:
             data = json.dumps(dict(key=key, binding=binding, keyboard=keyboard,
-                                   shortcuts=shortcuts, direct=direct))
+                                   shortcuts=shortcuts, direct=direct, clipboard=clipboard))
             temp = self._path.with_suffix(".tmp")
             temp.write_text(self._cipher.encrypt(data), encoding="ascii")
             temp.replace(self._path)
 
-    def permissions(self, binding: str, direct: bool, keyboard: bool, shortcuts: bool) -> None:
+    def permissions(self, binding: str, direct: bool, keyboard: bool, shortcuts: bool, clipboard: bool = False) -> None:
         with self.lock:
             if not self._key or binding != self.binding or self.busy:
                 raise RuntimeError("请先断开远控并确认当前绑定的手机")
-            self._save(binding, self._key, direct, keyboard, keyboard and shortcuts)
+            self._save(binding, self._key, direct, keyboard, keyboard and shortcuts, clipboard)
             self.direct, self.keyboard, self.shortcuts = direct, keyboard, keyboard and shortcuts
+            self.clipboard = clipboard
+            self.resume_id = ""
 
     def pair(self, nonce: str, client: str, proof: str) -> tuple[str, str]:
         with self.lock:
@@ -96,7 +110,7 @@ class DesktopAccess:
             # Both sides can derive the ID before committing. A lost HTTP reply
             # must not leave the only valid device key stranded on the PC.
             binding = signature(self._code, nonce, "binding", client)[:32]
-            self._save(binding, key, self.direct, self.keyboard, self.shortcuts)
+            self._save(binding, key, self.direct, self.keyboard, self.shortcuts, self.clipboard)
             self.binding, self._key = binding, key
             self._code = ""
             self._nonces.clear()
@@ -104,6 +118,8 @@ class DesktopAccess:
 
     def disconnect(self) -> None:
         with self.lock:
+            self.resume_id = ""
+            self._nonces.clear()
             session = self.session
         if session:
             session.end()
@@ -116,6 +132,7 @@ class DesktopAccess:
             self._expires = 0
             self.keyboard = False
             self.shortcuts = False
+            self.clipboard = False
             self._nonces.clear()
             try:
                 if self._path:

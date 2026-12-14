@@ -3,6 +3,7 @@ from typing import Literal, Optional
 from fastapi import APIRouter, HTTPException, Response
 
 from app.core.runner import runner
+from app.core.scheduler import schedule_manager
 from app.database import db
 
 router = APIRouter(prefix="/api/runs", tags=["runs"])
@@ -33,16 +34,23 @@ def get_stats():
 
 
 @router.get("/mobile")
-def mobile_snapshot(response: Response, view: Literal["approvals", "workers", "pools", "monitor"] = "approvals",
-                    pool_id: str = "", pool_page: int = 1):
+def mobile_snapshot(response: Response, view: Literal["approvals", "workers", "pools", "monitor", "schedules"] = "approvals",
+                    pool_id: str = "", pool_page: int = 1, summary: bool = False):
     """One bounded read per sync. Only return data needed by the current view."""
     response.headers["Cache-Control"] = "private, no-store"
     stats = db.get_stats()
     fields = ("run_id", "workflow_id", "workflow_name", "lane", "paused", "paused_reason",
-              "current_step_name", "current_step_id", "assistance")
+              "current_step_name", "current_step_id", "assistance", "step_index", "step_total",
+              "waiting", "elapsed_sec")
     stats["active_runs"] = [{k: run[k] for k in fields if k in run} for run in runner.active_runs_info()]
     result = {"stats": stats}
-    if view == "approvals":
+    if view == "approvals" and summary:
+        # Other computers only need the inbox index, never screenshots or prior answers.
+        result["approvals"] = [
+            {k: item.get(k) for k in ("id", "title", "workflow_name", "status", "created_at")}
+            for item in db.list_approvals(status="pending", limit=60)
+        ]
+    elif view == "approvals":
         # History only displays the title, time and response. Avoid returning
         # previous screenshots, image metadata or input values from other steps.
         history = 0
@@ -54,6 +62,15 @@ def mobile_snapshot(response: Response, view: Literal["approvals", "workers", "p
                 history += 1
                 approvals.append({k: item.get(k) for k in ("id","title","status","resolved_at","response_text")})
         result["approvals"] = approvals
+    elif view == "monitor":
+        result["recent_runs"] = db.mobile_recent_runs()
+    elif view == "schedules":
+        fields = {"id", "name", "workflow_id", "workflow_name", "trigger_type", "cron_expr",
+                  "interval_seconds", "run_at", "enabled", "last_run_at"}
+        result["schedules"] = [
+            {**schedule.model_dump(include=fields), "next_run_at": schedule_manager.get_next_run_time(schedule.id)}
+            for schedule in db.list_schedules()
+        ]
     elif view == "workers":
         result["workflows"] = db.mobile_workflows()
     elif view == "pools":

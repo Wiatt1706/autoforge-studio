@@ -35,9 +35,11 @@ import type {
   WorkflowStep,
 } from '../types'
 
-export async function req<T>(url: string, init?: RequestInit): Promise<T> {
-  const pin = getStoredPin()
-  const base = resolveApiBase()
+type Connection = { baseUrl:string; pin:string }
+
+export async function req<T>(url: string, init?: RequestInit, target?: Connection): Promise<T> {
+  const pin = target ? target.pin : getStoredPin()
+  const base = target ? target.baseUrl : resolveApiBase()
   const fullUrl = url.startsWith('http') ? url : `${base}${url}`
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -162,7 +164,7 @@ export const api = {
     req<RunRecord[]>(`/api/runs?limit=${limit}${workflowId ? `&workflow_id=${workflowId}` : ''}`),
   getRun: (id: string) => req<RunRecord>(`/api/runs/${id}`),
   deleteRun: (id: string) => req<{ ok: boolean }>(`/api/runs/${id}`, { method: 'DELETE' }),
-  stopRun: (id: string) => req<{ ok: boolean }>(`/api/runs/${id}/stop`, { method: 'POST' }),
+  stopRun: (id: string, signal?: AbortSignal) => req<{ ok: boolean }>(`/api/runs/${id}/stop`, { method: 'POST', signal }),
   pauseRun: (id: string) => req<{ ok: boolean }>(`/api/runs/${id}/pause`, { method: 'POST' }),
   resumeRun: (id: string) => req<{ ok: boolean }>(`/api/runs/${id}/resume`, { method: 'POST' }),
   stepOverRun: (id: string) => req<{ ok: boolean }>(`/api/runs/${id}/step-over`, { method: 'POST' }),
@@ -173,7 +175,7 @@ export const api = {
   getQueue: () => req<ExecutionQueueInfo>('/api/runs/queue'),
   cancelQueuedRun: (id: string) => req<{ ok: boolean }>(`/api/runs/${id}/cancel-queue`, { method: 'POST' }),
   boostQueuedRun: (id: string) => req<{ ok: boolean }>(`/api/runs/${id}/boost-priority`, { method: 'POST' }),
-  stopAllRuns: () => req<{ stopped: number }>('/api/runs/stop-all', { method: 'POST' }),
+  stopAllRuns: (signal?: AbortSignal) => req<{ stopped: number }>('/api/runs/stop-all', { method: 'POST', signal }),
   getStats: () => req<DashboardStats>('/api/runs/stats'),
 
   // Human-in-the-Loop Approvals
@@ -440,13 +442,13 @@ export const api = {
   allowLanFirewall: () => req<{ ok: boolean; detail: string }>('/api/tools/firewall/allow-lan', { method: 'POST' }),
 }
 
-export function createEventSocket(onEvent: (evt: { type: string; data: any; heartbeat?: boolean }) => void, mobile=false): WebSocket {
-  const pin = getStoredPin()
+export function createEventSocket(onEvent: (evt: { type: string; data: any; heartbeat?: boolean }) => void, mobile=false, target?: Connection): WebSocket {
+  const pin = target ? target.pin : getStoredPin()
   const query = new URLSearchParams()
   if(pin) query.set('pin',pin)
   if(mobile) query.set('client','mobile')
   const qs = query.toString() ? '?'+query : ''
-  const base = resolveApiBase()
+  const base = target ? target.baseUrl : resolveApiBase()
   let wsUrl = ''
   if (base.startsWith('http://') || base.startsWith('https://')) {
     wsUrl = base.replace(/^http/, 'ws') + `/ws/events${qs}`

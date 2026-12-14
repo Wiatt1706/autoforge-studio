@@ -75,6 +75,46 @@ class NetworkSettingsTests(unittest.TestCase):
 
 
 class PhoneSnapshotTests(unittest.TestCase):
+    def test_console_summary_and_schedule_are_scoped(self):
+        from app.models import Schedule
+        task = Schedule(id="s", workflow_id="w", name="Test", created_at="", updated_at="",
+                        variables={"password": "private"})
+        run = {"run_id":"r", "step_index":2, "step_total":5, "elapsed_sec":10, "variables":{"private":1}}
+        with patch.object(runs, "db") as store, patch.object(runs.runner, "active_runs_info", return_value=[run]), \
+             patch.object(runs.schedule_manager, "get_next_run_time", return_value="2026-12-15 09:00:00"):
+            store.get_stats.return_value = {}
+            store.list_approvals.return_value = [{"id":"a", "status":"pending", "title":"Check",
+                                                 "response_text":"private", "screenshot_filename":"private"}]
+            store.list_schedules.return_value = [task]
+            summary = runs.mobile_snapshot(Response(), summary=True)
+            self.assertEqual(summary["approvals"][0]["title"], "Check")
+            self.assertNotIn("private", json.dumps(summary))
+            store.list_approvals.assert_called_once_with(status="pending", limit=60)
+            store.list_schedules.assert_not_called()
+            jobs = runs.mobile_snapshot(Response(), "schedules")
+            self.assertEqual(jobs["schedules"][0]["next_run_at"], "2026-12-15 09:00:00")
+            self.assertNotIn("private", json.dumps(jobs))
+            self.assertEqual(jobs["stats"]["active_runs"][0]["step_index"], 2)
+            self.assertNotIn("approvals", jobs)
+
+    def test_mobile_outline_keeps_branches_without_workflow_secrets(self):
+        from app.api import workflows
+        from app.models import Workflow
+        wf = Workflow(id="w", name="Test", created_at="", updated_at="", webhook_token="private",
+                      variables={"key":"private"}, script_code="private", steps=[{
+                          "type":"condition_if", "children":[{"type":"wait", "thumbnail":"private"},
+                              {"type":"python_script", "params":{"code":"private\nprivate"}}],
+                          "else_children":[{"type":"log_message", "enabled":False, "params":{"message":"skip"}}],
+                      }])
+        with patch.object(workflows.db, "get_workflow", return_value=wf):
+            response = Response()
+            data = workflows.mobile_steps("w", response)
+            self.assertIn("no-store", response.headers["cache-control"])
+            self.assertNotIn("private", json.dumps(data))
+            self.assertEqual(data["steps"][0]["children"][0]["type"], "wait")
+            self.assertEqual(data["steps"][0]["children"][1]["params"], {"line_count":2})
+            self.assertFalse(data["steps"][0]["else_children"][0]["enabled"])
+
     def test_launcher_does_not_send_scripts_secrets_or_step_payload(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         # sqlite's transaction context does not close handles on Windows.
@@ -105,6 +145,14 @@ class PhoneSnapshotTests(unittest.TestCase):
                 self.assertNotIn("pools",inbox)
                 self.assertNotIn("queue",inbox["stats"])
                 self.assertLess(len(json.dumps(row)),150)
+                for i in range(7):
+                    rid = store.create_run("wf_demo_phone", f"job-{i}", "manual", 1, {"key":"private"})
+                    if i < 6:
+                        store.update_run(rid, status="completed", result={"secret":"private"})
+                recent = runs.mobile_snapshot(response, "monitor")["recent_runs"]
+                self.assertEqual(len(recent), 5)
+                self.assertEqual(recent[0]["workflow_name"], "job-5")
+                self.assertNotIn("private", json.dumps(recent))
                 pid = store.create_pool(DataPoolCreate(name="jobs"))["id"]
                 pushed = store.push_pool_items(pid, [str(i) + "x"*500 for i in range(43)], summary=True)
                 self.assertNotIn("items", pushed["pool"])

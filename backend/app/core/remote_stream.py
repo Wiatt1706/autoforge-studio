@@ -11,7 +11,7 @@ import numpy as np
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from app.core.remote import access, signature
+from app.core.remote import DesktopUnavailable, access, signature
 
 
 _TILE = 128  # aligned to JPEG MCU boundaries, including 4:2:0 encoders
@@ -197,6 +197,11 @@ class DesktopStream:
                 fingerprint, jpg, rect = await self.session.loop.run_in_executor(
                     self.session.pool, self._capture, limit, quality,
                     self._fingerprint if confirmed else None, self._partial, self._atlas)
+            except DesktopUnavailable:
+                # Send only encrypted status, even if the first capture failed.
+                # The next successful frame must repair the full canvas.
+                fingerprint, jpg, rect = None, b"", None
+                self._refresh = 0.0
             except asyncio.CancelledError:
                 if self.session.closed.is_set():
                     raise PermissionError from None
@@ -206,6 +211,7 @@ class DesktopStream:
                 raise
             if not self.active():
                 raise PermissionError
+            self.session.set_unavailable(fingerprint is None)
             self.sent += 1
             iv = self.sent.to_bytes(12, "big")
             # Only update the base after a successful capture. The deadline
@@ -220,11 +226,11 @@ class DesktopStream:
                 info.update(base=base, tiles=rect)
             elif rect:
                 info.update(base=base, patch=rect[:2])
-            meta = json.dumps(info, separators=(",", ":")).encode()
+            meta = json.dumps(info, ensure_ascii=False, separators=(",", ":")).encode()
             packet = iv + self.video.encrypt(iv, meta + b"\n" + jpg, None)
             self._sent_at[self.sent] = time.monotonic()
             self._sent_at.pop(self.sent-3, None)
-            self._pacing = min(.16, len(packet) / budget)
+            self._pacing = .6 if fingerprint is None else min(.16, len(packet) / budget)
             return packet
 
     async def serve(self, ws):

@@ -8,8 +8,11 @@ pnpm run build
 
 Write-Host "2/3 安装 Capacitor 依赖..." -ForegroundColor Cyan
 Set-Location "$PSScriptRoot"
-if (-not (Test-Path "node_modules")) {
-    pnpm install
+$manifest = Get-Content -Raw -Encoding utf8 "package.json" | ConvertFrom-Json
+$packages = $manifest.dependencies.PSObject.Properties.Name + $manifest.devDependencies.PSObject.Properties.Name
+if ($packages | Where-Object { -not (Test-Path "node_modules/$_/package.json") }) {
+    npm install
+    if ($LASTEXITCODE -ne 0) { throw "Capacitor 依赖安装失败" }
 }
 
 if (-not (Test-Path "android")) {

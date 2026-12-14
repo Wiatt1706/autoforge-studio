@@ -5,10 +5,12 @@ export type DesktopSample = {
   image?:number; inline_ack?:boolean; profile?:'clear'|'balanced'|'economy'
   partial?:boolean; base?:number; patch?:[number,number]; atlas?:boolean; tiles?:number[]
   frame_ms?:number; local_busy?:boolean; text_ack?:{seq:number;status:string}
+  unavailable?:boolean; clipboard_version?:number; clipboard_result?:{seq:number;status:string;text?:string}
 }
 type Ack={frame:number;tick:number;profile:string;idle:boolean;partial:boolean;local_pointer:boolean;atlas?:boolean}
 type Message=Partial<Ack>&{op:string;reuse?:boolean;auto?:boolean;pipeline?:boolean}
 type Receive=(bitmap:ImageBitmap|null,data:DesktopSample,network:string,bytes:number)=>void
+type Fail=(message:string,recover?:boolean)=>void
 type Sign=(...parts:string[])=>Promise<string>
 const encoder=new TextEncoder()
 const decoder=new TextDecoder()
@@ -48,7 +50,7 @@ export async function desktopStream(nonce:string,sign:Sign,signal:AbortSignal) {
   let heartbeat:Ack|undefined
   let latestAck:Ack|undefined
   let retry=0, timeout=0
-  let render:Receive, fail:(msg:string)=>void
+  let render:Receive, fail:Fail
   let queue:Message[]=[]
   const stop=()=>{
     closed=true
@@ -74,7 +76,8 @@ export async function desktopStream(nonce:string,sign:Sign,signal:AbortSignal) {
         method:'POST',body,signal:controller.signal,cache:'no-store',redirect:'error',
         headers:{'Content-Type':type,'X-AutoForge-Pin':pin},
       })
-      if([401,403,409].includes(response.status))throw new Error('ended')
+      if(response.status===409)throw new Error('ended')
+      if([401,403].includes(response.status))throw new Error('denied')
       if(!response.ok)throw new Error('network')
       return await response.arrayBuffer()
     }finally{
@@ -93,6 +96,15 @@ export async function desktopStream(nonce:string,sign:Sign,signal:AbortSignal) {
     const split=new Uint8Array(data).indexOf(10)
     const meta:DesktopSample=JSON.parse(decoder.decode(new Uint8Array(data,0,split)))
     const jpg=new Uint8Array(data,split+1)
+    if(meta.unavailable){
+      if(closed||(socket&&polling)||frame<=received)return
+      received=frame
+      lastImage=0
+      lastDisplay=healthySince=0
+      inlineAck=!!meta.inline_ack
+      render(null,meta,'等待电脑桌面',bytes)
+      return
+    }
     // An authenticated no-change packet only validates the exact image
     // already drawn. Missing or out-of-order canvases must stay stale.
     const delta=meta.patch||meta.tiles
@@ -121,11 +133,11 @@ export async function desktopStream(nonce:string,sign:Sign,signal:AbortSignal) {
       count++
       const now=performance.now()
       const elapsed=now-measured
-      const gap=now-lastDisplay
+      const gap=lastDisplay?now-lastDisplay:0
       lastDisplay=now
       // React before the 550 ms input pause. A single long download can
       // consume the whole frame budget, even with a good average fps.
-      if(!idle){
+      if(!idle&&gap){
         if(gap>175){
           healthySince=0
           if(gap>=360||++slow>=2){
@@ -171,7 +183,8 @@ export async function desktopStream(nonce:string,sign:Sign,signal:AbortSignal) {
       if(!closed)void pull()
     }catch(e:any){
       if(closed)return
-      if(e.message==='ended')fail('电脑已结束连接，请检查设备授权')
+      if(e.message==='ended')fail('电脑已结束连接，请检查设备授权',true)
+      else if(e.message==='denied')fail('设备授权已失效，请检查绑定和访问口令')
       else if(e.name==='OperationError')fail('画面校验失败，已停止控制')
       else retry=window.setTimeout(pull,350)
     }
@@ -208,7 +221,8 @@ export async function desktopStream(nonce:string,sign:Sign,signal:AbortSignal) {
       // A write may already have reached the desktop. Discard the whole
       // batch, including any pending motion. Never replay a key or click.
       queue=[]
-      if(!closed && e.message==='ended')fail('电脑已结束连接，请检查设备授权')
+      if(!closed && e.message==='ended')fail('电脑已结束连接，请检查设备授权',true)
+      else if(!closed && e.message==='denied')fail('设备授权已失效，请检查绑定和访问口令')
       else if(!closed)useHttp()
     }finally{
       sending=false
@@ -244,7 +258,7 @@ export async function desktopStream(nonce:string,sign:Sign,signal:AbortSignal) {
     queueMicrotask(flush)
     return true
   }
-  async function start(onFrame:Receive,onError:(msg:string)=>void){
+  async function start(onFrame:Receive,onError:Fail){
     render=onFrame
     fail=onError
     if(closed)return

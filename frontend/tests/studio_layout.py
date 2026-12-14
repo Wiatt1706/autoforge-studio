@@ -85,6 +85,9 @@ def check():
         page.get_by_role("button",name="开启跨网并生成二维码").wait_for()
         assert page.get_by_role("button",name="跨网",exact=True).get_attribute("aria-pressed")=="true"
         assert page.get_by_role("switch",name="键盘输入").get_attribute("aria-checked")=="true"
+        clipboard=page.get_by_role("switch",name="读取电脑剪贴板")
+        assert clipboard.get_attribute("aria-checked")=="false"
+        clipboard.click()
         assert page.get_by_role("link",name="下载 Runfold 安卓版").get_attribute("href")=="https://runfold.top/#download"
         preview("desktop-pair")
         click("开启跨网并生成二维码")
@@ -119,7 +122,7 @@ def check():
             assert page.locator(".rp-scroll").evaluate("e=>e.scrollWidth<=e.clientWidth+1")
             if width==1280:
                 assert page.locator(".rp-scroll").evaluate("e=>e.scrollHeight<=e.clientHeight+1")
-        assert share["direct"] and share["keyboard"] and share["shortcuts"]
+        assert share["direct"] and share["keyboard"] and share["shortcuts"] and share["clipboard"]
         assert not page.get_by_text("授权时长").count()
         click("取消授权")
         page.get_by_text("生成连接二维码").wait_for()

@@ -59,13 +59,14 @@ class Grant(BaseModel):
     direct: bool = True
     keyboard: bool = False
     shortcuts: bool = False
+    clipboard: bool = False
 
 
 @router.post("/local", dependencies=[Depends(local_only)])
 def grant(req: Grant):
     if req.action == "permissions":
         try:
-            access.permissions(req.binding, req.direct, req.keyboard, req.shortcuts)
+            access.permissions(req.binding, req.direct, req.keyboard, req.shortcuts, req.clipboard)
         except RuntimeError as exc:
             raise HTTPException(409, str(exc))
         except OSError:
@@ -88,7 +89,7 @@ def grant(req: Grant):
         # Older clients use "pair" and retain their opt-in defaults.
         keyboard = req.keyboard if "keyboard" in req.model_fields_set else req.action == "invite"
         shortcuts = req.shortcuts if "shortcuts" in req.model_fields_set else req.action == "invite"
-        code = access.enable(keyboard=keyboard, direct=req.direct, shortcuts=shortcuts)
+        code = access.enable(keyboard=keyboard, direct=req.direct, shortcuts=shortcuts, clipboard=req.clipboard)
     except ImportError:
         raise HTTPException(503, "请更新电脑端依赖并重启，缺少 WebRTC 组件")
     except RuntimeError as exc:
@@ -107,7 +108,7 @@ def challenge():
     try:
         with access.lock:
             return {"nonce": access.challenge(), "binding": access.binding, "derive_binding": True,
-                    "stream": True, "ice": bool(ice_servers())}
+                    "stream": True, "ice": bool(ice_servers()), "resume": True}
     except PermissionError as exc:
         raise HTTPException(403, str(exc))
     except RuntimeError as exc:
@@ -169,6 +170,11 @@ def ice(req: Proof):
 class DesktopRequest(Proof):
     run_id: str = Field(default="", pattern="^[a-zA-Z0-9_-]{0,80}$")
     ticket: str = Field(default="", pattern="^[a-zA-Z0-9_-]{0,80}$")
+    resume: str = Field(default="", pattern="^([a-zA-Z0-9_-]{32})?$")
+
+    def verify_claim(self, route: str, *extra: str) -> str:
+        continuity = ("resume", self.resume) if self.resume else ()
+        return self.validate_proof(route, self.run_id, self.ticket, *extra, *continuity)
 
 
 class Offer(DesktopRequest):
@@ -178,12 +184,18 @@ class Offer(DesktopRequest):
 def claim(req: DesktopRequest, key: str, pin: str, servers: list):
     from app.core.remote_media import Session
     with access.lock:
+        if req.resume:
+            if req.resume != access.resume_id:
+                raise HTTPException(409, "原连接已结束，请手动重新连接")
+            if access.busy:
+                raise HTTPException(423, "正在等待原连接释放")
         if access.busy or not access.valid(key):
             raise HTTPException(409, "已有控制者或授权已撤销")
         if not req.run_id and not access.direct:
             raise HTTPException(403, "这台电脑仅允许响应流程协助")
         session = Session(key, pin, servers)
         session.nonce = req.nonce
+        access.resume_id = req.resume or req.nonce
         access.session = session
     session.task = asyncio.create_task(session.supervise())
     try:
@@ -198,7 +210,7 @@ def claim(req: DesktopRequest, key: str, pin: str, servers: list):
 
 @router.post("/offer")
 async def offer(req: Offer, pin: str = Depends(pin_required)):
-    key = req.validate_proof("offer", req.run_id, req.ticket, req.sdp)
+    key = req.verify_claim("offer", req.sdp)
     if req.sdp.count("m=video ") != 1 or req.sdp.count("m=application ") != 1 or "m=audio " in req.sdp:
         raise HTTPException(400, "仅支持单路桌面视频与控制通道")
     session = claim(req, key, pin, ice_servers())
@@ -232,7 +244,7 @@ async def start_stream(req: StreamRequest, pin: str = Depends(pin_required)):
                 or not hmac.compare_digest(req.proof, signature(session.key, req.nonce, "fallback"))):
             raise HTTPException(409, "原连接已结束，请重新连接")
     else:
-        key = req.validate_proof("stream", req.run_id, req.ticket)
+        key = req.verify_claim("stream")
         session = claim(req, key, pin, [])
     session.stream = DesktopStream(session)
     # Bound the first download before the phone can report link quality.

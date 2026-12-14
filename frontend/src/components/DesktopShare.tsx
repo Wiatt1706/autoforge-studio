@@ -1,7 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import { useEffect, useRef, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
-import { BellRing, Check, ChevronDown, ExternalLink, Globe2, Keyboard, Link2, LoaderCircle, RefreshCw,
+import { BellRing, Check, ChevronDown, ClipboardCopy, ExternalLink, Globe2, Keyboard, Link2, LoaderCircle, RefreshCw,
   Monitor, MousePointer2, QrCode, ScanLine, Settings2, ShieldCheck, Smartphone, Wifi, X } from 'lucide-react'
 import { api } from '../api/client'
 import { localShare, type ShareStatus } from '../api/remote'
@@ -33,6 +33,7 @@ export function DesktopShare({initial,close,settings,refresh,test}:Props) {
   const [share,setShare]=useState<ShareStatus>()
   const [direct,setDirect]=useState(true)
   const [keyboard,setKeyboard]=useState(true)
+  const [clipboard,setClipboard]=useState(false)
   const [working,setWorking]=useState('')
   const [error,setError]=useState('')
   const [syncError,setSyncError]=useState('')
@@ -95,7 +96,7 @@ export function DesktopShare({initial,close,settings,refresh,test}:Props) {
     phase==='rechecking'?t('正在复查原地址','Rechecking address'):t('正在启动穿透','Starting tunnel')
   const canCheck=!limited&&(phase==='verifying'||phase==='retrying'||phase==='rechecking')
   const diagnostic=tunnel?.error || (info.relay?.running&&!info.relay.connected?info.relay.error:'')
-  async function perform(key:'invite'|'permissions'|'disconnect'|'revoke'|'network'|'test'|'check',rights?:{keyboard:boolean;direct:boolean;shortcuts?:boolean}){
+  async function perform(key:'invite'|'permissions'|'disconnect'|'revoke'|'network'|'test'|'check',rights?:{keyboard:boolean;direct:boolean;shortcuts?:boolean;clipboard?:boolean}){
     setWorking(key)
     setError('')
     try {
@@ -110,7 +111,8 @@ export function DesktopShare({initial,close,settings,refresh,test}:Props) {
           const res=await api.tunnelStart()
           setInfo(res.mobile_info)
         }
-        const state=await localShare(key,rights?.keyboard??keyboard,rights?.direct??direct,share?.binding,rights?.shortcuts)
+        const state=await localShare(key,rights?.keyboard??keyboard,rights?.direct??direct,share?.binding,rights?.shortcuts,
+          paired?rights?.clipboard??!!share?.clipboard:clipboard)
         setShare(state)
         setWorkspace(false)
         if(key==='invite'&&!info.pin_enabled)setInfo(await api.mobileInfo(AbortSignal.timeout(8000)))
@@ -181,6 +183,11 @@ export function DesktopShare({initial,close,settings,refresh,test}:Props) {
                   hint={paired && share?.keyboard && !share.shortcuts ? t('原授权仅支持文字和基础按键','Basic keys only') :
                     t('文字和 Win、Ctrl、Shift、Alt 组合键','Text and Win, Ctrl, Shift, Alt shortcuts')}
                   on={locked?!!share?.keyboard:keyboard} change={v=>paired?perform('permissions',{keyboard:v,direct:!!share?.direct}):setKeyboard(v)} locked={pending || live || !!working}/>
+                <Permission icon={ClipboardCopy} title={t('读取电脑剪贴板','Read PC clipboard')}
+                  hint={t('远控期间可将电脑复制的文字同步到手机','Share copied text with the phone during remote control')}
+                  on={locked?!!share?.clipboard:clipboard} change={v=>paired?perform('permissions',{
+                    keyboard:!!share?.keyboard,direct:!!share?.direct,shortcuts:!!share?.shortcuts,clipboard:v
+                  }):setClipboard(v)} locked={pending || live || !!working}/>
               </div>
               <div className="rp-controls">
                 {paired&&!live&&share?.keyboard&&!share.shortcuts&&

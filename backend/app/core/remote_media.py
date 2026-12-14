@@ -17,14 +17,33 @@ from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSession
 from aiortc.mediastreams import MediaStreamError
 from av import VideoFrame
 
-from app.core.input_engine import HumanInterventionGuard, get_cursor_pos
+from app.core.input_engine import HumanInterventionGuard, get_clipboard_text, get_cursor_pos, user32
 from app.core.overlay_tools import RuntimeHUDProcess
-from app.core.remote import Pointer, access
+from app.core.remote import DesktopUnavailable, Pointer, access
 from app.core.remote_text import target_window, write_text
 from app.core.runner import broadcaster, runner
 from app.database import db
 
 log = logging.getLogger(__name__)
+
+user32.OpenInputDesktop.restype = ctypes.c_void_p
+user32.CloseDesktop.argtypes = (ctypes.c_void_p,)
+user32.GetUserObjectInformationW.argtypes = (
+    ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong))
+
+
+def interactive_desktop() -> bool:
+    # Check the input desktop without switching desktops or requesting write access.
+    handle = user32.OpenInputDesktop(0, False, 0x0001)  # DESKTOP_READOBJECTS
+    if not handle:
+        return False
+    try:
+        name = ctypes.create_unicode_buffer(128)
+        needed = ctypes.c_ulong()
+        return bool(user32.GetUserObjectInformationW(
+            handle, 2, name, ctypes.sizeof(name), ctypes.byref(needed))) and name.value.lower() == "default"
+    finally:
+        user32.CloseDesktop(handle)
 
 
 def desktop_size() -> tuple[int, int]:
@@ -37,19 +56,28 @@ class Screen:
     handle = None
 
     def read(self, size: tuple[int, int], limit: int) -> VideoFrame:
-        if not self.handle:
-            self.handle = mss.mss()
+        try:
+            return self._read(size, limit)
+        except (DesktopUnavailable, mss.ScreenShotError, OSError) as exc:
+            self.close()
+            raise DesktopUnavailable("桌面已锁定或暂不可用") from exc
+
+    def _read(self, size: tuple[int, int], limit: int) -> VideoFrame:
         w, h = size
+        if not interactive_desktop():
+            raise DesktopUnavailable
         # Windows can briefly have no foreground window during a focus
         # change. Never capture during that gap or after a size change.
         for attempt in range(6):
             if ctypes.windll.user32.GetForegroundWindow():
                 break
             if attempt == 5:
-                raise RuntimeError("桌面已锁定或不可用")
+                raise DesktopUnavailable
             time.sleep(.02)
         if desktop_size() != size:
-            raise RuntimeError("桌面分辨率改变或已锁定")
+            raise RuntimeError("桌面分辨率改变")
+        if not self.handle:
+            self.handle = mss.mss()
         frame = np.asarray(self.handle.grab({"left": 0, "top": 0, "width": w, "height": h}))
         scale = min(1, limit / max(w, h))
         dims = (int(w * scale) & ~1, int(h * scale) & ~1)
@@ -59,7 +87,8 @@ class Screen:
 
     def close(self) -> None:
         if self.handle:
-            self.handle.close()
+            handle, self.handle = self.handle, None
+            handle.close()
 
 
 class DesktopVideo(VideoStreamTrack):
@@ -90,16 +119,24 @@ class DesktopVideo(VideoStreamTrack):
         owner = self.session
         fps = min(5, self.fps) if owner.idle else self.fps
         await asyncio.sleep(max(0, self.last + 1 / fps - time.monotonic()))
-        if owner.closed.is_set() or owner.rtc_lost or owner.stream:
-            raise MediaStreamError
-        self.last = time.monotonic()
-        try:
-            frame = await owner.loop.run_in_executor(owner.pool, owner.screen.read, owner.size, self.limit)
-        except Exception:
-            owner.end()
-            raise MediaStreamError
-        if owner.closed.is_set():
-            raise MediaStreamError
+        while True:
+            if owner.closed.is_set() or owner.rtc_lost or owner.stream:
+                raise MediaStreamError
+            self.last = time.monotonic()
+            try:
+                frame = await owner.loop.run_in_executor(owner.pool, owner.screen.read, owner.size, self.limit)
+            except DesktopUnavailable:
+                if not owner.stream:
+                    owner.set_unavailable(True)
+                await asyncio.sleep(.6)
+                continue
+            except Exception:
+                owner.end()
+                raise MediaStreamError
+            if owner.closed.is_set() or owner.rtc_lost or owner.stream:
+                raise MediaStreamError
+            owner.set_unavailable(False)
+            break
         frame.pts = round((self.last - self.start) * 90000)
         frame.time_base = Fraction(1, 90000)
         return frame
@@ -122,6 +159,12 @@ class Session:
         self.text_ack = {"seq": -1, "status": "idle"}
         self.text_task = None
         self.text_stop = threading.Event()
+        self.unavailable = False
+        self.input_after = 0.0
+        self.clipboard = access.clipboard
+        self.clipboard_task = None
+        self.clipboard_seq = -1
+        self.clipboard_result = None
         self.input_window = .75
         self.frame_ms = 550
         self.indicator = None
@@ -160,6 +203,52 @@ class Session:
         self.text_stop.set()
         if notify and not self.loop.is_closed():
             self.loop.call_soon_threadsafe(self.pointer.interrupt)
+
+    def set_unavailable(self, value: bool):
+        if self.unavailable == value:
+            return
+        self.unavailable = value
+        self.text_stop.set()
+        self.pointer.interrupt()
+        self.clipboard_result = None
+        # A heartbeat on the lock screen keeps only the connection alive.
+        # Require another sample and heartbeat after capture resumes.
+        self.input_after = time.monotonic()
+
+    def _clipboard(self, data: dict):
+        seq, version = data.get("seq"), data.get("version")
+        if (not self.clipboard or self.clipboard_task or type(seq) is not int or seq <= self.clipboard_seq
+                or type(version) is not int or not version or not interactive_desktop()):
+            return
+        self.clipboard_seq = seq
+        if version != user32.GetClipboardSequenceNumber():
+            self.clipboard_result = {"seq": seq, "status": "changed"}
+            return
+        epoch = self.input_after
+
+        async def read():
+            result = {"seq": seq, "status": "empty"}
+            try:
+                value = await asyncio.to_thread(get_clipboard_text, max_bytes=16386)
+                if value:
+                    if len(json.dumps(value, ensure_ascii=False).encode()) > 8192:
+                        result["status"] = "large"
+                    else:
+                        result.update(status="ok", text=value)
+            except OverflowError:
+                result["status"] = "large"
+            except Exception:
+                result["status"] = "failed"
+            finally:
+                self.clipboard_task = None
+            if (self.closed.is_set() or self.unavailable or self.input_after != epoch
+                    or not access.valid(self.key) or not interactive_desktop()):
+                return
+            if user32.GetClipboardSequenceNumber() != version:
+                result = {"seq": seq, "status": "changed"}
+            self.clipboard_result = result
+
+        self.clipboard_task = self.loop.create_task(read())
 
     def _text(self, data: dict, allowed: bool):
         seq = data.get("seq")
@@ -236,20 +325,29 @@ class Session:
                     self._text(data, False)
                 self.pointer.release_late(data)
             return
-        if not access.valid(self.key) or desktop_size() != self.size:
+        if not access.valid(self.key):
             self.end()
             return
+        if not self.unavailable and desktop_size() != self.size:
+            if interactive_desktop():
+                self.end()
+                return
+            self.set_unavailable(True)
         if op == "cancel_text" and not motion:
             if data.get("target") == self.text_ack["seq"]:
                 self.text_stop.set()
             return
-        allowed = now - self.heartbeat < .8 and tick >= self.local_until
+        allowed = (not self.unavailable and now - self.heartbeat < .8 and tick >= self.local_until
+                   and min(tick, self.heartbeat) >= self.input_after)
         if op == "alive" and not motion:
             self.heartbeat = now
             self.idle = data.get("idle") is True
             if data.get("local_pointer") is True:
                 self.local_pointer = True
             self.track.adapt(data)
+        elif op == "clipboard" and not motion:
+            if allowed and not self.pointer.held and not self.text_task:
+                self._clipboard(data)
         elif op == "text" and not motion:
             self._text(data, allowed)
         elif allowed and not self.text_task:
@@ -266,6 +364,13 @@ class Session:
                     "local_busy": tick < self.local_until * 1000, "text_ack": self.text_ack,
                     "frame_ms": self.frame_ms if self.stream else 950,
                     "profile": self.track.profile, "local_pointer": True}
+            if self.unavailable:
+                info["unavailable"] = True
+                return info
+            if self.clipboard:
+                info["clipboard_version"] = user32.GetClipboardSequenceNumber()
+                if self.clipboard_result:
+                    info["clipboard_result"], self.clipboard_result = self.clipboard_result, None
             # New phones only need a starting point. Keep reporting position
             # until an authenticated heartbeat opts out (legacy phones never do).
             if not self.local_pointer:
@@ -305,13 +410,15 @@ class Session:
                         break
                 if (not self.stream and not self.rtc_lost and self.command and self.command.readyState == "open"
                         and self.command.bufferedAmount < 4096):
-                    self.command.send(json.dumps(self.sample()))
-                await asyncio.sleep(.15)
+                    self.command.send(json.dumps(self.sample(), ensure_ascii=False))
+                await asyncio.sleep(.5 if self.unavailable else .15)
         except Exception:
             log.warning("远程控制连接已中断", exc_info=True)
         finally:
             self.end()
             self.local_guard.stop()
+            if self.clipboard_task:
+                self.clipboard_task.cancel()
             if self.text_task:
                 await self.text_task
             if self.indicator:

@@ -280,6 +280,7 @@ class RemoteTests(unittest.TestCase):
         self.enterContext(patch.object(remote.db, "get_global_config", return_value=config))
         save = self.enterContext(patch.object(remote.db, "save_global_config"))
         invite = remote.grant(remote.Grant(action="invite"))
+        self.assertFalse(invite["clipboard"])
         save.assert_called_once_with(config)
         self.assertTrue(config.mobile_pin and invite["keyboard"] and invite["shortcuts"] and invite["direct"])
         nonce, client = access.challenge(), "b"*64
@@ -293,14 +294,44 @@ class RemoteTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             access.permissions(binding,False,False,False)
         access.session = None
-        remote.grant(remote.Grant(action="permissions", binding=binding, direct=False, keyboard=False, shortcuts=True))
+        remote.grant(remote.Grant(action="permissions", binding=binding, direct=False, keyboard=False,
+                                  shortcuts=True, clipboard=True))
         restored = DesktopAccess(path)
         self.assertTrue(restored.valid(key))
         self.assertEqual(restored.binding, binding)
         self.assertFalse(restored.keyboard or restored.shortcuts or restored.direct)
+        self.assertTrue(restored.clipboard)
         access.revoke()
+        self.assertFalse(access.clipboard)
         legacy = remote.grant(remote.Grant(action="pair"))
         self.assertFalse(legacy["keyboard"] or legacy["shortcuts"])
+
+    def test_resume_binds_the_previous_session_and_cannot_undo_local_disconnect(self):
+        access = DesktopAccess()
+        self.enterContext(patch.object(remote, "access", access))
+        code = access.enable()
+        nonce, client = access.challenge(), "b"*64
+        access.pair(nonce, client, signature(code, nonce, "pair", client))
+        key = signature(code, nonce, "device", client)
+        previous = access.resume_id = nonce
+        nonce = access.challenge()
+        req = remote.StreamRequest(nonce=nonce, resume=previous,
+                                   proof=signature(key, nonce, "stream", "", "", "resume", previous))
+        with self.assertRaises(remote.HTTPException):
+            req.model_copy(update={"resume": ""}).verify_claim("stream")
+        nonce = access.challenge()
+        req = req.model_copy(update={"nonce": nonce,
+            "proof": signature(key, nonce, "stream", "", "", "resume", previous)})
+        self.assertEqual(req.verify_claim("stream"), key)
+        access.session = Mock()
+        with self.assertRaises(remote.HTTPException) as busy:
+            remote.claim(req, key, "", [])
+        self.assertEqual(busy.exception.status_code, 423)
+        access.disconnect()
+        access.session = None
+        with self.assertRaises(remote.HTTPException) as ended:
+            remote.claim(req, key, "", [])
+        self.assertEqual(ended.exception.status_code, 409)
 
     def test_stream_requires_signed_session_and_rejects_damaged_or_repeated_input(self):
         from app.core import remote_stream
@@ -663,6 +694,8 @@ class DesktopStreamTests(unittest.IsolatedAsyncioTestCase):
         from app.core import remote_media
         screen = remote_media.Screen()
         screen.handle = Mock()
+        handle = screen.handle
+        self.enterContext(patch.object(remote_media, "interactive_desktop", return_value=True))
         screen.handle.grab.return_value = np.zeros((8, 8, 4), np.uint8)
         self.enterContext(patch.object(remote_media, "desktop_size", return_value=(8, 8)))
         self.enterContext(patch.object(remote_media.time, "sleep"))
@@ -673,7 +706,83 @@ class DesktopStreamTests(unittest.IsolatedAsyncioTestCase):
         user.GetForegroundWindow.return_value = 0
         with self.assertRaises(RuntimeError):
             screen.read((8, 8), 8)
-        screen.handle.grab.assert_called_once()
+        handle.grab.assert_called_once()
+        handle.close.assert_called_once()
+        self.assertIsNone(screen.handle)
+
+    async def test_unavailable_desktop_releases_drag_and_requires_new_frame(self):
+        import asyncio
+        import json
+        import numpy as np
+        from av import VideoFrame
+        from app.core import remote_media, remote_stream
+        self.enterContext(patch.object(remote_media.access, "valid", return_value=True))
+        session = self.make_session()
+        session.heartbeat = time.monotonic()
+        stream = session.stream = remote_stream.DesktopStream(session)
+        image = VideoFrame.from_ndarray(np.zeros((100, 100, 3), dtype=np.uint8), format="bgr24")
+        session.screen.read = Mock(side_effect=[image, remote_media.DesktopUnavailable(), image])
+        async def packet():
+            encrypted = await stream.frame()
+            meta, payload = stream.video.decrypt(encrypted[:12], encrypted[12:], None).split(b"\n", 1)
+            return json.loads(meta), payload
+        first, _ = await packet()
+        stream.heartbeat(dict(op="alive", tick=first["tick"], frame=1, reuse=True, partial=True))
+        down = dict(op="down", seq=1, gesture=1, x=.2, y=.5, tick=first["tick"])
+        session.receive(down, False)
+        blocked, empty = await packet()
+        self.assertTrue(blocked["unavailable"])
+        self.assertFalse(empty or session.closed.is_set() or session.pointer.held)
+        self.assertTrue(session.text_stop.is_set())
+        stream.heartbeat(dict(op="alive", tick=blocked["tick"], frame=2, reuse=True, partial=True))
+        click = dict(down, seq=2, gesture=2, tick=blocked["tick"])
+        session.receive(click, False)
+        stream._pacing = 0
+        restored, jpeg = await packet()
+        self.assertTrue(jpeg)
+        self.assertNotIn("patch", restored)
+        self.assertNotIn("unavailable", restored)
+        session.receive(click, False)
+        session.pointer.engine.mouse_down.assert_called_once()
+        await asyncio.sleep(.005)
+        tick = session.sample()["tick"]
+        session.receive(dict(op="alive", tick=tick), False)
+        session.receive(dict(click, tick=tick), False)
+        self.assertEqual(session.pointer.engine.mouse_down.call_count, 2)
+        session.end()
+
+    async def test_clipboard_is_opt_in_bounded_and_delivered_once(self):
+        from app.core import remote_media
+        self.enterContext(patch.object(remote_media.access, "valid", return_value=True))
+        self.enterContext(patch.object(remote_media, "interactive_desktop", return_value=True))
+        user = self.enterContext(patch.object(remote_media, "user32"))
+        user.GetClipboardSequenceNumber.return_value = 7
+        read = self.enterContext(patch.object(remote_media, "get_clipboard_text", return_value="示例"))
+        session = self.make_session()
+        session.heartbeat = time.monotonic()
+        request = dict(op="clipboard", seq=1, version=7, tick=session.sample()["tick"])
+        session.receive(request, False)
+        read.assert_not_called()
+        self.assertNotIn("clipboard_version", session.sample())
+        session.clipboard = True
+        self.assertEqual(session.sample()["clipboard_version"], 7)
+        session.receive(request, False)
+        await session.clipboard_task
+        self.assertEqual(session.sample()["clipboard_result"]["text"], "示例")
+        self.assertNotIn("clipboard_result", session.sample())
+        session.receive(request, False)
+        read.assert_called_once()
+        read.return_value = "字"*4096
+        session.receive(dict(request, seq=2), False)
+        await session.clipboard_task
+        self.assertEqual(session.sample()["clipboard_result"], {"seq": 2, "status": "large"})
+        session.receive(dict(request, seq=3), False)
+        session.set_unavailable(True)
+        await session.clipboard_task
+        self.assertNotIn("clipboard_result", session.sample())
+        session.receive(dict(request, seq=4), False)
+        self.assertIsNone(session.clipboard_task)
+        session.end()
 
     async def test_close_while_pacing_never_starts_another_capture(self):
         import asyncio

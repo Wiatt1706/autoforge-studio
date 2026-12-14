@@ -55,7 +55,10 @@ def check():
             if path.is_file():
                 sample = cv2.imdecode(np.frombuffer(path.read_bytes(),dtype=np.uint8),cv2.IMREAD_COLOR)
         show_tiles=False
+        screen_blocked=False
         def capture(_size, _limit):
+            if screen_blocked:
+                raise media.DesktopUnavailable()
             if sample is not None:
                 return VideoFrame.from_ndarray(sample,format="bgr24")
             frame = np.zeros((360, 640, 3), dtype=np.uint8)
@@ -67,6 +70,10 @@ def check():
             return VideoFrame.from_ndarray(frame, format="bgr24")
         stack.enter_context(patch.object(media.Screen, "read", side_effect=capture))
         stack.enter_context(patch.object(media, "desktop_size", return_value=(640,360)))
+        stack.enter_context(patch.object(media, "interactive_desktop", return_value=True))
+        system=stack.enter_context(patch.object(media, "user32"))
+        system.GetClipboardSequenceNumber.return_value=12
+        copied=stack.enter_context(patch.object(media, "get_clipboard_text", return_value="电脑文字 A"))
         host_cursor=[320,180]
         def move_to(x,y):
             host_cursor[:]=[x,y]
@@ -141,6 +148,13 @@ def check():
         page.on("request",record_request)
         page.add_init_script("localStorage.setItem('autoforge_mobile_pin','123456')")
         page.add_init_script("""{
+            window.copies=[]
+            Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{
+                if(window.denyWrite)throw Error('gesture required')
+                window.copies.push(text)
+            }}})
+        }""")
+        page.add_init_script("""{
           const create = RTCPeerConnection.prototype.createDataChannel
           RTCPeerConnection.prototype.createDataChannel=function(...args) {
             window.testPeer=this
@@ -169,10 +183,13 @@ def check():
                     break
                 page.wait_for_timeout(100)
             assert not remote.access.busy and not runner._remote_end
-        page.route("**/runs/mobile?view=approvals",lambda route:route.abort(),times=1)
+        page.route("**/runs/mobile?view=monitor",lambda route:route.abort(),times=1)
         page.goto(base+"/mobile")
+        page.get_by_text("在线",exact=True).wait_for()
+        page.get_by_text("127.0.0.1",exact=True).click()
         def grant(action,keyboard=True):
-            response=page.request.post(base+"/api/remote/local",data={"action":action,"keyboard":keyboard,"shortcuts":keyboard},
+            response=page.request.post(base+"/api/remote/local",data={"action":action,"keyboard":keyboard,"shortcuts":keyboard,
+                                       "clipboard":keyboard},
                                        headers={"X-Runfold-Local":"studio","Origin":base})
             assert response.ok, response.text()
             return response.json()
@@ -181,7 +198,7 @@ def check():
             if os.getenv("RUNFOLD_TEST_PREVIEW"):
                 page.screenshot(path=str(Path(os.environ["RUNFOLD_TEST_PREVIEW"])/(name+".png")))
         page.get_by_text("远程桌面",exact=True).wait_for()
-        page.locator(".rf-link-warning").get_by_text("暂未连上电脑",exact=False).wait_for()
+        page.locator(".rf-link-warning").get_by_text("正在恢复连接",exact=False).wait_for()
         click("重试")
         page.get_by_text("电脑在线",exact=False).first.wait_for()
         page.wait_for_timeout(250)
@@ -204,7 +221,7 @@ def check():
                 workflows:[]
               }))}) : fetch0(url,init)
         }""")
-        click("工作站")
+        click("工作流")
         page.wait_for_function("!!window.releaseOld")
         with page.expect_response("**/runs/mobile?view=approvals"):
             click("协助")
@@ -218,7 +235,8 @@ def check():
         click("下一页")
         page.get_by_text("批次 2",exact=True).wait_for()
         assert "pool_page=2" in snapshots[-1]
-        click("工作站")
+        click("返回列表")
+        click("工作流")
         # Delay only the write acknowledgment. The desktop must receive
         # one run request even if the user taps again before confirmation.
         page.evaluate("""() => {
@@ -271,9 +289,10 @@ def check():
         page.route("**/api/remote/device",lambda route:route.abort(),times=2)
         page.get_by_text("远程桌面",exact=True).first.click()
         page.get_by_text("暂时无法获取电脑状态",exact=True).wait_for()
-        with page.expect_response("**/api/remote/device"):
-            click("重新检测")
+        # A temporary gateway failure should heal without another tap.
+        page.get_by_role("button",name="重新检测").wait_for()
         page.get_by_text("暂时无法获取电脑状态",exact=True).wait_for(state="hidden")
+        page.get_by_role("button",name="扫码填入").wait_for()
         preview('connect')
         page.set_viewport_size({"width":844,"height":390})
         preview('connect-wide')
@@ -300,6 +319,43 @@ def check():
         if page.evaluate("document.fullscreenEnabled"):
             page.wait_for_function("document.fullscreenElement===document.querySelector('.rf-remote')")
         assert page.locator(".rf-remote-picture").bounding_box()["height"]>=843
+        def lock_and_restore():
+            nonlocal screen_blocked
+            session=remote.access.session
+            before=session.heartbeat
+            screen_blocked=True
+            page.get_by_text("电脑已锁屏或桌面暂不可用").wait_for()
+            assert not page.locator(".rf-remote-auth,.rf-remote-pad").count()
+            page.wait_for_timeout(1250)
+            assert session.heartbeat>before and session.unavailable and not session.closed.is_set()
+            if not session.stream:
+                page.context.set_offline(True)
+                page.wait_for_timeout(350)
+                assert page.locator('.rf-remote-wait[data-private=true]').is_visible()
+                page.context.set_offline(False)
+                page.wait_for_timeout(750)
+            screen_blocked=False
+            page.locator(".rf-remote-pad").wait_for()
+            assert remote.access.session is session and not session.unavailable
+        lock_and_restore()
+        assert not copied.called
+        click("更多")
+        click("同步剪贴板")
+        page.wait_for_timeout(450)
+        assert not copied.called, "enabling sync must not read the current clipboard"
+        system.GetClipboardSequenceNumber.return_value=13
+        page.wait_for_function("window.copies.length===1")
+        assert page.evaluate("copies[0]")=="电脑文字 A"
+        click("更多")
+        click("同步剪贴板")
+        page.evaluate("window.denyWrite=true")
+        click("更多")
+        click("复制到手机")
+        page.get_by_text("点此写入手机剪贴板").wait_for()
+        page.evaluate("window.denyWrite=false")
+        click("点此写入手机剪贴板")
+        assert page.evaluate("copies.length") == 2
+        print("RTC lock, heartbeat, clipboard opt-in and gesture fallback passed")
         click("更多")
         click("适应屏幕")
         # Use the browser's multi-touch input path with a mocked host mouse.
@@ -604,6 +660,8 @@ def check():
         print("Floating mouse motion, zoom, pan, local ownership, touch buttons and fullscreen passed")
         grant("disconnect")
         wait_closed()
+        page.get_by_role("button",name="重新连接",exact=True).wait_for()
+        assert not remote.access.busy
         fake.reset_mock()
         job=ActiveRunHandle("pause", "wf", "运行中的流程")
         runner._active_runs["pause"]=job
@@ -824,10 +882,29 @@ def check():
         page.mouse.up()
         assert fake.mouse_up.call_count==4
         page.context.set_offline(False)
-        page.get_by_role("button",name="重新连接",exact=True).wait_for()
-        page.wait_for_timeout(500)
-        assert not remote.access.busy and fake.mouse_down.call_count==4
-        connect("重新连接")
+        pad.wait_for(timeout=16000)
+        assert remote.access.busy and fake.mouse_down.call_count==4
+        assert remote.access.session is not pc
+        view=picture.evaluate("el=>el.style.transform")
+        page.evaluate("""() => {
+          window.oldStage=document.querySelector('.rf-remote-stage')
+          Object.defineProperty(document,'hidden',{configurable:true,value:true})
+          document.dispatchEvent(new Event('visibilitychange'))
+          window.dispatchEvent(new Event('pagehide'))
+        }""")
+        wait_closed()
+        assert not page.locator(".rf-remote-auth").count()
+        page.route("**/api/remote/challenge",lambda route:route.abort(),times=2)
+        page.evaluate("""() => {
+          delete document.hidden
+          document.dispatchEvent(new Event('visibilitychange'))
+          window.dispatchEvent(new Event('pageshow'))
+        }""")
+        pad.wait_for(timeout=16000)
+        assert picture.evaluate("el=>el.style.transform")==view
+        assert page.evaluate("window.oldStage===document.querySelector('.rf-remote-stage')")
+        assert fake.mouse_down.call_count==4 and fake.mouse_up.call_count==4
+        print("Long offline and background return resumed the same viewport without replaying input")
         click("精细拖动")
         page.locator(".rf-remote-pad").hover()
         page.mouse.down()
@@ -877,6 +954,9 @@ def check():
         click("键盘")
         page.get_by_text("电脑未授权键盘输入",exact=False).wait_for()
         assert not page.get_by_label("电脑输入",exact=True).count()
+        click("更多")
+        click("复制到手机")
+        page.get_by_text("读取电脑剪贴板",exact=False).wait_for()
         page.get_by_role("button",name="交还并复查",exact=True).wait_for()
         assert not runner.request_recheck("run","ticket",False)
         click("交还并复查")
@@ -929,8 +1009,8 @@ def check():
         page.locator(".rf-scan-window[data-active=true]").wait_for()
         preview("scanner-open")
         try:
-            with page.expect_navigation(timeout=16000):
-                page.evaluate("src=>window.drawCode(src)",camera)
+            page.evaluate("src=>window.drawCode(src)",camera)
+            page.get_by_text("已绑定并连接至「Demo」",exact=True).wait_for(timeout=16000)
         except Exception:
             print("Scanner active:", page.locator(".rf-scan-window").count(), "pair attempts:", len(calls), errors)
             raise
@@ -961,7 +1041,14 @@ def check():
         page.on("websocket",measure)
         for use_socket in (True,False):
             page.evaluate("""blocked => {
-                window.RTCPeerConnection=undefined
+                window.RTCPeerConnection=blocked?undefined:class {constructor(){throw Error('RTC unavailable')}}
+                window.Capacitor={platform:'android',Plugins:{
+                  Clipboard:{write:async ({string})=>window.copies.push(string)},
+                  App:{addListener(name,fn){
+                    if(name==='appStateChange')window.appState=fn
+                    return {remove(){window.appState=null}}
+                  }}
+                }}
                 if(blocked){
                     const Native=window.WebSocket
                     window.WebSocket=class extends Native{
@@ -983,6 +1070,13 @@ def check():
             assert stream._pipeline == use_socket
             assert stream._atlas
             assert stream.ack>=2 and bool(stream.received)==use_socket,(stream.received,stream.ack)
+            lock_and_restore()
+            copied.return_value="复制到手机 "+str(use_socket)
+            page.evaluate("window.denyWrite=true")
+            click("更多")
+            click("复制到手机")
+            page.wait_for_function("text=>window.copies.at(-1)===text",arg=copied.return_value)
+            page.evaluate("window.denyWrite=false")
             if sample is None:
                 show_tiles=True
                 page.wait_for_function("""()=>{
@@ -1051,10 +1145,27 @@ def check():
                 assert stream.ack>prior, "slow but confirmed frames should still advance"
                 frame_delay = 0
                 print("HTTP: automatic downshift, click and text with 230 ms added frame delay passed")
-            click("更多")
-            click("断开连接")
+            # Native-only suspend/resume, plus an initially locked desktop.
+            page.evaluate("window.appState({isActive:false})")
+            wait_closed()
+            screen_blocked=True
+            page.evaluate("window.appState({isActive:true})")
+            page.get_by_text("电脑已锁屏或桌面暂不可用").wait_for()
+            assert remote.access.session is not stream.session
+            if use_socket:
+                screen_blocked=False
+                pad.wait_for()
+                click("更多")
+                click("断开连接")
+            else:
+                page.evaluate("window.appState({isActive:false})")
+                wait_closed()
+                screen_blocked=False
+                click("断开连接")
             wait_closed()
             page.get_by_role("dialog",name="远程桌面").wait_for(state="hidden")
+            page.wait_for_function("!window.appState")
+            page.evaluate("delete window.Capacitor")
         print("One-scan pairing, lost response recovery and encrypted WS/HTTP control passed")
         grant("revoke")
         # Browser QR launch consumes and removes the fragment before requests.

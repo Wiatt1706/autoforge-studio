@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { ChevronUp, Crosshair, MonitorSmartphone, PhoneOff, ScanLine, ShieldCheck, X } from 'lucide-react'
+import { ChevronUp, ClipboardCopy, Crosshair, LoaderCircle, LockKeyhole, MonitorSmartphone, PhoneOff, RefreshCw, ScanLine, ShieldCheck, X } from 'lucide-react'
 import { DesktopDock, TouchLock } from './DesktopDock'
 import { DesktopKeyboard } from './DesktopKeyboard'
 import { DesktopMouse, PointerArrow } from './DesktopMouse'
 import { useDesktopPointer } from './useDesktopPointer'
 import { useDesktopText } from './useDesktopText'
+import { useDesktopClipboard } from './useDesktopClipboard'
+import { useDesktopForeground } from './useDesktopForeground'
 import { useDesktopDisplay } from './useDesktopDisplay'
 import { useDesktopGestures } from './useDesktopGestures'
 import { QrScannerModal } from './QrScannerModal'
@@ -14,11 +16,12 @@ import { DesktopQuality, type VideoProfile } from './desktopQuality'
 import { readDesktopQr } from '../../utils/pairing'
 import { drawTiles, type DesktopSample } from '../../api/desktopStream'
 import { t } from '../../locale'
-import { checkRun, deviceState, pairDevice, forgetDevice, requestPause, connectDesktop, type DesktopLink } from '../../api/remote'
+import { checkRun, deviceState, pairDevice, forgetDevice, requestPause, connectDesktop, transientRemoteError, type DesktopLink } from '../../api/remote'
 import type { ActiveRunInfo } from '../../types'
 import './remote.css'
 
 const center = {x:.5,y:.5}
+const retryDelays=[0,500,1200,2500,5000,8000,12000]
 export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:(raw:string)=>void;host:string; run?:ActiveRunInfo; exit:()=>void; paused:()=>void;initialCode?:string}) {
   const canvas=useRef<HTMLCanvasElement>(null)
   const [streaming,setStreaming]=useState(false)
@@ -28,6 +31,11 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
   const stage = useRef<HTMLDivElement>(null)
   const link = useRef<DesktopLink>()
   const request = useRef<AbortController>()
+  const resumeId=useRef('')
+  const attempts=useRef(0)
+  const hadPicture=useRef(false)
+  const unavailable=useRef(false)
+  const preferStream=useRef(false)
   const seq = useRef(0), gesture = useRef(0), tick = useRef(0), frame = useRef(0)
   const tickAt=useRef(0)
   const freshness=useRef({frame:550,tick:550})
@@ -55,9 +63,13 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
   const [stageLabel,setStageLabel]=useState('')
   const [online,setOnline]=useState(navigator.onLine)
   const [probe,setProbe]=useState(0)
+  const probeRetries=useRef(0)
   const [probeFailed,setProbeFailed]=useState(false)
   const [interrupted,setInterrupted]=useState(false)
-  const [state,setState] = useState<'idle'|'connecting'|'live'|'stale'|'ending'>('idle')
+  const [state,setState] = useState<'idle'|'connecting'|'live'|'stale'|'waiting'|'recovering'|'resuming'|'ending'>('idle')
+  const recovering=state==='recovering'||state==='resuming'
+  const waiting=state==='waiting'
+  const pausedView=recovering||waiting
   const [error,setError] = useState('')
   const [code,setCode] = useState(initialCode||'')
   const [scanning,setScanning]=useState(false)
@@ -67,15 +79,32 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
   const binding = device?.known ? device.binding : ''
   const [relayOnly,setRelayOnly] = useState(false)
   const needsPause = !!run && !run.assistance
+  const {foreground,active:foregroundRef}=useDesktopForeground(()=>{
+    if(request.current)fail('手机已切到后台，请返回后重新连接',true)
+  })
   useEffect(()=>{
-    if(state!=='idle'||!online||document.hidden) return
+    if(foreground)setOnline(navigator.onLine)
+  },[foreground])
+  useEffect(()=>{
+    if(state!=='idle'||!online||!foreground) return
     const ctrl=new AbortController()
     setProbeFailed(false)
     // Enter during the tap on the desktop card, before waiting for the PC.
-    if(quick.current)queueMicrotask(()=>{if(!ctrl.signal.aborted)void display.enter()})
-    const timer=setTimeout(()=>{ctrl.abort();quick.current=false;display.leave();setProbeFailed(true)},12000)
+    if(quick.current&&!probeRetries.current)queueMicrotask(()=>{if(!ctrl.signal.aborted)void display.enter()})
+    let retry:number
+    function failed(transient:boolean){
+      setProbeFailed(true)
+      if(quick.current&&transient&&probeRetries.current<2){
+        retry=window.setTimeout(()=>setProbe(n=>n+1),1500*2**probeRetries.current)
+        probeRetries.current++
+      }else{
+        quick.current=false
+        display.leave()
+      }
+    }
+    const timer=setTimeout(()=>{ctrl.abort();failed(true)},12000)
     deviceState(ctrl.signal).then(d=>{
-      if (!ctrl.signal.aborted) {
+      if (!ctrl.signal.aborted&&foregroundRef.current) {
         setDevice(d)
         if(!d.known)setInterrupted(false)
         if(!d.turn)setRelayOnly(false)
@@ -85,10 +114,20 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
           else display.leave()
         }
       }
-    }).catch(()=>{if(!ctrl.signal.aborted){quick.current=false;display.leave();setProbeFailed(true)}})
+    }).catch(e=>{if(!ctrl.signal.aborted)failed(transientRemoteError(e))})
       .finally(()=>clearTimeout(timer))
-    return ()=>{clearTimeout(timer);ctrl.abort()}
-  },[state,online,probe])
+    return ()=>{clearTimeout(timer);clearTimeout(retry);ctrl.abort()}
+  },[state,online,probe,foreground])
+  useEffect(()=>{
+    if(state!=='recovering'||!online||!foreground)return
+    const timer=window.setTimeout(()=>{
+      if(resumeId.current&&foregroundRef.current&&!request.current&&navigator.onLine){
+        attempts.current++
+        void join(false,true,true)
+      }
+    },retryDelays[attempts.current])
+    return ()=>clearTimeout(timer)
+  },[state,online,foreground])
   const [scale,setZoom] = useState<number|null>(1)
   const [pan,setPan] = useState(center)
   const [shortcuts,setShortcuts]=useState(false)
@@ -104,8 +143,9 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
     if(bytes>0)setUsage(bytes<1000000?Math.ceil(bytes/1000)+' KB':(bytes/1000000).toFixed(1)+' MB')
   }
   const live = state === 'live'
-  const visible = live || state === 'stale'
+  const visible = live || state === 'stale' || recovering || waiting
   const text=useDesktopText((op,extra)=>send(op,extra)?seq.current:0)
+  const clipboard=useDesktopClipboard(version=>send('clipboard',{version})?seq.current:0,display.explain)
   const cover=size.width&&size.height
     ? Math.min(5,Math.max(1,size.viewWidth/size.width,size.viewHeight/size.height)):1
   const zoom=scale??cover
@@ -122,7 +162,7 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
   const pointer=useDesktopPointer({...size,origin,zoom,dock:!collapsed&&!typing&&!resting,assist:!!run,mouse:showMouse})
   const {point,cursor,move}=pointer
   const gestures=useDesktopGestures({
-    middleClick,assist:!!run,canView:visible&&!locked&&!resting,togglePrecision:()=>setDrag(v=>!v),
+    middleClick,assist:!!run,canView:visible&&!waiting&&!recovering&&!locked&&!resting,togglePrecision:()=>setDrag(v=>!v),
     live:enabled&&!resting,aimOnly:showMouse,zoom,pan:origin,pinCursor:showMouse&&!pointer.outside,precision:drag,...size,point:()=>point.current,fresh,move,send,
     press(right=false){gesture.current++;return send('down',{right})},
     view(z,p){if(z!==zoom)setZoom(z);setPan(p)},
@@ -130,13 +170,13 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
   const {handlers,cancel,holding,isPinching}=gestures
 
   useEffect(()=>{
-    if(!live||typing||menu||locked){setResting(false);return}
+    if(!live||typing||menu||locked||clipboard.retry){setResting(false);return}
     activity()
     const timer=window.setInterval(()=>{
       if(!gestures.busy() && performance.now()-lastTouch.current>=5000)setResting(true)
     },250)
     return ()=>clearInterval(timer)
-  },[live,typing,menu,locked])
+  },[live,typing,menu,locked,clipboard.retry])
 
   function chooseMode(next:typeof mode){
     const value=next
@@ -166,16 +206,21 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
     if(!visible)setTyping(false)
   },[visible])
 
+  function markStale(){
+    // A second interruption must not uncover the pre-lock desktop.
+    setState(current=>current==='waiting'?'waiting':'stale')
+  }
   function fresh(){
     const now=performance.now()
-    return navigator.onLine && !document.hidden && !offlineAt.current && !!frame.current && !!tickAt.current &&
+    return foregroundRef.current && navigator.onLine && !document.hidden && !unavailable.current && !offlineAt.current && !!frame.current && !!tickAt.current &&
       now-frame.current<=freshness.current.frame && now-tickAt.current<=freshness.current.tick
   }
   function send(op:string, extra:object={}) {
     const motion=op==='move'||op==='hover'
     const current=link.current
     const cancelOp=op==='cancel'||op==='cancel_text'
-    if(!current || !tick.current || (!cancelOp && !fresh()))return false
+    const waitingHeartbeat=op==='alive'&&unavailable.current&&foregroundRef.current&&!document.hidden&&navigator.onLine
+    if(!current || !tick.current || (!cancelOp && !waitingHeartbeat && !fresh()))return false
     if(!cancelOp&&op!=='alive'&&(pcBusy.current||text.busy()))return false
     const data={op,seq:++seq.current,gesture:gesture.current,tick:tick.current,...point.current,...extra}
     try {
@@ -188,33 +233,53 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
       }
       return true
     } catch {
-      if(!cancelOp)fail('连接中断，已停止操作。请重新连接。')
+      if(!cancelOp)fail('连接中断，已停止操作。请重新连接。',true)
       return false
     }
   }
-  function detach() {
+  function detach(keepView=false) {
     cancel()
     text.disconnect()
+    clipboard.pause(!keepView)
     pcBusy.current=false
     setLocalBusy(false)
-    display.leave()
+    if(!keepView){
+      resumeId.current=''
+      hadPicture.current=false
+      display.leave()
+    }
     const prev=link.current
     link.current=undefined
     request.current?.abort()
     request.current=undefined
-    if(video.current) video.current.srcObject=null
-    if(canvas.current)canvas.current.width=0
+    const el=video.current, target=canvas.current
+    if(target){
+      if(!keepView||!foregroundRef.current||unavailable.current)target.width=0
+      else if(prev?.kind==='rtc'&&el&&el.readyState>=2){
+        // Freeze one local frame only for foreground network recovery.
+        target.width=el.videoWidth
+        target.height=el.videoHeight
+        target.getContext('2d',{alpha:false})?.drawImage(el,0,0)
+        setStreaming(true)
+      }
+    }
+    if(el)el.srcObject=null
+    unavailable.current=false
     offlineAt.current=0
     tick.current=0
     tickAt.current=0
     frame.current=0
     return prev?.close()
   }
-  function fail(message:string) {
+  function fail(message:string,recover=false) {
     if(link.current)setInterrupted(true)
-    void detach()
+    const retry=recover&&!!resumeId.current&&attempts.current<retryDelays.length
+    if(retry&&(link.current?.kind==='stream'||!hadPicture.current))preferStream.current=true
+    void detach(retry)
     setTyping(false)
-    setState('idle')
+    setMenu(false)
+    setResting(false)
+    setState(retry?'recovering':'idle')
     setError(message)
   }
   function resize() {
@@ -253,32 +318,26 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
   useEffect(()=>{
     const obs=new ResizeObserver(()=>{if(!isPinching())cancel();resize()})
     obs.observe(stage.current!)
-    function leave(){if(request.current)fail('手机已切到后台，远程连接已结束')}
-    function hide(){if(document.hidden)leave();else setProbe(n=>n+1)}
     function lost(){
       setOnline(false)
-      quick.current=false
       if(!request.current)return
-      if(!link.current||!tick.current){fail('网络已断开，请在恢复后重新连接');return}
+      if(!link.current||!tick.current){fail('网络已断开，请在恢复后重新连接',true);return}
       gestures.suspend()
       text.setRealtime(false)
+      clipboard.pause()
       if(!offlineAt.current)offlineAt.current=performance.now()
-      setState('stale')
+      markStale()
     }
     function resume(){
       if(offlineAt.current)frame.current=0
       setOnline(navigator.onLine)
       setProbe(n=>n+1)
     }
-    document.addEventListener('visibilitychange',hide)
-    window.addEventListener('pagehide',leave)
     window.addEventListener('offline',lost)
     window.addEventListener('online',resume)
     window.addEventListener('blur',cancel)
     return ()=>{
       obs.disconnect()
-      document.removeEventListener('visibilitychange',hide)
-      window.removeEventListener('pagehide',leave)
       window.removeEventListener('offline',lost)
       window.removeEventListener('online',resume)
       window.removeEventListener('blur',cancel)
@@ -286,31 +345,35 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
     }
   },[])
 
-  async function join(pairOnly=false,alreadyExpanded=false) {
-    if(request.current || !navigator.onLine || document.hidden)return
+  async function join(pairOnly=false,alreadyExpanded=false,resuming=false) {
+    if(request.current || !navigator.onLine || document.hidden || !foregroundRef.current)return
     quick.current=false
     if(!pairOnly&&!needsPause&&!alreadyExpanded)void display.enter()
-    const secret=code.replace(/\s/g,'').toUpperCase()
+    const secret=resuming?'':code.replace(/\s/g,'').toUpperCase()
     const ctrl=new AbortController()
     request.current=ctrl
     const {signal}=ctrl
-    setState('connecting')
+    setState(resuming?'resuming':'connecting')
     setStageLabel(needsPause?'正在申请暂停…':'正在验证设备…')
-    setMouse(true)
-    setLocked(false)
-    setCollapsed(false)
+    if(!resuming){
+      attempts.current=0
+      preferStream.current=false
+      setMouse(true)
+      setLocked(false)
+      setCollapsed(false)
+      setZoom(null)
+      setPan(center)
+      move(center)
+    }
     setMenu(false)
     setError('')
-    setZoom(null)
     setDrag(false)
     setTyping(false)
-    setPan(center)
-    move(center)
     setUsage('')
     setNetwork('正在测速')
     const quality=new DesktopQuality()
     let connected=false, checking=false, currentProfile:VideoProfile|undefined
-    const first=setTimeout(()=>fail('连接超时，请检查电脑是否在线或重新扫描最新地址'),35000)
+    const first=setTimeout(()=>fail('连接超时，请检查电脑是否在线或重新扫描最新地址',true),35000)
     signal.addEventListener('abort',()=>clearTimeout(first))
     try {
       if(pairOnly){
@@ -334,13 +397,14 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
       const watchdog=setInterval(()=>{
         if(!connected)return
         const now=performance.now()
+        if(unavailable.current&&!offlineAt.current&&!interruptedAt&&now-tickAt.current<1800)return
         if(holding()&&now-Math.min(frame.current,tickAt.current)>550)cancel()
         if(offlineAt.current||interruptedAt||!fresh()){
           gestures.suspend()
           text.setRealtime(false)
-          setState('stale')
-          const silence=now-(offlineAt.current||interruptedAt||Math.min(tickAt.current,frame.current))
-          if(silence>8500)fail('长时间未收到画面，已停止控制。请重新连接。')
+          markStale()
+          const silence=now-(offlineAt.current||interruptedAt||(unavailable.current?tickAt.current:Math.min(tickAt.current,frame.current)))
+          if(silence>8500)fail('长时间未收到画面，已停止控制。请重新连接。',true)
           // A closed data channel cannot recover. Give the last heartbeat
           // time to expire on the PC before claiming the signed fallback.
           else if((routeLostAt ? now-routeLostAt>1500 : silence>4300)&&navigator.onLine&&!document.hidden)fallback(true)
@@ -348,13 +412,44 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
       },100)
       signal.addEventListener('abort',()=>clearInterval(watchdog),{once:true})
       function sample(data:DesktopSample){
-        if(!navigator.onLine||document.hidden)return
+        if(signal.aborted||!foregroundRef.current||!navigator.onLine||document.hidden)return
         if(offlineAt.current){
-          if(frame.current<=offlineAt.current)return
+          if(!data.unavailable&&frame.current<=offlineAt.current)return
           offlineAt.current=0
         }
         tick.current=data.tick
         tickAt.current=performance.now()
+        if(data.unavailable){
+          if(!unavailable.current){
+            unavailable.current=true
+            frame.current=0
+            cancel()
+            text.disconnect()
+            clipboard.pause()
+            setTyping(false)
+            setResting(false)
+            setMenu(false)
+          }
+          interruptedAt=resumeAfter=0
+          if(send('alive',{idle:true,profile:'balanced'})){
+            clearTimeout(first)
+            attempts.current=0
+            connected=true
+            setCode('')
+            setState('waiting')
+          }
+          return
+        }
+        if(unavailable.current){
+          unavailable.current=false
+          // RTC video and control arrive independently. Wait for a rendered
+          // video frame after the desktop reports it can capture again.
+          if(link.current?.kind==='rtc'){
+            interruptedAt=resumeAfter=tickAt.current
+            frame.current=0
+            return
+          }
+        }
         const limit=Math.max(550,Math.min(950,data.frame_ms||550))
         freshness.current={frame:limit,tick:link.current?.kind==='stream'?limit:550}
         text.ack(data.text_ack)
@@ -374,14 +469,19 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
         setShortcuts(!!data.shortcuts)
         setMiddle(!!data.middle)
         currentProfile=data.profile
-        if(!connected){
+        if(!hadPicture.current){
+          hadPicture.current=true
           pointer.seed(data)
+          setPan(point.current)
+        }
+        if(!connected){
           clearTimeout(first)
+          attempts.current=0
           connected=true
           setCode('')
-          setPan(point.current)
           resize()
         }
+        clipboard.sample(data,pcBusy.current||holding()||text.busy())
         setState('live')
         if(holding())send('hold')
       }
@@ -394,16 +494,17 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
         text.setRealtime(false)
         // Keep the original stall deadline while the HTTPS handshake is
         // in flight. Clearing tickAt alone would measure from page load.
-        if(connected&&!interruptedAt)interruptedAt=Math.min(tickAt.current,frame.current)
+        if(connected&&!interruptedAt)interruptedAt=unavailable.current?tickAt.current:Math.min(tickAt.current,frame.current)
         cancel()
         tickAt.current=0
-        if(connected)setState('stale')
-        void upgrade().catch(e=>{if(!signal.aborted)fail(e.message||'兼容通道连接失败')})
+        if(connected)markStale()
+        void upgrade().catch(e=>{if(!signal.aborted)fail(e.message||'兼容通道连接失败',transientRemoteError(e))})
         return true
       }
       await connectDesktop(secret,run,signal,current=>{
+        if(signal.aborted)return
         link.current=current
-        if(current.kind==='rtc')setStreaming(false)
+        resumeId.current=current.resumeId
         const el=video.current!
         if(current.kind==='stream'){
           setStageLabel('正在连接加密兼容通道…')
@@ -431,6 +532,10 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
                 el.srcObject=null
               }
             }
+            if(data.unavailable){
+              sample(data)
+              return
+            }
             frame.current=performance.now()
             if(!lastReport||frame.current-lastReport>=750){
               lastReport=frame.current
@@ -438,7 +543,7 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
               showUsage(quality.bytes+bytes)
             }
             sample(data)
-          },fail)
+          },(message,recover)=>{if(!signal.aborted&&link.current===current)fail(message,recover)})
           return
         }
         setStageLabel(relayOnly?'正在连接视频中继…':'正在建立视频连接…')
@@ -450,14 +555,14 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
           if(!active())return
           if(!connected&&fallback())return
           if(!connected||!current.fallback){
-            fail('视频连接已中断，请检查网络后重新连接')
+            fail('视频连接已中断，请检查网络后重新连接',true)
             return
           }
           routeLostAt=performance.now()
           if(!interruptedAt)interruptedAt=routeLostAt
           tickAt.current=0
           cancel()
-          setState('stale')
+          markStale()
         }
         pc.ontrack=({track,receiver})=>{
           if(!active())return
@@ -468,6 +573,7 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
           void el.play().catch(()=>{if(active()&&!fallback())fail('无法播放桌面画面，请检查浏览器权限')})
           const rendered=()=>{
             if(!active())return
+            if(!frame.current)setStreaming(false)
             frame.current=performance.now()
             frameId=el.requestVideoFrameCallback(rendered)
           }
@@ -481,7 +587,7 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
             tickAt.current=0
             resumeAfter=0
             if(!interruptedAt)interruptedAt=performance.now()
-            setState('stale')
+            markStale()
           }else if(pc.connectionState==='connected' && interruptedAt){
             resumeAfter=performance.now()
           }else if(['failed','closed'].includes(pc.connectionState)){
@@ -493,13 +599,14 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
           if(!active()||pc.connectionState==='disconnected')return
           if(interruptedAt && (pc.connectionState!=='connected'||!resumeAfter))return
           if(!frameId && el.currentTime!==lastTime && el.readyState>=2){
+            if(!frame.current)setStreaming(false)
             lastTime=el.currentTime
             frame.current=performance.now()
           }
           sample(JSON.parse(event.data))
         }
         const monitor=setInterval(async()=>{
-          if(!connected || !active() || checking || preferences.current.resting) return
+          if(!connected || unavailable.current || !active() || checking || preferences.current.resting) return
           checking=true
           const stats=await pc.getStats().catch(()=>null)
           checking=false
@@ -511,13 +618,13 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
           clearInterval(monitor)
           if(frameId)el.cancelVideoFrameCallback(frameId)
         })
-      },relayOnly)
+      },relayOnly,resuming?resumeId.current:'',preferStream.current)
       if(link.current?.kind==='rtc'&&link.current.fallback&&!signal.aborted){
         const timer=setTimeout(fallback,5500)
         signal.addEventListener('abort',()=>clearTimeout(timer),{once:true})
       }
     } catch(e:any) {
-      if(!signal.aborted) fail(e.message||'无法连接电脑')
+      if(!signal.aborted)fail(e.message||'无法连接电脑',transientRemoteError(e))
     }
   }
 
@@ -553,14 +660,19 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
           <video autoPlay playsInline muted ref={video} onResize={resize} hidden={streaming}/>
           <canvas ref={canvas} hidden={!streaming}/>
         </div>
-        <div ref={cursor} className="rf-remote-cursor" hidden={pointer.outside}>
+        <div ref={cursor} className="rf-remote-cursor" hidden={pointer.outside||pausedView}>
           <PointerArrow/>
-          {visible&&showMouse&&!resting&&<DesktopMouse gestures={gestures} enabled={enabled} middle={middle} precision={drag}/>}
+          {visible&&!pausedView&&showMouse&&!resting&&<DesktopMouse gestures={gestures} enabled={enabled} middle={middle} precision={drag}/>}
         </div>
         {enabled&&showMouse&&!resting&&pointer.outside&&<button className="rf-find-mouse"
           onPointerDown={e=>e.stopPropagation()} onClick={()=>{cancel();setPan(point.current)}}>
           <Crosshair size={16}/>回到指针</button>}
-        {state==='stale' ? <div role="alert" className="rf-stale">画面已过期，暂停输入</div>:
+        {pausedView?<div className="rf-remote-wait" data-private={waiting||!foreground} role="status">
+          {waiting?<LockKeyhole size={28}/>:<LoaderCircle className="animate-spin" size={28}/>}
+          <strong>{waiting?'电脑已锁屏或桌面暂不可用':!online?'等待网络恢复':'正在恢复连接…'}</strong>
+          <span>{waiting?'请在电脑上解锁或完成系统确认，画面将自动恢复':'已暂停输入，连接后将回到原视图'}</span>
+          <button type="button" onClick={()=>void finish(false)}><PhoneOff size={16}/>断开连接</button>
+        </div>:state==='stale' ? <div role="alert" className="rf-stale">画面已过期，暂停输入</div>:
           localBusy&&<div role="status" className="rf-stale">电脑端正在操作，稍后恢复手机控制</div>}
       </div>
       {!visible ? <form className="rf-remote-auth" onSubmit={e=>{e.preventDefault();if(ready&&state==='idle'&&!(onlyAssist&&binding))void join(onlyAssist)}}>
@@ -603,7 +715,7 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
         </div>
       </form> : null}
     </div>
-    {visible&&<>
+    {visible&&!pausedView&&<>
       {resting ? <button type="button" aria-label="轻触恢复工具" className="rf-wake"
         onClick={()=>{activity();if(pointer.outside)setPan(point.current);setResting(false)}}>
         {pointer.outside&&<span><Crosshair size={15}/>找回指针</span>}
@@ -614,14 +726,22 @@ export function RemoteDesktop({host,run,exit,paused,initialCode,onPair}:{onPair:
         collapsed ?
           <button className="rf-dock-reveal" aria-label="显示工具栏" onClick={()=>setCollapsed(false)}><ChevronUp size={20}/></button> :
           <DesktopDock usage={usage} open={menu} setOpen={setMenu} mode={mode} onMode={chooseMode} mouse={showMouse} keyboard={typing} network={network} zoom={zoom} landscape={display.landscape}
-            extra={[{name:'断开连接',icon:PhoneOff,action:()=>void finish(false)}]}
+            extra={[
+              {name:'复制到手机',icon:ClipboardCopy,disabled:!live,action:()=>clipboard.allowed?clipboard.request():
+                display.explain('请在电脑「连接手机」中开启「读取电脑剪贴板」，旧版电脑需先更新')},
+              ...(clipboard.allowed?[{name:'同步剪贴板',icon:RefreshCw,action:clipboard.toggle,selected:clipboard.sync,disabled:!live}]:[]),
+              {name:'断开连接',icon:PhoneOff,action:()=>void finish(false)},
+            ]}
             onChange={cancel} onMouse={()=>{setDrag(false);setMouse(v=>!v);display.explain(mouse?'直接触控 · 轻点画面单击':'轻点画面定位，点鼠标圆心单击')}}
             onKeyboard={()=>{if(live)toggleKeyboard()}} onFill={fillScreen}
             onZoom={gestures.zoomTo} onFit={()=>{setZoom(1);setPan(center)}}
             onRotate={()=>{fillScreen();void display.rotate()}}
             onLock={()=>{setDrag(false);setLocked(true)}}
             onCollapse={()=>{cancel();setCollapsed(true)}}/>}
-      {display.notice&&<div role="status" className="rf-tool-notice">{display.notice}</div>}
+      {live&&clipboard.retry?<div className="rf-tool-notice rf-clipboard-confirm">
+        <button type="button" onClick={()=>void clipboard.copy()}>点此写入手机剪贴板</button>
+        <button type="button" aria-label="取消复制" onClick={clipboard.clear}><X size={16}/></button>
+      </div>:display.notice&&<div role="status" className="rf-tool-notice">{display.notice}</div>}
     </>}
     {scanning && <QrScannerModal control onPaste={()=>{setScanning(false);setLegacy(true)}} onClose={()=>setScanning(false)} onDecoded={raw=>{
       setScanning(false)

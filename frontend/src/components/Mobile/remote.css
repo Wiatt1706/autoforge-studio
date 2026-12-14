@@ -24,12 +24,7 @@
   --rf-ink:#152446;--rf-muted:#60728e;--rf-accent:#345be3;
   color:var(--rf-ink);font-family:Inter,"Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif;
 }
-.companion > header {min-height:62px;padding:10px 16px 3px}
-.companion > header button.w-9 {border-radius:14px;border:1px solid #ffffffdd;background:#ffffffa8;box-shadow:0 3px 12px #3757940a}
-.companion > header button[aria-label] .font-mono {font-family:inherit}
-.companion > main > h2 {margin-top:22px;color:var(--rf-ink);font-size:16px}
-.companion > main > h2 + :is(.rf-hub-empty,.rf-request) {margin-top:10px}
-.rf-hub,.rf-hub-empty,.rf-request,.rf-auth-body {
+.rf-request,.rf-auth-body {
   border-radius:22px;border:1px solid #ffffffed;background:#ffffffdc;
   box-shadow:inset 0 1px #fff,0 7px 25px #2845780b;
 }
@@ -38,48 +33,20 @@
   font-size:12px;line-height:1.5;padding:0 14px;color:#96520d}
 .rf-link-warning button {min-height:40px;min-width:44px;font-weight:600}
 .rf-link-warning button:disabled {opacity:.55}
-.rf-hub {background:linear-gradient(120deg,#fffffff2,#e8f2ffb8),radial-gradient(ellipse at 85% 30%,#90aaff,transparent 75%);overflow:hidden}
 .rf-device-art {width:150px;filter:drop-shadow(0 8px 10px #385ec118);flex:none}
 .pair-screen > div:first-child .rf-device-art {width:130px;margin:0 auto 12px}
-.rf-desktop-entry {
-  position:relative;isolation:isolate;display:flex;align-items:flex-start;flex-direction:column;
-  width:100%;text-align:left;padding:20px;overflow:hidden;
-}
-.rf-desktop-entry:before {content:'';position:absolute;inset:-28% -32% -12% 44%;z-index:-2;transform:rotate(-24deg);
-  background:linear-gradient(136deg,#fff9,transparent 38%,#fff9 62%,transparent 63%);border-radius:50%;border:1px solid #fff7}
-.rf-desktop-entry .rf-device-art {position:absolute;z-index:-1;right:1%;top:49%;transform:translateY(-50%);width:46%;max-width:214px}
-.rf-hub-kicker {font-size:11px;font-weight:600;letter-spacing:.08em;color:#526c9d}
-.rf-desktop-entry>strong {font-size:clamp(21px,6.3vw,26px);color:#12244b;line-height:1.3;margin-top:5px;letter-spacing:-.03em}
-.rf-hub-detail {color:#64728d;font-size:12px;line-height:1.5;margin-top:5px;max-width:60%}
-.rf-hub-action,.rf-connect-btn {
+.rf-connect-btn {
   display:flex;align-items:center;justify-content:center;gap:10px;color:white;
   background:linear-gradient(175deg,#4774f6,#2d50d9);box-shadow:0 4px 10px #3157d826,inset 0 1px 0 #ffffff2b;
   min-height:44px;font-weight:600;font-size:14px;border-radius:14px;
 }
-.rf-hub-action {margin-top:18px;padding:0 17px}
-.rf-desktop-entry:active .rf-hub-action,.rf-connect-btn:active {background:#2448c7}
-.rf-counters {display:grid;grid-template-columns:repeat(3,1fr);background:#ffffffce;border-radius:15px;margin:0 10px 10px;padding:11px 0}
-.rf-counters button {display:grid;gap:2px;line-height:1.4;color:var(--rf-muted);font-size:11.5px;min-height:44px}
-.rf-counters strong {color:var(--rf-ink);font-size:19px;font-weight:650;font-variant-numeric:tabular-nums}
-.rf-counters button+button {border-left:1px solid #e5ecf6}
-.rf-hub-empty {display:flex;align-items:center;gap:13px;width:100%;padding:19px 16px;text-align:left;color:var(--rf-ink);border-radius:18px}
-.rf-hub-empty>div {flex:1}
-.rf-hub-empty>span {display:grid;place-items:center;color:#4565c6;background:#edf2ff;border-radius:14px;width:43px;height:43px;flex-shrink:0}
-.rf-hub-empty>span[data-online=true] {color:#0c9567;background:#e6f8f0}
-.rf-hub-empty>svg {color:#91a0b9}
-.rf-hub-empty strong,.rf-request h3 {font-size:15px;font-weight:600}
-.rf-hub-empty p,.rf-request p,.rf-auth-body>p:not([role]) {font-size:12px;color:var(--rf-muted);line-height:1.6;margin-top:3px}
+.rf-connect-btn:active {background:#2448c7}
+.rf-request h3 {font-size:15px;font-weight:600}
+.rf-request p,.rf-auth-body>p:not([role]) {font-size:12px;color:var(--rf-muted);line-height:1.6;margin-top:3px}
 .rf-request {padding:17px;border-radius:18px}
 .rf-request-tag {display:flex;gap:6px;align-items:center;color:#ae5b13;font-size:12px;font-weight:600;margin-bottom:9px}
 .rf-request>div:last-child {margin-top:14px;gap:6px}
 .rf-request>div:last-child>button {min-height:44px;padding:7px 11px;border-radius:12px;flex:auto}
-.companion > main>.rf-quick-actions {display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:10px}
-.rf-quick-actions button {display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:15px 4px;min-width:0;
-  background:#ffffffc9;border:1px solid #fff;box-shadow:0 5px 18px #28457809;border-radius:17px;font-weight:550;font-size:13px}
-.rf-quick-actions button:active,.rf-hub-empty:active {background:#f2f6ff}
-.rf-quick-actions span {display:grid;place-items:center;width:36px;height:36px;border-radius:12px;background:#e7eeff;color:#3861d8}
-.rf-quick-actions button:nth-child(2) span {background:#edeaff;color:#7356cc}
-.rf-quick-actions button:nth-child(3) span {background:#fff2df;color:#b86610}
 .companion .rf-remote {background:radial-gradient(ellipse at top,#dceaff,#f4f7fc 60%);color:var(--rf-ink)}
 .rf-remote-head {background:transparent;padding-inline:18px 10px;gap:10px}
 .rf-remote-head>svg {color:var(--rf-accent)}
@@ -102,13 +69,6 @@
 .rf-auth-body .rf-connect-btn {width:100%;min-height:47px}
 .rf-auth-body>p.rf-bound {display:flex;align-items:center;justify-content:center;gap:7px;color:#087a5d;background:#e8f8f1;margin:0 0 14px;padding:12px;border-radius:12px}
 @media (max-width:370px) {
-  .companion > header {padding-inline:10px;gap:4px}
-  .companion > header>div {gap:4px}
-  .companion > header button.w-9 {width:36px}
-  .companion > main {padding-inline:11px}
-  .rf-desktop-entry {padding:16px}
-  .rf-hub-detail {font-size:11.5px}
-  .rf-hub-empty {gap:10px;padding:16px 12px}
   .rf-remote-head {padding-inline:9px 6px;gap:5px}
   .rf-remote-head>svg {display:none}
   .rf-auth-body {padding-inline:14px}
@@ -123,9 +83,6 @@
   .rf-remote-intro h3 {font-size:20px}
   .rf-remote-auth .rf-auth-body {padding:8px 16px}
   .rf-code-input {margin-block:8px}
-  .rf-desktop-entry {padding:13px 19px}
-  .rf-desktop-entry .rf-device-art {width:145px;right:7%}
-  .rf-hub .rf-hub-action {position:absolute;right:36%;top:calc(50% - 22px);margin:0}
 }
 
 /* The desktop occupies the entire stage. Only its contents scale. */
@@ -242,6 +199,7 @@
   max-height:calc(100% - var(--dock-height) - 48px);overflow:auto
 }
 .rf-more-tools>div {display:grid;grid-template-columns:repeat(auto-fit,minmax(64px,1fr));gap:6px}
+.rf-more-tools>div:first-child {grid-template-columns:repeat(3,minmax(0,1fr))}
 .rf-more-tools button {height:64px;gap:8px;font-size:13px}
 .rf-more-tools .rf-quality {
   grid-template-columns:repeat(3,minmax(0,1fr));gap:2px;background:#edf2fa;
@@ -271,6 +229,16 @@
   background:#172444ed;color:#fff;font-size:12px;
 }
 .rf-stale::before {content:"";display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:7px;background:#ffc560}
+.rf-remote-wait {
+  position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  padding:24px;text-align:center;gap:10px;background:#0b1323cc;color:#fff
+}
+.rf-remote-wait[data-private=true] {background:#10192b}
+.rf-remote-wait>svg {color:#a5c3ff;margin-bottom:6px}
+.rf-remote-wait strong {font-size:16px}
+.rf-remote-wait span {color:#c7d5ee;font-size:13px;line-height:1.6}
+.rf-remote-wait button {display:flex;align-items:center;gap:7px;background:#ffffff18;border:1px solid #ffffff40;
+  border-radius:24px;min-height:44px;padding:0 16px;margin-top:10px;font-size:14px}
 .rf-wake {position:absolute;inset:0;z-index:9;touch-action:none;background:transparent}
 .rf-wake span {position:absolute;bottom:calc(12px + var(--bottom));left:50%;transform:translateX(-50%);
   display:flex;gap:5px;align-items:center;padding:6px 12px;background:#132542d9;color:white;border-radius:24px;font-size:12px}
@@ -281,6 +249,8 @@
 .rf-touch-lock button {height:46px;padding:0 18px;gap:8px}
 .rf-tool-notice {position:absolute;top:calc(10% + 18px);left:50%;transform:translateX(-50%);width:max-content;
   max-width:88%;z-index:8;pointer-events:none;padding:10px 16px;font-size:13px;text-align:center}
+.rf-tool-notice.rf-clipboard-confirm {display:flex;pointer-events:auto;padding:0 4px 0 16px}
+.rf-clipboard-confirm button {min-height:44px;min-width:44px;display:grid;place-items:center}
 .rf-remote[data-expanded=true] {background:#101829}
 .rf-remote[data-expanded=true] .rf-remote-head {display:none}
 .rf-remote[data-expanded=true][data-assist=true] .rf-remote-head {display:flex;position:absolute;z-index:2;

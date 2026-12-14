@@ -197,6 +197,8 @@ kernel32.GlobalLock.argtypes = (wintypes.HGLOBAL,)
 kernel32.GlobalLock.restype = ctypes.c_void_p
 kernel32.GlobalUnlock.argtypes = (wintypes.HGLOBAL,)
 kernel32.GlobalUnlock.restype = wintypes.BOOL
+kernel32.GlobalSize.argtypes = (wintypes.HGLOBAL,)
+kernel32.GlobalSize.restype = ctypes.c_size_t
 user32.SetClipboardData.argtypes = (wintypes.UINT, wintypes.HANDLE)
 user32.SetClipboardData.restype = wintypes.HANDLE
 user32.GetClipboardData.argtypes = (wintypes.UINT,)
@@ -307,13 +309,15 @@ def _ease_in_out_cubic(t: float) -> float:
     return 1 - pow(-2 * t + 2, 3) / 2
 
 
-def get_clipboard_text() -> str:
+def get_clipboard_text(*, max_bytes: int | None = None) -> str:
     for _ in range(10):
         if user32.OpenClipboard(0):
             try:
                 handle = user32.GetClipboardData(CF_UNICODETEXT)
                 if not handle:
                     return ""
+                if max_bytes is not None and kernel32.GlobalSize(handle) > max_bytes:
+                    raise OverflowError("剪贴板文本过长")
                 ptr = kernel32.GlobalLock(handle)
                 if not ptr:
                     return ""

@@ -747,6 +747,15 @@ class Database:
             "extra": extra or {},
         }
 
+    def mobile_recent_runs(self) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("""
+                SELECT id, workflow_name, started_at, status, duration_ms
+                FROM runs WHERE status IN ('completed', 'stopped', 'failed')
+                ORDER BY started_at DESC, rowid DESC LIMIT 5
+            """)
+            return [dict(row) for row in rows]
+
     def list_runs(self, limit: int = 50, workflow_id: Optional[str] = None) -> list[dict[str, Any]]:
         with self._lock, self._connect() as conn:
             if workflow_id:

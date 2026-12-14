@@ -2,7 +2,7 @@ import { t } from './locale'
 import { lazy, Suspense } from 'react'
 import { readDesktopQr } from './utils/pairing'
 import { clientRoute } from './runtime'
-import { setActiveHost, setInvitation, setStoredPin } from './api/connection'
+import { listSavedHosts, setActiveHost, setBrowserPin, setInvitation, setStoredPin } from './api/connection'
 
 const Client = clientRoute.mobile
   ? lazy(() => import('./components/Mobile/MobileApp').then(({ MobileApp }) => ({ default: MobileApp })))
@@ -19,7 +19,12 @@ if (clientRoute.mobile) {
   const fragment = new URLSearchParams(url.hash.slice(1))
   const pin = fragment.get('pin') || url.searchParams.get('pin')
   if (pin || fragment.has('desktop')) {
-    if (!clientRoute.native) setActiveHost(null)
+    if (!clientRoute.native) {
+      const base = location.origin + clientRoute.relay
+      const saved = listSavedHosts().find(h => h.baseUrl.replace(/\/+$/, '').replace(/\/mobile$/, '') === base)
+      setActiveHost(saved?.id ?? null)
+      if (pin && saved) setBrowserPin(pin)
+    }
     if (pin) setStoredPin(pin)
     if (!clientRoute.native && pin) setInvitation(readDesktopQr(fragment.get('desktop') || '') || '')
     if (fragment.has('pin') || fragment.has('desktop')) url.hash = ''

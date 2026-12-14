@@ -1,5 +1,5 @@
 from __future__ import annotations
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, Field
 from app.core.ai_bridge import AIBridge, MissingModelConfig
 from app.core.editor_commands import EditorContext, plan_edits
@@ -41,6 +41,30 @@ def get_workflow(workflow_id: str):
     if not wf:
         raise HTTPException(status_code=404, detail="工作流不存在")
     return wf
+
+
+@router.get("/{workflow_id}/mobile-steps")
+def mobile_steps(workflow_id: str, response: Response):
+    """Load a single outline on demand, without workflow credentials or recorder images."""
+    response.headers["Cache-Control"] = "private, no-store"
+    wf = get_workflow(workflow_id)
+
+    def outline(step: WorkflowStep):
+        # Only the number of Python lines is displayed. Raw scripts, HTTP
+        # payloads and subflow arguments are unnecessary for a step preview.
+        params = {k: v for k, v in step.params.items()
+                  if k not in {"code", "script", "headers", "body", "variables", "items_text"}}
+        if step.type == "python_script":
+            params["line_count"] = str(step.params.get("code") or "").count("\n") + 1
+        return {
+            **step.model_dump(exclude={"thumbnail", "children", "else_children", "params"}),
+            "params": params,
+            "children": [outline(child) for child in step.children],
+            "else_children": [outline(child) for child in step.else_children],
+        }
+
+    return {"id": wf.id, "name": wf.name, "description": wf.description, "mode": wf.mode,
+            "steps": [outline(step) for step in wf.steps]}
 
 
 @router.post("", response_model=Workflow)

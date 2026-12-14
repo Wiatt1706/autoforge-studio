@@ -13,6 +13,9 @@ export function takeInvitation(){
 const PIN_KEY = 'autoforge_mobile_pin' + clientRoute.relay
 const HOSTS_KEY = 'autoforge_mobile_hosts'
 const ACTIVE_HOST_KEY = 'autoforge_active_host_id' + clientRoute.relay
+// Another PWA tab may select a different computer. Keep requests and remote
+// control bound to the computer selected in this tab until it switches.
+let selectedHost: SavedPCHost | null | undefined
 
 export interface SavedPCHost {
   id: string
@@ -31,6 +34,7 @@ export function listSavedHosts(): SavedPCHost[] {
 }
 
 export function saveHostsList(hosts: SavedPCHost[]): void {
+  if (selectedHost) selectedHost = hosts.find(host => host.id === selectedHost?.id) ?? null
   try {
     localStorage.setItem(HOSTS_KEY, JSON.stringify(hosts))
   } catch {}
@@ -38,6 +42,7 @@ export function saveHostsList(hosts: SavedPCHost[]): void {
 
 export function getActiveHost(): SavedPCHost | null {
   if (!clientRoute.mobile) return null
+  if (selectedHost !== undefined) return selectedHost
   try {
     const id = localStorage.getItem(ACTIVE_HOST_KEY)
     if (!id) return null
@@ -47,8 +52,9 @@ export function getActiveHost(): SavedPCHost | null {
   }
 }
 
-export function setActiveHost(id: string | null): void {
+export function setActiveHost(id: string | null, host?: SavedPCHost): void {
   if (!clientRoute.mobile) return
+  selectedHost = host ?? (id ? listSavedHosts().find(item => item.id === id) ?? null : null)
   try {
     if (id) localStorage.setItem(ACTIVE_HOST_KEY, id)
     else localStorage.removeItem(ACTIVE_HOST_KEY)
@@ -81,6 +87,10 @@ export function getStoredPin(): string {
   const host = getActiveHost()
   if (!clientRoute.mobile) return ''
   if (host) return host.pin || ''
+  return getBrowserPin()
+}
+
+export function getBrowserPin(): string {
   try {
     return localStorage.getItem(PIN_KEY) || ''
   } catch {
@@ -88,11 +98,18 @@ export function getStoredPin(): string {
   }
 }
 
+export function setBrowserPin(pin: string): void {
+  try {
+    if (pin) localStorage.setItem(PIN_KEY, pin)
+    else localStorage.removeItem(PIN_KEY)
+  } catch {}
+}
+
 export function setStoredPin(pin: string): void {
   if (!clientRoute.mobile) return
   try {
     const clean = pin.trim()
-    const activeId = localStorage.getItem(ACTIVE_HOST_KEY)
+    const activeId = getActiveHost()?.id
     if (activeId) {
       const hosts = listSavedHosts()
       let changed = false
@@ -105,8 +122,7 @@ export function setStoredPin(pin: string): void {
       })
       if (changed) return saveHostsList(next)
     }
-    if (clean) localStorage.setItem(PIN_KEY, clean)
-    else localStorage.removeItem(PIN_KEY)
+    setBrowserPin(clean)
   } catch {
     // ignore
   }
