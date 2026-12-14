@@ -3,6 +3,7 @@ from pathlib import Path
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -83,10 +84,12 @@ def main():
         (frontend/"node_modules/vite/bin/vite.js").write_text(
             "const fs=require('fs'); fs.mkdirSync('dist/assets',{recursive:true});"
             "fs.writeFileSync('dist/index.html','ok'); fs.appendFileSync('builds.log','x')")
-        def build():
-            subprocess.run(["powershell.exe","-NoProfile","-ExecutionPolicy","Bypass","-File",
-                            str(tools/"ensure-frontend.ps1"),"-NodeExe",str(tools/"node.exe"),"-Development"],
-                           cwd=base,env=env,check=True,timeout=90)
+        def build(force=False):
+            cmd = ["powershell.exe","-NoProfile","-ExecutionPolicy","Bypass","-File",
+                   str(tools/"ensure-frontend.ps1"),"-NodeExe",str(tools/"node.exe"),"-Development"]
+            if force:
+                cmd.append("-Force")
+            subprocess.run(cmd, cwd=base, env=env, check=True, timeout=90)
         build()
         build()
         assert (frontend/"builds.log").read_text()=="x"
@@ -94,7 +97,87 @@ def main():
         (frontend/"src/mobile.ts").touch()
         build()
         assert (frontend/"builds.log").read_text()=="xx"
-        print("Launcher repair, warm startup, dependency upgrade and mobile build refresh passed")
+        (frontend/"dist/stale.txt").write_text("old")
+        build(force=True)
+        assert (frontend/"builds.log").read_text()=="xxx"
+        assert not (frontend/"dist/stale.txt").exists()
+
+        # Default launch starts or restarts dev services and clears caches.
+        def free_port():
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                return s.getsockname()[1]
+
+        bport, fport = free_port(), free_port()
+        (tools/"_api_watch.py").write_text(
+            "import http.server, json, sys\n"
+            "port = int(sys.argv[sys.argv.index('--port') + 1])\n"
+            "class H(http.server.BaseHTTPRequestHandler):\n"
+            "    def do_GET(self):\n"
+            "        body = json.dumps({'engine':'Runfold','port':port}).encode()\n"
+            "        self.send_response(200)\n"
+            "        self.send_header('Content-Type', 'application/json')\n"
+            "        self.send_header('Content-Length', str(len(body)))\n"
+            "        self.end_headers()\n"
+            "        self.wfile.write(body)\n"
+            "    def log_message(self, *a): pass\n"
+            "http.server.HTTPServer(('127.0.0.1', port), H).serve_forever()\n"
+        )
+        (frontend/"node_modules/vite/bin/vite.js").write_text(
+            "const fs = require('fs'), http = require('http');\n"
+            "if (process.argv.includes('build')) {\n"
+            "  fs.mkdirSync('dist/assets', {recursive: true});\n"
+            "  fs.writeFileSync('dist/index.html', 'ok');\n"
+            "  fs.appendFileSync('builds.log', 'x');\n"
+            "  process.exit(0);\n"
+            "}\n"
+            "if (!process.argv.includes('--force')) process.exit(2);\n"
+            "const port = Number(process.argv[process.argv.indexOf('--port') + 1]);\n"
+            "http.createServer((_, res) => {\n"
+            "  res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});\n"
+            "  res.end('/@vite/client');\n"
+            "}).listen(port, '127.0.0.1');\n"
+        )
+
+        def plant_caches():
+            (backend/"app/__pycache__").mkdir(parents=True, exist_ok=True)
+            (backend/"app/__pycache__/stale.pyc").write_text("old")
+            (frontend/"node_modules/.vite").mkdir(parents=True, exist_ok=True)
+            (frontend/"node_modules/.vite/stale.js").write_text("old")
+            (frontend/"tsconfig.tsbuildinfo").write_text("{}")
+            (frontend/"dist").mkdir(parents=True, exist_ok=True)
+            (frontend/"dist/stale.txt").write_text("old")
+
+        def assert_caches_cleared():
+            assert not (backend/"app/__pycache__").exists()
+            assert not (frontend/"node_modules/.vite").exists()
+            assert not (frontend/"tsconfig.tsbuildinfo").exists()
+            assert not (frontend/"dist/stale.txt").exists()
+            assert (frontend/"dist/index.html").is_file()
+
+        def read_pids():
+            b = json.loads((base/f".runfold/backend-{bport}.json").read_text(encoding="utf-8-sig"))["id"]
+            f = json.loads((base/f".runfold/frontend-{fport}.json").read_text(encoding="utf-8-sig"))["id"]
+            return b, f
+
+        try:
+            plant_caches()
+            subprocess.run(["cmd.exe","/d","/c",launcher,"start","-Port",str(bport),"-FrontendPort",str(fport),"-NoBrowser"],
+                           cwd=base,env=env,stdin=subprocess.DEVNULL,check=True,timeout=90)
+            assert_caches_cleared()
+            first_pids = read_pids()
+
+            plant_caches()
+            subprocess.run(["cmd.exe","/d","/c",launcher,"start","-Port",str(bport),"-FrontendPort",str(fport),"-NoBrowser"],
+                           cwd=base,env=env,stdin=subprocess.DEVNULL,check=True,timeout=90)
+            assert_caches_cleared()
+            second_pids = read_pids()
+            assert second_pids[0] != first_pids[0], "backend did not restart"
+            assert second_pids[1] != first_pids[1], "frontend did not restart"
+        finally:
+            subprocess.run(["cmd.exe","/d","/c",launcher,"stop","-Port",str(bport),"-FrontendPort",str(fport)],
+                           cwd=base,env=env,stdin=subprocess.DEVNULL,timeout=60)
+        print("Launcher repair, warm startup, dependency upgrade, cache clear, restart and mobile build refresh passed")
 
 
 if __name__ == "__main__":

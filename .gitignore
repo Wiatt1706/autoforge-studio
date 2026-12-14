@@ -19,6 +19,8 @@ dist/
 dist-release/
 local-keys/
 packaging/bin/
+packaging/.release.env
+cloud-relay/deploy/.env
 *.keystore
 *.jks
 *.pfx

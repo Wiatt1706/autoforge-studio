@@ -14,6 +14,7 @@ from urllib.parse import urlencode, urlparse
 import httpx
 
 from app.config import SERVER_PORT
+from app.core.commercial_defaults import official_relay_config
 from app.core.mobile_events import MobileOutbox
 from app.database import db
 
@@ -65,6 +66,7 @@ class CloudRelayClient:
         self._stun: list[str] = []
         self._turn: dict = {}
         self._quota: dict[str, Any] = {}
+        self._license: dict[str, Any] = {}
         self._stream_proxy = False
 
     def stun_servers(self) -> list[dict]:
@@ -100,12 +102,55 @@ class CloudRelayClient:
         if not isinstance(data, dict):
             return {}
         return {
+            "tier": str(data.get("tier") or "free")[:16],
             "month": str(data.get("month") or "")[:16],
             "used_bytes": int(data.get("used_bytes") or 0),
             "limit_bytes": int(data.get("limit_bytes") or 0),
             "floor": bool(data.get("floor")),
             "floor_kbps": int(data.get("floor_kbps") or 0),
         }
+
+    @staticmethod
+    def _parse_license(data: Any) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            return {}
+        return {
+            "tier": str(data.get("tier") or "free")[:16],
+            "active": bool(data.get("active")),
+            "expires_at": int(data.get("expires_at") or 0),
+            "days_left": int(data.get("days_left") or 0),
+            "max_devices": int(data.get("max_devices") or 1),
+            "bound_devices": int(data.get("bound_devices") or 0),
+            "code_masked": str(data.get("code_masked") or "")[:32],
+        }
+
+    def redeem_license(self, code: str) -> dict[str, Any]:
+        clean = (code or "").strip().upper()
+        if len(clean) < 6:
+            raise ValueError("请输入有效的激活卡密")
+        dev_id, dev_name = ensure_device_identity()
+        cfg = db.get_global_config()
+        with self._lock:
+            http_base = self._relay_http_base or (_ws_to_http_base(cfg.cloud_relay_url) if cfg.cloud_relay_url else "")
+        if not http_base:
+            raise RuntimeError("请先在「网络与通知」连接云端中继服务")
+        headers = {"X-Runfold-Relay-Key": cfg.cloud_relay_secret} if cfg.cloud_relay_secret else {}
+        resp = httpx.post(
+            f"{http_base}/api/licenses/redeem",
+            json={"code": clean, "device_id": dev_id, "device_name": dev_name},
+            headers=headers,
+            timeout=10.0,
+            trust_env=False,
+        )
+        data = resp.json() if resp.content else {}
+        if resp.status_code >= 400:
+            raise RuntimeError(data.get("detail") or f"激活失败（HTTP {resp.status_code}）")
+        with self._lock:
+            if "license" in data:
+                self._license = self._parse_license(data.get("license"))
+            if "quota" in data:
+                self._quota = self._parse_quota(data.get("quota"))
+        return {"ok": True, "license": self._license, "quota": self._quota}
 
     @staticmethod
     def _parse_turn(data: Any) -> dict:
@@ -136,6 +181,7 @@ class CloudRelayClient:
                 "stream_proxy": bool(self._connected and self._stream_proxy),
                 "relay_floor": bool(self._connected and self._quota.get("floor")),
                 "relay_quota": dict(self._quota) if self._connected and self._quota else None,
+                "relay_license": dict(self._license) if self._connected and self._license else None,
             }
 
     def get_mobile_url(self) -> Optional[str]:
@@ -145,7 +191,8 @@ class CloudRelayClient:
     def start(self, relay_url: Optional[str] = None, secret: Optional[str] = None) -> dict[str, Any]:
         dev_id, dev_name = ensure_device_identity()
         cfg = db.get_global_config()
-        target_url = (relay_url if relay_url is not None else cfg.cloud_relay_url or "").strip().rstrip("/")
+        official_url, official_secret = official_relay_config()
+        target_url = (relay_url if relay_url is not None else (cfg.cloud_relay_url or official_url)).strip().rstrip("/")
         if not target_url:
             raise RuntimeError("请先填写云端中继服务地址（如 wss://relay.yourdomain.com/ws/device）")
         if not target_url.startswith(("ws://", "wss://")):
@@ -159,12 +206,16 @@ class CloudRelayClient:
             target_url = target_url + "/ws/device"
 
         # Auto-generate 6-digit PIN when exposing to cloud relay for security!
+        effective_secret = secret if secret is not None else (cfg.cloud_relay_secret or official_secret)
         changed = False
         if cfg.cloud_relay_url != target_url:
             cfg.cloud_relay_url = target_url
             changed = True
         if secret is not None and cfg.cloud_relay_secret != secret:
             cfg.cloud_relay_secret = secret
+            changed = True
+        elif not (cfg.cloud_relay_secret or "").strip() and official_secret and target_url == official_url.rstrip("/"):
+            cfg.cloud_relay_secret = official_secret
             changed = True
         if not (cfg.mobile_pin or "").strip():
             cfg.mobile_pin = f"{secrets.randbelow(900000) + 100000}"
@@ -182,7 +233,7 @@ class CloudRelayClient:
             self._last_error = ""
             self._thread = threading.Thread(
                 target=self._run_loop,
-                args=(target_url, dev_id, dev_name, cfg.cloud_relay_secret or "", self._stop_ev),
+                args=(target_url, dev_id, dev_name, effective_secret or "", self._stop_ev),
                 daemon=True,
                 name="AutoForgeCloudRelay",
             )
@@ -210,6 +261,7 @@ class CloudRelayClient:
         self._stun = []
         self._turn = {}
         self._quota = {}
+        self._license = {}
         self._stream_proxy = False
         self._last_error = ""
 
@@ -251,6 +303,7 @@ class CloudRelayClient:
                             self._stun = self._parse_stun(registration.get("stun"))
                             self._turn = self._parse_turn(registration.get("turn"))
                             self._quota = self._parse_quota(registration.get("quota"))
+                            self._license = self._parse_license(registration.get("license"))
                             self._stream_proxy = bool(registration.get("stream_proxy"))
                             events = MobileOutbox(ws.send, ws.close, relayed=True)
                             self._events = events
@@ -282,6 +335,8 @@ class CloudRelayClient:
                                         self._turn = self._parse_turn(msg.get("turn"))
                                         if "quota" in msg:
                                             self._quota = self._parse_quota(msg.get("quota"))
+                                        if "license" in msg:
+                                            self._license = self._parse_license(msg.get("license"))
                             elif mtype == "http_req":
                                 asyncio.create_task(self._handle_http_req(ws, http_client, msg))
                             elif mtype == "open_stream":
@@ -313,6 +368,7 @@ class CloudRelayClient:
                             self._stun = []
                             self._turn = {}
                             self._quota = {}
+                            self._license = {}
                             self._stream_proxy = False
                             self._ws = None
                             self._events = None

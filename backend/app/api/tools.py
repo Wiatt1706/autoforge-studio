@@ -166,7 +166,7 @@ def recorder_start(req: RecorderStartReq = RecorderStartReq()):
     if len(list_windows()) == 0:
         raise HTTPException(
             status_code=409,
-            detail="当前后端运行在受限/非交互桌面会话中，无法捕获本机键鼠！请双击项目根目录的「启动_AutoForge.bat」在真实桌面启动服务。",
+            detail="当前后端运行在受限/非交互桌面会话中，无法捕获本机键鼠！请双击项目根目录的「启动_Runfold.bat」在真实桌面启动服务。",
         )
     if recorder.status(compact=True)["save_failed"]:
         raise HTTPException(status_code=409, detail="请先重试保存或放弃上一段录制")

@@ -149,6 +149,12 @@ function Get-ManagedProcess($Service) {
     if ($Service.Name -eq "backend") {
         $markers = @((Join-Path $PSScriptRoot "_api_watch.py"), "--app-dir `"$BackendDir`"")
     }
+    if ($info -and !$info.CommandLine) {
+        $isAdm = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        if (-not $isAdm) {
+            throw "检测到旧的 $($Service.Name) 进程 (PID $($proc.Id)) 是以管理员身份启动的，当前普通权限无法重启或停止它。请右键「启动_Runfold.bat」选择「以管理员身份运行」。"
+        }
+    }
     if (!$info -or !$info.CommandLine -or !($markers | Where-Object { $info.CommandLine.Contains($_) }) -or
         $info.CommandLine -notmatch ("--port " + $Service.Port + "( |$)")) {
         throw "无法确认 $($Service.Name) 进程归属，已取消操作。请检查权限和 $($Service.State)"
@@ -156,26 +162,68 @@ function Get-ManagedProcess($Service) {
     return $proc
 }
 
-function Get-LegacyBackend($Service) {
-    # Older launchers did not write state. Verify the listener AND its venv
-    # launcher before replacing it. Another checkout may serve the same API.
+function Get-UnrecordedService($Service) {
+    # Recover if .runfold state is missing, or migrate a legacy launcher from this checkout.
     $listeners = @(Get-NetTCPConnection -LocalPort $Service.Port -State Listen -ErrorAction SilentlyContinue)
     if ($listeners.Count -ne 1) { return }
     $owner = Get-CimInstance Win32_Process -Filter "ProcessId=$($listeners[0].OwningProcess)"
-    if (!$owner -or $owner.Name -ne "python.exe") { return }
+    if (!$owner) { return }
+    if ($Service.Name -eq "frontend") {
+        if ($owner.Name -ne "node.exe" -or !$owner.CommandLine -or
+            !$owner.CommandLine.Contains($Vite) -or
+            $owner.CommandLine -notmatch ("--port " + $Service.Port + "( |$)")) { return }
+        return Get-Process -Id $owner.ProcessId -ErrorAction SilentlyContinue
+    }
+    if ($owner.Name -ne "python.exe") { return }
+    $watchScript = Join-Path $PSScriptRoot "_api_watch.py"
+    $appDirMarker = "--app-dir `"$BackendDir`""
+    if ($owner.CommandLine -and $owner.CommandLine.Contains($appDirMarker) -and
+        $owner.CommandLine -match ("--port " + $Service.Port + "( |$)")) {
+        return Get-Process -Id $owner.ProcessId -ErrorAction SilentlyContinue
+    }
+    $launcher = Get-CimInstance Win32_Process -Filter "ProcessId=$($owner.ParentProcessId)"
+    if (!$launcher -or $launcher.ExecutablePath -ne $VenvPython -or $launcher.CreationDate -gt $owner.CreationDate) { return }
+    if ($launcher.CommandLine -and $launcher.CommandLine.Contains($watchScript) -and
+        $launcher.CommandLine -match ("--port " + $Service.Port + "( |$)")) {
+        return Get-Process -Id $launcher.ProcessId -ErrorAction SilentlyContinue
+    }
     $suffix = " -m uvicorn main:app --host 0.0.0.0 --port $($Service.Port)"
     if ($owner.CommandLine -notin @("`"$($owner.ExecutablePath)`"$suffix", "$($owner.ExecutablePath)$suffix")) { return }
-    $launcher = Get-CimInstance Win32_Process -Filter "ProcessId=$($owner.ParentProcessId)"
-    if (!$launcher -or $launcher.ExecutablePath -ne $VenvPython -or
-        $launcher.CreationDate -gt $owner.CreationDate -or
-        $launcher.CommandLine -notin @("`"$VenvPython`"$suffix", "$VenvPython$suffix")) { return }
+    if ($launcher.CommandLine -notin @("`"$VenvPython`"$suffix", "$VenvPython$suffix")) { return }
     $proc = Get-Process -Id $launcher.ProcessId -ErrorAction SilentlyContinue
     if (!$proc) { return }
     try {
         $health = Invoke-RestMethod -Uri $Service.Probe -UseBasicParsing -TimeoutSec 3
         if ($health.engine -notin @("Runfold", "Runfold Studio") -or $health.port -ne $Service.Port -or $health.is_frozen) { return }
     } catch { return }
+    $Service.Legacy = $true
     return $proc
+}
+
+function Clear-DevCache([bool]$ClearBackend, [bool]$ClearFrontend) {
+    Write-Host "[Runfold] 正在清理前后端缓存..." -ForegroundColor Cyan
+    if ($ClearBackend) {
+        Get-ChildItem -LiteralPath $BackendDir -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -notin @('.venv', 'build', 'dist') } |
+            ForEach-Object {
+                if ($_.Name -eq '__pycache__') {
+                    Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+                } else {
+                    Get-ChildItem -LiteralPath $_.FullName -Directory -Recurse -Filter '__pycache__' -ErrorAction SilentlyContinue |
+                        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
+    }
+    if ($ClearFrontend) {
+        foreach ($target in @(
+            (Join-Path $FrontendDir "node_modules\.vite"),
+            (Join-Path $FrontendDir "tsconfig.tsbuildinfo")
+        )) {
+            if (Test-Path -LiteralPath $target) {
+                Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
 }
 
 function Get-ServiceTree($Process) {
@@ -243,7 +291,7 @@ function Invoke-Development {
         $url = "http://127.0.0.1:$FrontendPort"
         $services += @{
             Name="frontend"; Port=$FrontendPort; Dir=$FrontendDir; Marker=$Vite; Peer=$env:VITE_BACKEND_PORT
-            Args="`"$Vite`" --port $FrontendPort --strictPort"; Probe="$url/"
+            Args="`"$Vite`" --port $FrontendPort --strictPort --force"; Probe="$url/"
         }
     }
     foreach ($svc in $services) {
@@ -253,56 +301,54 @@ function Invoke-Development {
         $svc.Output = "$prefix.out.log"
         $svc.Process = Get-ManagedProcess $svc
         if ($Stop) { continue }
-        if (!$svc.Process -and $svc.Name -eq "backend" -and (Test-Listening $svc.Port)) {
-            $svc.Process = Get-LegacyBackend $svc
-            $svc.Legacy = [bool]$svc.Process
+        if (!$svc.Process -and (Test-Listening $svc.Port)) {
+            $svc.Process = Get-UnrecordedService $svc
         }
         if (!$svc.Process -and (Test-Listening $svc.Port)) {
             throw "端口 $($svc.Port) 被其他服务占用。请先关闭旧服务或指定 -Port 和 -FrontendPort，未结束任何进程。"
         }
-        if ($svc.Process -and !$Restart -and !$svc.Legacy) {
-            $saved = Get-Content $svc.State -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ($saved.args -ne $svc.Args -or $saved.peer -ne $svc.Peer) {
-                throw "运行配置不同，请使用 restart 切换配置。"
-            }
-        }
     }
+    $node = $null
     if (!$Stop) {
         if (!$FrontendOnly) { Initialize-Backend }
         if (!$BackendOnly) {
             $node = Resolve-NodeExe
             Initialize-FrontendDependencies $node
-            if (!$FrontendOnly) {
-                # LAN phones and public links use the backend's static files, even in development.
-                & (Join-Path $PSScriptRoot 'ensure-frontend.ps1') -NodeExe $node -Development
-            }
             $services[-1].Exe = $node
         }
     }
     foreach ($svc in $services) {
-        if ($svc.Process -and ($Stop -or $Restart -or $svc.Legacy)) {
+        if ($svc.Process) {
             if ($svc.Legacy) {
                 $active = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/runs/active" -UseBasicParsing -TimeoutSec 3
                 if ($active) { throw "旧版工作台仍在执行任务，请等待任务结束后再启动开发环境。" }
                 Write-Host "已确认旧版后端属于当前项目，正在切换到开发模式..."
+            } elseif (!$Stop) {
+                Write-Host "[Runfold] 正在停止旧的 $($svc.Name) 进程 (PID $($svc.Process.Id)) 以重启..." -ForegroundColor Yellow
             }
             Stop-ServiceProcess $svc.Process
             $svc.Process = $null
+            if (Test-Path -LiteralPath $svc.State) {
+                Remove-Item -LiteralPath $svc.State -Force -ErrorAction SilentlyContinue
+            }
             for ($i=0; $i -lt 50 -and (Test-Listening $svc.Port); $i++) { Start-Sleep -Milliseconds 200 }
             if (Test-Listening $svc.Port) { throw "端口 $($svc.Port) 未释放，请检查占用进程。" }
         }
     }
     if ($Stop) { Write-Host "所选开发服务已停止（仅管理本项目启动的实例）"; return }
+    Clear-DevCache (!$FrontendOnly) (!$BackendOnly)
+    if (!$BackendOnly -and !$FrontendOnly) {
+        # LAN phones and public links use the backend's static files, even in development.
+        & (Join-Path $PSScriptRoot 'ensure-frontend.ps1') -NodeExe $node -Development -Force
+    }
     $started = @()
     try {
         foreach ($svc in $services) {
-            if (!$svc.Process) {
-                $svc.Process = Start-Process -FilePath $svc.Exe -ArgumentList $svc.Args -WorkingDirectory $svc.Dir -WindowStyle Hidden -PassThru -RedirectStandardError $svc.Log -RedirectStandardOutput $svc.Output
-                $started += $svc.Process
-                @{ id=$svc.Process.Id; created=$svc.Process.StartTime.ToUniversalTime().Ticks
-                   args=$svc.Args; peer=$svc.Peer } |
-                    ConvertTo-Json | Set-Content -LiteralPath $svc.State -Encoding UTF8
-            } else { Write-Host "复用 $($svc.Name)" }
+            $svc.Process = Start-Process -FilePath $svc.Exe -ArgumentList $svc.Args -WorkingDirectory $svc.Dir -WindowStyle Hidden -PassThru -RedirectStandardError $svc.Log -RedirectStandardOutput $svc.Output
+            $started += $svc.Process
+            @{ id=$svc.Process.Id; created=$svc.Process.StartTime.ToUniversalTime().Ticks
+               args=$svc.Args; peer=$svc.Peer } |
+                ConvertTo-Json | Set-Content -LiteralPath $svc.State -Encoding UTF8
             Wait-Ready $svc
             Write-Host "$($svc.Name) 已就绪，PID $($svc.Process.Id)，端口 $($svc.Port)"
         }

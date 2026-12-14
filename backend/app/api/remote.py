@@ -102,6 +102,23 @@ def grant(req: Grant):
     return {**status(), "code": code}
 
 
+class LicenseRedeem(BaseModel):
+    code: str = Field(min_length=6, max_length=64)
+
+
+@router.post("/local/license", dependencies=[Depends(local_only)])
+async def redeem_local_license(req: LicenseRedeem):
+    from app.core.relay_client import relay_client
+    try:
+        return await asyncio.to_thread(relay_client.redeem_license, req.code)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(400, str(exc))
+    except Exception:
+        raise HTTPException(502, "无法连接云中继校验卡密，请检查网络")
+
+
 @router.get("/device", dependencies=[Depends(pin_required)])
 def device():
     state = status()
@@ -501,8 +518,8 @@ async def clipboard_text(req: ClipboardTextRequest):
         raise HTTPException(403, "电脑未开启剪贴板读取权限")
     if session.unavailable or not remote_media.interactive_desktop():
         raise HTTPException(409, "电脑桌面暂不可用")
-    current_ver = int(remote_media.user32.GetClipboardSequenceNumber() or 0)
-    if req.version and current_ver and req.version != current_ver:
+    current_ver = req.version
+    if not session.can_read_clipboard(current_ver):
         raise HTTPException(409, "电脑剪贴板已更新，请重新获取")
     try:
         value = await asyncio.to_thread(remote_media.get_clipboard_text, max_bytes=_MAX_CLIPBOARD_TEXT_CHARS * 2 + 2)
@@ -510,6 +527,8 @@ async def clipboard_text(req: ClipboardTextRequest):
         raise HTTPException(413, "剪贴板文本超过 256 KB 上限")
     if not value:
         raise HTTPException(404, "电脑剪贴板中没有文字内容")
+    if session.closed.is_set() or not session.can_read_clipboard(current_ver):
+        raise HTTPException(409, "电脑剪贴板已更新，请重新获取")
     return {"ok": True, "text": value, "version": current_ver}
 
 

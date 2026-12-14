@@ -61,8 +61,11 @@ def check_step_canvas(page, workflows, common, click, preview):
             })
             return [...svg.querySelectorAll('path')].map((path, index) => {
                 const {start, end} = spans[index]
-                const a = path.getPointAtLength(0), b = path.getPointAtLength(path.getTotalLength())
-                return Math.abs(a.x-b.x) < .01 && Math.abs(a.y-start) <= 14 && Math.abs(b.y-end) <= 12
+                const d = path.getAttribute('d')
+                const [x, y, child, top, bottom, parent, last] = d.replace(/[MLV]/g, '').split(' ').map(Number)
+                return d.replace(/[^A-Z]/g, '') === 'MLVL' && parent === x && child > x && top < bottom
+                    && child - x === top - y && child - parent === last - bottom
+                    && (y + top) / 2 === start && (bottom + last) / 2 === end
                     && getComputedStyle(path).strokeWidth === getComputedStyle(svg.querySelector('line')).strokeWidth
             })
         }""")
@@ -70,6 +73,13 @@ def check_step_canvas(page, workflows, common, click, preview):
 
     rails(4)
     preview("editor-branches")
+    params = canvas.locator(".af-step-chips").evaluate_all("nodes => nodes.map(n => n.getBoundingClientRect().left)")
+    assert len(params) >= 4 and max(params) - min(params) < 1, params
+    page.set_viewport_size({"width": 390, "height": 760})
+    rails(4)
+    preview("editor-branches-narrow")
+    assert canvas.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    page.set_viewport_size({"width": 1440, "height": 960})
     row("export").locator("[data-rail-cell] button").click()
     rails(6)
     assert canvas.locator("path[stroke-dasharray]").count() == 2
@@ -119,12 +129,45 @@ def check_step_canvas(page, workflows, common, click, preview):
     page.mouse.up()
     page.keyboard.up("Shift")
     assert len(selected()) == 8
+    click("清空")
+    page.set_viewport_size({"width": 840, "height": 430})
+    scroll = page.locator(".af-selecting")
+    scroll.evaluate("el => el.scrollTop = 0")
+    viewport = scroll.bounding_box()
+    page.mouse.move(*at("start"))
+    page.mouse.down()
+    page.mouse.move(viewport["x"] + 70, viewport["y"] + viewport["height"] - 6, steps=5)
+    page.wait_for_function("""() => {
+        const el = document.querySelector('.af-selecting')
+        return el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1
+    }""")
+    page.mouse.up()
+    assert len(selected()) == 9, selected()
+    page.set_viewport_size({"width": 1440, "height": 960})
     click("退出")
     assert bp.get_attribute("aria-pressed") == "true"
     bp.click()
     assert bp.get_attribute("aria-pressed") == "false"
     bp.click()
     assert bp.get_attribute("aria-pressed") == "true"
+    click("多选")
+    page.mouse.move(*at("ship"))
+    page.mouse.down()
+    page.mouse.move(*at("submit", 70), steps=4)
+    page.mouse.up()
+    assert selected() == ["ship", "submit"]
+    page.mouse.move(*at("ship", 180))
+    page.mouse.down()
+    end = canvas.locator("[data-drop-end]").bounding_box()
+    page.mouse.move(end["x"] + 180, end["y"] + 12, steps=10)
+    page.mouse.up()
+    order = canvas.locator("[data-step-id]").evaluate_all("rows => rows.map(r => r.dataset.stepId)")
+    assert order[-2:] == ["ship", "submit"] and len(order) == 9, order
+    assert row("ship").get_attribute("data-drop-parent") == ""
+    rails(4)
+    click("退出")
+    row("group").get_by_role("button", name="折叠嵌套步骤").wait_for()
+    canvas.get_by_role("button", name="向「填写发货信息」添加步骤").wait_for()
 
 
 def check():
@@ -218,17 +261,22 @@ def check():
             preview("studio-sample")
             page.set_viewport_size({"width":1280,"height":800})
         click("连接手机")
-        page.get_by_role("button",name="开启跨网并生成二维码").wait_for()
-        assert page.get_by_role("button",name="跨网",exact=True).get_attribute("aria-pressed")=="true"
+        page.get_by_role("button",name="生成连接二维码").wait_for()
+        preview("desktop-pair")
+        assert not page.get_by_role("switch").count()
+        page.locator(".rp-rights summary").click()
         assert page.get_by_role("switch",name="主动控制").get_attribute("aria-checked")=="true"
         assert page.get_by_role("switch",name="键盘输入").get_attribute("aria-checked")=="true"
         clipboard=page.get_by_role("switch",name="剪贴板与文件互传")
         assert clipboard.get_attribute("aria-checked")=="true"
         assert page.get_by_role("link",name="下载 Runfold 安卓版").get_attribute("href")=="https://runfold.top/#download"
-        preview("desktop-pair")
-        click("开启跨网并生成二维码")
+        page.locator(".rp-rights summary").click()
+        click("生成连接二维码")
+        page.locator(".rp-qr title").wait_for(state="attached")
+        assert "tunnel" not in network
+        click("开启跨网")
         page.locator(".rp-wait").wait_for()
-        assert page.get_by_role("button",name="复制连接链接").is_disabled()
+        assert not page.get_by_role("button",name="复制连接链接").count()
         network["tunnel"].update(rate_limited=True,error="Cloudflare 临时隧道申请受限（HTTP 429）",retry_in=60)
         page.get_by_text("60 秒后自动重试",exact=True).wait_for()
         assert not page.get_by_role("button",name="立即重试").count()
@@ -236,12 +284,12 @@ def check():
         click("改用同一 Wi-Fi")
         network["tunnel"].update(rate_limited=False,error="公网回连超时",retry_in=4)
         page.locator(".rp-qr title").wait_for(state="attached")
+        click("网络详情")
         click("跨网")
         click("立即重试")
         page.get_by_text("公网穿透",exact=True).first.wait_for()
         page.locator(".rp-wait").wait_for(state="detached")
         preview("desktop-online")
-        click("网络详情")
         assert "tunnel.invalid" in page.get_by_label("配对链接",exact=True).input_value()
         click("同一 Wi-Fi")
         assert "pc.invalid" in page.get_by_label("配对链接",exact=True).input_value()
@@ -261,7 +309,7 @@ def check():
         assert share["direct"] and share["keyboard"] and share["shortcuts"] and share["clipboard"]
         assert not page.get_by_text("授权时长").count()
         click("取消授权")
-        page.get_by_text("生成连接二维码").wait_for()
+        page.get_by_role("button",name="生成连接二维码").wait_for()
         page.keyboard.press("Escape")
         page.reload()
         click("展开导航")
@@ -478,8 +526,8 @@ def check():
         page.get_by_text("Welcome to Runfold").wait_for()
         click("Pair phone")
         page.get_by_text("Pair your phone").wait_for()
-        click("Connect workspace only")
         click("Network details")
+        click("Connect workspace only")
         assert "tunnel.invalid" in page.locator("input[readonly]").last.input_value()
         click("Wi-Fi")
         assert "pc.invalid" in page.locator("input[readonly]").last.input_value()

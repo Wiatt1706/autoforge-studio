@@ -13,9 +13,15 @@ services:
       - RUNFOLD_TURN_URLS=${RUNFOLD_TURN_URLS}
       - RUNFOLD_TURN_SECRET=${RUNFOLD_TURN_SECRET}
       - RUNFOLD_RELAY_FREE_QUOTA_MB=${RUNFOLD_RELAY_FREE_QUOTA_MB:-1024}
+      - RUNFOLD_RELAY_PRO_QUOTA_MB=${RUNFOLD_RELAY_PRO_QUOTA_MB:-20480}
+      - RUNFOLD_RELAY_ULTRA_QUOTA_MB=${RUNFOLD_RELAY_ULTRA_QUOTA_MB:-81920}
       - RUNFOLD_RELAY_FLOOR_KBPS=${RUNFOLD_RELAY_FLOOR_KBPS:-360}
       - RUNFOLD_UNLIMITED_DEVICES=${RUNFOLD_UNLIMITED_DEVICES:-}
+      - RUNFOLD_ADMIN_SECRET=${RUNFOLD_ADMIN_SECRET:-}
+      - RUNFOLD_LICENSE_FILE=/data/licenses.json
       - AUTOFORGE_PROXY_TIMEOUT=35
+    volumes:
+      - relay_data:/data
 
   coturn:
     image: coturn/coturn:4.6-alpine
@@ -44,5 +50,6 @@ services:
       - caddy_config:/config
 
 volumes:
+  relay_data:
   caddy_data:
   caddy_config:

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { AppWindow, Camera, CheckCircle2, ChevronUp, ClipboardCopy, ClipboardPaste, Crosshair, Download, FileUp, Hand, Image as ImageIcon, LoaderCircle, LockKeyhole, Monitor, MonitorSmartphone, PhoneOff, RefreshCw, ScanLine, ShieldCheck, X, XCircle } from 'lucide-react'
+import { AppWindow, Camera, CheckCircle2, ChevronUp, Crosshair, Download, FileUp, Hand, Image as ImageIcon, LoaderCircle, LockKeyhole, Monitor, MonitorSmartphone, PhoneOff, RefreshCw, ScanLine, ShieldCheck, X, XCircle } from 'lucide-react'
 import { api } from '../../api/client'
 import { DesktopDock, TouchLock, type SignalLevel } from './DesktopDock'
 import { DesktopKeyboard } from './DesktopKeyboard'
@@ -10,7 +10,7 @@ import { AssistCapsule } from './AssistCapsule'
 import { captureDesktopPng, WindowSwitcherSheet } from './RemotePanels'
 import { useDesktopPointer, type Handedness } from './useDesktopPointer'
 import { useDesktopText } from './useDesktopText'
-import { formatBytes, previewSnippet, useDesktopClipboard } from './useDesktopClipboard'
+import { formatBytes, useDesktopClipboard } from './useDesktopClipboard'
 import { useDesktopForeground } from './useDesktopForeground'
 import { useDesktopDisplay } from './useDesktopDisplay'
 import { useDesktopGestures } from './useDesktopGestures'
@@ -99,7 +99,7 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
   const {foreground,active:foregroundRef}=useDesktopForeground(immediate=>{
     if(!request.current)return
     cancel()
-    text.setRealtime(false)
+    text.pause()
     clearTimeout(bgTimer.current)
     if(immediate){
       fail('手机已切到后台，请返回后重新连接',true)
@@ -185,6 +185,7 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
     version=>send('clipboard',{version})?seq.current:0,
     display.explain,
     ()=>link.current?.transfer,
+    fresh,
   )
   const cover=size.width&&size.height
     ? Math.min(5,Math.max(1,size.viewWidth/size.width,size.viewHeight/size.height)):1
@@ -217,10 +218,20 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
   })
   const {handlers,cancel,holding,isPinching}=gestures
 
-  const hasTransferOverlay=!!(clipboard.retry||clipboard.incoming||clipboard.phoneOffer||clipboard.progress||clipboard.uploaded)
+  const hasTransferOverlay=!!(clipboard.retry||clipboard.incoming||clipboard.progress||clipboard.uploaded)
   useEffect(()=>{
-    if(foreground&&live)void clipboard.checkNativePhoneClipboard()
-  },[foreground,live])
+    if(!foreground||!live||!clipboard.allowed||!clipboard.fileTransfer||!clipboard.sync)return
+    const check=()=>{if(fresh()&&!pcBusy.current)void clipboard.syncPhone()}
+    check()
+    const timer=window.setInterval(check,1000)
+    document.addEventListener('clipboardchange',check)
+    window.addEventListener('focus',check)
+    return ()=>{
+      clearInterval(timer)
+      document.removeEventListener('clipboardchange',check)
+      window.removeEventListener('focus',check)
+    }
+  },[foreground,live,clipboard.allowed,clipboard.fileTransfer,clipboard.sync])
   // Auto-follow cursor when the soft keyboard shrinks the viewport so the
   // focused PC input box is never hidden behind the mobile keyboard.
   useEffect(()=>{
@@ -311,7 +322,7 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
   function send(op:string, extra:object={}) {
     const motion=op==='move'||op==='hover'
     const current=link.current
-    const cancelOp=op==='cancel'||op==='cancel_text'
+    const cancelOp=op==='cancel'||op==='cancel_text'||op==='mod_up'
     const waitingHeartbeat=op==='alive'&&unavailable.current&&foregroundRef.current&&!document.hidden&&navigator.onLine
     if(!current || !tick.current || (!cancelOp && !waitingHeartbeat && !fresh()))return false
     if(!cancelOp&&op!=='alive'&&(pcBusy.current||text.busy()))return false
@@ -421,7 +432,7 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
       if(!request.current)return
       if(!link.current||!tick.current){fail('网络已断开，请在恢复后重新连接',true);return}
       gestures.suspend()
-      text.setRealtime(false)
+      text.pause()
       clipboard.pause()
       if(!offlineAt.current)offlineAt.current=performance.now()
       markStale()
@@ -499,7 +510,7 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
         if(holding()&&now-Math.min(frame.current,tickAt.current)>550)cancel()
         if(offlineAt.current||interruptedAt||!fresh()){
           gestures.suspend()
-          text.setRealtime(false)
+          text.pause()
           setSignal('poor')
           markStale()
           const silence=now-(offlineAt.current||interruptedAt||(unavailable.current?tickAt.current:Math.min(tickAt.current,frame.current)))
@@ -558,7 +569,7 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
         if(pcBusy.current!==!!data.local_busy){
           pcBusy.current=!!data.local_busy
           setLocalBusy(pcBusy.current)
-          if(pcBusy.current){cancel();text.setRealtime(false)}
+          if(pcBusy.current){cancel();text.pause()}
         }
         if(interruptedAt && frame.current<=resumeAfter){tickAt.current=0;return}
         if(!fresh())return
@@ -604,7 +615,7 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
         const upgrade=current.fallback
         current.fallback=undefined
         switching=true
-        text.setRealtime(false)
+        text.pause()
         // Keep the original stall deadline while the HTTPS handshake is
         // in flight. Clearing tickAt alone would measure from page load.
         if(connected&&!interruptedAt)interruptedAt=unavailable.current?tickAt.current:Math.min(tickAt.current,frame.current)
@@ -701,7 +712,7 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
           if(!active())return
           if(pc.connectionState==='disconnected' && connected){
             gestures.suspend()
-            text.setRealtime(false)
+            text.pause()
             tickAt.current=0
             resumeAfter=0
             if(!interruptedAt)interruptedAt=performance.now()
@@ -840,7 +851,7 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
           <><p>在电脑「连接手机」生成二维码。扫码一次，即可保存授权。</p>
             <button className="rf-legacy" type="button" onClick={()=>setLegacy(true)}>使用旧版配对码</button></>}
         </>}
-        {device?.turn && !needsPause && <label className="flex items-center gap-2 mb-3 text-xs text-slate-600">
+        {device?.turn && !needsPause && (error||relayOnly) && <label className="flex items-center gap-2 mb-3 text-xs text-slate-600">
           <input type="checkbox" checked={relayOnly} disabled={state!=='idle'} onChange={e=>setRelayOnly(e.target.checked)}/>仅用视频中继连接
         </label>}
         {unsupported?<p className="rf-probe-failed py-3" role="alert">{unsupported}</p>:online&&probeFailed&&state==='idle'?
@@ -865,12 +876,8 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
         {pointer.outside&&<span><Crosshair size={15}/>找回指针</span>}
       </button> :
         typing&&!locked&&keyboard ? <DesktopKeyboard field={field} batchText={batchText} shortcuts={shortcuts}
-          clipboardAllowed={clipboard.allowed} fileTransfer={clipboard.fileTransfer} pcPreview={clipboard.pcPreview}
-          onCopied={clipboard.expectCopy}
-          onPullClipboard={()=>clipboard.allowed?clipboard.request():
-            display.explain('请在电脑「连接手机」中开启「剪贴板与文件互传」，旧版电脑需先更新')}
-          onPastePhone={()=>clipboard.pushToPc(undefined, true)}
-          onFastPaste={value=>clipboard.pushToPc(value, true)}
+          fileTransfer={clipboard.fileTransfer} beforePaste={clipboard.syncPhone}
+          onFastPaste={clipboard.pushToPc}
           onPickFiles={pickFiles}
           send={send} ready={live&&!localBusy} text={text} close={()=>{text.close();setTyping(false)}}/> :
         locked ? <TouchLock unlock={()=>setLocked(false)}/> :
@@ -888,9 +895,6 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
               ...(monitors>1?[{name:`屏幕 ${monitorIdx+1}/${monitors}`,icon:Monitor,disabled:!live,action:()=>{void nextMonitor()}}]:[]),
             ]}
             extra={[
-              ...(shortcuts&&clipboard.fileTransfer?[{name:'粘贴手机',icon:ClipboardPaste,disabled:!live,action:()=>{void clipboard.pushToPc(undefined, true)}}]:[]),
-              {name:'复制到手机',icon:ClipboardCopy,disabled:!live,action:()=>clipboard.allowed?clipboard.request():
-                display.explain('请在电脑「连接手机」中开启「剪贴板与文件互传」，旧版电脑需先更新')},
               ...(clipboard.allowed?[{name:'同步剪贴板',icon:RefreshCw,action:clipboard.toggle,selected:clipboard.sync,disabled:!live}]:[]),
               {name:'传文件到电脑',icon:FileUp,disabled:!live,action:pickFiles},
               {name:'断开连接',icon:PhoneOff,danger:true,action:()=>void finish(false)},
@@ -930,7 +934,7 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
         <i className="rf-transfer-bar" style={{width:clipboard.progress.pct+'%'}}/>
       </div> : live&&clipboard.retry ? <div className="rf-tool-notice rf-clipboard-confirm">
         <button type="button" onClick={()=>void clipboard.copy()}>
-          点此写入手机剪贴板{clipboard.retryPreview?`：${clipboard.retryPreview}`:''}
+          点此写入手机剪贴板
         </button>
         <button type="button" aria-label="取消复制" onClick={clipboard.clear}><X size={16}/></button>
       </div> : live&&clipboard.incoming ? <div className="rf-tool-notice rf-transfer-offer" role="status">
@@ -959,13 +963,6 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
           display.explain('已粘贴文件到电脑当前窗口')
         }}>立即粘贴</button>}
         <button type="button" className="rf-offer-close" aria-label="关闭上传提示" onClick={clipboard.dismissUploaded}><X size={15}/></button>
-      </div> : live&&clipboard.phoneOffer&&shortcuts ? <div className="rf-tool-notice rf-transfer-offer" role="status">
-        <ClipboardPaste size={16} className="shrink-0"/>
-        <span>手机已复制「{previewSnippet(clipboard.phoneOffer, 16)}」</span>
-        <button type="button" className="rf-offer-act" onClick={()=>void clipboard.pushToPc(clipboard.phoneOffer, true)}>
-          粘贴到电脑
-        </button>
-        <button type="button" className="rf-offer-close" aria-label="忽略手机剪贴板" onClick={clipboard.dismissPhoneOffer}><X size={15}/></button>
       </div> : display.notice&&<div role="status" className="rf-tool-notice">{display.notice}</div>}
     </>}
     {scanning && <QrScannerModal control onPaste={()=>{setScanning(false);setLegacy(true)}} onClose={()=>setScanning(false)} onDecoded={raw=>{

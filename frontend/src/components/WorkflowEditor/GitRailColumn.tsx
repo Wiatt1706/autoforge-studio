@@ -35,12 +35,10 @@ function branchSpans(rows: FlowRow[]) {
   return spans
 }
 
-function branchPath(parent: number, child: number, top: number, bottom: number) {
-  // Vertical tangents at both ends of each bend keep the join smooth at any row height.
-  const bend = Math.min(20, (bottom - top) / 2)
-  const a = top + bend / 2
-  const b = bottom - bend / 2
-  return `M${parent} ${top} C${parent} ${a} ${child} ${a} ${child} ${top + bend} V${bottom - bend} C${child} ${b} ${parent} ${b} ${parent} ${bottom}`
+function branchPath(parent: number, child: number, fork: number, merge: number) {
+  // Equal run and rise keep both diagonals at 45° even when step heights change.
+  const half = (child - parent) / 2
+  return `M${parent} ${fork - half} L${child} ${fork + half} V${merge - half} L${parent} ${merge + half}`
 }
 
 /** One SVG path per branch. Resizing a card moves its joins without restarting any dashes. */
@@ -60,7 +58,7 @@ export function FlowRails({ rows }: { rows: FlowRow[] }) {
       const positions = Array.from(turns, el => el.offsetTop + el.offsetHeight / 2)
       spans.forEach(({ header, start, end }, index) => {
         const d = branchPath(getRailX(header.fromTrack), getRailX(header.toTrack),
-          positions[start] - 10, positions[end] + 10)
+          positions[start], positions[end])
         if (paths[index].getAttribute('d') !== d) paths[index].setAttribute('d', d)
       })
     }
@@ -72,7 +70,7 @@ export function FlowRails({ rows }: { rows: FlowRow[] }) {
 
   return <svg ref={svgRef} aria-hidden="true" className="af-flow-rails absolute top-0 pointer-events-none overflow-visible"
     style={{ left: FLOW_GUTTER_W, height: 'calc(100% - 20px)' }} width={getRailIndent(depth)} fill="none"
-    strokeWidth={STROKE} strokeLinecap="round" strokeLinejoin="round">
+    strokeWidth={STROKE} strokeLinecap="butt" strokeLinejoin="miter">
     <line x1={trunk} x2={trunk} y1="14" y2="100%" stroke={TRUNK}/>
     {spans.map(({header}) => <path key={header.key} data-branch={header.branch}
       stroke={header.railColor} strokeDasharray={header.isDashed ? '4 5' : undefined}/>)}

@@ -3,6 +3,7 @@ from contextlib import ExitStack
 import asyncio
 import os
 import base64
+import re
 import sqlite3
 from pathlib import Path
 import socket
@@ -101,7 +102,10 @@ def check():
         virtual_keys.GetClipboardSequenceNumber.return_value=3
         virtual_keys.GetKeyState.return_value=0
         virtual_keys.VkKeyScanW.side_effect=lambda ch:ord(ch.upper())
-        stack.enter_context(patch("app.core.remote.InputEngine", return_value=fake))
+        class TestInputEngine:
+            def __new__(cls, **kwargs):
+                return fake
+        stack.enter_context(patch("app.core.remote.InputEngine", TestInputEngine))
         stack.enter_context(patch.object(remote.db, "get_global_config", return_value=SimpleNamespace(mobile_pin="123456")))
         stack.enter_context(patch.object(runner,"_dispatch_next_locked"))
         app = FastAPI()
@@ -146,8 +150,8 @@ def check():
         pw = stack.enter_context(sync_playwright())
         browser = pw.chromium.launch(channel="msedge", headless=True, chromium_sandbox=True)
         stack.callback(browser.close)
-        page = browser.new_page(viewport={"width":390,"height":844},locale="zh-CN",has_touch=True)
-        page.route("https://**",lambda route:route.abort())
+        page = browser.new_page(viewport={"width":390,"height":844},locale="zh-CN",has_touch=True,service_workers="block")
+        page.route(re.compile(r"^https://"),lambda route:route.abort())
         phones, snapshots, heavy = [], [], []
         def watch_phone(ws):
             phones.append(ws)
@@ -163,10 +167,13 @@ def check():
         page.add_init_script("localStorage.setItem('autoforge_mobile_pin','123456')")
         page.add_init_script("""{
             window.copies=[]
+            const query=navigator.permissions.query.bind(navigator.permissions)
+            navigator.permissions.query=opts=>opts.name==='clipboard-read'?Promise.resolve({state:'granted'}):query(opts)
             window.phoneClip='手机快速粘贴内容'
             Object.defineProperty(navigator,'clipboard',{value:{
                 writeText:async text=>{
                     if(window.denyWrite)throw Error('gesture required')
+                    window.phoneClip=text
                     window.copies.push(text)
                 },
                 readText:async ()=>window.phoneClip,
@@ -361,12 +368,15 @@ def check():
         system.GetClipboardSequenceNumber.return_value=13
         page.wait_for_function("window.copies.length===1")
         assert page.evaluate("copies[0]")=="电脑文字 A"
-        # Turning sync off stops automatic reads; manual copy still works with gesture fallback.
-        click("更多")
-        click("同步剪贴板")
+        assert not pc_set_text.called, "no phone history or echoed PC text"
+        page.evaluate("window.phoneClip='连接后新复制';document.dispatchEvent(new Event('clipboardchange'))")
+        page.wait_for_timeout(500)
+        pc_set_text.assert_called_once_with("连接后新复制")
+        assert not fake.key_down.called
+        assert not page.get_by_text("手机已复制",exact=False).count()
+        # A write that requires a user gesture may be retried without showing private text.
         page.evaluate("window.denyWrite=true")
-        click("更多")
-        click("复制到手机")
+        system.GetClipboardSequenceNumber.return_value=14
         page.get_by_text("点此写入手机剪贴板",exact=False).wait_for()
         page.evaluate("window.denyWrite=false")
         page.locator(".rf-clipboard-confirm button").first.click()
@@ -376,7 +386,7 @@ def check():
         sample_pc_file.write_text("file-from-pc",encoding="utf-8")
         clip_meta.clear()
         clip_meta.update({"kind":"files","files":[{"path":str(sample_pc_file),"name":"pc-note.txt","size":sample_pc_file.stat().st_size}]})
-        system.GetClipboardSequenceNumber.return_value=14
+        system.GetClipboardSequenceNumber.return_value=15
         page.get_by_text("电脑已复制 pc-note.txt",exact=False).wait_for()
         with page.expect_download() as dl_info:
             click("保存到手机")
@@ -394,9 +404,6 @@ def check():
         page.wait_for_timeout(150)
         assert [c.args[0] for c in fake.key_down.call_args_list[-2:]]==["ctrl","v"]
         fake.reset_mock()
-        # Re-enable default sync for rest of session.
-        click("更多")
-        click("同步剪贴板")
         print("RTC lock, default clipboard sync, PC/phone file transfer and gesture fallback passed")
         click("更多")
         click("适应屏幕")
@@ -784,24 +791,22 @@ def check():
         click("Alt")
         click("Tab")
         click("Win")
-        click("单按 Win 打开开始菜单")
+        click("Win 组合键")
+        click("D")
         page.wait_for_timeout(100)
-        assert [c.args[0] for c in fake.key_down.call_args_list[3:]]==["alt","tab","win"]
+        assert [c.args[0] for c in fake.key_down.call_args_list[3:]]==["alt","tab","win","win","d"]
         assert not fake._send_unicode_char.called
-        page.get_by_placeholder("在电脑当前焦点输入").fill("文A")
-        click("输入")
+        field.fill("文A")
         page.wait_for_function("!document.querySelector('.rf-type-input').value")
         assert fake._send_unicode_char.call_count==2
-        # An interrupted text command is retained and never auto-replayed.
+        # An interrupted text command is discarded and never auto-replayed.
         fake._send_unicode_char.return_value=False
         field.fill("保留")
-        click("输入")
         page.get_by_text("未能完成输入",exact=False).wait_for()
-        assert field.input_value()=="保留"
+        assert field.input_value()==""
         fake._send_unicode_char.return_value=True
         fake.reset_mock()
         field.fill("")
-        click("实时输入")
         field.dispatch_event("compositionstart")
         field.fill("pin")
         page.wait_for_timeout(300)
@@ -810,47 +815,39 @@ def check():
         field.dispatch_event("compositionend")
         page.wait_for_function("!document.querySelector('.rf-type-input').value")
         assert [c.args[0] for c in fake._send_unicode_char.call_args_list]==list("拼音")
-        click("实时输入")
         field.fill("长"*150)
-        click("输入")
-        page.get_by_text("每次最多输入",exact=False).wait_for()
-        assert len(field.input_value())==150 and fake._send_unicode_char.call_count==2
-        field.fill("")
+        page.wait_for_function("!document.querySelector('.rf-type-input').value")
+        assert fake._send_unicode_char.call_count==152
         # A matching receipt must not clear characters typed in flight.
         fake._send_unicode_char.side_effect=lambda ch:time.sleep(.12) or True
         field.fill("原文")
-        click("输入")
+        page.wait_for_timeout(60)
         field.fill("原文续写")
         page.wait_for_function("document.querySelector('.rf-type-input').value==='续写'")
+        page.wait_for_function("!document.querySelector('.rf-type-input').value")
         fake._send_unicode_char.side_effect=None
         remote_viewer.return_value=True
         fake.reset_mock()
         field.fill("a1")
-        click("输入")
         page.wait_for_function("!document.querySelector('.rf-type-input').value")
         assert [c.args[0] for c in fake._send_vk_scancode.call_args_list]==[65,65,49,49]
         field.fill("远程中文")
-        click("输入")
-        page.get_by_text("远程窗口输入中文",exact=False).wait_for()
-        assert field.input_value()=="远程中文" and not clipboard.called
-        click("远程粘贴")
-        click("输入")
         page.wait_for_function("!document.querySelector('.rf-type-input').value")
         clipboard.assert_called_once_with("远程中文")
         assert [c.args[0] for c in fake._send_vk_scancode.call_args_list[4:]]==[162,86,86,162]
         remote_viewer.return_value=False
-        click("自动")
-        # 1-tap Phone -> PC paste right from the keyboard bar.
         pc_set_text.reset_mock()
         fake.reset_mock()
-        click("粘贴手机")
-        page.get_by_text("已将手机内容粘贴到电脑",exact=False).wait_for()
-        pc_set_text.assert_called_once_with("手机快速粘贴内容")
+        page.evaluate("window.phoneClip='刚刚复制'")
+        click("粘贴 Ctrl+V")
+        page.wait_for_timeout(350)
+        pc_set_text.assert_called_once_with("刚刚复制")
+        assert [c.args[0] for c in fake.key_down.call_args_list]==["ctrl","v"]
         # Quick local phrases panel replaces shortcut grid cleanly without growing height.
         pc_set_text.reset_mock()
         click("短语")
         click("已确认")
-        page.get_by_text("已将手机内容粘贴到电脑",exact=False).wait_for()
+        page.wait_for_timeout(300)
         pc_set_text.assert_called_once_with("已确认")
         click("短语")
         fake.reset_mock()
@@ -902,7 +899,7 @@ def check():
         assert page.get_by_role("button",name="左键",exact=True).is_disabled()
         page.get_by_text("电脑端正在操作",exact=False).wait_for(state="hidden")
         assert remote.access.session is pc and pc.heartbeat
-        print("Local priority, text receipts, IME composition and failed-write draft retention passed")
+        print("Local priority, text receipts, IME composition and failed-write replay prevention passed")
         # Keep real WebRTC data channels, replacing only the measurements.
         page.evaluate("""() => {
           window.rtt=.24
@@ -1043,8 +1040,8 @@ def check():
         page.get_by_text("电脑未授权键盘输入",exact=False).wait_for()
         assert not page.get_by_label("电脑输入",exact=True).count()
         click("更多")
-        click("复制到手机")
-        page.get_by_text("剪贴板与文件互传",exact=False).wait_for()
+        assert not page.get_by_text("同步剪贴板",exact=True).count()
+        click("关闭更多工具")
         page.get_by_role("button",name="交还并复查",exact=True).wait_for()
         assert not runner.request_recheck("run","ticket",False)
         click("交还并复查")
@@ -1130,8 +1127,15 @@ def check():
         for use_socket in (True,False):
             page.evaluate("""blocked => {
                 window.RTCPeerConnection=blocked?undefined:class {constructor(){throw Error('RTC unavailable')}}
+                window.nativeReads=0
+                window.clipStamp=1
+                window.ownClip=false
                 window.Capacitor={platform:'android',Plugins:{
-                  Clipboard:{write:async ({string})=>window.copies.push(string)},
+                  ClipVersion:{current:async()=>({version:window.clipStamp||1,text:true,own:!!window.ownClip})},
+                  Clipboard:{
+                    read:async()=>{window.nativeReads++;return {value:window.phoneClip,type:'text/plain'}},
+                    write:async ({string})=>{window.ownClip=true;window.clipStamp++;window.copies.push(string)}
+                  },
                   App:{addListener(name,fn){
                     if(name==='appStateChange')window.appState=fn
                     return {remove(){window.appState=null}}
@@ -1159,10 +1163,15 @@ def check():
             assert stream._atlas
             assert stream.ack>=2 and bool(stream.received)==use_socket,(stream.received,stream.ack)
             lock_and_restore()
+            page.wait_for_timeout(300)
+            assert page.evaluate("window.nativeReads")==0
+            pc_set_text.reset_mock()
+            page.evaluate("window.clipStamp++;window.phoneClip='安卓新复制';document.dispatchEvent(new Event('clipboardchange'))")
+            page.wait_for_timeout(700)
+            pc_set_text.assert_called_once_with("安卓新复制")
             copied.return_value="复制到手机 "+str(use_socket)
             page.evaluate("window.denyWrite=true")
-            click("更多")
-            click("复制到手机")
+            system.GetClipboardSequenceNumber.return_value+=1
             page.wait_for_function("text=>window.copies.at(-1)===text",arg=copied.return_value)
             page.evaluate("window.denyWrite=false")
             if sample is None:
@@ -1215,8 +1224,7 @@ def check():
                 profile("economy")
                 click("左键")
                 click("键盘")
-                page.get_by_placeholder("在电脑当前焦点输入").fill("弱网A")
-                click("输入")
+                page.get_by_label("电脑输入",exact=True).fill("弱网A")
                 page.wait_for_timeout(650)
                 assert fake.mouse_down.call_count==fake.mouse_up.call_count==1
                 assert [c.args[0] for c in fake._send_unicode_char.call_args_list]==list("弱网A")

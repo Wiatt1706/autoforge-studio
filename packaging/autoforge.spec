@@ -103,8 +103,8 @@ for _dll_name in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msv
             binaries.append((str(_cand), "."))
             break
 
-# Collect RapidOCR (both modern unified `rapidocr` and legacy `rapidocr_onnxruntime`) + ONNX Runtime
-for pkg_name in ("rapidocr", "rapidocr_onnxruntime", "onnxruntime", "aiortc", "av", "pylibsrtp", "aioice"):
+# Collect RapidOCR (both modern unified `rapidocr` and legacy `rapidocr_onnxruntime`) + ONNX Runtime + WebRTC + DXGI capture
+for pkg_name in ("rapidocr", "rapidocr_onnxruntime", "onnxruntime", "aiortc", "av", "pylibsrtp", "aioice", "dxcam"):
     try:
         d, b, h = collect_all(pkg_name)
         datas += d

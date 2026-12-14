@@ -512,7 +512,7 @@
   box-shadow:0 -6px 24px #0715311f;border-top:1px solid white;
   --gap:5px;--key-height:42px
 }
-.rf-key-strip,.rf-typing form,.rf-letters>div {display:flex;gap:var(--gap)}
+.rf-key-strip,.rf-letters>div {display:flex;gap:var(--gap)}
 .rf-key-strip,.rf-key-panel {padding-bottom:7px}
 .rf-key-panel {overflow:auto;overscroll-behavior:contain;max-height:clamp(40px,calc(var(--visible-height,100dvh) - 156px),212px)}
 .rf-key-grid,.rf-letters {display:grid;gap:var(--gap)}
@@ -521,24 +521,12 @@
   height:var(--key-height);flex:1;min-width:0;border-radius:10px;color:#243960;
   background:white;box-shadow:0 1px 2px #25375a26;border:1px solid #dce5f4
 }
-.rf-typing form button {flex:0 0 44px}
 .rf-transfer-strip {display:flex;gap:5px;padding-bottom:6px;grid-column:1/-1;min-width:0}
 .rf-typing .rf-transfer-strip button {
   height:34px;padding:0 10px;border-radius:11px;font-size:12px;gap:5px;
   background:#ffffffe8;border-color:#d2dff7;color:#1e3a78;
 }
 .rf-typing .rf-transfer-strip button span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.rf-typing .rf-transfer-strip .rf-transfer-primary {
-  background:linear-gradient(155deg,#eef3ff,#dde8ff);border-color:#b8cdfa;color:#1d45b8;font-weight:600;
-}
-.rf-typing .rf-transfer-strip .rf-transfer-primary:active {background:#c8d9ff}
-.rf-text-modes,.rf-text-modes>div {display:flex;gap:4px;min-width:0}
-.rf-text-modes {grid-column:1/-1;padding-bottom:6px}
-.rf-text-modes>div {flex:3}
-.rf-typing .rf-text-modes button {height:32px;font-size:12px;white-space:nowrap;background:#dfe8fa;border-color:transparent}
-.rf-typing .rf-text-modes>button {margin-left:5px}
-.rf-typing:has(.rf-text-modes) .rf-key-panel {max-height:clamp(40px,calc(var(--visible-height,100dvh) - 212px),212px)}
-.rf-typing:has(.rf-transfer-strip):has(.rf-text-modes) .rf-key-panel {max-height:clamp(40px,calc(var(--visible-height,100dvh) - 256px),172px)}
 .rf-typing .rf-quick-keys button {height:50px;flex-direction:column;gap:3px;border-radius:12px;color:#193883}
 .rf-quick-keys strong {font-size:13px;font-weight:600}
 .rf-quick-keys span {font:500 10px/1.1 system-ui;color:#5d73a4}
@@ -546,14 +534,11 @@
 .rf-letters button {height:36px;font:600 14px system-ui}
 .rf-letters>div:nth-child(3) {margin-inline:4%}
 .rf-letters>div:nth-child(4) {margin-inline:12%}
-.rf-key-feedback {position:absolute;left:50%;bottom:calc(100% + 10px);transform:translateX(-50%);white-space:nowrap;
-  background:#152b50ed;color:white;padding:7px 15px;border-radius:20px;font-size:13px;pointer-events:none}
-.rf-typing .rf-type-send,.rf-typing button[aria-pressed=true] {background:#325be2;color:white;border-color:#325be2}
+.rf-typing button[aria-pressed=true] {background:#325be2;color:white;border-color:#325be2}
 .rf-typing button:active {background:#cad9ff;color:#223964}
-.rf-typing .rf-type-input {min-width:0;flex:1;font-size:16px;background:#fff;outline:none;padding:0 12px;border:1px solid #bdcde9;border-radius:12px;user-select:text;-webkit-user-select:text}
-.rf-typing .rf-type-input:focus {border-color:#6085ef}
+/* Keep a focusable target for mobile IMEs without a second visible editor. */
+.rf-typing .rf-type-input {position:absolute;left:50%;bottom:0;width:1px;height:1px;padding:0;opacity:0;pointer-events:none;font-size:16px}
 .rf-typing p {padding-top:5px;color:#65552b;font-size:12px;text-align:center}
-.rf-typing .rf-win-only {margin:6px auto 0;height:36px;padding-inline:16px;font-size:12px}
 @media(max-width:365px) {
   .rf-typing {padding-inline:5px;--gap:3px}
   .rf-key-strip button {font-size:11px}
@@ -565,17 +550,12 @@
   .rf-letters button {height:33px}
 }
 @media(orientation:landscape) and (min-width:600px) {
-  .rf-typing {display:grid;grid-template-columns:1fr 1fr;gap:7px}
+  .rf-typing {display:grid;grid-template-columns:1fr;gap:7px}
   .rf-key-panel {grid-column:1/-1;padding-bottom:0;max-height:clamp(40px,calc(var(--visible-height,100dvh) - 100px),150px)}
   .rf-typing .rf-quick-keys button {height:38px;flex-direction:row;gap:5px}
   .rf-typing .rf-key-strip {padding-bottom:0}
-  .rf-typing .rf-text-modes {padding-bottom:0}
   .rf-typing .rf-transfer-strip {padding-bottom:0}
-  .rf-typing:has(.rf-text-modes) .rf-key-panel {max-height:clamp(40px,calc(var(--visible-height,100dvh) - 188px),150px)}
   .rf-typing p {grid-column:1/-1}
-  .rf-typing:has(.rf-key-panel) .rf-key-strip {grid-column:1}
-  .rf-typing form {align-items:center}
-  .rf-typing input {height:var(--key-height)}
 }
 @media (orientation:landscape) and (min-width:540px) {
   .rf-remote-head {min-height:48px;padding-block:2px}

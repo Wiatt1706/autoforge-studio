@@ -188,6 +188,10 @@ class Pointer:
         self.seq = -1
         self.gesture = -1
         self.held = ""
+        self.held_mods: list[str] = []
+        self._mod_down_at: dict[str, float] = {}
+        self._mod_down_seq: dict[str, int] = {}
+        self.last_mod_at = 0.0
         self.lock = threading.RLock()
         self.closed = False
         self.last_hold = 0.0
@@ -199,6 +203,37 @@ class Pointer:
             self.engine.mouse_up(self.held)
             self.held = ""
 
+    def _release_mods(self) -> None:
+        if self.held_mods:
+            mods = list(self.held_mods)
+            self.held_mods.clear()
+            self._mod_down_at.clear()
+            self._mod_down_seq.clear()
+            for mod in reversed(mods):
+                self.engine.key_up(mod)
+
+    def _release_mod(self, mod: str, min_hold: float = 0.0) -> None:
+        if mod not in self.held_mods:
+            return
+        down_at = self._mod_down_at.pop(mod, 0.0)
+        self._mod_down_seq.pop(mod, None)
+        if min_hold > 0 and down_at > 0:
+            rem = min_hold - (time.monotonic() - down_at)
+            if 0 < rem <= min_hold:
+                time.sleep(rem)
+        self.held_mods.remove(mod)
+        self.engine.key_up(mod)
+
+    def sync_mods(self, desired: list) -> None:
+        """Keep PC modifier keys strictly bounded to what the phone still reports held."""
+        with self.lock:
+            keep = {m for m in desired if isinstance(m, str) and m in self.MODIFIERS}
+            stale = [m for m in self.held_mods if m not in keep]
+            for mod in reversed(stale):
+                self._release_mod(mod)
+            if self.held_mods:
+                self.last_mod_at = time.monotonic()
+
     def set_bounds(self, width: int, height: int, origin_x: int = 0, origin_y: int = 0) -> None:
         with self.lock:
             self._release()
@@ -209,23 +244,40 @@ class Pointer:
         with self.lock:
             self.closed = True
             self._release()
+            self._release_mods()
 
     def interrupt(self) -> None:
-        """End a drag on transport loss without closing the controller's lease."""
+        """End a drag or modifier hold on transport loss without closing the controller's lease."""
         with self.lock:
             self._release()
+            self._release_mods()
 
     def expire(self, now: float) -> bool:
         with self.lock:
+            released = False
             if self.held and now - self.last_hold > .8:
                 self._release()
-                return True
-            return False
+                released = True
+            if self.held_mods and now - self.last_mod_at > 20.0:
+                self._release_mods()
+                released = True
+            return released
 
     def release_late(self, data: dict) -> None:
-        """A delayed release may lift this button, never move it or end another gesture."""
+        """A delayed release may lift this button or modifier, never move it or end another gesture."""
         with self.lock:
-            if (data.get("op") in ("cancel", "up") and type(data.get("gesture")) is int
+            op = data.get("op")
+            if op == "mod_up":
+                mod = data.get("mod")
+                seq = data.get("seq")
+                if (isinstance(mod, str) and mod in self.held_mods
+                        and (type(seq) is not int or seq > self._mod_down_seq.get(mod, -1))):
+                    min_hold = 0.035 if (mod == "win" and isinstance(self.engine, InputEngine)) else 0.0
+                    self._release_mod(mod, min_hold=min_hold)
+                return
+            if op == "cancel":
+                self._release_mods()
+            if (op in ("cancel", "up") and type(data.get("gesture")) is int
                     and data["gesture"] == self.gesture and self.held):
                 self._release()
 
@@ -248,8 +300,9 @@ class Pointer:
             return True
 
     def _chord(self, modifiers: list, key: str) -> None:
-        # One reliable message per shortcut. No modifier remains held between
-        # network packets, even when a later key fails or the phone disconnects.
+        # Execute a shortcut cleanly and release every involved modifier in reverse
+        # order (including ones already pressed via mod_down), with realistic dwell
+        # times so Windows Shell / Start Menu / UWP never drop Win or combo keys.
         if (not isinstance(modifiers, list) or len(modifiers) > 4
                 or not all(isinstance(m, str) and m in self.MODIFIERS for m in modifiers)
                 or len(set(modifiers)) != len(modifiers) or not isinstance(key, str)):
@@ -258,10 +311,27 @@ class Pointer:
                 or (modifiers and len(key) == 1 and key.isascii()
                     and (key.isalnum() or key in "-=[]\\;',./`"))):
             return
+        real_engine = isinstance(self.engine, InputEngine)
         with ExitStack() as release:
-            for part in [*modifiers, key]:
-                self.engine.key_down(part)
-                release.callback(self.engine.key_up, part)
+            def _drop(part: str, is_mod: bool) -> None:
+                if is_mod and part in self.held_mods:
+                    self.held_mods.remove(part)
+                    self._mod_down_at.pop(part, None)
+                    self._mod_down_seq.pop(part, None)
+                self.engine.key_up(part)
+                if real_engine and is_mod:
+                    time.sleep(0.01)
+
+            for mod in modifiers:
+                if mod not in self.held_mods:
+                    self.engine.key_down(mod)
+                    if real_engine:
+                        time.sleep(0.015)
+                release.callback(_drop, mod, True)
+            self.engine.key_down(key)
+            release.callback(_drop, key, False)
+            if real_engine:
+                time.sleep(0.035 if key == "win" or "win" in modifiers else 0.025)
 
     def apply(self, data: dict, moves: bool = False) -> None:
         op, seq, gesture = data.get("op"), data.get("seq"), data.get("gesture")
@@ -281,7 +351,26 @@ class Pointer:
                 return
             if op == "cancel":
                 self._release()
+                self._release_mods()
                 self.seq, self.gesture = seq, gesture
+                return
+            if op == "mod_down" and self.shortcuts:
+                mod = data.get("mod")
+                if isinstance(mod, str) and mod in self.MODIFIERS:
+                    self.seq = seq
+                    if mod not in self.held_mods:
+                        self.engine.key_down(mod)
+                        self.held_mods.append(mod)
+                        self._mod_down_at[mod] = time.monotonic()
+                    self._mod_down_seq[mod] = seq
+                    self.last_mod_at = time.monotonic()
+                return
+            if op == "mod_up" and self.shortcuts:
+                mod = data.get("mod")
+                if isinstance(mod, str) and mod in self.MODIFIERS:
+                    self.seq = seq
+                    min_hold = 0.035 if (mod == "win" and isinstance(self.engine, InputEngine)) else 0.0
+                    self._release_mod(mod, min_hold=min_hold)
                 return
             if op == "chord" and self.shortcuts and not self.held:
                 self.seq = seq
@@ -291,6 +380,8 @@ class Pointer:
                 key = data.get("key")
                 if key in ("enter", "tab", "backspace", "esc"):
                     self.engine.key_down(key)
+                    if isinstance(self.engine, InputEngine):
+                        time.sleep(0.015)
                     self.engine.key_up(key)
                 elif isinstance(key, str) and len(key) == 1 and key.isprintable():
                     self.engine._send_unicode_char(key)

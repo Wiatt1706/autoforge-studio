@@ -12,13 +12,17 @@ import (
 	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/subtle"
+	_ "embed"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"os"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,6 +31,9 @@ import (
 
 	"github.com/gorilla/websocket"
 )
+
+//go:embed admin.html
+var adminHTML []byte
 
 var (
 	relaySecret   = strings.TrimSpace(os.Getenv("AUTOFORGE_RELAY_SECRET"))
@@ -190,11 +197,94 @@ func (u *DeviceUsage) snapshot() (month string, inB, outB, sess int64) {
 }
 
 type QuotaStatus struct {
+	Tier       string `json:"tier"`
 	Month      string `json:"month"`
 	UsedBytes  int64  `json:"used_bytes"`
 	LimitBytes int64  `json:"limit_bytes"`
 	Floor      bool   `json:"floor"`
 	FloorKbps  int    `json:"floor_kbps"`
+}
+
+type LicenseRecord struct {
+	Code        string   `json:"code"`
+	Tier        string   `json:"tier"`
+	Days        int      `json:"days"`
+	MaxDevices  int      `json:"max_devices"`
+	CreatedAt   int64    `json:"created_at"`
+	ActivatedAt int64    `json:"activated_at"`
+	ExpiresAt   int64    `json:"expires_at"`
+	Revoked     bool     `json:"revoked"`
+	Note        string   `json:"note"`
+	Devices     []string `json:"devices"`
+}
+
+type DeviceLicenseView struct {
+	Tier         string `json:"tier"`
+	Active       bool   `json:"active"`
+	ExpiresAt    int64  `json:"expires_at"`
+	DaysLeft     int    `json:"days_left"`
+	MaxDevices   int    `json:"max_devices"`
+	BoundDevices int    `json:"bound_devices"`
+	CodeMasked   string `json:"code_masked"`
+}
+
+const codeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+func makeLicenseCode(tier string) string {
+	prefix := "PRO"
+	if tier == "ultra" {
+		prefix = "ULTRA"
+	}
+	seg := func() string {
+		b := make([]byte, 4)
+		_, _ = rand.Read(b)
+		out := make([]byte, 4)
+		for i := range out {
+			out[i] = codeAlphabet[int(b[i])%len(codeAlphabet)]
+		}
+		return string(out)
+	}
+	return "RF-" + prefix + "-" + seg() + "-" + seg() + "-" + seg()
+}
+
+func maskLicenseCode(code string) string {
+	parts := strings.Split(code, "-")
+	if len(parts) >= 4 {
+		return parts[0] + "-" + parts[1] + "-****-" + parts[len(parts)-1]
+	}
+	if len(code) > 8 {
+		return code[:4] + "****" + code[len(code)-4:]
+	}
+	return "****"
+}
+
+func adminSecret() string {
+	if s := strings.TrimSpace(os.Getenv("RUNFOLD_ADMIN_SECRET")); s != "" {
+		return s
+	}
+	return relaySecret
+}
+
+func checkAdmin(r *http.Request) bool {
+	s := adminSecret()
+	if s == "" {
+		return true
+	}
+	supplied := strings.TrimSpace(r.Header.Get("X-Runfold-Admin-Key"))
+	return subtle.ConstantTimeCompare([]byte(supplied), []byte(s)) == 1
+}
+
+func tierQuotaBytes(tier string) int64 {
+	switch tier {
+	case "ultra":
+		mb := envFloat("RUNFOLD_RELAY_ULTRA_QUOTA_MB", 81920)
+		return int64(mb * 1024 * 1024)
+	case "pro":
+		mb := envFloat("RUNFOLD_RELAY_PRO_QUOTA_MB", 20480)
+		return int64(mb * 1024 * 1024)
+	default:
+		return freeQuotaBytes()
+	}
 }
 
 type MobileFeed struct {
@@ -307,16 +397,105 @@ type ConnectedDevice struct {
 }
 
 type Hub struct {
-	mu      sync.RWMutex
-	devices map[string]*ConnectedDevice
-	usage   map[string]*DeviceUsage
+	mu          sync.RWMutex
+	devices     map[string]*ConnectedDevice
+	usage       map[string]*DeviceUsage
+	licenses    map[string]*LicenseRecord
+	licenseFile string
 }
 
 func newHub() *Hub {
-	return &Hub{
-		devices: make(map[string]*ConnectedDevice),
-		usage:   make(map[string]*DeviceUsage),
+	h := &Hub{
+		devices:     make(map[string]*ConnectedDevice),
+		usage:       make(map[string]*DeviceUsage),
+		licenses:    make(map[string]*LicenseRecord),
+		licenseFile: strings.TrimSpace(os.Getenv("RUNFOLD_LICENSE_FILE")),
 	}
+	h.loadLicenses()
+	return h
+}
+
+func (h *Hub) loadLicenses() {
+	if h.licenseFile == "" {
+		return
+	}
+	raw, err := os.ReadFile(h.licenseFile)
+	if err != nil {
+		return
+	}
+	var loaded map[string]*LicenseRecord
+	if err := json.Unmarshal(raw, &loaded); err == nil && loaded != nil {
+		h.licenses = loaded
+	}
+}
+
+func (h *Hub) saveLicensesLocked() {
+	if h.licenseFile == "" {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(h.licenseFile), 0o755)
+	b, err := json.MarshalIndent(h.licenses, "", "  ")
+	if err != nil {
+		return
+	}
+	tmp := h.licenseFile + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err == nil {
+		_ = os.Rename(tmp, h.licenseFile)
+	}
+}
+
+func (h *Hub) deviceLicense(deviceID string) DeviceLicenseView {
+	now := time.Now().Unix()
+	rank := map[string]int{"free": 0, "pro": 1, "ultra": 2}
+	var best *DeviceLicenseView
+	h.mu.RLock()
+	for _, rec := range h.licenses {
+		if rec.Revoked || rec.ExpiresAt <= now {
+			continue
+		}
+		found := false
+		for _, d := range rec.Devices {
+			if d == deviceID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			continue
+		}
+		tier := rec.Tier
+		if tier == "" {
+			tier = "pro"
+		}
+		daysLeft := int(math.Ceil(float64(rec.ExpiresAt-now) / 86400.0))
+		if daysLeft < 1 {
+			daysLeft = 1
+		}
+		cand := DeviceLicenseView{
+			Tier:         tier,
+			Active:       true,
+			ExpiresAt:    rec.ExpiresAt,
+			DaysLeft:     daysLeft,
+			MaxDevices:   rec.MaxDevices,
+			BoundDevices: len(rec.Devices),
+			CodeMasked:   maskLicenseCode(rec.Code),
+		}
+		if best == nil || rank[tier] > rank[best.Tier] || rec.ExpiresAt > best.ExpiresAt {
+			c := cand
+			best = &c
+		}
+	}
+	h.mu.RUnlock()
+	if best != nil {
+		return *best
+	}
+	if isUnlimitedDevice(deviceID) {
+		return DeviceLicenseView{
+			Tier: "pro", Active: true, ExpiresAt: 0, DaysLeft: 9999,
+			MaxDevices: 99, BoundDevices: 1, CodeMasked: "VIP",
+		}
+	}
+	return DeviceLicenseView{Tier: "free", Active: false, MaxDevices: 1, BoundDevices: 1}
 }
 
 func (h *Hub) getUsage(deviceID string) *DeviceUsage {
@@ -338,21 +517,22 @@ func (h *Hub) getUsage(deviceID string) *DeviceUsage {
 func (h *Hub) quotaStatus(deviceID string) QuotaStatus {
 	month, inB, outB, _ := h.getUsage(deviceID).snapshot()
 	total := inB + outB
-	limit := freeQuotaBytes()
+	lic := h.deviceLicense(deviceID)
 	unlimited := isUnlimitedDevice(deviceID)
-	floor := limit > 0 && !unlimited && total >= limit
-	outLimit := limit
+	limit := tierQuotaBytes(lic.Tier)
 	if unlimited {
-		outLimit = 0
+		limit = 0
 	}
+	floor := limit > 0 && !unlimited && total >= limit
 	fk := 0
 	if floor {
 		fk = int(floorBytesPerSec() * 8.0 / 1000.0)
 	}
 	return QuotaStatus{
+		Tier:       lic.Tier,
 		Month:      month,
 		UsedBytes:  total,
-		LimitBytes: outLimit,
+		LimitBytes: limit,
 		Floor:      floor,
 		FloorKbps:  fk,
 	}
@@ -515,6 +695,7 @@ func (h *Hub) handleDeviceWS(w http.ResponseWriter, r *http.Request, deviceID st
 		"stun":         stunURLs(),
 		"turn":         h.turnConfig(deviceID),
 		"quota":        h.quotaStatus(deviceID),
+		"license":      h.deviceLicense(deviceID),
 	}); err != nil {
 		return
 	}
@@ -531,11 +712,12 @@ func (h *Hub) handleDeviceWS(w http.ResponseWriter, r *http.Request, deviceID st
 		switch msg["type"] {
 		case "ping":
 			_ = sws.WriteJSON(map[string]any{
-				"type":  "pong",
-				"ts":    float64(time.Now().UnixNano()) / 1e9,
-				"stun":  stunURLs(),
-				"turn":  h.turnConfig(deviceID),
-				"quota": h.quotaStatus(deviceID),
+				"type":    "pong",
+				"ts":      float64(time.Now().UnixNano()) / 1e9,
+				"stun":    stunURLs(),
+				"turn":    h.turnConfig(deviceID),
+				"quota":   h.quotaStatus(deviceID),
+				"license": h.deviceLicense(deviceID),
 			})
 		case "http_res":
 			reqID, _ := msg["req_id"].(string)
@@ -817,6 +999,390 @@ func (h *Hub) handleProxyHTTP(w http.ResponseWriter, r *http.Request, deviceID, 
 	_, _ = w.Write(outBytes)
 }
 
+func (h *Hub) handleAdminGenerateLicenses(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !checkAdmin(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"detail": "管理员密钥无效"})
+		return
+	}
+	var req struct {
+		Count      int    `json:"count"`
+		Tier       string `json:"tier"`
+		Days       int    `json:"days"`
+		MaxDevices int    `json:"max_devices"`
+		Note       string `json:"note"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "请求参数错误"})
+		return
+	}
+	if req.Count < 1 {
+		req.Count = 1
+	}
+	if req.Count > 200 {
+		req.Count = 200
+	}
+	if req.Tier != "pro" && req.Tier != "ultra" {
+		req.Tier = "pro"
+	}
+	if req.Days < 1 {
+		req.Days = 30
+	}
+	if req.Days > 3650 {
+		req.Days = 3650
+	}
+	if req.MaxDevices < 1 {
+		req.MaxDevices = 3
+	}
+	if req.MaxDevices > 50 {
+		req.MaxDevices = 50
+	}
+	now := time.Now().Unix()
+	codes := make([]string, 0, req.Count)
+	created := make([]*LicenseRecord, 0, req.Count)
+	h.mu.Lock()
+	for i := 0; i < req.Count; i++ {
+		code := makeLicenseCode(req.Tier)
+		for h.licenses[code] != nil {
+			code = makeLicenseCode(req.Tier)
+		}
+		rec := &LicenseRecord{
+			Code:       code,
+			Tier:       req.Tier,
+			Days:       req.Days,
+			MaxDevices: req.MaxDevices,
+			CreatedAt:  now,
+			Note:       req.Note,
+			Devices:    []string{},
+		}
+		h.licenses[code] = rec
+		codes = append(codes, code)
+		created = append(created, rec)
+	}
+	h.saveLicensesLocked()
+	h.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"count":    len(codes),
+		"codes":    codes,
+		"licenses": created,
+	})
+}
+
+func (h *Hub) handleAdminListLicenses(w http.ResponseWriter, r *http.Request) {
+	if !checkAdmin(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"detail": "管理员密钥无效"})
+		return
+	}
+	now := time.Now().Unix()
+	h.mu.RLock()
+	items := make([]*LicenseRecord, 0, len(h.licenses))
+	active, unused, revoked := 0, 0, 0
+	for _, rec := range h.licenses {
+		cp := *rec
+		items = append(items, &cp)
+		if rec.Revoked {
+			revoked++
+		} else if rec.ActivatedAt == 0 {
+			unused++
+		} else if rec.ExpiresAt > now {
+			active++
+		}
+	}
+	h.mu.RUnlock()
+	sort.Slice(items, func(i, j int) bool { return items[i].CreatedAt > items[j].CreatedAt })
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true,
+		"summary": map[string]int{
+			"total":   len(items),
+			"active":  active,
+			"unused":  unused,
+			"revoked": revoked,
+		},
+		"licenses": items,
+	})
+}
+
+func (h *Hub) handleAdminRevokeLicense(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !checkAdmin(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"detail": "管理员密钥无效"})
+		return
+	}
+	var req struct {
+		Code string `json:"code"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "请求参数错误"})
+		return
+	}
+	code := strings.ToUpper(strings.TrimSpace(req.Code))
+	h.mu.Lock()
+	rec := h.licenses[code]
+	if rec == nil {
+		h.mu.Unlock()
+		writeJSON(w, http.StatusNotFound, map[string]string{"detail": "卡密不存在"})
+		return
+	}
+	rec.Revoked = true
+	h.saveLicensesLocked()
+	h.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "code": code, "revoked": true})
+}
+
+func (h *Hub) handleAdminExtendLicense(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !checkAdmin(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"detail": "管理员密钥无效"})
+		return
+	}
+	var req struct {
+		Code    string `json:"code"`
+		AddDays int    `json:"add_days"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "请求参数错误"})
+		return
+	}
+	if req.AddDays < 1 || req.AddDays > 3650 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "延期天数需在 1-3650 之间"})
+		return
+	}
+	code := strings.ToUpper(strings.TrimSpace(req.Code))
+	now := time.Now().Unix()
+	h.mu.Lock()
+	rec := h.licenses[code]
+	if rec == nil {
+		h.mu.Unlock()
+		writeJSON(w, http.StatusNotFound, map[string]string{"detail": "卡密不存在"})
+		return
+	}
+	rec.Revoked = false
+	if rec.ActivatedAt == 0 {
+		rec.Days += req.AddDays
+	} else {
+		base := rec.ExpiresAt
+		if base < now {
+			base = now
+		}
+		rec.ExpiresAt = base + int64(req.AddDays)*86400
+		rec.Days += req.AddDays
+	}
+	h.saveLicensesLocked()
+	cp := *rec
+	h.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "license": cp})
+}
+
+func (h *Hub) handleAdminUnbindLicense(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !checkAdmin(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"detail": "管理员密钥无效"})
+		return
+	}
+	var req struct {
+		Code     string `json:"code"`
+		DeviceID string `json:"device_id"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "请求参数错误"})
+		return
+	}
+	code := strings.ToUpper(strings.TrimSpace(req.Code))
+	target := strings.TrimSpace(req.DeviceID)
+	h.mu.Lock()
+	rec := h.licenses[code]
+	if rec == nil {
+		h.mu.Unlock()
+		writeJSON(w, http.StatusNotFound, map[string]string{"detail": "卡密不存在"})
+		return
+	}
+	if target == "" {
+		rec.Devices = []string{}
+	} else {
+		next := make([]string, 0, len(rec.Devices))
+		for _, d := range rec.Devices {
+			if d != target {
+				next = append(next, d)
+			}
+		}
+		rec.Devices = next
+	}
+	h.saveLicensesLocked()
+	cp := *rec
+	h.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "license": cp})
+}
+
+func (h *Hub) handleAdminDevices(w http.ResponseWriter, r *http.Request) {
+	if !checkAdmin(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"detail": "管理员密钥无效"})
+		return
+	}
+	seen := make(map[string]struct{})
+	h.mu.RLock()
+	for id := range h.devices {
+		seen[id] = struct{}{}
+	}
+	for id := range h.usage {
+		seen[id] = struct{}{}
+	}
+	type devRow struct {
+		DeviceID       string            `json:"device_id"`
+		DeviceName     string            `json:"device_name"`
+		Online         bool              `json:"online"`
+		UptimeSec      int64             `json:"uptime_sec"`
+		ActiveStreams  int32             `json:"active_streams"`
+		StreamSessions int64             `json:"stream_sessions"`
+		Quota          QuotaStatus       `json:"quota"`
+		License        DeviceLicenseView `json:"license"`
+	}
+	ids := make([]string, 0, len(seen))
+	for id := range seen {
+		ids = append(ids, id)
+	}
+	h.mu.RUnlock()
+
+	rows := make([]devRow, 0, len(ids))
+	for _, id := range ids {
+		h.mu.RLock()
+		dev := h.devices[id]
+		h.mu.RUnlock()
+		_, _, _, sess := h.getUsage(id).snapshot()
+		row := devRow{
+			DeviceID:       id,
+			DeviceName:     id,
+			StreamSessions: sess,
+			Quota:          h.quotaStatus(id),
+			License:        h.deviceLicense(id),
+		}
+		if dev != nil {
+			row.DeviceName = dev.deviceName
+			row.Online = true
+			row.UptimeSec = int64(time.Since(dev.connectedAt).Seconds())
+			row.ActiveStreams = dev.activeStreams.Load()
+		}
+		rows = append(rows, row)
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].Online != rows[j].Online {
+			return rows[i].Online
+		}
+		return rows[i].Quota.UsedBytes > rows[j].Quota.UsedBytes
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "devices": rows})
+}
+
+func (h *Hub) handleRedeemLicense(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodOptions {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "*")
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !checkSecret(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"detail": "中继密钥校验失败"})
+		return
+	}
+	var req struct {
+		Code       string `json:"code"`
+		DeviceID   string `json:"device_id"`
+		DeviceName string `json:"device_name"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "请求参数错误"})
+		return
+	}
+	code := strings.ToUpper(strings.TrimSpace(req.Code))
+	deviceID := strings.TrimSpace(req.DeviceID)
+	if len(code) < 6 || len(deviceID) < 3 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "请输入有效的卡密与设备标识"})
+		return
+	}
+	now := time.Now().Unix()
+	h.mu.Lock()
+	rec := h.licenses[code]
+	if rec == nil {
+		h.mu.Unlock()
+		writeJSON(w, http.StatusNotFound, map[string]string{"detail": "卡密无效，请核对后重试"})
+		return
+	}
+	if rec.Revoked {
+		h.mu.Unlock()
+		writeJSON(w, http.StatusForbidden, map[string]string{"detail": "该卡密已作废"})
+		return
+	}
+	if rec.ActivatedAt == 0 {
+		rec.ActivatedAt = now
+		days := rec.Days
+		if days < 1 {
+			days = 30
+		}
+		rec.ExpiresAt = now + int64(days)*86400
+	} else if rec.ExpiresAt <= now {
+		h.mu.Unlock()
+		writeJSON(w, http.StatusGone, map[string]string{"detail": "该卡密已过期"})
+		return
+	}
+	already := false
+	for _, d := range rec.Devices {
+		if d == deviceID {
+			already = true
+			break
+		}
+	}
+	if !already {
+		maxD := rec.MaxDevices
+		if maxD < 1 {
+			maxD = 1
+		}
+		if len(rec.Devices) >= maxD {
+			h.mu.Unlock()
+			writeJSON(w, http.StatusConflict, map[string]string{"detail": "该卡密已达到最大绑定设备数（" + strconv.Itoa(maxD) + " 台）"})
+			return
+		}
+		rec.Devices = append(rec.Devices, deviceID)
+	}
+	h.saveLicensesLocked()
+	dev := h.devices[deviceID]
+	h.mu.Unlock()
+
+	lic := h.deviceLicense(deviceID)
+	quota := h.quotaStatus(deviceID)
+	if dev != nil {
+		_ = dev.ws.WriteJSON(map[string]any{
+			"type":    "pong",
+			"ts":      float64(time.Now().UnixNano()) / 1e9,
+			"stun":    stunURLs(),
+			"turn":    h.turnConfig(deviceID),
+			"quota":   quota,
+			"license": lic,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"license": lic,
+		"quota":   quota,
+	})
+}
+
 func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	switch {
@@ -860,9 +1426,37 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"relay_bytes_total": totalIn + totalOut,
 			"free_quota_bytes":  freeQuotaBytes(),
 		})
+	case path == "/admin" || path == "/admin/":
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(adminHTML)
+	case path == "/api/admin/licenses/generate":
+		h.handleAdminGenerateLicenses(w, r)
+	case path == "/api/admin/licenses":
+		h.handleAdminListLicenses(w, r)
+	case path == "/api/admin/licenses/revoke":
+		h.handleAdminRevokeLicense(w, r)
+	case path == "/api/admin/licenses/extend":
+		h.handleAdminExtendLicense(w, r)
+	case path == "/api/admin/licenses/unbind":
+		h.handleAdminUnbindLicense(w, r)
+	case path == "/api/admin/devices":
+		h.handleAdminDevices(w, r)
+	case path == "/api/licenses/redeem":
+		h.handleRedeemLicense(w, r)
 	case strings.HasPrefix(path, "/api/devices/"):
 		rest := strings.TrimPrefix(path, "/api/devices/")
 		parts := strings.Split(rest, "/")
+		if len(parts) == 2 && parts[1] == "license" {
+			id := parts[0]
+			writeJSON(w, http.StatusOK, map[string]any{
+				"device_id": id,
+				"license":   h.deviceLicense(id),
+				"quota":     h.quotaStatus(id),
+			})
+			return
+		}
 		if len(parts) == 2 && parts[1] == "status" {
 			id := parts[0]
 			h.mu.RLock()

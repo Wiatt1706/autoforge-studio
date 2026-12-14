@@ -13,6 +13,18 @@ export const localShare = (action?: 'invite'|'permissions'|'disconnect'|'revoke'
   ...(action ? {method:'POST', body: JSON.stringify({action,binding,keyboard,direct,shortcuts,clipboard})} : {}),
 })
 
+export const redeemLicense = (code: string) => req<{
+  ok: boolean
+  license?: { tier: string; active: boolean; days_left: number; code_masked: string }
+  quota?: { used_bytes: number; limit_bytes: number; floor: boolean }
+}>('/api/remote/local/license', {
+  method: 'POST',
+  headers: local,
+  cache: 'no-store',
+  signal: AbortSignal.timeout(12000),
+  body: JSON.stringify({ code }),
+})
+
 export function checkRun(run: ActiveRunInfo, signal?:AbortSignal) {
   const ticket = run.assistance
   if (!ticket || (ticket.retry && !window.confirm('该操作可能已生效。已确认可以再次执行此步骤？'))) {

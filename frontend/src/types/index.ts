@@ -312,6 +312,25 @@ export interface MobileInfo {
     mobile_url: string
     error: string
     uptime_sec: number
+    stream_proxy?: boolean
+    relay_floor?: boolean
+    relay_quota?: {
+      tier?: string
+      month: string
+      used_bytes: number
+      limit_bytes: number
+      floor: boolean
+      floor_kbps: number
+    } | null
+    relay_license?: {
+      tier: string
+      active: boolean
+      expires_at: number
+      days_left: number
+      max_devices: number
+      bound_devices: number
+      code_masked: string
+    } | null
   }
   pending_approvals: number
 }

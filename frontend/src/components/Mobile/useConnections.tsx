@@ -280,7 +280,7 @@ export function useConnections({hosts, activeHostId, save, select, remove, showT
               onClick={() => setShowAdvancedPair((v) => !v)}
               className="w-full flex items-center justify-center gap-1 text-[11px] text-[#71717a] hover:text-[#18181b] transition py-1"
             >
-              <span>{tr('高级：手动填写云中继或备注名', 'More connection options')}</span>
+              <span>{tr('更多连接选项', 'More connection options')}</span>
               <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showAdvancedPair ? 'rotate-180' : ''}`} />
             </button>
             {showAdvancedPair && (

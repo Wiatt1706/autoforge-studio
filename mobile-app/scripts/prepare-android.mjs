@@ -30,6 +30,26 @@ const versionCode = maj * 10000 + min * 100 + pat
 
 console.log(`Preparing Android project for Runfold v${version} (versionCode=${versionCode})...`)
 
+// Read only the clip description until a new copy occurs. Register before
+// BridgeActivity creates its bridge, including on repeated cap sync builds.
+const javaDir = path.join(mainDir, 'java', 'studio', 'autoforge', 'companion')
+const activityFile = path.join(javaDir, 'MainActivity.java')
+const activity = fs.readFileSync(activityFile, 'utf8')
+if (!activity.includes('registerPlugin(ClipVersionPlugin.class)')) {
+  const declaration = 'public class MainActivity extends BridgeActivity {'
+  if (!activity.includes(declaration) || activity.includes('void onCreate(')) {
+    throw new Error('Check MainActivity before registering ClipVersionPlugin')
+  }
+  fs.writeFileSync(activityFile, activity.replace(declaration, declaration + `
+    @Override
+    public void onCreate(android.os.Bundle state) {
+        registerPlugin(ClipVersionPlugin.class);
+        super.onCreate(state);
+    }
+`))
+}
+fs.copyFileSync(path.join(__dirname, 'ClipVersionPlugin.java'), path.join(javaDir, 'ClipVersionPlugin.java'))
+
 // 1. Write res/xml/network_security_config.xml
 const xmlDir = path.join(resDir, 'xml')
 fs.mkdirSync(xmlDir, { recursive: true })

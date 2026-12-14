@@ -40,8 +40,24 @@ def _stroke(engine: InputEngine, vk: int, modifier: int = 0) -> bool:
     return released and modifier_up
 
 
+def _paste_via_clipboard(engine: InputEngine, text: str, ready: Callable[[], bool],
+                         on_clipboard_write: Callable[[int], None] | None = None) -> str:
+    if not set_clipboard_text(text):
+        return "clipboard"
+    version = user32.GetClipboardSequenceNumber()
+    if version and on_clipboard_write:
+        on_clipboard_write(int(version))
+    time.sleep(.4 if is_remote_desktop_foreground() else .04)
+    if not ready():
+        return "interrupted"
+    if not version or user32.GetClipboardSequenceNumber() != version:
+        return "clipboard"
+    return "ok" if _stroke(engine, ord("V"), 0xA2) else "failed"
+
+
 def write_text(engine: InputEngine, text: str, mode: str, target: tuple[int, int],
-               active: Callable[[], bool]) -> str:
+               active: Callable[[], bool], *, allow_remote_paste: bool = False,
+               on_clipboard_write: Callable[[int], None] | None = None) -> str:
     """An OK confirms local Windows input dispatch, not the contents of another PC."""
     def ready():
         return active() and target_window() == target
@@ -49,25 +65,21 @@ def write_text(engine: InputEngine, text: str, mode: str, target: tuple[int, int
     if not target[0] or not ready():
         return "interrupted"
     if mode == "paste":
-        # Explicit opt-in only. Never paste a clipboard changed by another app.
-        if not set_clipboard_text(text):
-            return "clipboard"
-        version = user32.GetClipboardSequenceNumber()
-        time.sleep(.4 if is_remote_desktop_foreground() else .04)
-        if not ready():
-            return "interrupted"
-        if not version or user32.GetClipboardSequenceNumber() != version:
-            return "clipboard"
-        return "ok" if _stroke(engine, ord("V"), 0xA2) else "failed"
+        return _paste_via_clipboard(engine, text, ready, on_clipboard_write)
 
-    keys = mode == "keys" or is_remote_desktop_foreground()
+    remote_fg = is_remote_desktop_foreground()
+    keys = mode == "keys" or remote_fg
     if keys:
-        if not text.isascii():
-            return "paste_required"
-        # Validate the whole string before dispatch. Never turn ordinary text
-        # into a Ctrl/Alt shortcut on a different keyboard layout.
-        codes = [user32.VkKeyScanW(ch) for ch in text]
-        if any(code < 0 or code >> 8 not in (0, 1) for code in codes):
+        can_hw = text.isascii()
+        codes: list[int] = []
+        if can_hw:
+            # Validate the whole string before dispatch. Never turn ordinary text
+            # into a Ctrl/Alt shortcut on a different keyboard layout.
+            codes = [user32.VkKeyScanW(ch) for ch in text]
+            can_hw = not any(code < 0 or code >> 8 not in (0, 1) for code in codes)
+        if not can_hw:
+            if mode == "auto" and remote_fg and allow_remote_paste:
+                return _paste_via_clipboard(engine, text, ready, on_clipboard_write)
             return "paste_required"
     for i, ch in enumerate(text):
         if not ready():

@@ -431,7 +431,7 @@ export default function DesktopStudioApp() {
       {
         id: 'act_mobile',
         group: t('快捷工具','Tools'),
-        title: t('手机客户端扫码连接 / 4G 公网穿透','Pair phone'),
+        title: t('扫码连接手机','Pair phone'),
         sub: t('随时在手机端回复截图反馈与补充数据池','Handle approvals and add data from your phone'),
         icon: Smartphone,
         action: () => openMobileModal(),
@@ -836,7 +836,7 @@ export default function DesktopStudioApp() {
           </div>
           <div className="flex items-center gap-3 shrink-0">
             {deviceId && (
-              <button onClick={openMobileModal} className="hidden xl:inline text-[#52525b] hover:text-[#365ce5] transition" title="点击打开手机配对二维码与云中继设置">
+              <button onClick={openMobileModal} className="hidden xl:inline text-[#52525b] hover:text-[#365ce5] transition" title="扫码连接手机">
                 {t('设备码:','Device:')} {deviceId}
               </button>
             )}

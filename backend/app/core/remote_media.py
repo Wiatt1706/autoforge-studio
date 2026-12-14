@@ -16,9 +16,17 @@ from pathlib import Path
 import cv2
 import mss
 import numpy as np
-from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSessionDescription, VideoStreamTrack
+from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCRtpSender, RTCSessionDescription, VideoStreamTrack
+from aiortc.codecs import h264 as _aiortc_h264, vpx as _aiortc_vpx
 from aiortc.mediastreams import MediaStreamError
 from av import VideoFrame
+
+# Raise aiortc's low default bitrates (500 kbps VP8 / 1 Mbps H.264) so desktop
+# text stays sharp on 1080p/1440p screens while remaining bandwidth-friendly.
+_aiortc_vpx.DEFAULT_BITRATE = max(_aiortc_vpx.DEFAULT_BITRATE, 2_000_000)
+_aiortc_vpx.MAX_BITRATE = max(_aiortc_vpx.MAX_BITRATE, 4_000_000)
+_aiortc_h264.DEFAULT_BITRATE = max(_aiortc_h264.DEFAULT_BITRATE, 2_500_000)
+_aiortc_h264.MAX_BITRATE = max(_aiortc_h264.MAX_BITRATE, 5_000_000)
 
 from app.core.input_engine import (
     HumanInterventionGuard,
@@ -236,6 +244,7 @@ class Session:
         self.input_after = 0.0
         self.clipboard = access.clipboard
         self.clipboard_task = None
+        self.clipboard_baseline: int | None = None
         self.clipboard_seq = -1
         self.clipboard_result = None
         self.clipboard_meta_seq = -1
@@ -255,6 +264,7 @@ class Session:
         self.channels = set()
         self.created = time.monotonic()
         self.heartbeat = 0.0
+        self.last_alive = 0.0
         self.idle = False
         self.local_pointer = False
         self.ready = asyncio.Event()
@@ -293,6 +303,7 @@ class Session:
         self.pointer.interrupt()
         self.clipboard_result = None
         if value:
+            self.clipboard_baseline = None
             self.clipboard_meta_seq = -1
             self.clipboard_kind = ""
             self.clipboard_files.clear()
@@ -370,13 +381,19 @@ class Session:
                         pass
         self.uploads.clear()
 
+    def can_read_clipboard(self, version: int) -> bool:
+        # The initial version belongs to the PC, even for an authenticated phone.
+        return (self.clipboard and not self.unavailable and self.clipboard_baseline is not None
+                and version > 0 and version not in (self.clipboard_baseline, self.clipboard_own_seq)
+                and version == user32.GetClipboardSequenceNumber())
+
     def _clipboard(self, data: dict):
         seq, version = data.get("seq"), data.get("version")
         if (not self.clipboard or self.clipboard_task or type(seq) is not int or seq <= self.clipboard_seq
                 or type(version) is not int or not version or not interactive_desktop()):
             return
         self.clipboard_seq = seq
-        if version != user32.GetClipboardSequenceNumber():
+        if not self.can_read_clipboard(version):
             self.clipboard_result = {"seq": seq, "status": "changed"}
             return
         epoch = self.input_after
@@ -421,10 +438,21 @@ class Session:
             return (not self.closed.is_set() and not self.text_stop.is_set()
                     and now >= self.local_until and now - self.heartbeat < .8 and access.valid(self.key))
 
+        def mark_own_clipboard(version: int):
+            self.clipboard_own_seq = version
+
         async def dispatch():
             try:
-                status = await asyncio.to_thread(write_text, self.pointer.engine, data["text"],
-                                                 data.get("mode", "auto"), target, active)
+                status = await asyncio.to_thread(
+                    write_text,
+                    self.pointer.engine,
+                    data["text"],
+                    data.get("mode", "auto"),
+                    target,
+                    active,
+                    allow_remote_paste=self.pointer.shortcuts,
+                    on_clipboard_write=mark_own_clipboard,
+                )
             except Exception:
                 status = "failed"  # Never log user input or repeat a partial write.
             self.text_ack = {"seq": seq, "status": status}
@@ -437,6 +465,17 @@ class Session:
         if self.closed.is_set():
             raise RuntimeError("连接已结束")
         self.pc.addTrack(self.track)
+        try:
+            caps = RTCRtpSender.getCapabilities("video")
+            if caps and caps.codecs:
+                h264_codecs = [c for c in caps.codecs if c.mimeType.lower() == "video/h264"]
+                other_codecs = [c for c in caps.codecs if c.mimeType.lower() != "video/h264"]
+                if h264_codecs:
+                    for transceiver in self.pc.getTransceivers():
+                        if transceiver.kind == "video":
+                            transceiver.setCodecPreferences(h264_codecs + other_codecs)
+        except Exception:
+            pass
         await self.pc.setLocalDescription(await self.pc.createAnswer())
         return self.pc.localDescription.sdp
 
@@ -477,6 +516,11 @@ class Session:
         window = .75 if motion or op in ("hold", "up") else self.input_window
         if not (0 <= now - tick <= window):
             if not motion:
+                # Keep the session alive across brief WAN jitter without
+                # extending the strict input lease or authorizing stale clicks.
+                if op == "alive" and 0 <= now - tick <= 4.0 and access.valid(self.key):
+                    self.last_alive = now
+                    self.track.adapt(data)
                 if op == "text":
                     self._text(data, False)
                 self.pointer.release_late(data)
@@ -505,10 +549,15 @@ class Session:
                    and min(tick, self.heartbeat) >= self.input_after)
         if op == "alive" and not motion:
             self.heartbeat = now
+            self.last_alive = now
             self.idle = data.get("idle") is True
             if data.get("local_pointer") is True:
                 self.local_pointer = True
+            if isinstance(data.get("mods"), list):
+                self.pointer.sync_mods(data["mods"])
             self.track.adapt(data)
+        elif op == "mod_up" and not motion:
+            self.pointer.release_late(data)
         elif op == "clipboard" and not motion:
             if allowed and not self.pointer.held and not self.text_task:
                 self._clipboard(data)
@@ -535,10 +584,13 @@ class Session:
                 return info
             if self.clipboard:
                 seq_num = user32.GetClipboardSequenceNumber()
+                if self.clipboard_baseline is None:
+                    self.clipboard_baseline = seq_num
                 info["clipboard_version"] = seq_num
                 if seq_num == self.clipboard_own_seq:
                     info["clipboard_self"] = True
-                if type(seq_num) is int and seq_num > 0 and seq_num != self.clipboard_meta_seq:
+                elif (type(seq_num) is int and seq_num > 0 and seq_num != self.clipboard_baseline
+                      and seq_num != self.clipboard_meta_seq):
                     self._schedule_clipboard_inspect(seq_num)
                 if self.clipboard_meta_seq == seq_num and self.clipboard_kind:
                     info["clipboard_kind"] = self.clipboard_kind
@@ -572,8 +624,9 @@ class Session:
                 access.revoke()
                 return
             self.pointer.expire(now)
+            seen = max(self.heartbeat, self.last_alive)
             if (not access.valid(self.key)
-                    or now - (self.heartbeat or self.created) > (10 if self.heartbeat else 25)):
+                    or now - (seen or self.created) > (15 if seen else 25)):
                 self.end()
                 return
 

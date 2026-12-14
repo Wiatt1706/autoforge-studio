@@ -613,3 +613,84 @@ class RelayTests(unittest.TestCase):
                         relay._stop_locked()
                     server.should_exit = True
                     thread.join(timeout=5)
+
+    def test_license_generate_redeem_unlock_quota_and_revoke(self):
+        path = Path(__file__).resolve().parent.parent / "cloud-relay" / "server.py"
+        temp_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        lic_file = temp_dir / "licenses.json"
+        with patch.dict(os.environ, {
+            "AUTOFORGE_RELAY_SECRET": "lic-relay-key",
+            "RUNFOLD_ADMIN_SECRET": "lic-admin-key",
+            "RUNFOLD_LICENSE_FILE": str(lic_file),
+            "RUNFOLD_RELAY_FREE_QUOTA_MB": "0.001",
+            "RUNFOLD_RELAY_PRO_QUOTA_MB": "20480",
+        }):
+            hub_mod = runpy.run_path(str(path))
+            with TestClient(hub_mod["app"]) as client:
+                # Unauthorized generate is rejected
+                self.assertEqual(client.post("/api/admin/licenses/generate", json={"count": 1}).status_code, 403)
+                # Generate 2 Pro 30-day keys (1 device max to test device limit)
+                gen = client.post(
+                    "/api/admin/licenses/generate",
+                    headers={"X-Runfold-Admin-Key": "lic-admin-key"},
+                    json={"count": 2, "tier": "pro", "days": 30, "max_devices": 1, "note": "闲鱼月卡"},
+                )
+                self.assertEqual(gen.status_code, 200)
+                code = gen.json()["codes"][0]
+                self.assertTrue(code.startswith("RF-PRO-"))
+                self.assertTrue(lic_file.is_file())
+
+                # Simulate free device exceeding 1KB quota -> hits floor
+                hub_mod["record_relay_bytes"]("pc_buyer", bytes_out=5000)
+                self.assertTrue(hub_mod["quota_status"]("pc_buyer")["floor"])
+
+                # Redeem key -> immediately unlocks Pro tier & clears floor!
+                red = client.post(
+                    "/api/licenses/redeem",
+                    headers={"X-Runfold-Relay-Key": "lic-relay-key"},
+                    json={"code": code, "device_id": "pc_buyer", "device_name": "BuyerPC"},
+                )
+                self.assertEqual(red.status_code, 200, red.text)
+                self.assertEqual(red.json()["license"]["tier"], "pro")
+                self.assertTrue(red.json()["license"]["active"])
+                self.assertFalse(red.json()["quota"]["floor"])
+
+                # Second device on a 1-device key is rejected
+                dup = client.post(
+                    "/api/licenses/redeem",
+                    headers={"X-Runfold-Relay-Key": "lic-relay-key"},
+                    json={"code": code, "device_id": "pc_other"},
+                )
+                self.assertEqual(dup.status_code, 409)
+
+                # Revoking key immediately drops buyer back to free floor
+                rev = client.post(
+                    "/api/admin/licenses/revoke",
+                    headers={"X-Runfold-Admin-Key": "lic-admin-key"},
+                    json={"code": code},
+                )
+                self.assertEqual(rev.status_code, 200)
+                self.assertEqual(hub_mod["device_license"]("pc_buyer")["tier"], "free")
+                self.assertTrue(hub_mod["quota_status"]("pc_buyer")["floor"])
+
+                # Extend restores + extends license, unbind clears bound PCs, /admin & /api/admin/devices work
+                ext = client.post(
+                    "/api/admin/licenses/extend",
+                    headers={"X-Runfold-Admin-Key": "lic-admin-key"},
+                    json={"code": code, "add_days": 30},
+                )
+                self.assertEqual(ext.status_code, 200)
+                self.assertTrue(hub_mod["device_license"]("pc_buyer")["active"])
+                unb = client.post(
+                    "/api/admin/licenses/unbind",
+                    headers={"X-Runfold-Admin-Key": "lic-admin-key"},
+                    json={"code": code, "device_id": ""},
+                )
+                self.assertEqual(unb.status_code, 200)
+                self.assertEqual(unb.json()["license"]["devices"], [])
+                devs = client.get("/api/admin/devices", headers={"X-Runfold-Admin-Key": "lic-admin-key"})
+                self.assertEqual(devs.status_code, 200)
+                self.assertTrue(any(d["device_id"] == "pc_buyer" for d in devs.json()["devices"]))
+                admin_page = client.get("/admin")
+                self.assertEqual(admin_page.status_code, 200)
+                self.assertIn("Runfold", admin_page.text)

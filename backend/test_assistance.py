@@ -781,6 +781,12 @@ class DesktopStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("clipboard_version", session.sample())
         session.clipboard = True
         self.assertEqual(session.sample()["clipboard_version"], 7)
+        self.assertIsNone(session.clipboard_meta_task)
+        session.receive(dict(request, seq=0), False)
+        read.assert_not_called()
+        self.assertEqual(session.sample()["clipboard_result"]["status"], "changed")
+        user.GetClipboardSequenceNumber.return_value = 8
+        request["version"] = 8
         session.receive(request, False)
         await session.clipboard_task
         self.assertEqual(session.sample()["clipboard_result"]["text"], "示例")

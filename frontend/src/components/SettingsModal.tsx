@@ -431,38 +431,63 @@ export const SettingsModal: React.FC<Props> = ({
                     </div>
                   </div>
 
-                  <div className="p-3.5 rounded-xl bg-[#fafafa] border border-[#e4e4e7] flex items-center justify-between gap-3">
-                    <div>
-                      <div className="text-xs font-medium text-[#18181b]">开启公网穿透并自动恢复</div>
-                      <div className="text-[11px] text-[#71717a] mt-0.5">保存后生效，重启、网络恢复或唤醒后自动重连</div>
+                  <details className="space-y-3 rounded-xl border border-[#e4e4e7] p-3.5">
+                    <summary className="cursor-pointer text-xs font-medium">高级网络设置</summary>
+                    <div className="p-3.5 rounded-xl bg-[#fafafa] border border-[#e4e4e7] flex items-center justify-between gap-3">
+                      <div>
+                        <div className="text-xs font-medium text-[#18181b]">开启公网穿透并自动恢复</div>
+                        <div className="text-[11px] text-[#71717a] mt-0.5">保存后生效，重启、网络恢复或唤醒后自动重连</div>
+                      </div>
+                      <Switch
+                        checked={Boolean(cfg.auto_start_tunnel)}
+                        onCheckedChange={(v) => setCfg({ ...cfg, auto_start_tunnel: v })}
+                      />
                     </div>
-                    <Switch
-                      checked={Boolean(cfg.auto_start_tunnel)}
-                      onCheckedChange={(v) => setCfg({ ...cfg, auto_start_tunnel: v })}
-                    />
-                  </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="af-label">固定公网域名（可选）</label>
-                      <input
-                        className="af-input font-mono text-xs"
-                        value={cfg.public_base_url || ''}
-                        onChange={(e) => setCfg({ ...cfg, public_base_url: e.target.value })}
-                        placeholder="https://bot.yourdomain.com"
-                      />
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="af-label">固定公网域名（可选）</label>
+                        <input
+                          className="af-input font-mono text-xs"
+                          value={cfg.public_base_url || ''}
+                          onChange={(e) => setCfg({ ...cfg, public_base_url: e.target.value })}
+                          placeholder="https://bot.yourdomain.com"
+                        />
+                      </div>
+                      <div>
+                        <label className="af-label">Cloudflare 固定隧道 Token（选填）</label>
+                        <input
+                          type="password"
+                          className="af-input font-mono text-xs"
+                          value={cfg.cloudflare_tunnel_token || ''}
+                          onChange={(e) => setCfg({ ...cfg, cloudflare_tunnel_token: e.target.value })}
+                          placeholder="eyJhIjoi..."
+                        />
+                      </div>
                     </div>
-                    <div>
-                      <label className="af-label">Cloudflare 固定隧道 Token（选填）</label>
-                      <input
-                        type="password"
-                        className="af-input font-mono text-xs"
-                        value={cfg.cloudflare_tunnel_token || ''}
-                        onChange={(e) => setCfg({ ...cfg, cloudflare_tunnel_token: e.target.value })}
-                        placeholder="eyJhIjoi..."
-                      />
+
+                    <div className="pt-3 border-t border-[#f4f4f5] space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-[#18181b]">云端中继（选填）</span>
+                        {cfg.device_id && <Badge variant="outline" className="font-mono">设备码 {cfg.device_id}</Badge>}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <input
+                          className="af-input font-mono text-xs"
+                          value={cfg.cloud_relay_url || ''}
+                          aria-label="中继地址" onChange={(e) => setCfg({ ...cfg, cloud_relay_url: e.target.value })}
+                          placeholder="wss://relay.yourdomain.com/ws/device"
+                        />
+                        <input
+                          type="password"
+                          className="af-input font-mono text-xs"
+                          value={cfg.cloud_relay_secret || ''}
+                          aria-label="中继密钥" onChange={(e) => setCfg({ ...cfg, cloud_relay_secret: e.target.value })}
+                          placeholder="中继密钥（选填）"
+                        />
+                      </div>
                     </div>
-                  </div>
+                  </details>
 
                   <div className="pt-3 border-t border-[#f4f4f5] space-y-3">
                     <div className="text-xs font-semibold text-[#18181b]">审批通知</div>
@@ -492,28 +517,6 @@ export const SettingsModal: React.FC<Props> = ({
                           placeholder="https://api.day.app/你的Key/"
                         />
                       </div>
-                    </div>
-                  </div>
-
-                  <div className="pt-3 border-t border-[#f4f4f5] space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-[#18181b]">云端中继（选填）</span>
-                      {cfg.device_id && <Badge variant="outline" className="font-mono">设备码 {cfg.device_id}</Badge>}
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <input
-                        className="af-input font-mono text-xs"
-                        value={cfg.cloud_relay_url || ''}
-                        aria-label="中继地址" onChange={(e) => setCfg({ ...cfg, cloud_relay_url: e.target.value })}
-                        placeholder="wss://relay.yourdomain.com/ws/device"
-                      />
-                      <input
-                        type="password"
-                        className="af-input font-mono text-xs"
-                        value={cfg.cloud_relay_secret || ''}
-                        aria-label="中继密钥" onChange={(e) => setCfg({ ...cfg, cloud_relay_secret: e.target.value })}
-                        placeholder="中继密钥（选填）"
-                      />
                     </div>
                   </div>
                 </div>

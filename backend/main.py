@@ -79,8 +79,10 @@ async def lifespan(_app: FastAPI):
     hotkey_manager.start()
     # Auto-connect Cloud Relay & persisted 4G/5G Tunnel across PC reboots (non-blocking watchdog!)
     try:
+        from app.core.commercial_defaults import official_relay_config
         cfg = db.get_global_config()
-        if (cfg.cloud_relay_url or "").strip():
+        official_url, _ = official_relay_config()
+        if (cfg.cloud_relay_url or "").strip() or official_url:
             relay_client.start()
         tunnel_manager.restore_on_boot(port=SERVER_PORT)
     except Exception:

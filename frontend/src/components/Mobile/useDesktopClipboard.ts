@@ -6,12 +6,6 @@ import { hapticSuccess } from './haptics'
 
 const SYNC_KEY = 'runfold_clipboard_sync'
 
-const errors:Record<string,string>={
-  empty:'电脑剪贴板中没有可复制的文字',
-  large:'剪贴板文字超过 8 KB，正在通过安全通道读取…',
-  changed:'电脑剪贴板已更新，请重新复制',
-}
-
 export type IncomingMedia =
   | { kind: 'files'; version: number; files: ClipboardFileItem[] }
   | { kind: 'image'; version: number; image: ClipboardImageItem }
@@ -35,21 +29,20 @@ export function formatBytes(bytes: number): string {
   return (bytes / (1024 * 1024)).toFixed(1) + ' MB'
 }
 
-export function previewSnippet(text: string, limit = 26): string {
-  const flat = text.replace(/\s+/g, ' ').trim()
-  return flat.length > limit ? flat.slice(0, limit) + '…' : flat
-}
-
 async function writePhone(value:string){
   const native=isCapacitorNative()&&(window as any).Capacitor?.Plugins?.Clipboard
-  if(native)await native.write({string:value})
+  if(native)await native.write({string:value,label:'Runfold Sync'})
   else await navigator.clipboard.writeText(value)
 }
 
 async function readPhone():Promise<string>{
   const native=isCapacitorNative()&&(window as any).Capacitor?.Plugins?.Clipboard
   if(native){
-    const res=await native.read()
+    const res=await native.read().catch((error:Error)=>{
+      if(error.message.includes('no data on the clipboard'))return {value:''}
+      throw error
+    })
+    if(res.type&&!res.type.startsWith('text/'))return ''
     return typeof res?.value==='string'?res.value:''
   }
   if(!navigator.clipboard?.readText)throw new Error('unsupported')
@@ -78,21 +71,17 @@ function initialSyncPref(): boolean {
   }
 }
 
-// Auto-syncs PC clipboard by default when permitted, handles large text (>8KB),
-// copied PC files/images, 1-tap Phone->PC paste, and chunked Phone->PC uploads.
 export function useDesktopClipboard(
   send:(version:number)=>number,
   explain:(message:string)=>void,
   getTransfer:()=>DesktopTransfer|undefined,
+  active:()=>boolean,
 ){
   const [allowed,setAllowed]=useState(false)
   const [fileTransfer,setFileTransfer]=useState(false)
   const [sync,setSync]=useState<boolean>(initialSyncPref)
   const [retry,setRetry]=useState(false)
-  const [retryPreview,setRetryPreview]=useState('')
-  const [pcPreview,setPcPreview]=useState('')
   const [incoming,setIncoming]=useState<IncomingMedia|null>(null)
-  const [phoneOffer,setPhoneOffer]=useState('')
   const [progress,setProgress]=useState<TransferProgress|null>(null)
   const [uploaded,setUploaded]=useState<UploadedNotice|null>(null)
   const enabled=useRef<boolean>(sync)
@@ -101,8 +90,13 @@ export function useDesktopClipboard(
   const latest=useRef<number>()
   const pending=useRef(0)
   const held=useRef('')
-  const lastSyncedText=useRef('')
-  const expectUntil=useRef(0)
+  // Invalidate asynchronous reads and writes on a new session or permission change.
+  const epoch=useRef(0)
+  const phone=useRef<string>()
+  const stamp=useRef<number>()
+  const checking=useRef<Promise<boolean>>()
+  const writing=useRef(false)
+  const readable=useRef(false)
   const timer=useRef(0)
   const uploadedTimer=useRef(0)
   const busyTransfer=useRef(false)
@@ -112,143 +106,153 @@ export function useDesktopClipboard(
     pending.current=0
     held.current=''
     setRetry(false)
-    setRetryPreview('')
   }
   function pause(end=false){
     clear()
     seen.current=latest.current=undefined
-    expectUntil.current=0
+    resetPhone()
     setIncoming(null)
-    setPhoneOffer('')
     setProgress(null)
     if(end){
       clearTimeout(uploadedTimer.current)
       setUploaded(null)
-      setPcPreview('')
       setAllowed(false)
       setFileTransfer(false)
     }
   }
+  function resetPhone(){
+    epoch.current++
+    stamp.current=undefined
+    phone.current=undefined
+    checking.current=undefined
+    writing.current=false
+    readable.current=false
+  }
   function toggle(){
     clear()
+    resetPhone()
     seen.current=latest.current
     const next=!enabled.current
     enabled.current=next
     setSync(next)
     try{localStorage.setItem(SYNC_KEY,next?'1':'0')}catch{/* ignore */}
-    explain(next?'已开启剪贴板自动同步，电脑新复制内容将自动同步到手机':'已关闭自动同步，仍可随时手动获取')
-  }
-  function expectCopy(){
-    // After pressing Ctrl+C / Ctrl+X on the mobile keyboard, automatically
-    // bring the new PC clipboard content to the phone even if auto-sync is off.
-    expectUntil.current=performance.now()+3000
+    // Only ask a browser for read permission after an explicit user action.
+    if(next)void syncPhone(true)
   }
 
-  async function writeWithFeedback(value:string, seq=0){
-    if(!value||document.hidden)return
-    lastSyncedText.current=value
-    setPcPreview(previewSnippet(value, 24))
+  async function writeWithFeedback(value:string, seq:number){
+    if(!value||!enabled.current||pending.current!==seq)return
+    if(!active()){clear();return}
+    const id=epoch.current
+    writing.current=true
     try{
       await writePhone(value)
-      if(seq && pending.current!==seq)return
-      clear()
-      hapticSuccess()
-      explain('已复制到手机：'+previewSnippet(value, 22))
+      if(id!==epoch.current)return
+      phone.current=value
+      if(pending.current===seq)clear()
     }catch{
-      if(seq && pending.current!==seq)return
-      if(held.current&&seq){
-        clear()
-        explain('无法写入剪贴板，请检查浏览器权限或使用手机 App')
-        return
-      }
-      // Some browsers require a user gesture at the exact time of writing.
+      if(id!==epoch.current||pending.current!==seq)return
+      // Browsers may require a tap to write. Never expose the copied text.
       held.current=value
-      pending.current=seq||-1
-      setRetryPreview(previewSnippet(value, 20))
       setRetry(true)
       clearTimeout(timer.current)
       timer.current=window.setTimeout(clear,15000)
+    }finally{
+      if(id===epoch.current)writing.current=false
     }
   }
-
-  function request(manual=true){
-    const version=latest.current
-    if(!version||pending.current||document.hidden){
-      if(manual)explain(pending.current?'正在读取电脑剪贴板':'电脑剪贴板暂不可用')
-      return
-    }
+  function request(version:number){
     const seq=send(version)
-    if(!seq){
-      if(manual)explain('画面未就绪或电脑正在操作，请稍后再试')
-      return
-    }
-    clear()
+    if(!seq)return
     pending.current=seq
     seen.current=version
-    timer.current=window.setTimeout(()=>{
-      clear()
-      explain('未收到剪贴板文字，请稍后再试')
-    },4000)
+    timer.current=window.setTimeout(clear,4000)
   }
-
-  async function copy(value=held.current){
-    if(!value||document.hidden||!pending.current)return
-    const seq=pending.current
-    await writeWithFeedback(value, seq)
+  async function copy(){
+    await writeWithFeedback(held.current,pending.current)
   }
-
-  async function fetchLargeText(version:number){
+  async function fetchLargeText(version:number,seq:number){
     const transfer=getTransfer()
-    if(!transfer)return
+    if(!transfer){clear();return}
+    const id=epoch.current
     try{
       const res=await transfer.fetchClipboardText(version)
-      if(res.text)await writeWithFeedback(res.text, 0)
-    }catch(e:any){
-      explain(e?.message||'剪贴板文字过大，未能读取')
+      if(epoch.current===id&&latest.current===version&&res.text)
+        await writeWithFeedback(res.text,seq)
+    }catch{
+      if(epoch.current===id&&pending.current===seq)clear()
     }
   }
 
-  async function pushToPc(text?:string, paste=true):Promise<boolean>{
+  async function pushToPc(content:string):Promise<boolean>{
     const transfer=getTransfer()
-    if(!transfer){
-      explain('当前连接不支持快速粘贴，请在输入框发送')
-      return false
-    }
-    let content=text
-    if(content===undefined){
-      try{
-        content=await readPhone()
-      }catch{
-        explain('浏览器限制读取手机剪贴板，请在输入框长按粘贴')
-        return false
-      }
-    }
-    if(!content){
-      explain('手机剪贴板中没有可粘贴的文字')
-      return false
-    }
+    if(!transfer||!content)return false
     try{
-      const res=await transfer.pushClipboard(content, paste)
-      lastSyncedText.current=content
+      const res=await transfer.pushClipboard(content,true)
+      if(transfer!==getTransfer())return false
       if(res.version)seen.current=res.version
-      setPhoneOffer('')
-      hapticSuccess()
-      explain(paste&&res.pasted?'已将手机内容粘贴到电脑':'已写入电脑剪贴板，可直接按 Ctrl+V')
-      return true
+      if(!res.pasted)explain('电脑未能粘贴，请重试')
+      return res.pasted
     }catch(e:any){
       explain(e?.message||'发送到电脑失败，请重试')
       return false
     }
   }
 
-  async function checkNativePhoneClipboard(){
-    if(!isCapacitorNative()||!allowed||document.hidden)return
+  async function checkPhone(explicit:boolean){
+    const id=epoch.current
+    const transfer=getTransfer()
+    if(!transfer||!enabled.current||latest.current===undefined||writing.current)return true
+    if(!active())return false
+    let changed=false
     try{
-      const text=await readPhone()
-      if(text&&text!==lastSyncedText.current&&text.trim()){
-        setPhoneOffer(text)
+      if(!isCapacitorNative()&&!readable.current&&!explicit){
+        const perm=await navigator.permissions.query({name:'clipboard-read' as PermissionName})
+        if(perm.state!=='granted'||id!==epoch.current)return true
+        readable.current=true
       }
-    }catch{/* ignore native read failure */}
+      // Android exposes a timestamp without accessing the clipboard payload.
+      // An identical string copied again still counts as a new copy.
+      const versions=isCapacitorNative()&&(window as any).Capacitor?.Plugins?.ClipVersion
+      const clip=versions?await versions.current():undefined
+      if(id!==epoch.current||!active()||writing.current)return false
+      if(clip?.version!==undefined){
+        if(stamp.current===undefined||stamp.current===clip.version||clip.own||!clip.text){
+          stamp.current=clip.version
+          return true
+        }
+      }
+      if(!active())return false
+      const value=await readPhone()
+      if(id!==epoch.current||!active()||writing.current||transfer!==getTransfer())return false
+      readable.current=true
+      if((clip?.version===undefined&&phone.current===undefined)||!value){
+        phone.current=value
+        return true
+      }
+      if(clip?.version===undefined&&phone.current===value)return true
+      clear()
+      changed=true
+      const res=await transfer.pushClipboard(value,false)
+      if(id!==epoch.current||transfer!==getTransfer())return false
+      stamp.current=clip?.version
+      phone.current=value
+      if(res.version)seen.current=res.version
+      return true
+    }catch{
+      if(id!==epoch.current)return false
+      if(explicit)explain('请允许访问剪贴板以同步手机复制的文字')
+      // A browser without read permission can still paste the PC clipboard.
+      return !changed
+    }
+  }
+  function syncPhone(explicit=false){
+    if(checking.current)return checking.current
+    const work=checkPhone(explicit).finally(()=>{
+      if(checking.current===work)checking.current=undefined
+    })
+    checking.current=work
+    return work
   }
 
   async function downloadIncoming(item?:ClipboardFileItem){
@@ -335,40 +339,39 @@ export function useDesktopClipboard(
     const version=data.clipboard_version
     setAllowed(version!==undefined)
     setFileTransfer(!!data.file_transfer)
-    if(version===undefined)return
+    if(version===undefined){
+      if(latest.current!==undefined)pause(true)
+      return
+    }
     latest.current=version
     if(seen.current===undefined){
       seen.current=version
+      if(data.file_transfer)void syncPhone()
       return
     }
+    if(pending.current&&seen.current!==version)clear()
     const result=data.clipboard_result
     if(result&&pending.current&&result.seq===pending.current){
       clearTimeout(timer.current)
-      if(result.status==='ok'&&result.text&&!busy&&seen.current===version){
-        void writeWithFeedback(result.text, pending.current)
+      if(result.status==='ok'&&result.text){
+        void writeWithFeedback(result.text,pending.current)
       }else if(result.status==='large'&&data.file_transfer){
-        clear()
-        void fetchLargeText(version)
-      }else{
-        clear()
-        explain(errors[result.status]||'未能复制，请稍后重试')
-      }
+        void fetchLargeText(version,pending.current)
+      }else clear()
     }
     if(data.clipboard_self){
       seen.current=version
       return
     }
     if(version&&version!==seen.current){
-      const shouldSync=enabled.current||performance.now()<expectUntil.current
+      if(data.file_transfer&&!data.clipboard_kind)return
       if(data.clipboard_kind==='files'&&data.clipboard_files?.length){
         seen.current=version
-        expectUntil.current=0
         setIncoming({kind:'files',version,files:data.clipboard_files})
         return
       }
       if(data.clipboard_kind==='image'&&data.clipboard_image){
         seen.current=version
-        expectUntil.current=0
         setIncoming({kind:'image',version,image:data.clipboard_image})
         return
       }
@@ -376,11 +379,9 @@ export function useDesktopClipboard(
         seen.current=version
         return
       }
-      // Text (or legacy PC without clipboard_kind): auto-sync when enabled or after Ctrl+C.
-      if(shouldSync&&!busy&&!pending.current){
-        expectUntil.current=0
+      if(enabled.current&&!busy&&!pending.current&&!checking.current&&!writing.current){
         setIncoming(null)
-        request(false)
+        request(version)
       }
     }
   }
@@ -388,14 +389,13 @@ export function useDesktopClipboard(
   useEffect(()=>()=>{
     clearTimeout(timer.current)
     clearTimeout(uploadedTimer.current)
+    resetPhone()
   },[])
 
   return {
-    allowed,fileTransfer,sync,toggle,request,sample,pause,
-    retry,retryPreview,copy,clear,
-    pcPreview,expectCopy,pushToPc,
+    allowed,fileTransfer,sync,toggle,sample,pause,syncPhone,
+    retry,copy,clear,pushToPc,
     incoming,dismissIncoming:()=>setIncoming(null),downloadIncoming,
-    phoneOffer,dismissPhoneOffer:()=>setPhoneOffer(''),checkNativePhoneClipboard,
     progress,uploadFiles,uploaded,dismissUploaded:()=>setUploaded(null),
   }
 }
