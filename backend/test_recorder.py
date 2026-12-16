@@ -194,9 +194,16 @@ class ToolbarTests(unittest.TestCase):
         self.check_drawers(switch_panels=False, english=True)
 
     def check_drawers(self, switch_panels, english=False):
+        import gc
         import tkinter as tk
         from app.core import overlay_ui as ui
         from app.core.overlays import phone
+
+        # Tcl objects must be collected on this thread before later tests start
+        # worker threads that can trigger cyclic GC (Tcl_AsyncDelete crash).
+        gc.disable()
+        self.addCleanup(gc.enable)
+        self.addCleanup(gc.collect)
 
         buttons, requests, dialogs = {}, [], []
         original = ui.CanvasPillButton

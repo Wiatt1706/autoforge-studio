@@ -185,7 +185,13 @@ class RuntimeToolbarTests(unittest.TestCase):
         self.assertFalse(runner.retry_step_run("run"))
 
     def test_runtime_strip_handles_long_names_error_controls_and_approval(self):
+        import gc
         import tkinter as tk
+        # Tcl objects must be collected on this thread before later tests start
+        # worker threads that can trigger cyclic GC (Tcl_AsyncDelete crash).
+        gc.disable()
+        self.addCleanup(gc.enable)
+        self.addCleanup(gc.collect)
         root = tk.Tk()
         root.withdraw()
         def _cleanup_root():
