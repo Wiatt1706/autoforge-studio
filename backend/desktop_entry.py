@@ -59,12 +59,17 @@ if "--self-test" in sys.argv:
             sys.path.insert(0, str(Path(__file__).resolve().parent))
         from app.config import APP_VERSION, DATA_DIR, FRONTEND_DIST_DIR, IS_FROZEN
         from app.core.vision_engine import _get_ocr
+        from app.core import ai_abstractor, ai_optimizer  # noqa: F401
+        from app.storage.metrics_repo import MetricsRepositoryMixin  # noqa: F401
+        from app.engine.step_registry import step_registry
         import main as server_main
         from fastapi.testclient import TestClient
         from app.core import remote_media, tunnel_engine
         import websockets
 
         assert callable(websockets.connect) and callable(remote_media.Session)
+        for req_step in ("ai_agent", "pool_pop", "web_click"):
+            assert step_registry.get(req_step) is not None, f"Missing registered handler: {req_step}"
         if IS_FROZEN:
             import subprocess
             connector = tunnel_engine.find_cloudflared()
@@ -84,6 +89,8 @@ if "--self-test" in sys.argv:
         assert r_spa.status_code == 200 and "Runfold" in r_spa.text, f"SPA failed: {r_spa.status_code}"
         r_upd = client.get("/api/updates/info")
         assert r_upd.status_code == 200, r_upd.text
+        assert client.get("/api/tools/audio/devices").status_code == 200
+        assert client.get("/api/tools/skills").status_code == 200
         msg = f"AUTOFORGE_EXE_SELF_TEST_PASSED v{APP_VERSION} frozen={IS_FROZEN} data={DATA_DIR}"
         if out_file:
             Path(out_file).write_text(msg, encoding="utf-8")

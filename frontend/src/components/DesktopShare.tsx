@@ -3,13 +3,13 @@ import { useEffect, useRef, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import {
   BellRing, Check, ChevronDown, ClipboardCopy, ExternalLink, Globe2, KeyRound, Keyboard, Link2, LoaderCircle,
-  Monitor, MousePointer2, QrCode, ScanLine, Settings2, ShieldCheck, Smartphone, Sparkles, Wifi, X,
+  Monitor, MousePointer2, QrCode, ScanLine, Settings2, ShieldCheck, Smartphone, Sparkles, Trash2, Wifi, X,
 } from 'lucide-react'
 import { api } from '../api/client'
 import { localShare, redeemLicense, type ShareStatus } from '../api/remote'
 import { t } from '../locale'
 import type { MobileInfo } from '../types'
-import { buildUniversalPairingLink } from '../utils/pairing'
+import { RunfoldIcon } from './ui/BrandIcons'
 import './desktop-share.css'
 
 type Props = {
@@ -40,6 +40,21 @@ function Permission({ icon: Icon, title, hint, on, locked, change }: {
   )
 }
 
+function stripPinAndGrant(rawUrl: string, deviceName?: string): string {
+  if (!rawUrl) return ''
+  try {
+    const u = new URL(rawUrl)
+    u.searchParams.delete('pin')
+    u.hash = ''
+    if (deviceName && !u.searchParams.get('name')) {
+      u.searchParams.set('name', deviceName)
+    }
+    return u.toString()
+  } catch {
+    return rawUrl.split('#')[0]
+  }
+}
+
 export function DesktopShare({ initial, close, settings, refresh, test }: Props) {
   const [info, setInfo] = useState(initial)
   const [share, setShare] = useState<ShareStatus>()
@@ -50,7 +65,6 @@ export function DesktopShare({ initial, close, settings, refresh, test }: Props)
   const [error, setError] = useState('')
   const [syncError, setSyncError] = useState('')
   const [copied, setCopied] = useState('')
-  const [workspace, setWorkspace] = useState(false)
   const [manual, setManual] = useState(false)
   const [route, setRoute] = useState<'auto' | 'lan' | 'remote'>('auto')
   const [retry, setRetry] = useState(0)
@@ -58,7 +72,6 @@ export function DesktopShare({ initial, close, settings, refresh, test }: Props)
   const [licenseKey, setLicenseKey] = useState('')
   const [licenseMsg, setLicenseMsg] = useState('')
   const copyTimer = useRef<number>()
-  const autoInvited = useRef(false)
   useEffect(() => () => clearTimeout(copyTimer.current), [])
 
   useEffect(() => {
@@ -66,14 +79,15 @@ export function DesktopShare({ initial, close, settings, refresh, test }: Props)
     let closed = false
     let timer: number
     async function sync() {
-      let delay = 3500
+      let delay = 1500
       try {
         const [state, network] = await Promise.all([localShare(), api.mobileInfo(AbortSignal.timeout(8000))])
         if (closed) return
-        if (network.relay?.running && !network.relay.connected) delay = 1500
-        else if (state.pairing || state.busy) delay = 2000
+        if (state.pending_pairs?.length || (network.relay?.running && !network.relay.connected)) delay = 1000
+        else if (state.busy) delay = 2000
+        else delay = 2500
         setInfo(network)
-        setShare(prev => ({ ...state, code: state.pairing ? prev?.code : undefined }))
+        setShare(state)
         setSyncError('')
       } catch (e: any) {
         if (!closed) {
@@ -88,43 +102,31 @@ export function DesktopShare({ initial, close, settings, refresh, test }: Props)
     return () => { closed = true; clearTimeout(timer) }
   }, [working, retry])
 
-  // Auto-generate a ready-to-scan QR code immediately on open so users never need an extra click.
-  useEffect(() => {
-    if (!share || autoInvited.current || working || syncError) return
-    if (!share.code) {
-      autoInvited.current = true
-      void perform('invite')
-    }
-  }, [share, working, syncError])
-
   const paired = !!share?.paired
   const live = !!share?.busy
-  const pending = !!share?.pairing
-  const locked = pending || paired || live
-  const activeCode = pending ? share?.code : undefined
   const relayConnected = !!info.relay?.connected
   const relayConnecting = !!info.relay?.running && !relayConnected
   const online = !!info.access_mode && info.access_mode !== 'lan'
   const localUrl = info.lan_url || (!online ? info.mobile_url : '')
   const useLan = !!localUrl && (route === 'lan' || (route === 'auto' && !online))
   const rightsSummary = [
-    (locked ? share?.direct : direct) ? t('主动控制', 'Direct access') : t('仅流程协助', 'Assistance only'),
-    (locked ? share?.keyboard : keyboard) && t('键盘', 'Keyboard'),
-    (locked ? share?.clipboard : clipboard) && t('剪贴板与文件', 'Clipboard & files'),
+    (paired ? share?.direct : direct) ? t('主动控制', 'Direct access') : t('仅流程协助', 'Assistance only'),
+    (paired ? share?.keyboard : keyboard) && t('键盘', 'Keyboard'),
+    (paired ? share?.clipboard : clipboard) && t('剪贴板与文件', 'Clipboard & files'),
   ].filter(Boolean).join(' · ')
-  const endpoint = !share || (!useLan && !online) || (!activeCode && !paired && !workspace)
-    ? ''
-    : buildUniversalPairingLink(useLan ? localUrl : info.mobile_url, info.device_name, activeCode)
+  // Fixed QR code: never rotates, no secret or PIN embedded in QR!
+  const rawEndpoint = !share || (!useLan && !online) ? '' : (useLan ? localUrl : info.mobile_url)
+  const endpoint = stripPinAndGrant(rawEndpoint, info.device_name)
   const host = info.device_name || info.primary_ip || t('当前电脑', 'This PC')
-  const deviceCount = share?.device_count || (paired ? 1 : 0)
+  const devices = share?.devices || []
+  const pendingPairs = share?.pending_pairs || []
+  const deviceCount = share?.device_count ?? devices.length
   const activeSessions = share?.active_sessions || (live ? 1 : 0)
   const stateLabel = live
     ? t(`已连接 ${activeSessions} 台`, `${activeSessions} live`)
     : paired
-      ? t(`已绑定 ${deviceCount} 台`, `${deviceCount} paired`)
-      : pending
-        ? t('待扫码', 'Ready')
-        : share ? t('准备中', 'Preparing') : t('检查中', 'Checking')
+      ? t(`已授权 ${deviceCount} 台`, `${deviceCount} paired`)
+      : t('固定二维码就绪', 'Ready')
 
   const diagnostic = !relayConnected && info.relay?.running ? info.relay.error : ''
   const relayLic = info.relay?.relay_license
@@ -152,8 +154,15 @@ export function DesktopShare({ initial, close, settings, refresh, test }: Props)
   }
 
   async function perform(
-    key: 'invite' | 'permissions' | 'disconnect' | 'revoke' | 'test',
-    rights?: { keyboard: boolean; direct: boolean; shortcuts?: boolean; clipboard?: boolean },
+    key: 'permissions' | 'disconnect' | 'revoke' | 'test' | 'approve_pair' | 'reject_pair' | 'revoke_device',
+    opts?: {
+      keyboard?: boolean
+      direct?: boolean
+      shortcuts?: boolean
+      clipboard?: boolean
+      binding?: string
+      pendingId?: string
+    },
   ) {
     setWorking(key)
     setError('')
@@ -163,15 +172,14 @@ export function DesktopShare({ initial, close, settings, refresh, test }: Props)
       } else {
         const state = await localShare(
           key,
-          rights?.keyboard ?? keyboard,
-          rights?.direct ?? direct,
-          share?.binding,
-          rights?.shortcuts,
-          paired ? rights?.clipboard ?? !!share?.clipboard : clipboard,
+          opts?.keyboard ?? keyboard,
+          opts?.direct ?? direct,
+          opts?.binding ?? share?.binding ?? '',
+          opts?.shortcuts,
+          paired ? opts?.clipboard ?? !!share?.clipboard : clipboard,
+          opts?.pendingId ?? '',
         )
         setShare(state)
-        setWorkspace(false)
-        if (key === 'invite' && !info.pin_enabled) setInfo(await api.mobileInfo(AbortSignal.timeout(8000)))
         refresh()
       }
     } catch (e: any) {
@@ -194,7 +202,7 @@ export function DesktopShare({ initial, close, settings, refresh, test }: Props)
         <Dialog.Overlay className="rp-overlay" />
         <Dialog.Content className="rp-dialog" onOpenAutoFocus={e => { e.preventDefault(); e.currentTarget && (e.currentTarget as HTMLElement).focus() }}>
           <div className="rp-header">
-            <span className="rp-mark"><Smartphone size={22} /></span>
+            <span className="rp-mark"><RunfoldIcon className="size-8" /></span>
             <div>
               <Dialog.Title>{t('连接手机', 'Connect mobile')}</Dialog.Title>
               <Dialog.Description><Monitor size={13} />{host}</Dialog.Description>
@@ -202,30 +210,62 @@ export function DesktopShare({ initial, close, settings, refresh, test }: Props)
             <Dialog.Close aria-label={t('关闭', 'Close')} className="rp-icon"><X size={19} /></Dialog.Close>
           </div>
           <div className="rp-scroll">
+            {/* Pending Mobile Pair Approval Banner */}
+            {pendingPairs.length > 0 && (
+              <div className="rp-pending-list">
+                {pendingPairs.map(req => (
+                  <div key={req.pending_id} className="rp-pending-card">
+                    <div>
+                      <strong>{t('请求连接 · ', 'Connection request · ')}{req.label}</strong>
+                      <small>{t('请核对手机上的四位码 ', 'Check this code on your phone ')}<span className="rp-code-pill">{req.verify_code}</span></small>
+                    </div>
+                    <div className="rp-pending-actions">
+                      <button
+                        type="button"
+                        className="rp-primary"
+                        disabled={!!working}
+                        onClick={() => void perform('approve_pair', { pendingId: req.pending_id })}
+                      >
+                        <Check size={14} />{t('同意连接', 'Approve')}
+                      </button>
+                      <button
+                        type="button"
+                        className="rp-neutral"
+                        disabled={!!working}
+                        onClick={() => void perform('reject_pair', { pendingId: req.pending_id })}
+                      >
+                        {t('拒绝', 'Reject')}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
             <div className="rp-grid">
               <div className="rp-scan">
-                <h3><ScanLine size={17} />{t('扫码直连电脑', 'Scan to connect')}</h3>
+                <h3><ScanLine size={17} />{t('固定二维码 · 扫码直连', 'Fixed QR · Scan to connect')}</h3>
                 <div className="rp-qr">
                   {endpoint ? (
                     <QRCodeSVG
                       size={182}
                       level="M"
                       fgColor="#122143"
-                      title={t('电脑连接二维码', 'Connection QR')}
+                      title={t('电脑固定连接二维码', 'Connection QR')}
                       value={endpoint}
                     />
                   ) : (
                     <div className="rp-wait" role="status">
-                      {relayConnecting || working === 'invite' ? <LoaderCircle className="rp-spin" /> : <QrCode />}
-                      <strong>{relayConnecting ? t('正在连接云中继…', 'Connecting relay…') : t('正在生成二维码…', 'Preparing QR…')}</strong>
-                      <small>{relayConnecting ? t('官方节点自动接入中，请稍候', 'Connecting to Runfold Cloud Relay') : t('马上就好', 'Just a moment')}</small>
+                      {relayConnecting ? <LoaderCircle className="rp-spin" /> : <QrCode />}
+                      <strong>{relayConnecting ? t('正在连接云中继…', 'Connecting relay…') : t('等待网络就绪…', 'Waiting for network…')}</strong>
+                      <small>{relayConnecting ? t('官方云中继自动接入中，请稍候', 'Connecting to Runfold Cloud Relay') : t('可切换同一 Wi-Fi', 'Or use same Wi-Fi')}</small>
                     </div>
                   )}
                 </div>
                 {endpoint && (
                   <button className="rp-link" onClick={() => copy('url', endpoint)}>
                     {copied === 'url' ? <Check size={15} /> : <Link2 size={15} />}
-                    {copied === 'url' ? t('已复制', 'Copied') : t('复制连接链接', 'Copy link')}
+                    {copied === 'url' ? t('已复制', 'Copied') : t('复制固定连接', 'Copy link')}
                   </button>
                 )}
                 {!paired && !endpoint && (
@@ -233,29 +273,52 @@ export function DesktopShare({ initial, close, settings, refresh, test }: Props)
                     <Smartphone size={13} />{t('下载 Runfold 安卓版', 'Get Runfold for Android')}<ExternalLink size={12} />
                   </a>
                 )}
-                <small>{t('用 Runfold 扫一扫即连 · 支持多台手机/平板同时连接与操控', 'Scan with Runfold · Supports multiple simultaneous devices')}</small>
+                <small>
+                  {info.mobile_pin
+                    ? t(`首次连接时，在电脑上同意请求，或在手机上输入口令 ${info.mobile_pin}。`, `Approve the first request here or enter ${info.mobile_pin} on your phone.`)
+                    : t('首次扫码后，请在电脑上确认连接。', 'Approve the first connection on this PC.')}
+                </small>
               </div>
               <section className="rp-access">
                 <div className="rp-line">
-                  <h3>{t('远程桌面', 'Remote desktop')}</h3>
-                  <span className="rp-status" data-active={live || paired} data-wait={pending}>{stateLabel}</span>
+                  <h3>{t('已授权设备', 'Paired devices')}</h3>
+                  <span className="rp-status" data-active={live || paired}>{stateLabel}</span>
                 </div>
-                <p>
-                  {paired
-                    ? t(`已授权 ${deviceCount} 台设备。新手机/平板可直接扫左侧二维码加入，无需断开现有设备。`, `${deviceCount} device(s) paired. Scan the QR code anytime to add another device.`)
-                    : t('打开手机 Runfold 扫左侧二维码，即可一步直连控制这台电脑，支持多设备同时操作。', 'Scan the QR code with Runfold on your phone or tablet for instant multi-device control.')}
-                </p>
+                {devices.length > 0 ? (
+                  <div className="rp-device-list">
+                    {devices.map(dev => (
+                      <div key={dev.binding} className="rp-device-row">
+                        <div className="rp-device-meta">
+                          <strong>{dev.label} <span className="rp-device-id">· {dev.binding.slice(-6)}</span></strong>
+                          <small data-online={dev.online}>{dev.online ? t('远程控制中', 'Connected') : t('已授权 · 可随时重连', 'Paired · Ready to reconnect')}</small>
+                        </div>
+                        <button
+                          type="button"
+                          className="rp-device-del"
+                          disabled={!!working}
+                          title={t('删除该设备授权（下次需重新扫码验证）', 'Remove access and require pairing again')}
+                          onClick={() => void perform('revoke_device', { binding: dev.binding })}
+                        >
+                          <Trash2 size={14} />{t('删除', 'Remove')}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p>{t('已授权的手机和平板会显示在这里。设备可直接重连，直到你删除授权。', 'Paired phones and tablets appear here. They can reconnect until you remove their access.')}</p>
+                )}
+
                 <details className="rp-rights">
                   <summary>
                     <ShieldCheck size={17} />
-                    <span><strong>{t('设备权限', 'Device permissions')}</strong><small>{rightsSummary}</small></span>
+                    <span><strong>{t('控制权限', 'Device permissions')}</strong><small>{rightsSummary}</small></span>
                     <ChevronDown size={16} />
                   </summary>
                   <Permission
                     icon={MousePointer2}
                     title={t('主动控制', 'Direct access')}
-                    hint={(locked ? share?.direct : direct) ? t('可随时连接，也可响应流程协助', 'Connect anytime or assist a run') : t('仅在流程请求协助时接管', 'Only assist a paused run')}
-                    on={locked ? !!share?.direct : direct}
+                    hint={(paired ? share?.direct : direct) ? t('连接电脑后默认即可直接控制', 'Control anytime after pairing') : t('仅在流程请求协助时接管', 'Only assist a paused run')}
+                    on={paired ? !!share?.direct : direct}
                     change={v => paired ? perform('permissions', { direct: v, keyboard: !!share?.keyboard, shortcuts: !!share?.shortcuts }) : setDirect(v)}
                     locked={live || !!working}
                   />
@@ -263,7 +326,7 @@ export function DesktopShare({ initial, close, settings, refresh, test }: Props)
                     icon={Keyboard}
                     title={t('键盘输入', 'Keyboard')}
                     hint={t('文字和 Win、Ctrl、Shift、Alt 组合键', 'Text and Win, Ctrl, Shift, Alt shortcuts')}
-                    on={locked ? !!share?.keyboard : keyboard}
+                    on={paired ? !!share?.keyboard : keyboard}
                     change={v => paired ? perform('permissions', { keyboard: v, direct: !!share?.direct }) : setKeyboard(v)}
                     locked={live || !!working}
                   />
@@ -271,7 +334,7 @@ export function DesktopShare({ initial, close, settings, refresh, test }: Props)
                     icon={ClipboardCopy}
                     title={t('剪贴板与文件互传', 'Clipboard & file transfer')}
                     hint={t('远控期间自动双向同步文字，并支持图片和文件互传', 'Sync copied text and transfer images or files during remote control')}
-                    on={locked ? !!share?.clipboard : clipboard}
+                    on={paired ? !!share?.clipboard : clipboard}
                     change={v => paired ? perform('permissions', {
                       keyboard: !!share?.keyboard, direct: !!share?.direct, shortcuts: !!share?.shortcuts, clipboard: v,
                     }) : setClipboard(v)}
@@ -283,33 +346,23 @@ export function DesktopShare({ initial, close, settings, refresh, test }: Props)
                     <button className="rp-neutral" onClick={() => setRetry(v => v + 1)}>{t('重新检查', 'Retry')}</button>
                   ) : (
                     <div className="rp-row">
-                      {!live && (
-                        <button disabled={!share || !!working} className="rp-primary" onClick={() => perform('invite')}>
-                          <QrCode size={16} />{t('刷新二维码', 'Refresh QR')}
-                        </button>
-                      )}
                       {live && (
-                        <button disabled={!!working} className="rp-primary" onClick={() => perform('disconnect')}>
-                          {t('断开全部连接', 'Disconnect all')}
+                        <button disabled={!!working} className="rp-primary" onClick={() => void perform('disconnect')}>
+                          {t('断开远程（保留授权）', 'Disconnect')}
                         </button>
                       )}
                       {paired && (
-                        <button disabled={!!working} className="rp-neutral" onClick={() => perform('revoke')}>
-                          {t('清空全部授权', 'Revoke all')}
+                        <button disabled={!!working} className="rp-neutral" onClick={() => void perform('revoke')}>
+                          {t('清空全部设备', 'Revoke all')}
                         </button>
                       )}
                     </div>
-                  )}
-                  {manual && info.pin_enabled && online && (
-                    <button className="rp-link" disabled={!!working} onClick={() => setWorkspace(!workspace)}>
-                      {workspace ? t('收起工作台二维码', 'Hide workspace QR') : t('仅连接工作台，不授权桌面', 'Connect workspace only')}
-                    </button>
                   )}
                   <small className="rp-safety">
                     <ShieldCheck size={14} />
                     {share?.hotkey
                       ? t('急停并撤销', 'Stop and revoke') + ' · ' + share.hotkey.replace(/\+/g, ' + ').toUpperCase()
-                      : t('端到端签名加密，可随时一键清空授权', 'End-to-end signed · Revoke all anytime')}
+                      : t('断开远程仅结束画面，删除设备才需重新扫码', 'Disconnect ends view only; delete device to require re-scan')}
                   </small>
                 </div>
               </section>
@@ -346,7 +399,7 @@ export function DesktopShare({ initial, close, settings, refresh, test }: Props)
                     <input
                       value={licenseKey}
                       onChange={e => setLicenseKey(e.target.value)}
-                      placeholder="输入卡密 RF-PRO-XXXX-XXXX-XXXX"
+                      aria-label={t('卡密', 'License key')} placeholder="RF-PRO-XXXX-XXXX-XXXX"
                       onKeyDown={e => { if (e.key === 'Enter') void activateLicense() }}
                     />
                     <button type="button" className="rp-primary" disabled={!!working || !licenseKey.trim()} onClick={() => void activateLicense()}>
@@ -392,7 +445,7 @@ export function DesktopShare({ initial, close, settings, refresh, test }: Props)
           {manual && (
             <div className="rp-footer">
               <button onClick={settings}><Settings2 size={15} />{t('网络与通知', 'Network settings')}</button>
-              <button disabled={!!working} onClick={() => perform('test')}><BellRing size={15} />{t('测试协助', 'Test request')}</button>
+              <button disabled={!!working} onClick={() => void perform('test')}><BellRing size={15} />{t('测试协助', 'Test request')}</button>
               <a href="/mobile" target="_blank" rel="noreferrer"><ExternalLink size={15} />{t('预览手机端', 'Preview mobile')}</a>
             </div>
           )}

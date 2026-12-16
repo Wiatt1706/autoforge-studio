@@ -80,7 +80,7 @@ fs.writeFileSync(
     android:viewportHeight="24">
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M4,5Q4,1 8,3L21,10Q24,12 21,14L8,21Q4,23 4,19L4,16L15,10L10,7L10,11L4,14Z" />
+        android:pathData="M22.35,3.2Q23.48,2.94 22.74,3.86L11.4,18.22Q10.98,18.75 10.24,18.9L1.81,20.73Q0.87,20.96 1.3,20.06L3.6,15.28Q3.88,14.67 4.58,14.37L14.25,10.15 4.97,9.7Q4.18,9.67 4.63,8.93L6.01,6.83Q6.37,6.29 7.11,6.14Z" />
 </vector>
 `,
   'utf8'
@@ -120,6 +120,8 @@ const requiredPerms = [
   'android.permission.INTERNET',
   'android.permission.ACCESS_NETWORK_STATE',
   'android.permission.CAMERA',
+  'android.permission.RECORD_AUDIO',
+  'android.permission.MODIFY_AUDIO_SETTINGS',
   'android.permission.POST_NOTIFICATIONS',
   'android.permission.VIBRATE',
   'android.permission.WAKE_LOCK',

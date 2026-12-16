@@ -749,7 +749,7 @@ STANDARD_BLUEPRINTS: list[dict[str, Any]] = [
             },
             "settings": {**_DEFAULT_SETTINGS, "default_delay_ms": 120},
             "steps": [],
-            "script_code": '''# Runfold Python SDK 实战：网页批量结构化提取 + 清洗过滤 + 数据池沉淀
+            "script_code": r'''# Runfold Python SDK 实战：网页批量结构化提取 + 清洗过滤 + 数据池沉淀
 import datetime
 import re
 
@@ -954,8 +954,17 @@ else:
     {
         "id": "bp_douyin_usedcar_ai_dm",
         "name": "抖音二手车线索搜寻 + 车型话术表 + AI 自主私信（混合范例）",
-        "tagline": "多维表驱动车型话术 + AI 自主尝试操作页面 + 人工扫码/滑块兜底 + 线索台账留档",
+        "category": "AI 实战",
         "difficulty": "进阶 · AI 混合实战",
+        "mode": "steps",
+        "icon": "sparkles",
+        "summary": "多维表驱动车型话术 + AI 视觉自主搜索今日发布用户并私信触达 + 人工扫码/滑块兜底 + 线索台账留档。",
+        "capabilities": ["多维表格驱动", "AI 视觉探索", "话术微调", "风控人工兜底"],
+        "highlights": [
+            "多维表格与 AI 自主探索紧密联动：按目标车型循环查找今日发布用户并匹配专属话术",
+            "ai_ask 结合每辆车型润色自然开场白，减少模板化风控风险",
+            "内建登录与滑块验证码人工接管兜底，遇到风控安全暂停等待用户确认",
+        ],
         "featured": False,
         "badge": "AI Agent + 多维表",
         "requires_real_network": True,

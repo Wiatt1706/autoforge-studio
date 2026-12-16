@@ -6,7 +6,7 @@ type Props = {
   videoRef: RefObject<HTMLVideoElement>
   canvasRef: RefObject<HTMLCanvasElement>
   pointRef: MutableRefObject<{ x: number; y: number }>
-  flipBelow?: boolean
+  pictureWidth: number
 }
 
 const SIZE = 88
@@ -14,7 +14,7 @@ const ZOOM = 2.6
 
 // Local zero-bandwidth precision magnifier rendered only while actively
 // dragging in fine-precision mode so small targets are effortless to hit.
-export function PointerLoupe({ active, streaming, videoRef, canvasRef, pointRef, flipBelow }: Props) {
+export function PointerLoupe({ active, streaming, videoRef, canvasRef, pointRef, pictureWidth }: Props) {
   const outRef = useRef<HTMLCanvasElement>(null)
 
   useEffect(() => {
@@ -37,7 +37,8 @@ export function PointerLoupe({ active, streaming, videoRef, canvasRef, pointRef,
             target.height = px
           }
           const pt = pointRef.current
-          const sampleW = Math.max(24, Math.min(sw, sw / (ZOOM * 4)))
+          // Convert the on-screen lens diameter back to source pixels at the current zoom.
+          const sampleW = SIZE * sw / (ZOOM * Math.max(1, pictureWidth))
           const sampleH = sampleW
           const cx = pt.x * sw
           const cy = pt.y * sh
@@ -56,11 +57,11 @@ export function PointerLoupe({ active, streaming, videoRef, canvasRef, pointRef,
     return () => {
       if (raf) cancelAnimationFrame(raf)
     }
-  }, [active, streaming, videoRef, canvasRef, pointRef])
+  }, [active, streaming, videoRef, canvasRef, pointRef, pictureWidth])
 
   if (!active) return null
   return (
-    <div className="rf-loupe" data-below={flipBelow || undefined} aria-hidden="true">
+    <div className="rf-loupe" aria-hidden="true">
       <canvas ref={outRef} />
       <span className="rf-loupe-cross" />
     </div>

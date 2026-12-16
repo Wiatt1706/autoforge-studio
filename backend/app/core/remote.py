@@ -47,6 +47,7 @@ class DesktopAccess:
         self.resume_id = ""
         self._sessions: dict[str, Any] = {}
         self._legacy_session: Any = None
+        self._pending_pairs: dict[str, dict[str, Any]] = {}
         if path and path.exists():
             try:
                 saved = json.loads(self._cipher.decrypt(path.read_text("ascii")))
@@ -60,6 +61,8 @@ class DesktopAccess:
                                 "keyboard": kb,
                                 "shortcuts": kb and info.get("shortcuts") is True,
                                 "clipboard": info.get("clipboard", True) is True,
+                                "label": str(info.get("label") or "")[:40],
+                                "paired_at": int(info.get("paired_at") or 0),
                             }
                     latest = str(saved.get("latest") or "")
                     if latest not in self._devices and self._devices:
@@ -139,12 +142,163 @@ class DesktopAccess:
         with self.lock:
             return self._legacy_session is not None or bool(self._sessions)
 
+    def list_devices(self) -> list[dict[str, Any]]:
+        with self.lock:
+            active_keys = {getattr(s, "key", "") for s in self._sessions.values()}
+            if self._legacy_session is not None:
+                active_keys.add(getattr(self._legacy_session, "key", ""))
+            rows = []
+            for b, info in self._devices.items():
+                rows.append({
+                    "binding": b,
+                    "label": info.get("label") or f"设备 · {b[-6:]}",
+                    "paired_at": int(info.get("paired_at") or 0),
+                    "online": info["key"] in active_keys,
+                    "direct": bool(info.get("direct", True)),
+                })
+            rows.sort(key=lambda r: (not r["online"], -r["paired_at"]))
+            return rows
+
+    def pending_pairs(self) -> list[dict[str, Any]]:
+        with self.lock:
+            now = time.monotonic()
+            self._pending_pairs = {
+                pid: p for pid, p in self._pending_pairs.items()
+                if p.get("expires", 0) > now and p.get("status") == "pending"
+            }
+            return [
+                {
+                    "pending_id": pid,
+                    "verify_code": p["verify_code"],
+                    "label": p["label"],
+                    "created_at": p["created_at"],
+                }
+                for pid, p in self._pending_pairs.items()
+            ]
+
+    def request_pair(self, client: str, label: str = "", pin: str = "", expected_pin: str = "") -> dict[str, Any]:
+        import hashlib
+        clean_client = (client or "").strip() or secrets.token_hex(32)
+        clean_label = (label or "手机设备").strip()[:40] or "手机设备"
+        binding = hashlib.sha256(clean_client.encode("utf-8")).hexdigest()[:32]
+        with self.lock:
+            now = time.monotonic()
+            if pin and expected_pin and hmac.compare_digest(pin.strip(), expected_pin.strip()):
+                key = secrets.token_hex(32)
+                self._commit_device_locked(binding, key, clean_label)
+                return {"status": "approved", "binding": binding, "key": key}
+            # Clean expired pending requests
+            self._pending_pairs = {
+                pid: p for pid, p in self._pending_pairs.items()
+                if p.get("expires", 0) > now
+            }
+            for pid, p in self._pending_pairs.items():
+                if p.get("binding") == binding and p.get("status") == "pending":
+                    return {"status": "pending", "pending_id": pid, "verify_code": p["verify_code"]}
+            if len(self._pending_pairs) >= 16:
+                raise RuntimeError("待确认配对请求过多，请先在电脑端处理")
+            pid = secrets.token_urlsafe(16)
+            verify_code = f"{secrets.randbelow(9000) + 1000}"
+            self._pending_pairs[pid] = {
+                "binding": binding,
+                "label": clean_label,
+                "verify_code": verify_code,
+                "status": "pending",
+                "created_at": int(time.time()),
+                "expires": now + 180,
+                "key": "",
+            }
+            return {"status": "pending", "pending_id": pid, "verify_code": verify_code}
+
+    def approve_pair(self, pending_id: str, approve: bool = True) -> dict[str, Any]:
+        with self.lock:
+            p = self._pending_pairs.get(pending_id)
+            if not p or p.get("expires", 0) <= time.monotonic():
+                self._pending_pairs.pop(pending_id, None)
+                raise LookupError("配对请求已过期，请让手机重新发起连接")
+            if not approve:
+                p["status"] = "rejected"
+                p["expires"] = time.monotonic() + 30
+                return {"ok": True, "status": "rejected"}
+            key = secrets.token_hex(32)
+            binding = p["binding"]
+            self._commit_device_locked(binding, key, p["label"])
+            p["status"] = "approved"
+            p["key"] = key
+            p["expires"] = time.monotonic() + 60
+            return {"ok": True, "status": "approved", "binding": binding}
+
+    def poll_pair(self, pending_id: str) -> dict[str, Any]:
+        with self.lock:
+            p = self._pending_pairs.get(pending_id)
+            if not p or p.get("expires", 0) <= time.monotonic():
+                self._pending_pairs.pop(pending_id, None)
+                return {"status": "expired"}
+            status = p.get("status")
+            if status == "approved":
+                self._pending_pairs.pop(pending_id, None)
+                return {"status": "approved", "binding": p["binding"], "key": p["key"]}
+            if status == "rejected":
+                self._pending_pairs.pop(pending_id, None)
+                return {"status": "rejected"}
+            return {"status": "pending", "verify_code": p["verify_code"]}
+
+    def _commit_device_locked(self, binding: str, key: str, label: str) -> None:
+        self._devices[binding] = {
+            "key": key,
+            "direct": True,
+            "keyboard": True,
+            "shortcuts": True,
+            "clipboard": True,
+            "label": label,
+            "paired_at": int(time.time()),
+        }
+        self.binding = binding
+        self._key = key
+        self.direct = True
+        self.keyboard = True
+        self.shortcuts = True
+        self.clipboard = True
+        self._save(binding, key, True, True, True, True)
+
+    def revoke_device(self, binding: str) -> bool:
+        target_sessions: list[Any] = []
+        with self.lock:
+            dev = self._devices.pop(binding, None)
+            if not dev:
+                return False
+            target_key = dev["key"]
+            for s in list(self._sessions.values()):
+                if getattr(s, "key", "") == target_key:
+                    target_sessions.append(s)
+            if self._legacy_session is not None and getattr(self._legacy_session, "key", "") == target_key:
+                target_sessions.append(self._legacy_session)
+            if self.binding == binding:
+                if self._devices:
+                    nxt_b = next(iter(self._devices))
+                    nxt = self._devices[nxt_b]
+                    self.binding, self._key = nxt_b, nxt["key"]
+                else:
+                    self.binding = self._key = ""
+            if self._devices:
+                self._save(self.binding, self._key, self.direct, self.keyboard, self.shortcuts, self.clipboard)
+            elif self._path:
+                try:
+                    self._path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        for s in target_sessions:
+            s.end()
+        return True
+
     def status(self) -> dict:
         with self.lock:
             return {"pairing": bool(self._code and self._expires > time.monotonic()),
                     "paired": bool(self._devices), "busy": self.busy, "binding": self.binding,
                     "device_count": len(self._devices),
                     "active_sessions": len(self._sessions) + (1 if self._legacy_session is not None else 0),
+                    "devices": self.list_devices(),
+                    "pending_pairs": self.pending_pairs(),
                     "keyboard": self.keyboard, "shortcuts": self.shortcuts, "direct": self.direct,
                     "clipboard": self.clipboard}
 

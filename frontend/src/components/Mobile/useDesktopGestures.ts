@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
-import { mouseArea, type Handedness } from './useDesktopPointer'
+import type { mouseArea } from './useDesktopPointer'
 import { hapticBlocked, hapticLock, hapticTap, hapticTick } from './haptics'
 
 type Point = { x:number; y:number }
@@ -40,12 +40,12 @@ type Contact = {
 type Options = {
   live:boolean; canView:boolean; zoom:number; pan:Point; width:number; height:number
   viewWidth:number; viewHeight:number; precision:boolean; pinCursor:boolean; aimOnly:boolean; directDrag?:boolean
-  smoothScroll?:boolean; lagMs?:()=>number; handedness?:Handedness
+  smoothScroll?:boolean; lagMs?:()=>number; area:ReturnType<typeof mouseArea>
   point:()=>Point; fresh:()=>boolean
   send:(op:string, extra?:object)=>boolean; press:(right?:boolean)=>boolean
-  togglePrecision:()=>void; middleClick:()=>void
+  togglePrecision:()=>void; middleClick:()=>boolean
   onPendingMove?:()=>void; onBlocked?:(part:Part)=>void
-  assist:boolean; move:(pt:Point,pan?:Point)=>void; view:(zoom:number, pan:Point)=>void
+  move:(pt:Point,pan?:Point)=>void; view:(zoom:number, pan:Point)=>void
 }
 const IDLE_WHEEL:WheelHud={active:false,coasting:false,dir:0,level:0,autoHold:false,waiting:false}
 const clamp=(v:number)=>Math.max(0,Math.min(1,v))
@@ -94,7 +94,7 @@ function followEdge(value:number,origin:number,extent:number,view:number,finger:
 }
 
 function aim(o:Options,p:Point,finger:Point,dx=0,dy=0,edge?:Contact['edge'],seconds=0){
-  const a=mouseArea(o.viewWidth,o.viewHeight,o.assist,o.handedness)
+  const a=o.area
   const x=followEdge(p.x,o.pan.x,o.width*o.zoom,o.viewWidth,finger.x,dx,edge?.x||0,seconds,a.left,a.right)
   const y=followEdge(p.y,o.pan.y,o.height*o.zoom,o.viewHeight,finger.y,dy,edge?.y||0,seconds,a.top,a.bottom)
   const pan={x:x.origin,y:y.origin}
@@ -302,7 +302,9 @@ export function useDesktopGestures(options:Options) {
       signalBlocked(part)
       return
     }
-    if(part==='wheel'){hapticTap();emitPulse('middle');o.middleClick()}
+    if(part==='wheel'){
+      if(o.middleClick()){hapticTap();emitPulse('middle')}
+    }
     else click(part==='right')
   }
   function press(c:Contact,mode:'direct'|'hold'|'fine'){

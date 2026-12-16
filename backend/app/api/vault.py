@@ -110,10 +110,12 @@ def save_config(cfg: GlobalConfig):
         from app.core.tunnel_engine import tunnel_manager
         from app.config import SERVER_PORT
 
+        from app.core.commercial_defaults import official_relay_config
+        official_url, _ = official_relay_config()
         pin_rotated = prior.mobile_pin != saved.mobile_pin and relay_client.status()["running"]
         if pin_rotated or not saved.mobile_pin or (prior.cloud_relay_url, prior.cloud_relay_secret, prior.device_id, prior.device_name) != (
                 saved.cloud_relay_url, saved.cloud_relay_secret, saved.device_id, saved.device_name):
-            if saved.cloud_relay_url.strip():
+            if saved.cloud_relay_url.strip() or official_url:
                 relay_client.start()
             else:
                 relay_client.stop()

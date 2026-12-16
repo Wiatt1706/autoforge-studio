@@ -1,6 +1,7 @@
 from __future__ import annotations
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, File, HTTPException, Response, UploadFile
 from pydantic import BaseModel, Field
+from app.core.ai_abstractor import abstract_workflow_with_ai
 from app.core.ai_architect import run_architect
 from app.core.ai_bridge import AIBridge, MissingModelConfig
 from app.core.editor_commands import EditorContext, plan_edits, try_local_edits
@@ -203,6 +204,61 @@ def architect_workspace(req: ArchitectRequest):
         raise HTTPException(502, f"AI 助手响应失败，请检查模型配置与网络：{str(exc)[:180]}") from exc
 
 
+class AbstractWorkflowRequest(BaseModel):
+    workflow_id: str = ""
+    workflow_name: str = ""
+    steps: list[WorkflowStep] = Field(default_factory=list)
+    hint: str = Field(default="", max_length=1000)
+    allow_mutations: bool = True
+
+
+@router.post("/abstract")
+def abstract_workflow_endpoint(req: AbstractWorkflowRequest):
+    """Clean raw recorded steps and ask AI to parameterize constants into multidimensional tables & sub-workflows."""
+    steps = req.steps
+    wf_name = req.workflow_name
+    if not steps and req.workflow_id:
+        wf = db.get_workflow(req.workflow_id)
+        if not wf:
+            raise HTTPException(404, "工作流不存在")
+        steps = wf.steps
+        wf_name = wf_name or wf.name
+    try:
+        return abstract_workflow_with_ai(
+            steps,
+            workflow_name=wf_name,
+            hint=req.hint,
+            allow_mutations=req.allow_mutations,
+        )
+    except MissingModelConfig as exc:
+        raise HTTPException(409, "请先在系统设置中配置 AI 模型后再使用智能抽象优化。") from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(502, f"AI 抽象优化失败：{str(exc)[:180]}") from exc
+
+
+@router.post("/transcribe")
+async def transcribe_voice_command(file: UploadFile = File(...)):
+    """Transcribe uploaded voice audio into text for the unified AI assistant."""
+    raw = await file.read(12 * 1024 * 1024 + 1)
+    if len(raw) > 12 * 1024 * 1024:
+        raise HTTPException(413, "语音文件不能超过 12MB")
+    try:
+        text = AIBridge().transcribe_audio(
+            raw,
+            filename=file.filename or "voice.webm",
+            mime_type=file.content_type or "audio/webm",
+        )
+        return {"text": text}
+    except MissingModelConfig as exc:
+        raise HTTPException(409, "请先在系统设置中配置支持语音转写的 AI 模型。") from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(502, f"语音转写失败：{str(exc)[:180]}") from exc
+
+
 @router.post("/render-code")
 def render_steps_as_code(req: RenderCodeRequest):
     """Live Steps -> Python translation (same unified workflow entity)."""
@@ -306,3 +362,33 @@ def diagnose_saved_workflow(workflow_id: str):
     if not wf:
         raise HTTPException(status_code=404, detail="工作流不存在")
     return diagnose_workflow(wf, workflow_id=wf.id)
+
+
+@router.get("/{workflow_id}/metrics")
+def get_workflow_metrics(workflow_id: str, limit: int = 500):
+    wf = db.get_workflow(workflow_id)
+    if not wf:
+        raise HTTPException(status_code=404, detail="工作流不存在")
+    return db.get_workflow_metrics_summary(workflow_id, limit_rows=limit)
+
+
+class OptimizeWorkflowRequest(BaseModel):
+    hint: str = ""
+    allow_ai_rewrite: bool = True
+
+
+@router.post("/{workflow_id}/optimize")
+def optimize_workflow_endpoint(workflow_id: str, req: OptimizeWorkflowRequest = OptimizeWorkflowRequest()):
+    """Run quantitative runtime diagnosis and optionally ask AI to harden bottlenecks."""
+    from app.core.ai_optimizer import optimize_workflow_with_metrics
+
+    wf = db.get_workflow(workflow_id)
+    if not wf:
+        raise HTTPException(status_code=404, detail="工作流不存在")
+    return optimize_workflow_with_metrics(
+        workflow_id=workflow_id,
+        workflow_name=wf.name,
+        steps=wf.steps,
+        hint=req.hint,
+        allow_ai_rewrite=req.allow_ai_rewrite,
+    )

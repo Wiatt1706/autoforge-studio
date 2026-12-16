@@ -214,20 +214,22 @@ def check():
                 config.update(request.post_data_json)
             if url.path == "/api/remote/local" and request.method == "POST":
                 data = request.post_data_json
-                share.update(data, pairing=data["action"] == "invite", code="A"*20)
-            if url.path=="/api/tools/tunnel/start":
-                network.update(tunnel=dict(enabled=True,ready=False,phase="retrying",error="公网回连超时",retry_in=4))
-                return request_route.fulfill(json={"mobile_info":network})
-            if url.path=="/api/tools/tunnel/check":
-                network.update(tunnel=dict(enabled=True,ready=True,phase="ready",public_url="https://tunnel.invalid",
-                                           protocol="http2"),mobile_url="https://tunnel.invalid/mobile?pin=123456",access_mode="tunnel")
-                return request_route.fulfill(json={"mobile_info":network})
+                share.update(data)
+                if data["action"] == "approve_pair":
+                    assert data["pending_id"] == "demo"
+                    share.update(pending_pairs=[], paired=True, devices=[
+                        dict(binding="example-device", label="测试手机", online=False)])
+                elif data["action"] == "revoke_device":
+                    assert data["binding"] == "example-device"
+                    share.update(devices=[], paired=False)
             fixtures = {
                 "/api/remote/local": share,
                 "/api/workflows": workflows,
                 "/api/workflows/render-code": {"code": ""},
                 "/api/tools/mobile-info": network,
                 "/api/workflows/plan": {"reply": "Welcome to Runfold"},
+                "/api/workflows/architect": {"reply":"Welcome to Runfold","workflow":None,
+                    "artifacts":{"created_tables":[],"created_workflows":[],"created_schedules":[],"planned_schedules":[]}},
                 "/api/vault/config": config,
                 "/api/tools/env-check": {"checks": []},
                 "/api/runs": [run], "/api/runs/test": run,
@@ -255,13 +257,27 @@ def check():
         def preview(name):
             if os.getenv("RUNFOLD_TEST_PREVIEW"):
                 page.screenshot(path=str(Path(os.environ["RUNFOLD_TEST_PREVIEW"])/(name+".png")))
+        composer=page.get_by_role("textbox", name="描述流程")
+        send=page.get_by_role("button",name="发送",exact=True)
+        assert send.is_disabled()
+        composer.fill("每天上午九点，把昨天的订单汇总成表格")
+        assert send.is_enabled() and send.locator(".rf-fold-glyph").is_visible()
+        if os.getenv("RUNFOLD_TEST_PREVIEW"):
+            page.wait_for_timeout(250)
+            preview("studio-send")
+        with page.expect_request("**/api/workflows/architect") as submitted:
+            send.click()
+        assert submitted.value.post_data_json["prompt"]=="每天上午九点，把昨天的订单汇总成表格"
+        page.get_by_text("Welcome to Runfold").wait_for()
+        click("新对话")
+        assert send.is_disabled()
         click("收起导航")
         if os.getenv("RUNFOLD_TEST_PREVIEW"):
             page.set_viewport_size({"width":1280,"height":720})
             preview("studio-sample")
             page.set_viewport_size({"width":1280,"height":800})
         click("连接手机")
-        page.get_by_role("button",name="生成连接二维码").wait_for()
+        page.locator(".rp-qr title").wait_for(state="attached")
         preview("desktop-pair")
         assert not page.get_by_role("switch").count()
         page.locator(".rp-rights summary").click()
@@ -269,47 +285,48 @@ def check():
         assert page.get_by_role("switch",name="键盘输入").get_attribute("aria-checked")=="true"
         clipboard=page.get_by_role("switch",name="剪贴板与文件互传")
         assert clipboard.get_attribute("aria-checked")=="true"
-        assert page.get_by_role("link",name="下载 Runfold 安卓版").get_attribute("href")=="https://runfold.top/#download"
         page.locator(".rp-rights summary").click()
-        click("生成连接二维码")
-        page.locator(".rp-qr title").wait_for(state="attached")
-        assert "tunnel" not in network
-        click("开启跨网")
+        # Fixed QR links must remain usable after a network change and never carry credentials.
+        click("网络详情")
+        link = page.get_by_label("配对链接", exact=True)
+        local = urlsplit(link.input_value())
+        assert local.hostname == "pc.invalid" and local.query == "name=Studio-PC" and not local.fragment
+        click("云中继（4G/5G/异地）")
         page.locator(".rp-wait").wait_for()
-        assert not page.get_by_role("button",name="复制连接链接").count()
-        network["tunnel"].update(rate_limited=True,error="Cloudflare 临时隧道申请受限（HTTP 429）",retry_in=60)
-        page.get_by_text("60 秒后自动重试",exact=True).wait_for()
-        assert not page.get_by_role("button",name="立即重试").count()
+        assert not page.get_by_role("button", name="复制固定连接").count()
+        assert page.get_by_role("link",name="下载 Runfold 安卓版").get_attribute("href")=="https://runfold.top/#download"
+        network.update(relay=dict(connected=False, running=True, error="暂时不可用"))
+        page.locator(".rp-diagnostic").wait_for()
         preview("desktop-limited")
-        click("改用同一 Wi-Fi")
-        network["tunnel"].update(rate_limited=False,error="公网回连超时",retry_in=4)
+        network.update(relay=dict(connected=True, running=True), access_mode="relay",
+                       mobile_url="https://relay.invalid/mobile?pin=123456#desktop=sample")
         page.locator(".rp-qr title").wait_for(state="attached")
-        click("网络详情")
-        click("跨网")
-        click("立即重试")
-        page.get_by_text("公网穿透",exact=True).first.wait_for()
-        page.locator(".rp-wait").wait_for(state="detached")
+        remote = urlsplit(link.input_value())
+        assert remote.hostname == "relay.invalid" and remote.query == "name=Studio-PC" and not remote.fragment
         preview("desktop-online")
-        assert "tunnel.invalid" in page.get_by_label("配对链接",exact=True).input_value()
-        click("同一 Wi-Fi")
-        assert "pc.invalid" in page.get_by_label("配对链接",exact=True).input_value()
-        click("跨网")
+        click("同一 Wi-Fi 直连")
+        assert urlsplit(link.input_value()) == local
         click("网络详情")
-        click("网络详情")
-        link=urlsplit(page.get_by_label("配对链接",exact=True).input_value())
-        assert "pin=" not in link.query and "desktop=" not in link.query
-        assert "pin=123456" in link.fragment and "desktop=RFD1%3A"+"A"*20 in link.fragment
-        click("网络详情")
-        preview("desktop-code")
+        click("卡密升级 Pro")
+        assert page.get_by_role("button", name="立即激活").is_disabled()
+        page.get_by_label("卡密", exact=True).fill("RF-PRO-TEST")
+        assert page.get_by_role("button", name="立即激活").is_enabled()
+        page.locator(".rp-license-row button").click()
         for width,height in [(860,600),(390,720),(1280,800)]:
             page.set_viewport_size({"width":width,"height":height})
             assert page.locator(".rp-scroll").evaluate("e=>e.scrollWidth<=e.clientWidth+1")
             if width==1280:
                 assert page.locator(".rp-scroll").evaluate("e=>e.scrollHeight<=e.clientHeight+1")
+        share.update(pending_pairs=[dict(pending_id="demo", label="测试手机", verify_code="3862")])
+        page.get_by_text("3862", exact=True).wait_for()
+        preview("desktop-code")
+        click("同意连接")
+        page.locator(".rp-device-row").wait_for()
         assert share["direct"] and share["keyboard"] and share["shortcuts"] and share["clipboard"]
         assert not page.get_by_text("授权时长").count()
-        click("取消授权")
-        page.get_by_role("button",name="生成连接二维码").wait_for()
+        page.locator(".rp-device-del").click()
+        page.locator(".rp-device-row").wait_for(state="detached")
+        assert not share["paired"]
         page.keyboard.press("Escape")
         page.reload()
         click("展开导航")
@@ -385,7 +402,13 @@ def check():
         click("展开流程列表")
         click("更多流程操作")
         click("AI 编排")
-        page.get_by_text("流程助手", exact=True).wait_for()
+        assistant = page.locator(".workflow-assistant")
+        assistant.get_by_role("textbox", name="向 AI 助手描述需求").wait_for()
+        submit = assistant.get_by_role("button", name="发送", exact=True)
+        assert submit.is_disabled() and submit.locator(".rf-fold-glyph").is_visible()
+        assistant.get_by_role("textbox").fill("增加等待步骤")
+        assert submit.is_enabled()
+        preview("editor-assistant")
         page.keyboard.press("Escape")
         click("更多流程操作")
         click("分屏")
@@ -518,7 +541,7 @@ def check():
         check_step_canvas(page, workflows, common, click, preview)
         workflows.clear()
         page.goto("http://studio.invalid/?lang=en")
-        page.get_by_placeholder("Describe a task or find an existing workflow…").fill("Hello")
+        page.get_by_role("textbox", name="Describe a task").fill("Hello")
         click("Send")
         page.get_by_text("Welcome to Runfold").wait_for()
         click("Schedules")

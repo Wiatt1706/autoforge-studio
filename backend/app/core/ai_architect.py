@@ -13,6 +13,7 @@ ARCHITECT_SYSTEM_PROMPT = """你是 Runfold（自动化数字员工工作站）�
 2. **查看已有流程或创建子流程**：`list_workflows`, `get_workflow_detail`, `create_subworkflow`
 3. **编排/修改/追加工作流**：`compile_workflow_script`（自动校验并返回可视化步骤）
 4. **规划或创建定时任务**：`plan_schedule`
+5. **设备录制演练与量化优化**：`start_recording`, `stop_recording`, `run_workflow_dry_run`, `get_run_report`, `analyze_workflow_metrics`
 
 ### Runfold Python SDK (`ctx.*`) 编写规范（供 `compile_workflow_script` / `create_subworkflow` 使用）：
 - 连接浏览器（保留本机登录态）：`ctx.web.connect(mode='cdp', cdp_url='http://127.0.0.1:9222', channel='chrome', headless=False)`

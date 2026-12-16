@@ -1,36 +1,39 @@
 import { useId } from 'react'
+import { FoldPlanes } from '../ui/FoldGlyph'
 
-/** A small, resolution-independent version of the workspace screen and pointer. */
+/** Shared by the console, mobile pairing and remote desktop. */
 export function DeviceArt() {
-  const id=useId().replace(/:/g,'')
-  const paint=(name:string)=>'url(#'+id+name+')'
+  const id = useId().replace(/:/g, '')
+  const paint = (name: string) => 'url(#' + id + name + ')'
   return <svg aria-hidden="true" className="rf-device-art" viewBox="0 0 208 152" fill="none">
     <defs>
-      <linearGradient id={id+'case'} x2=".75" y2="1">
-        <stop stopColor="#fff"/><stop offset=".48" stopColor="#e9f2ff"/><stop offset="1" stopColor="#a5bdea"/>
+      <linearGradient id={id+'case'} x2=".64" y2="1">
+        <stop stopColor="#fff"/><stop offset=".5" stopColor="#e6f0ff"/><stop offset="1" stopColor="#adcaff"/>
       </linearGradient>
-      <linearGradient id={id+'blue'} x2="1" y2="1">
-        <stop stopColor="#84e3ff"/><stop offset=".43" stopColor="#3c8bff"/><stop offset="1" stopColor="#4b3dd9"/>
+      <linearGradient id={id+'blue'} x2=".85" y2="1">
+        <stop stopColor="#56c9ff"/><stop offset=".51" stopColor="#185cff"/><stop offset="1" stopColor="#0a1b9e"/>
       </linearGradient>
-      <linearGradient id={id+'glow'} x2=".9" y2=".4">
-        <stop stopColor="#d2f7ff"/><stop offset=".5" stopColor="#78c3ff"/><stop offset="1" stopColor="#6781ff"/>
+      <linearGradient id={id+'sky'} x2="1" y2=".5">
+        <stop stopColor="#72dfff"/><stop offset="1" stopColor="#2180ff" stopOpacity=".12"/>
       </linearGradient>
-      <clipPath id={id+'mask'}><rect x="32" y="22" width="140" height="86" rx="7"/></clipPath>
+      <clipPath id={id+'screen'}><rect x="26" y="25" width="144" height="88" rx="5"/></clipPath>
     </defs>
-    <ellipse cx="105" cy="135" rx="60" ry="6" fill="#728fdf" opacity=".16"/>
-    <path fill={paint('case')} stroke="#abc4f2" d="M88 105h26l3 25H84z"/>
-    <rect x="68" y="129" width="67" height="6" rx="3" fill={paint('case')} stroke="#adbef2"/>
-    <rect x="25" y="15" width="154" height="101" rx="13" stroke="#a5bcef" strokeWidth="1.3" fill={paint('case')}/>
-    <g clipPath={paint('mask')}>
-      <rect x="32" y="22" width="140" height="86" fill={paint('blue')}/>
-      <path d="M22 92C77 97 82 16 173 17L192 69 38 134Z" fill={paint('glow')}/>
-      <path d="M23 109C113 110 86 49 184 33V128H23Z" fill={paint('blue')}/>
-      <path d="M61 124C138 88 96 82 176 66L177 130Z" fill="#b9bdff" opacity=".55"/>
-      <path d="M73 119C110 98 135 100 179 74V122Z" fill="#6749ec" opacity=".7"/>
+    <ellipse cx="103" cy="132" rx="89" ry="7" fill="#071555" opacity=".15"/>
+    <rect x="20" y="19" width="156" height="101" rx="10" fill={paint('case')} stroke="white" strokeWidth="1.5"/>
+    <g clipPath={paint('screen')}>
+      <path fill={paint('blue')} d="M26 25H170V113H26Z"/>
+      <path fill={paint('sky')} d="M24 64L172 17 73 33Z M20 108L134 63 77 117H20Z"/>
+      <path fill="#0e2099" opacity=".38" d="M139 17L40 117H24L98 27Z"/>
+      <path fill="#abcfff" opacity=".17" d="M24 94L171 36 171 57Z"/>
+      <g transform="translate(68 42) scale(2.15)" color="white"><FoldPlanes/></g>
     </g>
-    <g transform="translate(135 74)">
-      <path d="M1 3Q0 -2 6 0L54 21Q59 24 53 27L32 32 25 53Q22 58 19 52Z" fill="#314bd0" opacity=".54" transform="translate(2 5)"/>
-      <path d="M1 3Q0 -2 6 0L54 21Q59 24 53 27L32 32 25 53Q22 58 19 52Z" fill={paint('case')} stroke="#fff" strokeWidth="3"/>
-    </g>
+    <path d="M7 119H189V122Q186 129 176 129H20Q11 129 7 122Z" fill={paint('case')} stroke="#fff"/>
+    <path fill="#9bb6ef" d="M76 119H120L115 123H81Z"/>
+    <rect x="145" y="55" width="47" height="84" rx="10" stroke="white" strokeWidth="1.5" fill="#101c3b"/>
+    <rect x="148" y="58" width="41" height="78" rx="8" fill={paint('case')}/>
+    <rect x="161" y="61" width="15" height="3" rx="1.5" fill="#101c3b"/>
+    <circle cx="168.5" cy="98" r="14" fill={paint('blue')}/>
+    <path stroke="white" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" d="M162.5 98L167 102.5 175 93.5"/>
+    <path d="M162 132H175" stroke="#142454" strokeWidth="2" strokeLinecap="round"/>
   </svg>
 }

@@ -508,7 +508,7 @@ export default function DesktopStudioApp() {
 
   return (
     <TooltipProvider delayDuration={250}>
-    <div className="studio-frame h-dvh w-full flex bg-[#f4f6fb] text-[#18181b] overflow-hidden select-none">
+    <div className="studio-frame h-dvh w-full flex overflow-hidden select-none">
       <StudioNavigation layout={navigation} active={activeTab} onSelect={setActiveTab}
         onSettings={() => openSettings()} pending={pendingApprovals} running={activeRuns.length}
         update={!!updateInfo?.has_update} />
@@ -520,7 +520,7 @@ export default function DesktopStudioApp() {
           <button className="rounded-full bg-white px-3 py-1 text-blue-800" onClick={()=>localShare('disconnect').then(refreshShare).catch(e=>notify(e.message,'error'))}>断开本次连接</button>
         </div>}
         {/* Top Global Header Bar — Slim Architectural Header */}
-        <header className="h-11 shrink-0 px-2 sm:px-3.5 bg-white border-b border-slate-200 flex items-center justify-between gap-1 sm:gap-3">
+        <header className="studio-header h-[52px] shrink-0 px-2 sm:px-3.5 bg-white border-b border-slate-200 flex items-center justify-between gap-1 sm:gap-3">
           <div className="flex items-center gap-1 sm:gap-3 min-w-0">
             {navigation.trigger}
             {headerRun ? (
@@ -805,7 +805,7 @@ export default function DesktopStudioApp() {
         )}
 
         {/* Structured Bottom Status Bar */}
-        <footer className="h-7 shrink-0 px-3 bg-white border-t border-slate-200 flex items-center justify-between gap-2 text-[11px] text-[#71717a] select-none">
+        <footer className="studio-footer h-7 shrink-0 px-3 bg-white border-t border-slate-200 flex items-center justify-between gap-2 text-[11px] text-[#71717a] select-none">
           <div className="flex items-center gap-4 min-w-0">
             <span className={`flex items-center gap-1.5 ${wsConnected ? 'text-[#15803d]' : 'text-[#dc2626]'}`}>
               <span className={`w-1.5 h-1.5 rounded-full ${wsConnected ? 'bg-[#16a34a]' : 'bg-[#dc2626]'}`} />

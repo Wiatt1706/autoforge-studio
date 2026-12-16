@@ -67,10 +67,12 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Build Frontend SPA
+      - name: Build & Check Frontend SPA
         working-directory: frontend
         run: |
           pnpm install
+          node --test --test-concurrency=1 tests/runtime.test.mjs tests/stepTree.test.mjs
+          node node_modules/typescript/bin/tsc --noEmit --noUnusedLocals --noUnusedParameters
           pnpm run build
 
       - name: Install Python Backend Dependencies & PyInstaller
@@ -78,6 +80,17 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt "pyinstaller>=6.10.0" dxcam
+
+      - name: Run Backend Regression Unit Tests
+        working-directory: backend
+        shell: pwsh
+        run: |
+          $tmp = Join-Path $env:RUNNER_TEMP "runfold-ci-data"
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          $env:AUTOFORGE_DATA_DIR = $tmp
+          python -m unittest discover -s . -p "test_*.py"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 
       - name: Generate Brand Icons
         run: python packaging/generate_icon.py

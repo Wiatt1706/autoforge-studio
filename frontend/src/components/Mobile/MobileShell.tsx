@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
-import { Activity, Bell, CalendarClock, Database, Workflow, type LucideIcon } from 'lucide-react'
+import { Activity, Bell, CalendarClock, Database, Sparkles, Workflow, type LucideIcon } from 'lucide-react'
 import { t } from '../../locale'
 import type { DevicePage, DeviceTab } from './useMobileSync'
 import type { RemoteDesktop } from './RemoteDesktop'
 
 const tabs = {
   monitor: { label:t('监控','Monitor'), icon:Activity },
+  ai: { label:t('AI遥控','AI'), icon:Sparkles },
   pools: { label:t('数据池','Pools'), icon:Database },
   schedules: { label:t('定时任务','Tasks'), icon:CalendarClock },
   workers: { label:t('工作流','Flows'), icon:Workflow },

@@ -3,7 +3,7 @@ import { createEventSocket, req, type SavedPCHost } from '../../api/client'
 import type { ApprovalItem, DataPool, DashboardStats, RunLogEntry, RunRecord, Schedule, Workflow } from '../../types'
 import { PageCache } from './pageCache'
 
-export type DeviceTab = 'approvals' | 'pools' | 'workers' | 'monitor' | 'schedules'
+export type DeviceTab = 'approvals' | 'ai' | 'pools' | 'workers' | 'monitor' | 'schedules'
 export type DevicePage = {
   id: string
   tab: DeviceTab
@@ -130,7 +130,8 @@ function watchDevice(host: SavedPCHost, publish: (state: DeviceState) => void, a
     const ctrl=new AbortController()
     request=ctrl
     const timeout=window.setTimeout(()=>ctrl.abort(),9000)
-    const params=new URLSearchParams({view:view==='summary'?'approvals':view})
+    const queryView = view === 'summary' ? 'approvals' : view === 'ai' ? 'workers' : view
+    const params=new URLSearchParams({view:queryView})
     if(view==='summary')params.set('summary','true')
     if(view==='pools' && poolId)params.set('pool_id',poolId)
     if(poolId && poolPage)params.set('pool_page',String(poolPage))

@@ -428,10 +428,10 @@ def check():
             assert tip and shell,(tip,shell,host_cursor)
             assert abs(tip["x"]-video["x"]-video["width"]*host_cursor[0]/639)<1.6,(tip,video,host_cursor)
             assert abs(tip["y"]-video["y"]-video["height"]*host_cursor[1]/359)<1.6,(tip,video,host_cursor)
-            side=98 if page.viewport_size["width"]<=360 or page.viewport_size["height"]<=420 else 106
+            side=112 if page.viewport_size["width"]<=360 or page.viewport_size["height"]<=420 else 124
             assert abs(shell["width"]-side)<.5 and abs(shell["height"]-side)<.5,shell
-            assert abs(pad.bounding_box()["width"]-44)<.5
-            assert abs(tip["width"]-16)<.5 and abs(tip["height"]-20)<.5,tip
+            assert abs(pad.bounding_box()["width"]-side*.42)<.5
+            assert abs(tip["width"]-18)<.5 and abs(tip["height"]-26)<.5,tip
             return tip
         tip=aligned()
         shell=mouse_box.bounding_box()
@@ -461,6 +461,9 @@ def check():
         fingers("End")
         assert fake.mouse_down.call_count==fake.mouse_up.call_count==1
         fingers("Start",(px,py))
+        ring=middle_of(page.locator(".rf-hold-ring"))
+        tip=arrow.bounding_box()
+        assert abs(ring[0]-tip["x"])<1 and abs(ring[1]-tip["y"])<1
         page.wait_for_timeout(410)
         fingers("Move",(px-24,py))
         assert fake.mouse_down.call_count==2 and fake.mouse_up.call_count==1
@@ -547,9 +550,11 @@ def check():
         fingers("Start",(146,mid))
         fingers("Move",(199,mid))
         fingers("End")
-        assert picture.bounding_box()["x"]>before_x+38
+        assert abs(picture.bounding_box()["x"]-before_x-53)<2
         assert before_cursor==host_cursor
         aligned()
+        grip=mouse_box.bounding_box()
+        assert grip["x"]+grip["width"]<=page.viewport_size["width"]
         assert fake.mouse_down.call_count==fake.mouse_up.call_count==2
         click("右键")
         page.wait_for_timeout(100)
@@ -692,6 +697,23 @@ def check():
         assert limits["x"]>=0 and limits["x"]+limits["width"]<=390
         assert abs(limits["x"]-edge_tip["x"]-5)<1 and abs(limits["y"]-edge_tip["y"]-6)<1
         assert fake.mouse_down.call_count==5, fake.mock_calls[-8:]
+        # A larger grip at the bottom-right edge may shift the view but never the PC target.
+        corner=host_cursor.copy()
+        for label,side in [("大号鼠标",140),("紧凑鼠标",106),("标准鼠标",124)]:
+            click("更多")
+            click(label)
+            rect=mouse_box.bounding_box()
+            assert rect and abs(rect["width"]-side)<.5 and rect["x"]+side<=390 and rect["y"]+side<=page.viewport_size["height"]
+            assert host_cursor==corner and fake.mouse_down.call_count==5
+            # Four sectors surround a continuous centre. The bottom of the pad must not scroll.
+            assert mouse_box.evaluate("""el=>{
+                const {left,top,width}=el.getBoundingClientRect()
+                const at=(x,y)=>document.elementFromPoint(left+width*x,top+width*y)?.closest('[data-part]')?.dataset.part
+                return at(.5,.69)==='pad' && at(.5,.85)==='wheel' && at(.5,.15)==='fine'
+                  && at(.15,.5)==='left' && at(.85,.5)==='right'
+            }""")
+        edge_tip=aligned()
+        limits=mouse_box.bounding_box()
         # A pinch away from the cursor must keep even a corner target fixed,
         # along with its grip, including the return through 1x.
         for start,end in [((140,220),(100,260)),((100,260),(140,220))]:
@@ -927,6 +949,11 @@ def check():
         page.mouse.down()
         page.wait_for_timeout(300)
         assert page.locator(".rf-loupe").is_visible(), "precision loupe should appear while fine dragging"
+        assert page.locator(".rf-loupe").evaluate("""el=>{
+            const r=el.getBoundingClientRect(), p=document.querySelector('.rf-mouse-shell').getBoundingClientRect()
+            return r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight &&
+              (r.right<=p.left || r.left>=p.right || r.bottom<=p.top || r.top>=p.bottom)
+        }""")
         assert fake.mouse_down.call_count==2
         page.evaluate("window.rtt=.06;window.lost=25")
         page.wait_for_timeout(1900)

@@ -96,7 +96,7 @@ export function StudioNavigation({layout,active,onSelect,onSettings,pending,runn
     return <div className="studio-nav" data-small={small}>
       <div className="studio-brand">
         <RunfoldIcon className="size-8 shrink-0"/>
-        <span className="studio-label text-[16px] tracking-tight font-semibold">Runfold</span>
+        <img className="studio-label studio-wordmark" src="./wordmark.svg" alt="Runfold"/>
         {overlay && <Dialog.Close aria-label={t('收起导航','Close navigation')} className="ml-auto p-1"><X size={17}/></Dialog.Close>}
       </div>
       <nav aria-label={t('主导航','Main navigation')} className="flex-1 overflow-y-auto overflow-x-hidden px-3 pt-4 pb-2">
@@ -109,7 +109,7 @@ export function StudioNavigation({layout,active,onSelect,onSettings,pending,runn
     </div>
   }
   return <>
-    {!layout.mobile && <aside className="shrink-0">{contents(layout.collapsed)}</aside>}
+    {!layout.mobile && <aside className="hidden md:block shrink-0">{contents(layout.collapsed)}</aside>}
     <Dialog.Root open={layout.drawer} onOpenChange={layout.setDrawer}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-[65] bg-slate-950/30"/>

@@ -38,6 +38,97 @@ export interface ArchitectResult {
   tool_trace: Array<{ round: number; tool: string; ok: boolean }>
 }
 
+export interface WorkflowAbstractResult {
+  reply: string
+  original_count: number
+  cleaned_count: number
+  workflow: ArchitectResult['workflow']
+  artifacts: ArchitectResult['artifacts']
+}
+
+export interface StepMetricAggregate {
+  step_id: string
+  step_name: string
+  step_type: string
+  executions: number
+  success_count: number
+  retries: number
+  ai_tokens: number
+  ai_steps: number
+  cache_hits: number
+  success_rate: number
+  avg_ms: number
+  p95_ms: number
+}
+
+export interface WorkflowMetricsResult {
+  workflow_id: string
+  sample_count: number
+  overall_success_rate: number
+  avg_step_ms: number
+  total_ai_steps: number
+  total_cache_hits: number
+  steps: StepMetricAggregate[]
+}
+
+export interface RunStepMetric {
+  step_id: string
+  step_name: string
+  step_type: string
+  status: string
+  duration_ms: number
+  retry_count: number
+  ai_tokens: number
+  ai_steps: number
+  cache_hit: number | boolean
+  error_message?: string
+}
+
+export interface RunMetricsResult {
+  run_id: string
+  steps: RunStepMetric[]
+}
+
+export interface AudioInputDeviceInfo {
+  index: number
+  name: string
+  channels: number
+}
+
+export interface SkillCacheEntry {
+  id: string
+  scope_key: string
+  goal_key: string
+  domain: string
+  selector: string
+  action_kind: string
+  hit_count: number
+  fail_count: number
+  last_verified_at: string
+  updated_at: string
+  meta: Record<string, any>
+}
+
+export interface WorkflowBottleneck {
+  step_id: string
+  step_name: string
+  step_type: string
+  severity: 'high' | 'medium' | 'info'
+  reason: string
+  suggestion: string
+}
+
+export interface WorkflowOptimizeResult {
+  workflow_id: string
+  health_score: number
+  summary: string
+  bottlenecks: WorkflowBottleneck[]
+  stale_skills: number
+  reply?: string
+  workflow?: ArchitectResult['workflow'] | null
+  artifacts?: ArchitectResult['artifacts']
+}
+
 import type {
   ApprovalItem,
   BlueprintCase,
@@ -71,14 +162,15 @@ import type {
   WorkflowStep,
 } from '../types'
 
-type Connection = { baseUrl:string; pin:string }
+export type Connection = { baseUrl:string; pin:string }
 
 export async function req<T>(url: string, init?: RequestInit, target?: Connection): Promise<T> {
   const pin = target ? target.pin : getStoredPin()
   const base = target ? target.baseUrl : resolveApiBase()
   const fullUrl = url.startsWith('http') ? url : `${base}${url}`
+  const isFormData = typeof FormData !== 'undefined' && init?.body instanceof FormData
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
+    ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
     ...(pin ? { 'X-AutoForge-Pin': pin } : {}),
     ...((init?.headers as Record<string, string>) || {}),
   }
@@ -154,7 +246,8 @@ export const api = {
       existingWorkflowName?: string
       existingScriptCode?: string
       selectedStepHint?: string
-    }
+    },
+    target?: Connection
   ) =>
     req<ArchitectResult>('/api/workflows/architect', {
       method: 'POST',
@@ -170,11 +263,11 @@ export const api = {
         selected_step_hint: ctx?.selectedStepHint || '',
       }),
       signal,
-    }),
+    }, target),
   listWorkflows: () => req<Workflow[]>('/api/workflows'),
   getWorkflow: (id: string) => req<Workflow>(`/api/workflows/${id}`),
-  createWorkflow: (data: Partial<Workflow>) =>
-    req<Workflow>('/api/workflows', { method: 'POST', body: JSON.stringify(data) }),
+  createWorkflow: (data: Partial<Workflow>, target?: Connection) =>
+    req<Workflow>('/api/workflows', { method: 'POST', body: JSON.stringify(data) }, target),
   updateWorkflow: (id: string, data: Partial<Workflow>) =>
     req<Workflow>(`/api/workflows/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteWorkflow: (id: string) => req<{ ok: boolean }>(`/api/workflows/${id}`, { method: 'DELETE' }),
@@ -187,11 +280,11 @@ export const api = {
   updateParamPreset: (id: string, data: Partial<ParamPreset>) =>
     req<ParamPreset>(`/api/param-presets/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteParamPreset: (id: string) => req<{ ok: boolean }>(`/api/param-presets/${id}`, { method: 'DELETE' }),
-  runWorkflow: (id: string, opts: RunOptions = {}, signal?:AbortSignal) =>
+  runWorkflow: (id: string, opts: RunOptions = {}, signal?: AbortSignal, target?: Connection) =>
     req<{ run_id: string }>(`/api/workflows/${id}/run`, {
       method: 'POST', signal,
       body: JSON.stringify(opts),
-    }),
+    }, target),
   toPython: (id: string) => req<{ code: string }>(`/api/workflows/${id}/to-python`, { method: 'POST' }),
   renderCode: (steps: WorkflowStep[]) =>
     req<{ code: string }>('/api/workflows/render-code', {
@@ -531,6 +624,22 @@ export const api = {
   getConfig: () => req<GlobalConfig>('/api/vault/config'),
   saveConfig: (cfg: GlobalConfig) => req<GlobalConfig>('/api/vault/config', { method: 'PUT', body: JSON.stringify(cfg) }),
   testAI: () => req<{ ok: boolean; reply?: string; supports_tools?: boolean; error?: string }>('/api/vault/config/test-ai', { method: 'POST' }),
+  getWorkflowMetrics: (workflowId: string, limit = 500) =>
+    req<WorkflowMetricsResult>(`/api/workflows/${encodeURIComponent(workflowId)}/metrics?limit=${limit}`),
+  getRunMetrics: (runId: string) =>
+    req<RunMetricsResult>(`/api/runs/${encodeURIComponent(runId)}/metrics`),
+  abstractWorkflow: (payload: {
+    workflow_id?: string
+    workflow_name?: string
+    steps: WorkflowStep[]
+    hint?: string
+    allow_mutations?: boolean
+  }) => req<WorkflowAbstractResult>('/api/workflows/abstract', { method: 'POST', body: JSON.stringify(payload) }),
+  transcribeAudio: async (blob: Blob, filename = 'voice.webm', target?: Connection) => {
+    const fd = new FormData()
+    fd.append('file', blob, filename)
+    return req<{ text: string }>('/api/workflows/transcribe', { method: 'POST', body: fd }, target)
+  },
   checkUpdate: (force = false) => req<UpdateCheckResult>(`/api/updates/check?force=${force ? 'true' : 'false'}`),
   updateProgress: () => req<UpdateDownloadProgress>('/api/updates/progress'),
   startUpdateInstall: (payload: { download_url?: string; filename?: string; sha256?: string; auto_launch?: boolean }) =>
@@ -539,6 +648,15 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   envCheck: () => req<EnvCheckResult>('/api/tools/env-check'),
+  getAudioDevices: (target?: Connection) =>
+    req<{ platform: string; count: number; devices: AudioInputDeviceInfo[] }>('/api/tools/audio/devices', undefined, target),
+  listSkillCache: (limit = 60) => req<{ skills: SkillCacheEntry[] }>(`/api/tools/skills?limit=${limit}`),
+  deleteSkillCache: (id: string) => req<{ ok: boolean }>(`/api/tools/skills/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  optimizeWorkflowAI: (workflowId: string, payload: { hint?: string; allow_ai_rewrite?: boolean } = {}) =>
+    req<WorkflowOptimizeResult>(`/api/workflows/${encodeURIComponent(workflowId)}/optimize`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   setAutostart: (enabled: boolean) =>
     req<{ enabled: boolean; command?: string }>('/api/tools/autostart', {
       method: 'POST',

@@ -1,5 +1,6 @@
 from __future__ import annotations
 from datetime import datetime
+import threading
 from typing import Any, Optional
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -65,6 +66,19 @@ class ScheduleManager:
         self._scheduler.start()
         self._started = True
         self.reload_all()
+        self._launch_retention_hygiene()
+
+    def _launch_retention_hygiene(self) -> None:
+        """Prune aged run logs & step metrics asynchronously so long-lived DBs stay compact."""
+        def _worker() -> None:
+            try:
+                db.prune_old_runs(max_runs=500)
+                db.prune_old_metrics(max_rows=20000)
+            except Exception:
+                pass
+
+        t = threading.Thread(target=_worker, name="runfold-db-hygiene", daemon=True)
+        t.start()
 
     def shutdown(self) -> None:
         if self._started:

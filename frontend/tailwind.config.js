@@ -4,12 +4,13 @@ export default {
   theme: {
     extend: {
       colors: {
+        primary: 'hsl(var(--primary) / <alpha-value>)',
         blue: {
-          50: '#f0f6ff', 100: '#e1ebff', 200: '#bbd3ff', 300: '#94baff',
-          400: '#649aff', 500: '#4879ff', 600: '#365ce5', 700: '#2542be',
+          50: '#eef4ff', 100: '#dfeaff', 200: '#bbd3ff', 300: '#94baff',
+          400: '#60aaff', 500: '#357cff', 600: '#164ff5', 700: '#133dd3',
           800: '#203c98', 900: '#19296c', 950: '#121c42',
         },
-        // Mapped cleanly to Google Material 3 Light neutral surfaces
+        // Legacy aliases used by step fields
         obsidian: {
           950: '#F4F6F9',
           900: '#FFFFFF',
@@ -26,17 +27,7 @@ export default {
         },
       },
       fontFamily: {
-        sans: [
-          '"HarmonyOS Sans SC"',
-          '"MiSans"',
-          '"PingFang SC"',
-          '"Hiragino Sans GB"',
-          '"Microsoft YaHei UI"',
-          '"Inter"',
-          'system-ui',
-          '-apple-system',
-          'sans-serif',
-        ],
+        sans: ['var(--rf-font)'],
         mono: ['"JetBrains Mono"', '"Cascadia Mono"', '"SFMono-Regular"', 'Consolas', 'monospace'],
       },
       boxShadow: {

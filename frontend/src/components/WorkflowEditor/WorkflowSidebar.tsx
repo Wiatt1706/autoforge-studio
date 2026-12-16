@@ -38,7 +38,7 @@ function FolderChip({ label, active, onClick }: { label: string; active?: boolea
       className={cn(
         'px-2 h-[22px] max-w-[116px] truncate rounded-md border text-[10.5px] transition',
         active
-          ? 'bg-[#eff6ff] border-[#bfdbfe] text-[#1d4ed8] font-medium'
+          ? 'bg-[var(--rf-tint)] border-[#bfdbfe] text-[color:var(--rf-accent)] font-medium'
           : 'bg-white border-[#e5e7ef] text-[#475569] hover:border-[#cbd5e1] hover:bg-[#f8fafc]'
       )}
     >
@@ -255,8 +255,8 @@ export function WorkflowSidebar({
         className={cn(
           'group relative px-3 py-2 rounded-xl cursor-pointer transition-all',
           active
-            ? 'bg-[#eff6ff] text-[#1d4ed8] shadow-[inset_0_0_0_1px_rgba(37,99,235,0.18)]'
-            : 'bg-transparent hover:bg-[#f4f5f8] text-[#27272a]'
+            ? 'bg-[var(--rf-tint)] text-[color:var(--rf-accent)] shadow-[inset_0_0_0_1px_rgba(37,99,235,0.18)]'
+            : 'bg-transparent hover:bg-[var(--rf-canvas)] text-[#27272a]'
         )}
       >
         <div className="flex items-center justify-between gap-1.5">
@@ -264,7 +264,7 @@ export function WorkflowSidebar({
             {isComp ? (
               <Blocks className={cn('w-3.5 h-3.5 shrink-0', active ? 'text-[#4338ca]' : 'text-[#6366f1]')} />
             ) : (
-              <Layers className={cn('w-3.5 h-3.5 shrink-0', active ? 'text-[#2563eb]' : 'text-[#94a3b8]')} />
+              <Layers className={cn('w-3.5 h-3.5 shrink-0', active ? 'text-[color:var(--rf-accent)]' : 'text-[#94a3b8]')} />
             )}
             <span className="text-[12.5px] font-medium truncate">{w.name}</span>
           </div>
@@ -276,7 +276,7 @@ export function WorkflowSidebar({
               }}
               className={cn(
                 'p-1 rounded hover:bg-white',
-                folderPickerWfId === w.id ? 'text-[#2563eb] bg-white' : 'text-[#64748b] hover:text-[#2563eb]'
+                folderPickerWfId === w.id ? 'text-[color:var(--rf-accent)] bg-white' : 'text-[#64748b] hover:text-[color:var(--rf-accent)]'
               )}
               title={tr('移动到分组', 'Move to folder')}
             >
@@ -312,7 +312,7 @@ export function WorkflowSidebar({
                 引用×{refCnt}
               </span>
             )}
-            {w.hotkey && <span className="font-mono text-[#2563eb]">{w.hotkey}</span>}
+            {w.hotkey && <span className="font-mono text-[color:var(--rf-accent)]">{w.hotkey}</span>}
           </div>
         </div>
 
@@ -333,7 +333,7 @@ export function WorkflowSidebar({
                 const name = createFolder({ silent: true })
                 assignWorkflowToFolder(w.id, name)
               }}
-              className="px-1.5 h-[22px] rounded-md border border-dashed border-[#cbd5e1] text-[10.5px] text-[#64748b] hover:border-[#2563eb] hover:text-[#2563eb] transition"
+              className="px-1.5 h-[22px] rounded-md border border-dashed border-[#cbd5e1] text-[10.5px] text-[#64748b] hover:border-[#2563eb] hover:text-[color:var(--rf-accent)] transition"
             >
               ＋ 新分组
             </button>
@@ -355,7 +355,7 @@ export function WorkflowSidebar({
             <TooltipTrigger asChild>
               <button
                 onClick={() => setLeftCollapsed(false)}
-                className="p-1.5 rounded-lg text-[#64748b] hover:bg-[#f4f5f8] hover:text-[#18181b] transition"
+                className="p-1.5 rounded-lg text-[#64748b] hover:bg-[var(--rf-canvas)] hover:text-[#18181b] transition"
               >
                 <PanelLeftOpen className="w-4 h-4" />
               </button>
@@ -367,7 +367,7 @@ export function WorkflowSidebar({
               <button
                 onClick={create}
                 aria-label={tr('新建流程', 'New workflow')}
-                className="p-1.5 rounded-lg text-[#2563eb] hover:bg-[#eff6ff] transition"
+                className="p-1.5 rounded-lg text-[color:var(--rf-accent)] hover:bg-[var(--rf-tint)] transition"
               >
                 <Plus className="w-4 h-4" />
               </button>
@@ -378,7 +378,7 @@ export function WorkflowSidebar({
             <TooltipTrigger asChild>
               <button
                 onClick={onImport}
-                className="p-1.5 rounded-lg text-[#64748b] hover:bg-[#f4f5f8] hover:text-[#18181b] transition"
+                className="p-1.5 rounded-lg text-[#64748b] hover:bg-[var(--rf-canvas)] hover:text-[#18181b] transition"
               >
                 <Upload className="w-4 h-4" />
               </button>
@@ -401,7 +401,7 @@ export function WorkflowSidebar({
                       }}
                       className={cn(
                         'w-full h-8 rounded-lg flex items-center justify-center transition',
-                        active ? 'bg-[#eff6ff] text-[#1d4ed8]' : 'text-[#94a3b8] hover:bg-[#f4f5f8] hover:text-[#18181b]'
+                        active ? 'bg-[var(--rf-tint)] text-[color:var(--rf-accent)]' : 'text-[#94a3b8] hover:bg-[var(--rf-canvas)] hover:text-[#18181b]'
                       )}
                     >
                       {isComp ? <Blocks className="w-4 h-4" /> : <Layers className="w-4 h-4" />}
@@ -423,7 +423,7 @@ export function WorkflowSidebar({
                   <TooltipTrigger asChild>
                     <button
                       onClick={() => createFolder()}
-                      className="p-1.5 rounded-lg text-[#64748b] hover:bg-[#f4f5f8] hover:text-[#2563eb] transition"
+                      className="p-1.5 rounded-lg text-[#64748b] hover:bg-[var(--rf-canvas)] hover:text-[color:var(--rf-accent)] transition"
                     >
                       <FolderPlus className="w-3.5 h-3.5" />
                     </button>
@@ -432,7 +432,7 @@ export function WorkflowSidebar({
                 </Tooltip>
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <button onClick={onImport} className="p-1.5 rounded-lg text-[#64748b] hover:bg-[#f4f5f8] hover:text-[#18181b] transition">
+                    <button onClick={onImport} className="p-1.5 rounded-lg text-[#64748b] hover:bg-[var(--rf-canvas)] hover:text-[#18181b] transition">
                       <Upload className="w-3.5 h-3.5" />
                     </button>
                   </TooltipTrigger>
@@ -440,7 +440,7 @@ export function WorkflowSidebar({
                 </Tooltip>
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <button onClick={() => setLeftCollapsed(true)} className="p-1.5 rounded-lg text-[#64748b] hover:bg-[#f4f5f8] hover:text-[#18181b] transition">
+                    <button onClick={() => setLeftCollapsed(true)} className="p-1.5 rounded-lg text-[#64748b] hover:bg-[var(--rf-canvas)] hover:text-[#18181b] transition">
                       <PanelLeftClose className="w-3.5 h-3.5" />
                     </button>
                   </TooltipTrigger>
@@ -486,8 +486,8 @@ export function WorkflowSidebar({
                       className={cn(
                         'group/folder flex items-center gap-1 px-1.5 py-1 rounded-lg transition-colors',
                         isDropTarget
-                          ? 'bg-[#eff6ff] ring-1 ring-inset ring-[#bfdbfe]'
-                          : 'hover:bg-[#f4f5f8]'
+                          ? 'bg-[var(--rf-tint)] ring-1 ring-inset ring-[#bfdbfe]'
+                          : 'hover:bg-[var(--rf-canvas)]'
                       )}
                     >
                       <button

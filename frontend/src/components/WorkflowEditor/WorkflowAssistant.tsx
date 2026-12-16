@@ -1,10 +1,13 @@
 import { t as tr } from '../../locale'
 import { useEffect, useRef, useState } from 'react'
+import { FoldGlyph } from '../ui/FoldGlyph'
+import { RunfoldIcon } from '../ui/BrandIcons'
 import { Clock3, Database, GitBranch, Loader2, Sparkles, X } from 'lucide-react'
 import { api, type ArchitectResult, type WorkflowPlan } from '../../api/client'
 import { editorContext, prepareEdit, resolveStepNames, type EditorChange } from './editorCommands'
 import type { WorkflowStep } from '../../types'
 import { Button } from '../ui/button'
+import { VoiceMicButton } from '../ui/VoiceMicButton'
 import { PopoverAnchor } from '@radix-ui/react-popover'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
 
@@ -236,30 +239,30 @@ export function WorkflowAssistant({
         e.preventDefault()
         launcher.anchor.current?.focus()
       } : undefined} align={align ?? (mobile ? 'center' : 'start')} side={side}
-        className="w-[400px] max-w-[94vw] max-h-[min(80dvh,var(--radix-popover-content-available-height))] overflow-auto p-4 text-xs space-y-3">
+        className="workflow-assistant w-[420px] max-w-[94vw] max-h-[min(80dvh,var(--radix-popover-content-available-height))] overflow-auto p-4 text-xs space-y-3">
         <div className="flex items-center gap-2">
-          <Sparkles size={14} className="text-violet-600 shrink-0" />
+          <RunfoldIcon className="size-6 shrink-0"/>
           <strong className="text-sm truncate">
             {workflowName ? `${tr('AI 助手', 'AI')} · ${workflowName}` : tr('AI 助手', 'AI assistant')}
           </strong>
           <button className="ml-auto text-slate-500 shrink-0" disabled={busy === 'saving'} onClick={reset}>
             {busy === 'planning' ? tr('取消', 'Cancel') : tr('清空', 'Clear')}
           </button>
-          <button aria-label="关闭" disabled={busy === 'saving'} onClick={() => changeOpen(false)}><X size={16} /></button>
+          <button aria-label={tr('关闭', 'Close')} disabled={busy === 'saving'} onClick={() => changeOpen(false)}><X size={16} /></button>
         </div>
 
-        <p className="text-[11px] text-slate-500 leading-5">
+        <p className="text-xs text-slate-500 leading-5">
           {editor
-            ? `${target ? `已绑定当前流程 · 选中「${target}」` : '已绑定当前流程'} · 可直接追加/修改步骤、拆分子流程或建多维表与定时任务`
-            : `${mobile ? tr('工作站 · ', 'Workspace · ') + (target || '') : '直接描述需求，AI 自动编排完整流程、子流程与多维表'}`}
+            ? (target ? tr(`已选中「${target}」。`, `Selected “${target}”. `) : '') + tr('可修改步骤、拆分子流程或添加定时任务。', 'Edit steps, extract a workflow or add a schedule.')
+            : mobile ? tr('工作站 · ', 'Workspace · ') + (target || '') : tr('描述任务，生成流程、子流程和数据表。', 'Describe a task to create workflows and tables.')}
         </p>
 
         {!request && editor && (
           <div className="flex gap-1.5 flex-wrap">
             {[
-              '在后面追加等待2秒并记录日志',
-              '为当前流程拆出一个可复用的子流程并调用',
-              '全部折叠',
+              tr('在后面追加等待2秒并记录日志', 'Wait 2 seconds and log the result'),
+              tr('为当前流程拆出一个可复用的子流程并调用', 'Extract and call a reusable workflow'),
+              tr('全部折叠', 'Collapse all'),
             ].map(example => (
               <button key={example} type="button" onClick={() => { setInput(example); inputRef.current?.focus() }}
                 className="rounded-md border px-2 py-1 text-slate-600 hover:bg-blue-50">
@@ -367,7 +370,7 @@ export function WorkflowAssistant({
           <form className="space-y-2" onSubmit={e => { e.preventDefault(); if (!busy && input.trim()) void generate() }}>
             <textarea
               ref={inputRef}
-              aria-label="向 AI 助手描述需求"
+              aria-label={tr('向 AI 助手描述需求', 'Describe your task')}
               onKeyDown={event => {
                 if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault()
@@ -379,16 +382,23 @@ export function WorkflowAssistant({
               disabled={!!busy}
               maxLength={1800}
               placeholder={editor
-                ? '直接说需求：如在后面加步骤、拆一个子流程供调用、或新建其他流程…'
-                : '描述自动化需求，自动判断建表、子流程、完整步骤或定时任务…'}
+                ? tr('希望怎样调整当前流程？', 'How would you like to change this workflow?')
+                : tr('描述任务、数据表或定时计划…', 'Describe a task, table or schedule…')}
               onChange={e => setInput(e.target.value)}
             />
-            <div className="flex items-center justify-between">
-              <span className="text-slate-500">应用前可预览 · 支持 Ctrl+Z 撤销</span>
-              <Button type="submit" variant="default" size="sm" disabled={!!busy || !input.trim()}>
-                {busy === 'planning' && <Loader2 size={14} className="animate-spin" />}
-                {tr('发送', 'Send')}
-              </Button>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-500">{mobile ? tr('保存前可预览', 'Preview before saving') : tr('应用前可预览 · Ctrl+Z 撤销', 'Preview changes · Ctrl+Z to undo')}</span>
+              <div className="flex items-center gap-1.5">
+                <VoiceMicButton
+                  compact
+                  disabled={!!busy}
+                  onTranscript={text => setInput(prev => (prev.trim() ? `${prev} ${text}` : text))}
+                  onError={msg => setError(msg)}
+                />
+                <button className="send" type="submit" aria-label={tr('发送','Send')} title={tr('发送 (Enter)','Send (Enter)')} disabled={!!busy || !input.trim()}>
+                  {busy === 'planning' ? <Loader2 size={16} className="animate-spin" /> : <FoldGlyph/>}
+                </button>
+              </div>
             </div>
           </form>
         )}

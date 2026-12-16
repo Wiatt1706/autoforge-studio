@@ -29,61 +29,12 @@ from app.core.web_engine import WebAccessRestricted, WebSession
 from app.core.workflow_contract import collect_outputs, resolve_inputs
 from app.core.window_engine import UIAEngine, minimize_studio_windows, restore_studio_windows
 from app.database import db, utc_now_iso
+from app.engine.event_bus import EventBroadcaster, EventBus
+from app.engine.telemetry import record_step_telemetry
 from app.models import ScreenCondition, Workflow, WorkflowSettings, WorkflowStep
 
 
-class EventBroadcaster:
-    """Thread-safe async WebSocket hub pushing real-time telemetry to connected Desktop, Mobile, and Cloud Relay clients."""
-
-    def __init__(self) -> None:
-        self._loop: Optional[asyncio.AbstractEventLoop] = None
-        self._clients: set[Any] = set()
-        self._hooks: list[Callable[[str, dict[str, Any]], None]] = []
-
-    def set_loop(self, loop: asyncio.AbstractEventLoop) -> None:
-        self._loop = loop
-
-    def add_hook(self, fn: Callable[[str, dict[str, Any]], None]) -> None:
-        if fn not in self._hooks:
-            self._hooks.append(fn)
-
-    def remove_hook(self, fn: Callable[[str, dict[str, Any]], None]) -> None:
-        if fn in self._hooks:
-            self._hooks.remove(fn)
-
-    def add(self, ws: Any) -> None:
-        self._clients.add(ws)
-
-    def remove(self, ws: Any) -> None:
-        self._clients.discard(ws)
-
-    def emit(self, event_type: str, payload: dict[str, Any]) -> None:
-        for hook in list(self._hooks):
-            try:
-                hook(event_type, payload)
-            except Exception:
-                pass
-        if not self._loop or not self._clients:
-            return
-        msg = json.dumps({"type": event_type, "data": payload}, ensure_ascii=False, default=str)
-
-        async def _send_all():
-            dead = []
-            for ws in list(self._clients):
-                try:
-                    await ws.send_text(msg)
-                except Exception:
-                    dead.append(ws)
-            for ws in dead:
-                self._clients.discard(ws)
-
-        try:
-            asyncio.run_coroutine_threadsafe(_send_all(), self._loop)
-        except Exception:
-            pass
-
-
-broadcaster = EventBroadcaster()
+broadcaster = EventBus()
 approval_manager.set_broadcaster(broadcaster)
 
 
@@ -1521,6 +1472,15 @@ class WorkflowRunner(StepExecutor):
                         last_err = None
                         step_ms = int((time.perf_counter() - step_t0) * 1000)
                         emit_log(f"✓ 完成「{live_step.name}」({step_ms}ms)", "success", live_step.id, live_step.name)
+                        record_step_telemetry(
+                            handle,
+                            workflow_id,
+                            live_step,
+                            status="completed",
+                            duration_ms=step_ms,
+                            retry_count=attempt - 1,
+                            result=res,
+                        )
                         if handle:
                             handle.live_vars = dict(ctx.vars)
                             handle.step_states[live_step.id] = {"status": "ok", "duration_ms": step_ms}
@@ -1576,6 +1536,16 @@ class WorkflowRunner(StepExecutor):
                     break
 
                 # Step failed — handle debug pause_on_error first!
+                fail_ms = int((time.perf_counter() - step_t0) * 1000)
+                record_step_telemetry(
+                    handle,
+                    workflow_id,
+                    live_step,
+                    status="failed",
+                    duration_ms=fail_ms,
+                    retry_count=max(0, attempts - 1),
+                    error_message=str(last_err),
+                )
                 if handle:
                     handle.step_states[live_step.id] = {"status": "error", "error": str(last_err)}
                     broadcaster.emit(

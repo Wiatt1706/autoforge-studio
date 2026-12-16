@@ -35,6 +35,10 @@ data/
 # Standalone Website Git Repository (pushed independently to runfold-website)
 website/
 
+# Local agent attachment cache & design exploration assets (not part of the repo history)
+.codex-attachments/
+design/
+
 # OS & Editor clutter
 .DS_Store
 Thumbs.db

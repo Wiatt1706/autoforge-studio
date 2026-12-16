@@ -8,7 +8,7 @@ import { DesktopMouse, PointerArrow } from './DesktopMouse'
 import { PointerLoupe } from './PointerLoupe'
 import { AssistCapsule } from './AssistCapsule'
 import { captureDesktopPng, WindowSwitcherSheet } from './RemotePanels'
-import { useDesktopPointer, type Handedness } from './useDesktopPointer'
+import { mouseArea, useDesktopPointer, type GripSize, type Handedness } from './useDesktopPointer'
 import { useDesktopText } from './useDesktopText'
 import { formatBytes, useDesktopClipboard } from './useDesktopClipboard'
 import { useDesktopForeground } from './useDesktopForeground'
@@ -51,6 +51,12 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
   const [mouse,setMouse]=useState(!approval)
   const [handedness,setHandedness]=useState<Handedness>(()=>{
     try{return localStorage.getItem('runfold_mouse_hand')==='left'?'left':'right'}catch{return 'right'}
+  })
+  const [grip,setGrip]=useState<GripSize>(()=>{
+    try{
+      const saved=localStorage.getItem('runfold_mouse_size')
+      return saved==='compact'||saved==='large'?saved:'standard'
+    }catch{return 'standard'}
   })
   const [windowSheet,setWindowSheet]=useState(false)
   const [monitors,setMonitors]=useState(1)
@@ -201,11 +207,12 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
     return Math.max(-over,Math.min(1+over,v))
   }
   const origin={x:bound(pan.x,size.viewWidth,size.width),y:bound(pan.y,size.viewHeight,size.height)}
-  const pointer=useDesktopPointer({...size,origin,zoom,dock:!collapsed&&!typing&&!resting,assist:!!run||!!approval,mouse:showMouse,handedness})
+  const area=mouseArea(size.viewWidth,size.viewHeight,!!run||!!approval,handedness,grip)
+  const pointer=useDesktopPointer({...size,origin,zoom,dock:!collapsed&&!typing&&!resting,area,mouse:showMouse,handedness})
   const {point,cursor,move}=pointer
   const gestures=useDesktopGestures({
-    middleClick,assist:!!run||!!approval,canView:visible&&!waiting&&!recovering&&!locked&&!resting,togglePrecision:()=>setDrag(v=>!v),
-    live:enabled&&!resting,aimOnly:showMouse,directDrag:!showMouse,smoothScroll,lagMs:()=>lagRef.current,handedness,
+    middleClick,area,canView:visible&&!waiting&&!recovering&&!locked&&!resting,togglePrecision:()=>setDrag(v=>!v),
+    live:enabled&&!resting,aimOnly:showMouse,directDrag:!showMouse,smoothScroll,lagMs:()=>lagRef.current,
     zoom,pan:origin,pinCursor:showMouse&&!pointer.outside,precision:drag,...size,point:()=>point.current,fresh,move,send,
     onPendingMove(){pendingPos.current=true;setSyncPending(true)},
     onBlocked(){
@@ -251,8 +258,27 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
     return ()=>clearInterval(timer)
   },[live,typing,menu,windowSheet,locked,hasTransferOverlay])
 
+  // Resize or swap hands at an edge by moving the view, never the PC pointer.
+  function fitGrip(hand:Handedness,next:GripSize){
+    if(!showMouse||!size.width||!size.height)return
+    const bounds=mouseArea(size.viewWidth,size.viewHeight,!!run||!!approval,hand,next)
+    const fitAxis=(p:number,center:number,span:number,view:number,min:number,max:number)=>{
+      const tip=view/2+(p-center)*span
+      return center+(tip-Math.max(min,Math.min(max,tip)))/span
+    }
+    setPan({
+      x:fitAxis(point.current.x,origin.x,size.width*zoom,size.viewWidth,bounds.left,bounds.right),
+      y:fitAxis(point.current.y,origin.y,size.height*zoom,size.viewHeight,bounds.top,bounds.bottom),
+    })
+  }
+  function chooseGrip(next:GripSize){
+    fitGrip(handedness,next)
+    setGrip(next)
+    try{localStorage.setItem('runfold_mouse_size',next)}catch{/* session only */}
+  }
   function toggleHandedness(){
     const next:Handedness=handedness==='right'?'left':'right'
+    fitGrip(next,grip)
     setHandedness(next)
     try{localStorage.setItem('runfold_mouse_hand',next)}catch{/* ignore */}
     display.explain(next==='left'?'已切换为左手手柄':'已切换为右手手柄')
@@ -302,9 +328,9 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
     setDrag(false)
   }
   function middleClick(){
-    if(!enabled||!middle||!fresh())return
+    if(!enabled||!middle||!fresh())return false
     gesture.current++
-    send('middle')
+    return send('middle')
   }
   useEffect(()=>{
     if(!visible)setTyping(false)
@@ -813,9 +839,9 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
           <canvas ref={canvas} hidden={!streaming}/>
         </div>
         <div ref={cursor} className="rf-remote-cursor" hidden={pointer.outside||pausedView}>
-          <PointerArrow pulse={gestures.pulse} netState={netState} syncPending={syncPending}/>
+          <PointerArrow pulse={gestures.pulse} netState={netState} syncPending={syncPending} arming={!!gestures.arming}/>
           <PointerLoupe active={visible&&!pausedView&&gestures.hint==='fine'} streaming={streaming}
-            videoRef={video} canvasRef={canvas} pointRef={point} flipBelow={pointer.nearTop}/>
+            videoRef={video} canvasRef={canvas} pointRef={point} pictureWidth={size.width*zoom}/>
           {visible&&!pausedView&&showMouse&&!resting&&<DesktopMouse gestures={gestures} enabled={enabled} netState={netState} syncPending={syncPending} handedness={handedness} middle={middle} precision={drag}/>}
         </div>
         {visible&&!pausedView&&!resting&&(run||approval)&&<AssistCapsule run={run} approval={approval} logs={logs}/>}
@@ -885,7 +911,7 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
         collapsed ?
           <button className="rf-dock-reveal" aria-label="显示工具栏" onClick={()=>setCollapsed(false)}><ChevronUp size={20}/></button> :
           <DesktopDock usage={usage} open={menu} setOpen={setMenu} mode={mode} onMode={chooseMode} mouse={showMouse} keyboard={typing} network={network} signal={signal} zoom={zoom} landscape={display.landscape}
-            canTransfer={clipboard.fileTransfer} onTransfer={pickFiles}
+            canTransfer={clipboard.fileTransfer} onTransfer={pickFiles} grip={grip} onGrip={chooseGrip}
             primary={[
               {name:handedness==='left'?'右手手柄':'左手手柄',icon:Hand,action:toggleHandedness,selected:handedness==='left'},
               {name:'切换窗口',icon:AppWindow,disabled:!live,action:()=>setWindowSheet(true)},
@@ -903,7 +929,7 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
                 if(window.confirm('确认拒绝本次人工协助并中止当前步骤？')) void finish(false,true)
               }}] : []),
             ]}
-            onChange={cancel} onMouse={()=>{setDrag(false);setMouse(v=>!v);display.explain(mouse?'直触滑屏 · 单指轻点或拖动滑块，双指缩放':'鼠标模式 · 轻点画面定位，点圆心单击')}}
+            onChange={cancel} onMouse={()=>{setDrag(false);setMouse(v=>!v);display.explain(mouse?'直触滑屏 · 单指轻点或拖动滑块，双指缩放':'点画面定位 · 滑动圆心移动，轻点单击，长按拖动')}}
             onKeyboard={()=>{if(live)toggleKeyboard()}} onFill={fillScreen}
             onZoom={gestures.zoomTo} onFit={()=>{setZoom(1);setPan(center)}}
             onRotate={()=>{fillScreen();void display.rotate()}}

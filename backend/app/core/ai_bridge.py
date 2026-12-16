@@ -1,4 +1,5 @@
 from __future__ import annotations
+import base64
 import json
 import re
 from typing import Any, Optional
@@ -499,3 +500,78 @@ class AIBridge:
         else:
             result["found"] = False
         return result
+
+    @staticmethod
+    def _infer_audio_format(filename: str, mime_type: str) -> str:
+        low = f"{filename} {mime_type}".lower()
+        for ext in ("wav", "mp3", "m4a", "mp4", "ogg", "webm"):
+            if ext in low:
+                return "mp4" if ext == "m4a" else ext
+        return "webm"
+
+    def transcribe_audio(
+        self,
+        audio_bytes: bytes,
+        *,
+        filename: str = "voice.webm",
+        mime_type: str = "audio/webm",
+        model: str = "whisper-1",
+        timeout_sec: float = 45.0,
+    ) -> str:
+        """Transcribe uploaded voice audio via `/audio/transcriptions` with multimodal `chat/completions` fallback."""
+        self._ensure_configured(vision=False)
+        if self._is_anthropic():
+            raise RuntimeError("当前配置的 Anthropic 接口暂不支持音频转写，请换用 OpenAI/Gemini 兼容接口。")
+        if not audio_bytes:
+            raise ValueError("音频内容为空")
+
+        bearer_headers: dict[str, str] = {}
+        if self.api_key:
+            bearer_headers["Authorization"] = f"Bearer {self.api_key}"
+
+        fmt = self._infer_audio_format(filename or "", mime_type or "")
+        files = {"file": (filename or f"voice.{fmt}", audio_bytes, mime_type or f"audio/{fmt}")}
+        data = {"model": model or "whisper-1", "language": "zh"}
+        with httpx.Client(timeout=timeout_sec) as client:
+            resp = client.post(
+                f"{self.base_url}/audio/transcriptions",
+                headers=bearer_headers,
+                files=files,
+                data=data,
+            )
+            if resp.status_code < 400:
+                payload = resp.json()
+                text = str(payload.get("text") or "").strip()
+                if text:
+                    return text
+
+            # Fallback for Gemini OpenAI-compat / GPT-4o multimodal gateways that omit /audio/transcriptions
+            if resp.status_code in (400, 404, 405, 501):
+                b64 = base64.b64encode(audio_bytes).decode("ascii")
+                chat_payload = {
+                    "model": self.model,
+                    "temperature": 0.0,
+                    "max_tokens": 500,
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": "请精确转写这段语音的文字内容，只输出转写文本本身，不要解释或加引号。"},
+                                {"type": "input_audio", "input_audio": {"data": b64, "format": fmt}},
+                            ],
+                        }
+                    ],
+                }
+                c_resp = client.post(
+                    f"{self.base_url}/chat/completions",
+                    headers=self._headers(),
+                    json=chat_payload,
+                )
+                if c_resp.status_code < 400:
+                    c_data = c_resp.json()
+                    choices = c_data.get("choices") or []
+                    if choices:
+                        msg = (choices[0].get("message") or {}).get("content") or ""
+                        return str(msg).strip()
+
+            raise RuntimeError(f"语音转写请求失败 ({resp.status_code}): {resp.text[:240]}")

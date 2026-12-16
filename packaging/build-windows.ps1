@@ -106,6 +106,14 @@ try {
     & $PyExe -m PyInstaller --clean --noconfirm (Join-Path $Root "packaging\autoforge.spec")
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed" }
 
+    Write-Host "[4b/5] Running frozen executable --self-test..." -ForegroundColor Yellow
+    $FrozenExe = Join-Path $Root "dist\AutoForgeStudio\AutoForgeStudio.exe"
+    $SelfTestReport = Join-Path $env:TEMP ("runfold-selftest-" + [guid]::NewGuid() + ".txt")
+    $SelfTestProc = Start-Process -FilePath $FrozenExe -ArgumentList "--self-test", "--self-test-out", $SelfTestReport -WindowStyle Hidden -Wait -PassThru
+    if (Test-Path $SelfTestReport) { Get-Content $SelfTestReport -Raw | Write-Host }
+    Remove-Item $SelfTestReport -Force -ErrorAction SilentlyContinue
+    if ($SelfTestProc.ExitCode -ne 0) { throw "Frozen AutoForgeStudio.exe --self-test failed with code $($SelfTestProc.ExitCode)" }
+
     # 5. Compile Inno Setup installer (or fallback ZIP)
     $OutDir = Join-Path $Root "dist-release"
     New-Item -ItemType Directory -Force -Path $OutDir | Out-Null

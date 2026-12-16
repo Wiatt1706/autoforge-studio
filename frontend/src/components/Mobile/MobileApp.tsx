@@ -12,6 +12,7 @@ import { ConsoleHome, deviceStatus, pendingCount } from './ConsoleHome'
 import { DevicePin } from './DevicePin'
 import { MobileInbox } from './MobileInbox'
 import { DesktopEntry, MobileMonitor } from './MobileMonitor'
+import { MobileAI } from './MobileAI'
 import { MobilePools } from './MobilePools'
 import { MobileSchedules, MobileWorkflows, WorkflowDetail, type Outline } from './MobileWorkflows'
 import { MobileContent, MobileNav, RemotePanel } from './MobileShell'
@@ -154,6 +155,11 @@ export function MobileApp() {
         {desktop}
         <MobileMonitor device={device} actions={actions} open={openWorkflow}
           inbox={run => switchTab('approvals','assist:' + run.run_id)}/>
+      </>
+      case 'ai': return <>
+        {desktop}
+        <MobileAI host={host} device={device} actions={actions}
+          openWorkflow={openWorkflow} onTakeOver={() => setRemote({run:desktopJob})}/>
       </>
       case 'approvals': return <>
         <MobileInbox device={device} actions={actions} focus={page.focus}

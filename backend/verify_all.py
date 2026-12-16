@@ -215,6 +215,16 @@ def main():
         assert done_dbg["status"] == "completed" and done_dbg["variables"]["repaired"] == "YES_FIXED", done_dbg
         print("   OK: Error-Pause froze live context -> hot-reloaded fixed step -> Retry succeeded!")
 
+        print("7. Testing Quantified Step Metrics, AI Optimizer & Voice Device Endpoint...")
+        assert len(client.get(f"/api/runs/{r_pool['run_id']}/metrics").json()["steps"]) >= 1
+        wf_metrics = client.get(f"/api/workflows/{wf_pool['id']}/metrics").json()
+        assert wf_metrics["sample_count"] >= 1
+        opt_res = client.post(f"/api/workflows/{wf_pool['id']}/optimize", json={"allow_ai_rewrite": False}).json()
+        assert "health_score" in opt_res and opt_res["health_score"] >= 10
+        assert client.get("/api/tools/audio/devices").status_code == 200
+        assert "skills" in client.get("/api/tools/skills").json()
+        print("   OK: Quantified telemetry, AI optimizer, audio probe & SkillCache endpoints verified!")
+
         # Cleanup all test records
         for rid in (r_pool["run_id"], r_apr["run_id"], r_dbg["run_id"]):
             client.delete(f"/api/runs/{rid}")

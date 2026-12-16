@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { BellRing, CheckCheck, CheckCircle2, MonitorSmartphone, RefreshCw, Send, XCircle } from 'lucide-react'
+import { FoldGlyph } from '../ui/FoldGlyph'
+import { BellRing, CheckCheck, CheckCircle2, MonitorSmartphone, RefreshCw, XCircle } from 'lucide-react'
 import { api, resolveMediaUrl } from '../../api/client'
 import { checkRun } from '../../api/remote'
 import { t } from '../../locale'
@@ -100,7 +101,7 @@ function Approval({item, actions, takeOverApproval}: {item: ApprovalItem; action
         </div> : <div className="flex gap-2">
           <button className="af-btn-danger" onClick={() => resolve(false)}><XCircle size={16}/>{t('拒绝','Reject')}</button>
           <button className="af-btn-primary flex-1" disabled={!valid} onClick={() => resolve(true)}>
-            <Send size={16}/>{pick ? t('提交点击位置','Send location') : t('提交并继续','Approve and resume')}
+            <span className="w-4" aria-hidden="true"><FoldGlyph/></span>{pick ? t('提交点击位置','Send location') : t('提交并继续','Approve and resume')}
           </button>
         </div>}
         {item.run_id && item.run_id !== 'demo_run' && (

@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react'
 import { ChevronDown, ClipboardPaste, Download, QrCode, Server, Trash2, Wifi, X } from 'lucide-react'
 import { switchLanguage, t as tr } from '../../locale'
 import { takeInvitation, type SavedPCHost } from '../../api/client'
-import { pairDevice } from '../../api/remote'
+import { pairDevice, pollPair, requestPair, saveApprovedDevice } from '../../api/remote'
 import { probeMobileHost } from '../../api/mobileProbe'
 import { registerCompanionSW } from '../../utils/mobileNotify'
 import { APP_VERSION } from '../../constants/release'
@@ -15,7 +15,6 @@ import {
 import { parsePairingString, readDesktopQr } from '../../utils/pairing'
 import { QrScannerModal } from './QrScannerModal'
 import { DeviceArt } from './DeviceArt'
-import { RunfoldIcon } from '../ui/BrandIcons'
 import type { Toast } from './useDeviceActions'
 
 const invitation=takeInvitation()
@@ -41,8 +40,18 @@ export function useConnections({hosts, activeHostId, save, select, remove, showT
   const [relayDomain, setRelayDomain] = useState('')
   const [relayDevId, setRelayDevId] = useState('')
   const [testingHost, setTestingHost] = useState(false)
+  const [pendingApproval, setPendingApproval] = useState<{ baseUrl: string; name: string; pendingId: string; verifyCode: string } | null>(null)
+  const [verifyPinInput, setVerifyPinInput] = useState('')
   const probing=React.useRef<AbortController>()
   useEffect(()=>()=>probing.current?.abort(),[])
+
+  const detectPhoneLabel = () => {
+    const ua = navigator.userAgent || ''
+    if (/iPhone/i.test(ua)) return 'iPhone'
+    if (/iPad/i.test(ua)) return 'iPad'
+    if (/Android/i.test(ua)) return 'Android 手机'
+    return '移动设备'
+  }
   function closeHostDrawer(){
     probing.current?.abort()
     setShowHostDrawer(false)
@@ -111,6 +120,67 @@ export function useConnections({hosts, activeHostId, save, select, remove, showT
       probing.current=ctrl
       setTestingHost(true)
       try {
+        // Fixed QR Code flow (no PIN and no RFD1 grant in URL): request approval from PC or verify via PIN
+        if (!parsed.grant && !finalPin) {
+          const reqRes = await requestPair(parsed.baseUrl, detectPhoneLabel(), '', ctrl.signal)
+          if (ctrl.signal.aborted) return
+          if (reqRes.status === 'approved' && reqRes.binding && reqRes.key) {
+            await saveApprovedDevice(reqRes.binding, reqRes.key)
+            const approvedPin = reqRes.pin || ''
+            const item: SavedPCHost = {
+              id: hosts.find(h => h.baseUrl === parsed.baseUrl)?.id ?? `pc_${Date.now().toString(36)}`,
+              name: overrideName.trim() || parsed.name,
+              baseUrl: parsed.baseUrl,
+              pin: approvedPin,
+            }
+            const next = hosts.some(h => h.id === item.id) ? hosts.map(h => h.id === item.id ? item : h) : [...hosts, item]
+            save(next)
+            select(item.id)
+            setShowHostDrawer(false)
+            showToast(`已授权并连接至「${item.name}」`, true)
+            return
+          }
+          if (reqRes.status === 'pending' && reqRes.pending_id && reqRes.verify_code) {
+            setPendingApproval({
+              baseUrl: parsed.baseUrl,
+              name: overrideName.trim() || parsed.name,
+              pendingId: reqRes.pending_id,
+              verifyCode: reqRes.verify_code,
+            })
+            setHostTestMsg({ ok: true, text: `请在电脑上点击「同意连接」（核对码 ${reqRes.verify_code}），或在下方输入电脑 6 位口令。` })
+            // Poll PC approval for up to 3 minutes
+            const deadline = Date.now() + 180_000
+            while (!ctrl.signal.aborted && Date.now() < deadline) {
+              await new Promise(r => setTimeout(r, 900))
+              if (ctrl.signal.aborted) return
+              const st = await pollPair(parsed.baseUrl, reqRes.pending_id, ctrl.signal)
+              if (st.status === 'approved' && st.binding && st.key) {
+                await saveApprovedDevice(st.binding, st.key)
+                const approvedPin = st.pin || ''
+                const item: SavedPCHost = {
+                  id: hosts.find(h => h.baseUrl === parsed.baseUrl)?.id ?? `pc_${Date.now().toString(36)}`,
+                  name: overrideName.trim() || parsed.name,
+                  baseUrl: parsed.baseUrl,
+                  pin: approvedPin,
+                }
+                const next = hosts.some(h => h.id === item.id) ? hosts.map(h => h.id === item.id ? item : h) : [...hosts, item]
+                save(next)
+                select(item.id)
+                setPendingApproval(null)
+                setVerifyPinInput('')
+                setShowHostDrawer(false)
+                showToast(`电脑已同意！已永久授权「${item.name}」`, true)
+                return
+              }
+              if (st.status === 'rejected' || st.status === 'expired') {
+                setPendingApproval(null)
+                throw new Error(st.status === 'rejected' ? '电脑端已拒绝本次连接' : '连接请求已超时，请重新扫码')
+              }
+            }
+            setPendingApproval(null)
+            return
+          }
+        }
         const h=await probeMobileHost(parsed.baseUrl,finalPin,ctrl.signal)
         if(ctrl.signal.aborted)return
         if(parsed.grant){
@@ -190,14 +260,11 @@ export function useConnections({hosts, activeHostId, save, select, remove, showT
 
   const welcome = !hosts.length ? (
       <div className="pair-screen h-[100dvh] overflow-y-auto w-screen bg-[#f4f6fb] text-[#18181b] flex flex-col p-5">
-        <div className="w-full max-w-md m-auto rounded-[28px] bg-white shadow-[0_16px_48px_-12px_rgba(15,23,42,0.1)] p-7 space-y-6">
-          <DeviceArt/>
-          <div className="flex items-center gap-3.5">
-            <RunfoldIcon className="w-12 h-12 shrink-0 drop-shadow-sm" />
-            <div>
-              <h1 className="text-[17px] font-semibold text-[#18181b] tracking-tight">{tr('Runfold · 连接电脑', 'Connect a PC')}</h1>
-              <p className="text-xs text-[#71717a] mt-0.5">{tr('在电脑工作台打开「连接手机」', 'Open the phone menu in Runfold.')}</p>
-            </div>
+        <div className="pair-card w-full max-w-md m-auto p-7 space-y-6">
+          <div className="pair-hero">
+            <DeviceArt/>
+            <h1>{tr('Runfold · 连接电脑', 'Connect a PC')}</h1>
+            <p>{tr('在电脑工作台打开「连接手机」', 'Open the phone menu in Runfold.')}</p>
           </div>
 
           {/* Primary 1-Step Action: Scan PC QR Code */}
@@ -208,12 +275,12 @@ export function useConnections({hosts, activeHostId, save, select, remove, showT
               setHostTestMsg(null)
               setShowQrScanner(true)
             }}
-            className="w-full py-3.5 px-4 rounded-2xl bg-[#365ce5] hover:bg-[#2542be] text-white af-on-color text-sm font-semibold shadow-[0_8px_24px_-6px_rgba(54,92,229,0.45)] flex items-center justify-center gap-2 transition active:scale-[0.985]"
+            className="w-full af-btn-primary"
           >
             <QrCode className="w-5 h-5" /> {tr('扫码连接电脑', 'Scan QR code')}
           </button>
 
-          <div className="flex items-center gap-3 text-[11px] text-[#a1a1aa]">
+          <div className="flex items-center gap-3 text-xs text-slate-500">
             <span className="h-px flex-1 bg-[#f1f3f5]" />
             <span>{tr('或粘贴一串配对链接', 'or use a pairing link')}</span>
             <span className="h-px flex-1 bg-[#f1f3f5]" />
@@ -234,7 +301,7 @@ export function useConnections({hosts, activeHostId, save, select, remove, showT
               type="button"
               disabled={testingHost}
               onClick={()=>void handleOneTapPasteConnect()}
-              className="af-btn-secondary w-full py-2.5 text-xs font-medium justify-center border-sky-400/30 text-sky-200"
+              className="af-btn-secondary w-full"
             >
               {testingHost ? (
                 <>
@@ -261,6 +328,35 @@ export function useConnections({hosts, activeHostId, save, select, remove, showT
               }`}
             >
               <div>{hostTestMsg.text}</div>
+              {pendingApproval && (
+                <div className="pt-2 border-t border-white/15 space-y-2">
+                  <div className="text-base font-mono font-bold tracking-widest text-emerald-700">
+                    核对码：{pendingApproval.verifyCode}
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      className="af-input font-mono text-xs flex-1"
+                      type="password"
+                      placeholder="或输入电脑 6 位口令免确认"
+                      value={verifyPinInput}
+                      onChange={e => setVerifyPinInput(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      disabled={!verifyPinInput.trim()}
+                      onClick={() => {
+                        const target = pendingApproval
+                        probing.current?.abort()
+                        setPendingApproval(null)
+                        void connectWithRawString(target.baseUrl, true, target.name, verifyPinInput.trim())
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-[#365ce5] text-white text-xs font-medium shrink-0"
+                    >
+                      口令直连
+                    </button>
+                  </div>
+                </div>
+              )}
               {!hostTestMsg.ok && hostUrl.trim() && !parsePairingString(hostUrl)?.grant && (
                 <button
                   type="button"

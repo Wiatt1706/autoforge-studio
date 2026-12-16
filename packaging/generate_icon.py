@@ -11,7 +11,9 @@ def draw_brand_icon(size=512, adaptive=False):
     if not adaptive:
         ImageDraw.Draw(image).rounded_rectangle((0, 0, mark.width-1, mark.height-1),
                                                radius=mark.width//4, fill="#F3F7FF")
-    width = round(mark.width * (0.68 if adaptive else 0.94))
+    # The 100 × 64 folded arrow reaches opposing corners. Keep its diagonal
+    # inside the adaptive mask's 66/108 safe circle.
+    width = round(mark.width * (0.51 if adaptive else 0.79))
     pos = (mark.width - width) // 2
     image.alpha_composite(mark.resize((width, width), Image.Resampling.LANCZOS), (pos, pos))
     return image.resize((size, size), Image.Resampling.LANCZOS)

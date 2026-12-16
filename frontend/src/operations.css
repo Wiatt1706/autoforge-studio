@@ -13,11 +13,11 @@
 
 /* Reuse the studio backdrop. Only the working area and dialogs get a surface. */
 .ops-ui {
-  --line: #dce4f0;
-  --muted: #5c6b85;
-  --accent: #3159df;
+  --line: var(--rf-edge);
+  --muted: var(--rf-muted);
+  --accent: var(--rf-accent);
   --inset: clamp(14px, 1.45vw, 24px);
-  color: #162543;
+  color: var(--rf-ink);
   font-size: 13px;
   line-height: 1.55;
   font-variant-numeric: tabular-nums;
@@ -61,11 +61,10 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  border: 1px solid #ffffffef;
-  box-shadow: 0 6px 28px #3455900a, 0 0 0 1px #4f68900c;
-  border-radius: 18px;
-  background: #ffffffe0;
-  backdrop-filter: blur(22px) saturate(120%);
+  border: 1px solid var(--line);
+  box-shadow: var(--rf-shadow);
+  border-radius: 16px;
+  background: white;
   overflow: hidden;
 }
 .ops-panel { flex: 1 0 340px; }
@@ -109,21 +108,21 @@
 .ops-ui button.ghost { border-color: transparent; background: transparent; }
 .ops-ui button.icon-btn { width: 33px; padding: 0; flex: none; }
 .ops-ui button:disabled { opacity: .45; cursor: default; }
-.ops-ui button:enabled:hover { color: #2148c5; background: #edf3ff; border-color: #ccdbf9; }
+.ops-ui button:enabled:hover { color: var(--rf-hover); background: var(--rf-tint); border-color: #ccdbf9; }
 .ops-ui button.primary, .ops-ui button.destructive {
   color: white;
-  background: var(--accent);
+  background: var(--rf-action);
   border-color: transparent;
   box-shadow: inset 0 1px #fff2, 0 3px 9px #2856e429;
 }
-.ops-ui button.primary:enabled:hover { color: white; background: #2347c5; border-color: transparent; }
+.ops-ui button.primary:enabled:hover { color: white; background: var(--rf-hover); border-color: transparent; }
 .ops-ui button.danger { color: #b32d48; }
 .ops-ui button.danger:enabled:hover { color: #a51938; background: #ffedf0; border-color: #ffd5db; }
 .ops-ui button.destructive { background: #c5304c; box-shadow: none; }
 .ops-ui button.destructive:enabled:hover { color: white; background: #a51938; border-color: transparent; }
 .ops-ui button[aria-pressed=true], .ops-ui button[aria-pressed=true]:enabled:hover, .ops-ui button.blank-workflow {
-  color: #2148c5;
-  background: #edf3ff;
+  color: var(--rf-hover);
+  background: var(--rf-tint);
   border-color: #c9dbff;
 }
 .ops-ui button.danger[aria-pressed=true] { color: #a51938; background: #ffedf0; border-color: #ffd5db; }

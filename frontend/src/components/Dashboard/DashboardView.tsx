@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ArrowUpRight, Bell, CircleDot, Clock3, Layers, Plus, Play } from 'lucide-react'
+import { ArrowUpRight, ChevronRight, Bell, CircleDot, Clock3, Layers, Plus, Play } from 'lucide-react'
 import { api } from '../../api/client'
 import { t } from '../../locale'
 import type { DashboardStats, RunRecord, Workflow } from '../../types'
@@ -41,10 +41,10 @@ export function DashboardView({ onRefresh, stats, workflows, runs, onOpenWorkflo
     <HomeAssistant workflows={workflows} open={onOpenWorkflow} refresh={onRefresh} run={run}
       configure={() => onNavigate('ai')}>
       <div className="home-actions">
-        <button onClick={start} disabled={recording}><CircleDot color="#ec5268"/>{t('开始录制','Start recording')}</button>
-        <button onClick={onNewWorkflow}><Plus/>{t('新建流程','New workflow')}</button>
-        <button onClick={() => onNavigate('scheduler')}><Clock3/>{t('定时任务','Schedules')}</button>
-        {!!stats?.pending_approvals && <button onClick={() => onNavigate('approvals')}><Bell/>{t('待审批','Approvals')} · {stats.pending_approvals}</button>}
+        <button onClick={start} disabled={recording}><CircleDot color="#ec5268"/>{t('开始录制','Start recording')}<ChevronRight aria-hidden="true"/></button>
+        <button onClick={onNewWorkflow}><Plus/>{t('新建流程','New workflow')}<ChevronRight aria-hidden="true"/></button>
+        <button onClick={() => onNavigate('scheduler')}><Clock3/>{t('定时任务','Schedules')}<ChevronRight aria-hidden="true"/></button>
+        {!!stats?.pending_approvals && <button onClick={() => onNavigate('approvals')}><Bell/>{t('待审批','Approvals')} · {stats.pending_approvals}<ChevronRight aria-hidden="true"/></button>}
       </div>
       <section className="recent">
         <div><h2>{t('我的流程','My workflows')}</h2>
@@ -54,7 +54,7 @@ export function DashboardView({ onRefresh, stats, workflows, runs, onOpenWorkflo
           const last = runs.find(r => r.workflow_id === w.id)
           return <article key={w.id}>
             <button onClick={() => onOpenWorkflow(w.id)}><Layers/><strong>{w.name}</strong></button>
-            {last && <small>{last.status === 'completed' ? t('已完成','Completed') : last.status}</small>}
+            {last && <small data-result={last.status}>{last.status === 'completed' ? t('已完成','Completed') : last.status}</small>}
             <button aria-label={t('运行 ','Run ') + w.name} onClick={() => run(w)}><Play/></button>
           </article>
         })}

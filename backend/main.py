@@ -98,6 +98,10 @@ async def lifespan(_app: FastAPI):
     tunnel_manager.stop(persist=False)
     toolbox_manager.close_recorder_pill()
     toolbox_manager.close_toolbox()
+    try:
+        db.close_pooled_connections()
+    except Exception:
+        pass
 
 
 app = FastAPI(
@@ -114,7 +118,7 @@ async def lan_pin_guard(request: Request, call_next):
         return await call_next(request)
     path = request.url.path
     is_protected = (
-        (path.startswith("/api/") and not path.startswith(("/api/health", "/api/webhooks/")))
+        (path.startswith("/api/") and not path.startswith(("/api/health", "/api/webhooks/", "/api/remote/pair-request", "/api/remote/pair-status/")))
         or path.startswith("/media/approvals/")
         or path.startswith("/media/screenshots/")
     )
@@ -131,7 +135,18 @@ async def lan_pin_guard(request: Request, call_next):
                                     "/api/tools/relay/connect",
                                     "/api/tools/relay/disconnect", "/api/tools/mobile-info"}:
                 return JSONResponse(status_code=403, content={"detail":"请在电脑本机管理网络与配对设置"})
-            if not pin and path.rstrip("/") == "/api/workflows/plan":
+            norm_path = path.rstrip("/")
+            if not pin and (
+                norm_path in {
+                    "/api/workflows/plan",
+                    "/api/workflows/architect",
+                    "/api/workflows/abstract",
+                    "/api/workflows/transcribe",
+                }
+                or norm_path.endswith("/optimize")
+                or norm_path.startswith("/api/tools/recorder/")
+                or (norm_path.startswith("/api/tools/skills") and request.method != "GET")
+            ):
                 return JSONResponse(status_code=403, content={"detail": "请先在电脑端设置手机访问口令"})
             if pin:
                 provided = request.headers.get("X-AutoForge-Pin") or request.query_params.get("pin") or ""

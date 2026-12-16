@@ -5,10 +5,13 @@ Run from repository root:
   pyinstaller --clean --noconfirm packaging/autoforge.spec
 """
 from pathlib import Path
+import sys
 from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules
 
 ROOT = Path(SPECPATH).resolve().parent
 BACKEND = ROOT / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
 FRONTEND_DIST = ROOT / "frontend" / "dist"
 ICON_PATH = ROOT / "packaging" / "autoforge.ico"
 VERSION_FILE = ROOT / "packaging" / "version_info.txt"

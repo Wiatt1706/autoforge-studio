@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDownToLine, ArrowUpToLine, Copy, Download, History, ListOrdered, Maximize2, Pause, Play, Square, Trash2, Workflow } from 'lucide-react'
-import { api } from '../../api/client'
+import { api, type RunStepMetric } from '../../api/client'
 import { t } from '../../locale'
 import { Back, Empty, Operations, OpsDialog, Refresh, SearchBox, downloadText, useConfirmation } from '../Operations'
 import type { ActiveRunInfo, ExecutionQueueInfo, RunRecord } from '../../types'
@@ -38,7 +38,8 @@ function duration(ms: number) {
 }
 
 export function RunsView({ runs, queue, activeRuns, selectedRunId, onSelectRun, onRefresh, onNotify, onEdit }: Props) {
-  const [variables, setVariables] = useState(false)
+  const [detailTab, setDetailTab] = useState<'logs' | 'vars' | 'metrics'>('logs')
+  const [stepMetrics, setStepMetrics] = useState<RunStepMetric[]>([])
   const [follow, setFollow] = useState(true)
   const logBox = useRef<HTMLDivElement>(null)
   const { ask, dialog } = useConfirmation()
@@ -88,9 +89,20 @@ export function RunsView({ runs, queue, activeRuns, selectedRunId, onSelectRun, 
     setLevel('all')
     setQuery('')
     setShot(false)
-    setVariables(false)
+    setDetailTab('logs')
     setFollow(true)
   }, [id])
+  useEffect(() => {
+    let alive = true
+    if (!id) {
+      setStepMetrics([])
+      return
+    }
+    api.getRunMetrics(id)
+      .then((res) => { if (alive) setStepMetrics(res.steps || []) })
+      .catch(() => { if (alive) setStepMetrics([]) })
+    return () => { alive = false }
+  }, [id, revision, detail?.status])
   useEffect(() => {
     let alive = true
     let timer: number
@@ -123,8 +135,8 @@ export function RunsView({ runs, queue, activeRuns, selectedRunId, onSelectRun, 
   const running = run?.status === 'running' || run?.status === 'queued'
   useEffect(() => {
     const box = logBox.current
-    if (box && running && follow && !variables) box.scrollTop = box.scrollHeight
-  }, [run, running, follow, variables, logs.length, showDetail])
+    if (box && running && follow && detailTab === 'logs') box.scrollTop = box.scrollHeight
+  }, [run, running, follow, detailTab, logs.length, showDetail])
   const logText = () =>
     logs.map((l) => [l.timestamp, l.level, l.step_name, l.message].filter(Boolean).join('  ')).join('\n')
   async function act(fn: () => Promise<unknown>) {
@@ -144,8 +156,13 @@ export function RunsView({ runs, queue, activeRuns, selectedRunId, onSelectRun, 
   const copyLabel = t('复制','Copy')
   const exportLabel = t('导出','Export')
   const screenshotLabel = t('失败截图','Failure screenshot')
-  const content = () => variables ? JSON.stringify(run?.variables || {}, null, 2) : logText()
-  const canExport = variables || !!logs.length
+  const content = () =>
+    detailTab === 'vars'
+      ? JSON.stringify(run?.variables || {}, null, 2)
+      : detailTab === 'metrics'
+        ? JSON.stringify(stepMetrics, null, 2)
+        : logText()
+  const canExport = detailTab === 'vars' || (detailTab === 'metrics' ? !!stepMetrics.length : !!logs.length)
   const step = live?.current_step_name || run?.current_step
   const clearFilters = () => { setDate(''); setState('all'); setSearch('') }
   return <Operations title={t('运行记录','Run history')} icon={History} actions={<>
@@ -241,11 +258,12 @@ export function RunsView({ runs, queue, activeRuns, selectedRunId, onSelectRun, 
             <div className="ops-section stack">
               <div className="bar">
                 <div className="segments">
-                  <button aria-pressed={!variables} onClick={() => setVariables(false)}>{t('执行日志','Logs')} · {logs.length}</button>
-                  <button aria-pressed={variables} onClick={() => setVariables(true)}>{t('运行时变量快照','Variable snapshot')}</button>
+                  <button aria-pressed={detailTab === 'logs'} onClick={() => setDetailTab('logs')}>{t('执行日志','Logs')} · {logs.length}</button>
+                  <button aria-pressed={detailTab === 'metrics'} onClick={() => setDetailTab('metrics')}>{t('步骤指标','Metrics')} · {stepMetrics.length}</button>
+                  <button aria-pressed={detailTab === 'vars'} onClick={() => setDetailTab('vars')}>{t('运行时变量快照','Variable snapshot')}</button>
                 </div>
                 <div className="tools">
-                  {!variables && running && <button aria-pressed={follow} onClick={() => setFollow(!follow)}>
+                  {detailTab === 'logs' && running && <button aria-pressed={follow} onClick={() => setFollow(!follow)}>
                     <ArrowDownToLine/>{t('跟随','Follow')}
                   </button>}
                   <button disabled={!canExport} onClick={async () => {
@@ -254,12 +272,12 @@ export function RunsView({ runs, queue, activeRuns, selectedRunId, onSelectRun, 
                       onNotify(t('已复制','Copied'),'success')
                     } catch { onNotify(t('复制失败，请下载日志','Clipboard unavailable. Download the log instead.'),'warn') }
                   }}><Copy/>{copyLabel}</button>
-                  <button disabled={!canExport} onClick={() => downloadText(content(), 'Runfold-' + run.id + (variables ? '.json' : '.log'))}>
+                  <button disabled={!canExport} onClick={() => downloadText(content(), 'Runfold-' + run.id + (detailTab === 'vars' ? '.json' : detailTab === 'metrics' ? '-metrics.json' : '.log'))}>
                     <Download/>{exportLabel}
                   </button>
                 </div>
               </div>
-              {!variables && <div className="tools">
+              {detailTab === 'logs' && <div className="tools">
                 <SearchBox value={query} change={setQuery} label={t('搜索日志内容或步骤','Search messages or steps')}/>
                 <select value={level} aria-label={t('日志级别','Log level')} onChange={e => setLevel(e.target.value)}>
                   <option value="all">{t('全部','All levels')}</option>
@@ -268,8 +286,28 @@ export function RunsView({ runs, queue, activeRuns, selectedRunId, onSelectRun, 
                 </select>
               </div>}
             </div>
-            <div ref={logBox} key={run.id + variables} className="scroll run-log">
-              {variables ? <pre className="code-block">{content()}</pre> : logs.length ? logs.map((l,i) =>
+            <div ref={logBox} key={run.id + detailTab} className="scroll run-log">
+              {detailTab === 'vars' ? <pre className="code-block">{content()}</pre> : detailTab === 'metrics' ? (
+                stepMetrics.length ? (
+                  <div className="p-2 flex flex-col gap-1.5 text-xs">
+                    {stepMetrics.map((m, idx) => (
+                      <div key={`${m.step_id}-${idx}`} className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 border border-slate-200/80">
+                        <div className="min-w-0 flex items-center gap-2">
+                          <span className={'badge ' + (m.status === 'failed' ? 'bad' : 'ok')}>{m.status === 'failed' ? t('失败','Fail') : t('成功','OK')}</span>
+                          <strong className="truncate text-slate-800">{m.step_name || m.step_id}</strong>
+                          <span className="text-[11px] text-slate-400 shrink-0">{m.step_type}</span>
+                          {m.cache_hit ? <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[10px] shrink-0">{t('缓存零成本','Cache hit')}</span> : null}
+                          {m.ai_tokens > 0 && <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] shrink-0">{m.ai_tokens} tok</span>}
+                        </div>
+                        <div className="flex items-center gap-3 shrink-0 text-slate-600">
+                          {m.retry_count > 0 && <span className="text-amber-700">{t(`重试 ${m.retry_count}`, `Retry ${m.retry_count}`)}</span>}
+                          <span className="font-mono">{m.duration_ms}ms</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : <Empty icon={ListOrdered} title={t('暂无步骤量化指标','No step metrics recorded')}/>
+              ) : logs.length ? logs.map((l,i) =>
                 <div className="log-line" key={l.id ?? i}>
                   <small>{l.timestamp?.slice(-8)}</small>
                   <span className={'badge ' + (l.level === 'error' ? 'bad' : l.level === 'success' ? 'ok' : l.level === 'warn' ? 'warn' : '')}>

@@ -253,6 +253,70 @@ ARCHITECT_TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "start_recording",
+            "description": "当用户要求“开始录制/我来演练一遍”时，在本机桌面启动操作录制器并弹出悬浮控制条。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "target_workflow_id": {"type": "string", "description": "可选：录制完成后自动追加到的工作流 ID"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "stop_recording",
+            "description": "停止当前正在进行的桌面录制，返回录制到的步骤数与 Python SDK 源码供后续抽象优化。",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_workflow_dry_run",
+            "description": "安全试跑（演练）指定已有工作流：自动将内部循环上限钳制在最多 1~3 项，异步启动并返回 run_id 供排查验证。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "workflow_id": {"type": "string", "description": "要试跑的工作流 ID"},
+                    "max_items": {"type": "integer", "description": "演练循环上限，默认 1（安全范围 1~3）"},
+                },
+                "required": ["workflow_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_run_report",
+            "description": "查询指定运行记录的状态、各步骤量化耗时（step_metrics）、错误日志与失败截图路径，用于自我诊断修复流程。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "run_id": {"type": "string", "description": "运行记录 ID"},
+                },
+                "required": ["run_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "analyze_workflow_metrics",
+            "description": "查看指定工作流的历史量化执行统计（每步平均耗时、P95、成功率、重试次数、AI 步数与经验缓存命中率），找出瓶颈并做针对性优化。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "workflow_id": {"type": "string", "description": "工作流 ID"},
+                },
+                "required": ["workflow_id"],
+            },
+        },
+    },
 ]
 
 
@@ -608,6 +672,102 @@ class ArchitectToolkit:
 
         self.planned_schedules.append(spec)
         return {"ok": True, "created": False, "schedule": spec}
+
+    def _tool_start_recording(self, args: dict[str, Any]) -> dict[str, Any]:
+        if not self.allow_mutations:
+            return {"ok": False, "error": "当前只读模式不允许启动录制"}
+        from app.core.overlay_tools import toolbox_manager
+        from app.core.recorder import recorder
+        from app.core.window_engine import list_windows
+
+        if len(list_windows()) == 0:
+            return {"ok": False, "error": "当前后端运行在非交互桌面会话中，无法捕获本机键鼠录制"}
+        if recorder.is_recording:
+            return {"ok": True, "already_recording": True, "message": "录制器已在运行中，请直接操作后按 ESC 结束"}
+        target_wf = str(args.get("target_workflow_id") or "").strip() or None
+        st = recorder.start(target_workflow_id=target_wf, ignore_studio=True)
+        toolbox_manager.open_recorder_pill()
+        return {"ok": True, "recording": True, "status": st}
+
+    def _tool_stop_recording(self, _: dict[str, Any]) -> dict[str, Any]:
+        if not self.allow_mutations:
+            return {"ok": False, "error": "当前只读模式不允许停止录制"}
+        from app.core.overlay_tools import toolbox_manager
+        from app.core.recorder import recorder
+
+        if not recorder.is_recording:
+            return {"ok": False, "error": "当前没有正在进行的录制"}
+        res = recorder.stop()
+        toolbox_manager.close_recorder_pill()
+        raw_steps = [WorkflowStep(**s) for s in (res.get("steps") or [])]
+        return {
+            "ok": True,
+            "step_count": len(raw_steps),
+            "python_code": steps_to_python(raw_steps)[:6000] if raw_steps else "",
+            "target_workflow_id": res.get("target_workflow_id") or "",
+        }
+
+    def _tool_run_workflow_dry_run(self, args: dict[str, Any]) -> dict[str, Any]:
+        if not self.allow_mutations:
+            return {"ok": False, "error": "当前只读模式不允许触发运行"}
+        from copy import deepcopy
+        from app.core.runner import runner
+
+        wf_id = str(args.get("workflow_id") or "").strip()
+        wf = db.get_workflow(wf_id)
+        if not wf:
+            return {"ok": False, "error": f"工作流不存在: {wf_id}"}
+        cap = max(1, min(3, int(args.get("max_items") or 1)))
+        dry_wf = deepcopy(wf)
+
+        def _clamp_loops(steps: list[WorkflowStep]) -> None:
+            for s in steps:
+                if s.type in ("loop", "loop_list"):
+                    cur_max = int(s.params.get("max_items") or cap)
+                    s.params["max_items"] = min(cur_max, cap) if cur_max > 0 else cap
+                    if s.type == "loop" and s.params.get("loop_mode") == "times":
+                        s.params["times"] = min(int(s.params.get("times") or cap), cap)
+                if s.children:
+                    _clamp_loops(s.children)
+                if s.else_children:
+                    _clamp_loops(s.else_children)
+
+        _clamp_loops(dry_wf.steps)
+        run_id = runner.start_workflow_async(dry_wf, trigger_type="ai_rehearsal")
+        return {"ok": True, "run_id": run_id, "workflow_id": wf.id, "clamped_max_items": cap}
+
+    def _tool_get_run_report(self, args: dict[str, Any]) -> dict[str, Any]:
+        run_id = str(args.get("run_id") or "").strip()
+        if not run_id:
+            return {"ok": False, "error": "run_id 不能为空"}
+        run = db.get_run(run_id)
+        if not run:
+            return {"ok": False, "error": f"运行记录不存在: {run_id}"}
+        metrics = db.get_run_step_metrics(run_id)
+        recent_logs = [
+            {"level": l["level"], "step": l.get("step_name") or "", "msg": l["message"][:200]}
+            for l in (run.get("logs") or [])[-20:]
+        ]
+        return {
+            "ok": True,
+            "run_id": run_id,
+            "status": run.get("status"),
+            "duration_ms": run.get("duration_ms"),
+            "completed_steps": run.get("completed_steps"),
+            "total_steps": run.get("total_steps"),
+            "error_message": run.get("error_message") or "",
+            "screenshot_path": run.get("screenshot_path") or "",
+            "step_metrics": metrics[:30],
+            "recent_logs": recent_logs,
+        }
+
+    def _tool_analyze_workflow_metrics(self, args: dict[str, Any]) -> dict[str, Any]:
+        wf_id = str(args.get("workflow_id") or "").strip()
+        if not wf_id:
+            return {"ok": False, "error": "workflow_id 不能为空"}
+        if not db.get_workflow(wf_id):
+            return {"ok": False, "error": f"工作流不存在: {wf_id}"}
+        return {"ok": True, **db.get_workflow_metrics_summary(wf_id)}
 
 
 def serialize_artifacts(kit: ArchitectToolkit) -> dict[str, Any]:

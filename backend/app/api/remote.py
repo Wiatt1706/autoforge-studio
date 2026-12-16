@@ -57,8 +57,9 @@ def status():
 
 
 class Grant(BaseModel):
-    action: Literal["pair", "invite", "permissions", "disconnect", "revoke"]
-    binding: str = Field(default="", max_length=32)
+    action: Literal["pair", "invite", "permissions", "disconnect", "revoke", "approve_pair", "reject_pair", "revoke_device"]
+    binding: str = Field(default="", max_length=64)
+    pending_id: str = Field(default="", max_length=64)
     direct: bool = True
     keyboard: bool = True
     shortcuts: bool = True
@@ -67,6 +68,18 @@ class Grant(BaseModel):
 
 @router.post("/local", dependencies=[Depends(local_only)])
 def grant(req: Grant):
+    if req.action in ("approve_pair", "reject_pair"):
+        try:
+            access.approve_pair(req.pending_id, approve=(req.action == "approve_pair"))
+        except LookupError as exc:
+            raise HTTPException(404, str(exc))
+        except OSError:
+            raise HTTPException(503, "保存授权失败，请检查数据目录写入权限")
+        return status()
+    if req.action == "revoke_device":
+        if not req.binding or not access.revoke_device(req.binding):
+            raise HTTPException(404, "未找到该绑定设备")
+        return status()
     if req.action == "permissions":
         try:
             access.permissions(req.binding, req.direct, req.keyboard, req.shortcuts, req.clipboard)
@@ -180,6 +193,45 @@ class Proof(BaseModel):
             return access.verify(self.nonce, self.proof, *parts, consume=consume)
         except PermissionError as exc:
             raise HTTPException(403, str(exc))
+
+
+class PairRequest(BaseModel):
+    client: str = Field(default="", max_length=128)
+    label: str = Field(default="手机设备", max_length=40)
+    pin: str = Field(default="", max_length=16)
+
+
+@router.post("/pair-request")
+def pair_request(req: PairRequest):
+    cfg = db.get_global_config()
+    expected_pin = (cfg.mobile_pin or "").strip()
+    if not expected_pin:
+        expected_pin = f"{secrets.randbelow(900000) + 100000}"
+        cfg.mobile_pin = expected_pin
+        db.save_global_config(cfg)
+    try:
+        res = access.request_pair(req.client, req.label, req.pin, expected_pin)
+    except RuntimeError as exc:
+        raise HTTPException(429, str(exc))
+    except OSError:
+        raise HTTPException(503, "电脑无法保存绑定，请检查数据目录写入权限")
+    if res.get("status") == "approved":
+        res["pin"] = expected_pin
+    elif res.get("status") == "pending":
+        broadcaster.emit("pair_requested", {
+            "pending_id": res["pending_id"],
+            "verify_code": res["verify_code"],
+            "label": req.label,
+        })
+    return res
+
+
+@router.get("/pair-status/{pending_id}")
+def pair_status(pending_id: str):
+    res = access.poll_pair(pending_id)
+    if res.get("status") == "approved":
+        res["pin"] = (db.get_global_config().mobile_pin or "").strip()
+    return res
 
 
 class Pair(Proof):

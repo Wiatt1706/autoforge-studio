@@ -354,7 +354,8 @@ class CloudRelayClient:
                 stream_tasks: set[asyncio.Task] = set()
                 try:
                     async with websockets.connect(full_ws, additional_headers=headers, open_timeout=10,
-                                                  ping_interval=20, ping_timeout=15, max_size=16 * 1024 * 1024) as ws:
+                                                  ping_interval=20, ping_timeout=15, proxy=None,
+                                                  max_size=16 * 1024 * 1024) as ws:
                         with self._lock:
                             if stop.is_set():
                                 return
@@ -483,6 +484,7 @@ class CloudRelayClient:
                 ping_interval=20,
                 ping_timeout=15,
                 compression=None,
+                proxy=None,
                 max_size=16 * 1024 * 1024,
             ) as relay_ws, websockets.connect(
                 local_stream_url,

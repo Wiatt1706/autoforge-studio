@@ -7,6 +7,7 @@ from typing import Any, Callable, Optional
 from app.core.vision_engine import capture_to_base64_jpeg
 from app.core.web_som import observe_web_som
 from app.database import db
+from app.engine.skill_cache import _extract_domain, save_verified_skill, try_replay_cached_skill
 
 AGENT_SYSTEM_PROMPT = """你是运行在 Runfold 自动化引擎内部的「自主操作数字员工」。
 你的职责是通过反复「观察界面 -> 执行原子动作 -> 验证结果」，可靠地达成用户指定的目标。
@@ -278,12 +279,14 @@ def run_bounded_agent(
     ctx: Any,
     *,
     goal: str,
+    raw_goal: str = "",
     success_criteria: str = "",
     scope: str = "auto",
     max_steps: int = 12,
     stagnation_limit: int = 3,
     allow_human_fallback: bool = True,
     allow_pool_access: bool = True,
+    use_skill_cache: bool = True,
     model: str = "",
     window_title: str = "",
     log_fn: Optional[Callable[[str, str], None]] = None,
@@ -298,15 +301,31 @@ def run_bounded_agent(
     cap = max(1, min(30, int(max_steps or 12)))
     stag_cap = max(2, min(8, int(stagnation_limit or 3)))
     scope_mode = str(scope or "auto").strip().lower()
+    effective_raw_goal = str(raw_goal or goal_text).strip()
 
     history_log: list[dict[str, Any]] = []
+    recorded_actions: list[dict[str, Any]] = []
     last_sig = ""
     stagnant_count = 0
+    total_tokens = 0
+    start_domain = ""
     desktop_snap_meta: dict[str, Any] = {}
+    current_elements: dict[int, dict[str, Any]] = {}
 
     def _log(msg: str, level: str = "info") -> None:
         if log_fn:
             log_fn(msg, level)
+
+    if use_skill_cache:
+        cached_res = try_replay_cached_skill(
+            ctx,
+            raw_goal=effective_raw_goal,
+            scope=scope_mode,
+            reserve_web_action=reserve_web_action,
+            log_fn=_log,
+        )
+        if cached_res is not None:
+            return cached_res
 
     def _has_web_page() -> bool:
         if scope_mode == "desktop":
@@ -320,17 +339,23 @@ def run_bounded_agent(
         return False
 
     def _observe() -> tuple[bool, str, str, str]:
-        nonlocal desktop_snap_meta
+        nonlocal desktop_snap_meta, current_elements, start_domain
         if _has_web_page():
             page = ctx.web._ensure_page()
             obs = observe_web_som(page, max_elements=60, include_screenshot=True)
-            elements_json = json.dumps(obs["elements"][:50], ensure_ascii=False)
+            elems = obs.get("elements") or []
+            current_elements = {int(el["id"]): el for el in elems if isinstance(el, dict) and "id" in el}
+            if not start_domain:
+                start_domain = _extract_domain(obs.get("url", ""))
+            elements_json = json.dumps(elems[:50], ensure_ascii=False)
             text = (
                 f"当前网页 URL: {obs['url']}\n"
                 f"页面标题: {obs['title']}\n"
                 f"可交互元素列表 (编号对应截图红标):\n{elements_json}"
             )
             return True, text, obs["data_url"], obs["signature"]
+
+        current_elements = {}
 
         snap = capture_to_base64_jpeg(window_title=window_title, max_width=1440, quality=80)
         desktop_snap_meta = snap
@@ -519,12 +544,18 @@ def run_bounded_agent(
             max_tokens=1000,
         )
 
+        usage = resp.get("usage") or {}
+        if isinstance(usage, dict):
+            total_tokens += int(usage.get("total_tokens") or 0)
+
         calls = resp.get("tool_calls") or []
         if not calls:
             return {
                 "success": False,
                 "summary": resp.get("content") or "模型未返回可执行工具动作",
                 "steps_used": step_idx,
+                "tokens_used": total_tokens,
+                "cache_hit": False,
                 "data": {},
                 "history": history_log,
             }
@@ -539,6 +570,15 @@ def run_bounded_agent(
             res = {"ok": False, "error": str(exc)}
 
         if res.get("_finish"):
+            if res["success"] and use_skill_cache and start_domain and recorded_actions:
+                save_verified_skill(
+                    domain=start_domain,
+                    raw_goal=effective_raw_goal,
+                    rendered_goal=goal_text,
+                    vars_map=getattr(ctx, "vars", {}) or {},
+                    actions=recorded_actions,
+                    sample_data=res.get("data") or {},
+                )
             _log(
                 f"🤖 AI 代理结束（{'成功' if res['success'] else '未达成'}，共 {step_idx} 步）：{res['summary']}",
                 "success" if res["success"] else "warn",
@@ -547,9 +587,19 @@ def run_bounded_agent(
                 "success": bool(res["success"]),
                 "summary": res["summary"],
                 "steps_used": step_idx,
+                "tokens_used": total_tokens,
+                "cache_hit": False,
                 "data": res.get("data") or {},
                 "history": history_log,
             }
+
+        if is_web and res.get("ok"):
+            if tname in ("web_click", "web_input"):
+                eid = int(targs.get("element_id") or 0)
+                sel_hint = (current_elements.get(eid) or {}).get("selector_hint") or ""
+                recorded_actions.append({"tool": tname, "selector_hint": sel_hint, **targs})
+            else:
+                recorded_actions.append({"tool": tname, **targs})
 
         _log(f"🤖 AI 第 {step_idx}/{cap} 步：{tname} -> {str(res)[:120]}", "info")
         if hud_fn:
@@ -561,6 +611,8 @@ def run_bounded_agent(
                 "success": False,
                 "summary": f"连续 {stagnant_count} 步界面无进展，已触发防死循环熔断",
                 "steps_used": step_idx,
+                "tokens_used": total_tokens,
+                "cache_hit": False,
                 "data": {},
                 "history": history_log,
             }
@@ -569,6 +621,8 @@ def run_bounded_agent(
         "success": False,
         "summary": f"已达最大尝试步数上限 ({cap} 步) 仍未确认达成目标",
         "steps_used": cap,
+        "tokens_used": total_tokens,
+        "cache_hit": False,
         "data": {},
         "history": history_log,
     }

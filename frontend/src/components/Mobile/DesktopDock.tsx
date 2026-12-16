@@ -1,4 +1,5 @@
 import { ChevronDown, Ellipsis, FileUp, Hand, Keyboard, LockKeyhole, Mouse, RotateCw, Scan, UnlockKeyhole, ZoomIn, type LucideIcon } from 'lucide-react'
+import type { GripSize } from './useDesktopPointer'
 
 export type DesktopTool = {
   name:string
@@ -18,6 +19,7 @@ type Props = {
   open:boolean; setOpen:(v:boolean)=>void
   mode:'auto'|'clear'|'economy'; onMode:(value:Props['mode'])=>void; usage:string
   onChange:()=>void
+  grip:GripSize; onGrip:(size:GripSize)=>void
   primary?:DesktopTool[]
   extra?:DesktopTool[]
 }
@@ -62,6 +64,13 @@ export function DesktopDock(props:Props){
       <button className="rf-dock-dismiss" aria-label="关闭更多工具" onClick={()=>setOpen(false)}/>
       <section className="rf-more-tools" aria-label="更多工具">
         <div className="rf-more-grid">{tools.map(tileButton)}</div>
+        {mouse&&<div className="rf-quality" role="group" aria-label="鼠标大小">
+          {(['compact','standard','large'] as const).map(value=>
+            <button key={value} type="button" aria-pressed={props.grip===value}
+              onClick={()=>{props.onChange();props.onGrip(value);setOpen(false)}}>
+              {{compact:'紧凑鼠标',standard:'标准鼠标',large:'大号鼠标'}[value]}
+            </button>)}
+        </div>}
         <div className="rf-quality" role="group" aria-label="画质">
           {(['auto','clear','economy'] as const).map(value=>
             <button key={value} type="button" aria-pressed={props.mode===value}
@@ -71,7 +80,7 @@ export function DesktopDock(props:Props){
         </div>
         {!!props.extra?.length&&<div className="rf-more-pills">{props.extra.map(pillButton)}</div>}
         <p><span className="rf-net-line"><i className="rf-signal-dot" data-signal={signal}/>{network}</span>{props.usage&&<span>画面约 {props.usage}</span>}</p>
-        <small>{mouse?'轻点定位 · 双击快缩 · 滚轮支持惯性与拉住连滚':'直触滑屏：单指轻点或拖动滑块 · 双指缩放平移'} · 闲置后轻触唤醒</small>
+        <small>{mouse?'滑圆心移动，轻点单击，长按拖动。上方准星切换精细拖动，下方滚轮上下滑动。':'单指轻点或拖动滑块，双指缩放平移。'}闲置后轻触唤醒。</small>
       </section>
     </>}
     <div className="rf-dock" role="group" aria-label="桌面工具">

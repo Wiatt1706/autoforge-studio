@@ -880,3 +880,35 @@ class RelayTests(unittest.TestCase):
         self.assertIs(reloaded.get_session("n2"), s2)
         self.assertFalse(reloaded.remove_session(s1))
         self.assertTrue(reloaded.remove_session(s2))
+
+    def test_fixed_qr_pair_request_approval_and_single_device_revoke(self):
+        from app.core.remote import DesktopAccess
+        temp_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        acc = DesktopAccess(temp_dir / ".remote-device")
+
+        # 1. Phone A scans fixed QR -> pending with 4-digit verify code
+        req_a = acc.request_pair("client_aaa", "iPhone", pin="", expected_pin="654321")
+        self.assertEqual(req_a["status"], "pending")
+        self.assertEqual(len(req_a["verify_code"]), 4)
+        self.assertEqual(len(acc.pending_pairs()), 1)
+
+        # 2. PC user clicks "同意连接" -> Phone A polls and receives binding + one-time key
+        acc.approve_pair(req_a["pending_id"], approve=True)
+        polled = acc.poll_pair(req_a["pending_id"])
+        self.assertEqual(polled["status"], "approved")
+        self.assertTrue(acc.valid(polled["key"]))
+        # Second poll is expired (one-time key delivery)
+        self.assertEqual(acc.poll_pair(req_a["pending_id"])["status"], "expired")
+
+        # 3. Phone B pairs instantly using PIN
+        req_b = acc.request_pair("client_bbb", "Android 手机", pin="654321", expected_pin="654321")
+        self.assertEqual(req_b["status"], "approved")
+        self.assertTrue(acc.valid(req_b["key"]))
+        self.assertEqual(len(acc.list_devices()), 2)
+
+        # 4. PC deletes ONLY Phone A -> Phone A must re-scan, Phone B remains valid!
+        self.assertTrue(acc.revoke_device(polled["binding"]))
+        self.assertFalse(acc.valid(polled["key"]))
+        self.assertTrue(acc.valid(req_b["key"]))
+        self.assertEqual(len(acc.list_devices()), 1)
+        self.assertEqual(acc.list_devices()[0]["binding"], req_b["binding"])

@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowUp, ArrowUpRight, Loader2, Plus, Square, Settings2, ListFilter, Globe, Timer, Sparkles, Database, Clock3 } from 'lucide-react'
+import { ArrowUpRight, Loader2, Plus, Square, Settings2, ListFilter, Globe, Timer, Sparkles, Database, Clock3 } from 'lucide-react'
+import { FoldGlyph } from '../ui/FoldGlyph'
 import { api, type ArchitectResult } from '../../api/client'
 import type { Workflow, WorkflowStep } from '../../types'
 import { t } from '../../locale'
+import { VoiceMicButton } from '../ui/VoiceMicButton'
 
 type Props = {
   children: ReactNode
@@ -156,7 +158,7 @@ export function HomeAssistant({ children, workflows, refresh, open, run, configu
   }
 
   return <section className="chat" data-started={started}>
-    {started ? <div className="chat-top"><strong>Runfold</strong>
+    {started ? <div className="chat-top"><img src="./wordmark.svg" alt="Runfold" width="78"/>
       <button onClick={reset} disabled={busy}><Plus/>{t('新对话','New chat')}</button></div> :
       <div className="welcome">
         <img src="./icon.svg" alt=""/>
@@ -222,23 +224,37 @@ export function HomeAssistant({ children, workflows, refresh, open, run, configu
       {busy && <div role="status" className="reply"><Loader2 className="animate-spin"/>{pending ? t('正在分析任务…','Working on your request…') : t('处理中…','Working…')}</div>}
       {error && <div role="alert">{error} {needsModel && <button onClick={configure}>{t('配置 AI 模型','Configure AI')}</button>}</div>}
     </div>}
+    {!started && error && (
+      <div role="alert" className="mb-2 rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-xs text-rose-700 flex items-center justify-between gap-2">
+        <span>{error}</span>
+        {needsModel && <button onClick={configure} className="underline shrink-0">{t('配置 AI 模型','Configure AI')}</button>}
+      </div>
+    )}
     <div className="composer glass">
       <textarea ref={composer} aria-label={t('描述流程','Describe a task')} rows={1} value={input} disabled={busy} maxLength={1600}
-        placeholder={t('直接描述要自动化的事情（可同时建多维表、子流程与定时任务），或查找已有流程…','Describe any automation task, tables, or schedules, or search existing workflows…')}
+        placeholder={t('描述任务、数据表或定时计划，或查找已有流程…','Describe a task, table or schedule, or find a workflow…')}
         onChange={e => setInput(e.target.value)} onKeyDown={e => {
           if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send() }
         }}/>
       <div>
         <button onClick={configure}><Settings2/>{t('模型设置','Model settings')}</button>
-        {pending ? <button className="send" aria-label={t('取消','Cancel')} onClick={() => request.current?.abort()}><Square fill="currentColor"/></button> :
-          <button className="send" aria-label={t('发送','Send')} onClick={() => send()} disabled={busy || !input.trim()}><ArrowUp/></button>}
+        <div className="flex items-center gap-1.5">
+          <VoiceMicButton
+            compact
+            disabled={busy}
+            onTranscript={text => setInput(prev => (prev.trim() ? `${prev} ${text}` : text))}
+            onError={msg => setError(msg)}
+          />
+          {pending ? <button className="send" aria-label={t('取消','Cancel')} onClick={() => request.current?.abort()}><Square fill="currentColor"/></button> :
+            <button className="send" aria-label={t('发送','Send')} title={t('发送 (Enter)','Send (Enter)')} onClick={() => send()} disabled={busy || !input.trim()}><FoldGlyph/></button>}
+        </div>
       </div>
     </div>
     {!started && <>
       <div className="examples">
         <button onClick={() => send(t('打开 https://example.com 并记录第一个标题','Open https://example.com and log the first heading'))}><Globe/>{t('提取网页标题','Extract a heading')}</button>
         <button onClick={() => send(t('等待 2 秒，然后输出日志：完成','Wait 2 seconds, then log: Done'))}><Timer/>{t('等待并记录结果','Wait and log')}</button>
-        <button onClick={() => send(t('帮我建一个二手车车型和话术的多维表，并生成每天9点自动在抖音搜今日用户发私信的工作流','Create a used-car table and daily workflow'))}><Sparkles/>{t('二手车抖音搜客+建表+定时','Used-car Douyin demo')}</button>
+        <button onClick={() => send(t('帮我建一个二手车车型和话术的多维表，并生成每天9点自动在抖音搜今日用户发私信的工作流','Create a used-car table and daily workflow'))}><Sparkles/>{t('定时搜客与建表','Plan lead capture')}</button>
         <button onClick={() => send(t('运行流程','List workflows'))}><ListFilter/>{t('查找流程','Find a workflow')}</button>
       </div>
       {children}

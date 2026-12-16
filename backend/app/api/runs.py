@@ -102,6 +102,13 @@ def get_run_detail(run_id: str):
     return r
 
 
+@router.get("/{run_id}/metrics")
+def get_run_metrics(run_id: str):
+    if not db.get_run(run_id):
+        raise HTTPException(status_code=404, detail="运行记录不存在")
+    return {"run_id": run_id, "steps": db.get_run_step_metrics(run_id)}
+
+
 @router.delete("/{run_id}")
 def delete_run(run_id: str):
     if not db.delete_run(run_id):

@@ -4,14 +4,37 @@ import { clientRoute } from '../runtime'
 import type { ActiveRunInfo, ApprovalItem } from '../types'
 
 const local = { 'X-Runfold-Local': 'studio' }
+export interface PairedDeviceInfo {
+  binding: string
+  label: string
+  paired_at: number
+  online: boolean
+  direct: boolean
+}
+export interface PendingPairInfo {
+  pending_id: string
+  verify_code: string
+  label: string
+  created_at: number
+}
 export interface ShareStatus {
   pairing: boolean; paired: boolean; busy: boolean; code?: string; keyboard: boolean; shortcuts?: boolean
   direct: boolean; binding: string; turn: boolean; hotkey?: string; clipboard?:boolean
   device_count?: number; active_sessions?: number
+  devices?: PairedDeviceInfo[]
+  pending_pairs?: PendingPairInfo[]
 }
-export const localShare = (action?: 'invite'|'permissions'|'disconnect'|'revoke',keyboard=true,direct=true,binding='',shortcuts=keyboard,clipboard=true) => req<ShareStatus>('/api/remote/local', {
+export const localShare = (
+  action?: 'invite'|'permissions'|'disconnect'|'revoke'|'approve_pair'|'reject_pair'|'revoke_device',
+  keyboard=true,
+  direct=true,
+  binding='',
+  shortcuts=keyboard,
+  clipboard=true,
+  pending_id='',
+) => req<ShareStatus>('/api/remote/local', {
   headers: local, cache: 'no-store', signal:AbortSignal.timeout(10000),
-  ...(action ? {method:'POST', body: JSON.stringify({action,binding,keyboard,direct,shortcuts,clipboard})} : {}),
+  ...(action ? {method:'POST', body: JSON.stringify({action,binding,pending_id,keyboard,direct,shortcuts,clipboard})} : {}),
 })
 
 export const redeemLicense = (code: string) => req<{
@@ -141,6 +164,45 @@ export async function deviceState(signal:AbortSignal) {
 export const forgetDevice = (binding:string) => {
   if (localBinding() === binding) saveLocalBinding('')
   return deviceStore(binding,null)
+}
+
+export async function saveApprovedDevice(binding: string, rawKey: string) {
+  if (!globalThis.crypto?.subtle || !globalThis.indexedDB)
+    throw new Error('请用 Runfold 手机应用或 HTTPS 浏览器连接')
+  const key = await importSecret(rawKey)
+  await deviceStore(binding, key)
+  saveLocalBinding(binding)
+}
+
+export async function requestPair(baseUrl: string, label: string, pin: string, signal: AbortSignal) {
+  const client = hex(crypto.getRandomValues(new Uint8Array(32)))
+  return req<{
+    status: 'approved' | 'pending'
+    pending_id?: string
+    verify_code?: string
+    binding?: string
+    key?: string
+    pin?: string
+  }>(baseUrl.replace(/\/+$/, '') + '/api/remote/pair-request', {
+    method: 'POST',
+    signal,
+    cache: 'no-store',
+    body: JSON.stringify({ client, label, pin }),
+  })
+}
+
+export async function pollPair(baseUrl: string, pendingId: string, signal: AbortSignal) {
+  return req<{
+    status: 'approved' | 'pending' | 'rejected' | 'expired'
+    verify_code?: string
+    binding?: string
+    key?: string
+    pin?: string
+  }>(baseUrl.replace(/\/+$/, '') + '/api/remote/pair-status/' + encodeURIComponent(pendingId), {
+    method: 'GET',
+    signal,
+    cache: 'no-store',
+  })
 }
 
 export async function pairDevice(code:string, signal:AbortSignal, target?:Target) {

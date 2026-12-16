@@ -2,7 +2,7 @@
 .SYNOPSIS
   Runfold — One-Command Version Bump, Pre-Flight Verification & GitHub Release Trigger
 .EXAMPLE
-  .\scripts\release.ps1 -Version 2.2.1 -Notes "- 优化录制体验`n- 修复若干已知问题" -Push
+  .\scripts\release.ps1 -Version 2.16.0 -Notes "- AI 语音指令与录制自动抽象`n- 量化瓶颈分析与零成本缓存重放" -Push
 #>
 param(
     [Parameter(Mandatory = $true)]
@@ -15,14 +15,15 @@ param(
 $ErrorActionPreference = "Stop"
 $Ver = $Version.Trim().TrimStart("v", "V")
 if ($Ver -notmatch '^\d+\.\d+\.\d+$') {
-    throw "版本号格式必须为 X.Y.Z（例如 2.2.1），当前收到: $Version"
+    throw "版本号格式必须为 X.Y.Z（例如 2.16.0），当前收到: $Version"
 }
+$CommaVer = ($Ver -replace '\.', ',') + ',0'
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Set-Location $Root
 Write-Host "=== Preparing Runfold Release v$Ver ===" -ForegroundColor Cyan
 
-# 1. Sync version across all 5 source files
+# 1. Sync version across all 6 source & packaging metadata files
 function Replace-InFile($Path, $Pattern, $Replacement) {
     $raw = Get-Content $Path -Raw -Encoding UTF8
     $next = [regex]::Replace($raw, $Pattern, $Replacement)
@@ -37,18 +38,49 @@ Replace-InFile "frontend\src\constants\release.ts" "APP_VERSION\s*=\s*'[^']+'" "
 Replace-InFile "frontend\package.json" '"version"\s*:\s*"[^"]+"' "`"version`": `"$Ver`""
 Replace-InFile "mobile-app\package.json" '"version"\s*:\s*"[^"]+"' "`"version`": `"$Ver`""
 Replace-InFile "packaging\AutoForgeSetup.iss" '#define MyAppVersion "[^"]+"' "#define MyAppVersion `"$Ver`""
+Replace-InFile "packaging\version_info.txt" 'filevers=\([^)]+\)' "filevers=($CommaVer)"
+Replace-InFile "packaging\version_info.txt" 'prodvers=\([^)]+\)' "prodvers=($CommaVer)"
+Replace-InFile "packaging\version_info.txt" "StringStruct\('FileVersion',\s*'[^']+'\)" "StringStruct('FileVersion', '$Ver.0')"
+Replace-InFile "packaging\version_info.txt" "StringStruct\('ProductVersion',\s*'[^']+'\)" "StringStruct('ProductVersion', '$Ver')"
 
-# 2. Pre-flight verification (frontend build + backend regression suite)
+# 2. Isolated Pre-flight verification (frontend checks + build, backend unit tests + verify_all + self-test)
 if (-not $SkipChecks) {
-    Write-Host "[1/2] Running frontend build check..." -ForegroundColor Yellow
+    Write-Host "[1/4] Running frontend unit tests, strict TypeScript check & Vite build..." -ForegroundColor Yellow
     Push-Location "frontend"
-    pnpm run build
-    Pop-Location
+    try {
+        node --test --test-concurrency=1 tests/runtime.test.mjs tests/stepTree.test.mjs
+        if ($LASTEXITCODE -ne 0) { throw "Frontend unit tests failed" }
+        node node_modules/typescript/bin/tsc --noEmit --noUnusedLocals --noUnusedParameters
+        if ($LASTEXITCODE -ne 0) { throw "TypeScript strict check failed" }
+        pnpm run build
+        if ($LASTEXITCODE -ne 0) { throw "Frontend production build failed" }
+    } finally {
+        Pop-Location
+    }
 
-    Write-Host "[2/2] Running backend verify_all regression suite..." -ForegroundColor Yellow
+    $previousDataDir = $env:AUTOFORGE_DATA_DIR
+    $tempDataDir = Join-Path $env:TEMP ("runfold-release-gate-" + [guid]::NewGuid())
+    New-Item -ItemType Directory -Force -Path $tempDataDir | Out-Null
     Push-Location "backend"
-    & ".\.venv\Scripts\python.exe" verify_all.py
-    Pop-Location
+    try {
+        $env:AUTOFORGE_DATA_DIR = $tempDataDir
+
+        Write-Host "[2/4] Running full backend unit test suite..." -ForegroundColor Yellow
+        & ".\.venv\Scripts\python.exe" -m unittest discover -s . -p "test_*.py"
+        if ($LASTEXITCODE -ne 0) { throw "Backend unit test suite failed" }
+
+        Write-Host "[3/4] Running backend verify_all E2E suite..." -ForegroundColor Yellow
+        & ".\.venv\Scripts\python.exe" verify_all.py
+        if ($LASTEXITCODE -ne 0) { throw "Backend verify_all.py failed" }
+
+        Write-Host "[4/4] Running desktop_entry --self-test gate..." -ForegroundColor Yellow
+        & ".\.venv\Scripts\python.exe" desktop_entry.py --self-test
+        if ($LASTEXITCODE -ne 0) { throw "desktop_entry.py --self-test failed" }
+    } finally {
+        $env:AUTOFORGE_DATA_DIR = $previousDataDir
+        Pop-Location
+        Remove-Item -Recurse -Force $tempDataDir -ErrorAction SilentlyContinue
+    }
 }
 
 # 3. Git commit, annotated tag, and optional push
@@ -58,7 +90,7 @@ if (-not (Test-Path ".git")) {
     exit 0
 }
 
-git add backend/app/config.py frontend/src/constants/release.ts frontend/package.json mobile-app/package.json packaging/AutoForgeSetup.iss
+git add backend/app/config.py frontend/src/constants/release.ts frontend/package.json mobile-app/package.json packaging/AutoForgeSetup.iss packaging/version_info.txt
 git commit -m "chore(release): v$Ver"
 git tag -a "v$Ver" -m "$Notes"
 

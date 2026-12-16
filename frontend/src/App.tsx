@@ -35,7 +35,7 @@ if (clientRoute.mobile) {
 
 export default function App() {
   return (
-    <Suspense fallback={<div role="status" className="p-6 text-sm text-slate-500">{t('正在载入…','Loading…')}</div>}>
+    <Suspense fallback={<div role="status" className="grid place-content-center justify-items-center h-full gap-2 text-sm text-slate-500"><img src="./icon.svg" alt="Runfold" width="58" height="58"/>{t('正在载入…','Loading…')}</div>}>
       <Client />
     </Suspense>
   )

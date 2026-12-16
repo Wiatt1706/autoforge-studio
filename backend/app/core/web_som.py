@@ -85,6 +85,24 @@ _EXTRACT_SOM_JS = r"""
     const placeholder = el.getAttribute('placeholder') || '';
     const txt = (el.innerText || el.value || '').replace(/\s+/g, ' ').trim().slice(0, 60);
     const editable = tag === 'input' || tag === 'textarea' || el.isContentEditable;
+    const escAttr = (v) => String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    let selectorHint = '';
+    const elId = el.getAttribute('id') || '';
+    const dataE2e = el.getAttribute('data-e2e') || '';
+    const elName = el.getAttribute('name') || '';
+    if (elId && !/^\d+$/.test(elId) && !elId.includes(':')) {
+      selectorHint = `#${elId}`;
+    } else if (dataE2e) {
+      selectorHint = `[data-e2e="${escAttr(dataE2e)}"]`;
+    } else if (elName) {
+      selectorHint = `${tag}[name="${escAttr(elName)}"]`;
+    } else if (aria) {
+      selectorHint = `${tag}[aria-label="${escAttr(aria)}"]`;
+    } else if (placeholder) {
+      selectorHint = `${tag}[placeholder="${escAttr(placeholder)}"]`;
+    } else if (txt && txt.length <= 24 && !txt.includes('"') && !txt.includes("'")) {
+      selectorHint = `${tag}:has-text("${txt}")`;
+    }
     items.push({
       id,
       tag,
@@ -93,6 +111,7 @@ _EXTRACT_SOM_JS = r"""
       text: txt || aria || undefined,
       placeholder: placeholder || undefined,
       editable: editable || undefined,
+      selector_hint: selectorHint || undefined,
       cx: Math.round(r.left + r.width / 2),
       cy: Math.round(r.top + r.height / 2),
     });
