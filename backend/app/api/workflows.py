@@ -1,9 +1,10 @@
 from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, Field
+from app.core.ai_architect import run_architect
 from app.core.ai_bridge import AIBridge, MissingModelConfig
-from app.core.editor_commands import EditorContext, plan_edits
-from app.core.workflow_planner import plan_workflow
+from app.core.editor_commands import EditorContext, plan_edits, try_local_edits
+from app.core.workflow_planner import plan_workflow, try_local_home
 from app.core.code_sync import python_to_steps, steps_to_python
 from app.core.diagnostics import diagnose_workflow
 from app.core.hotkey_manager import hotkey_manager
@@ -130,6 +131,76 @@ def generate_draft(req: PlanRequest):
         raise HTTPException(422, str(exc)) from exc
     except Exception as exc:
         raise HTTPException(502, "无法生成草稿，请检查电脑端 AI 配置、模型兼容性和网络") from exc
+
+
+class ArchitectRequest(BaseModel):
+    prompt: str = Field(min_length=1, max_length=2000)
+    history: list[HomeTurn] = Field(default_factory=list, max_length=6)
+    home: bool = False
+    editor: EditorContext | None = None
+    existing_workflow_id: str = ""
+    existing_workflow_name: str = ""
+    existing_script_code: str = Field(default="", max_length=12000)
+    selected_step_hint: str = ""
+    allow_mutations: bool = True
+
+
+@router.post("/architect")
+def architect_workspace(req: ArchitectRequest):
+    """Unified IDE-style AI Assistant: handles instant local commands, context-bound edits, sub-workflows, tables, and schedules."""
+    prompt = req.prompt.strip()
+    if not prompt:
+        raise HTTPException(422, "请描述需要执行或搭建的内容")
+    try:
+        empty_artifacts = {"created_tables": [], "updated_tables": [], "created_workflows": [], "created_schedules": [], "planned_schedules": []}
+        if req.editor is not None:
+            local_edit = try_local_edits(prompt, req.editor)
+            if local_edit is not None:
+                return {
+                    "reply": "",
+                    "source": "local",
+                    "commands": local_edit["commands"],
+                    "workflow": None,
+                    "artifacts": empty_artifacts,
+                    "tool_trace": [],
+                }
+        if req.home:
+            local_home = try_local_home(prompt)
+            if local_home is not None:
+                if "reply" in local_home:
+                    return {"reply": local_home["reply"], "source": "local", "workflow": None, "artifacts": empty_artifacts, "tool_trace": []}
+                if "run_name" in local_home:
+                    return {"reply": "", "source": "local", "run_name": local_home["run_name"], "workflow": None, "artifacts": empty_artifacts, "tool_trace": []}
+                if "steps" in local_home:
+                    return {
+                        "reply": "已按本地规则快速生成流程草稿。",
+                        "source": "local",
+                        "workflow": {
+                            "name": local_home["name"],
+                            "description": "",
+                            "apply_mode": "create_new",
+                            "steps": [s.model_dump() for s in local_home["steps"]],
+                            "script_code": steps_to_python(local_home["steps"]),
+                        },
+                        "artifacts": empty_artifacts,
+                        "tool_trace": [],
+                    }
+
+        return run_architect(
+            prompt,
+            history=[turn.model_dump() for turn in req.history],
+            existing_workflow_id=req.existing_workflow_id,
+            existing_workflow_name=req.existing_workflow_name,
+            existing_script_code=req.existing_script_code,
+            selected_step_hint=req.selected_step_hint,
+            allow_mutations=req.allow_mutations,
+        )
+    except MissingModelConfig as exc:
+        raise HTTPException(409, "请先在系统设置中配置 AI 模型后再使用智能助手。") from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(502, f"AI 助手响应失败，请检查模型配置与网络：{str(exc)[:180]}") from exc
 
 
 @router.post("/render-code")

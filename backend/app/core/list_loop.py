@@ -1,6 +1,7 @@
 """List iteration, scanning and per-item execution for the loop_list step."""
 from __future__ import annotations
 
+import random
 import time
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
@@ -381,7 +382,12 @@ def execute_list_items(
             if mode == "browser_back":
                 runner._reserve_web_action(ctx, settings)
             ctx.web.return_to_list_page(list_page, return_mode=mode)
-            ctx.sleep(0.35)
+            if mode == "browser_back":
+                # 返回列表页后等待列表 DOM 重新出现，避免下一轮直接扫空提前退出
+                deadline = time.perf_counter() + 2.0
+                poll_until(ctx, deadline, lambda: ctx.web.query_list_items(selector), interval=0.14, max_interval=0.32)
+            else:
+                ctx.sleep(0.20)
 
         def _resolve_web_target(t: dict[str, Any]) -> Optional[dict[str, Any]]:
             """
@@ -451,7 +457,10 @@ def execute_list_items(
                     log_fn(f"当前屏卡片已全部处理，对齐滚动加载更多（第 {empty_scrolls}/2 次）...", "info", step.id, step.name)
                     runner._reserve_web_action(ctx, settings)
                     moved = ctx.web.scroll_list_aligned(selector=selector, delta_y=scroll_delta_y)
-                    ctx.sleep(scroll_wait_ms / 1000.0)
+                    wait_s = scroll_wait_ms / 1000.0
+                    if getattr(ctx.web, "human_level", "off") != "off":
+                        wait_s *= random.uniform(0.92, 1.18)
+                    ctx.sleep(wait_s)
                     if not moved and empty_scrolls >= 2:
                         break
                     continue
@@ -461,10 +470,11 @@ def execute_list_items(
             seen_fps.add(target["fingerprint"])
             card_label = target["text"][:32] or f"#{target['index'] + 1}"
 
-            # Resolve the live element right before acting (guards against DOM re-render drift).
+            # 仅当在动作间隔期等待过时才二次复扫，否则直接沿用刚打好 data-af-uid 的快照
+            had_wait = bool(click_before and settings.web_action_interval_ms > 0)
             if click_before:
                 runner._reserve_web_action(ctx, settings)
-            live = _resolve_web_target(target)
+            live = _resolve_web_target(target) if had_wait else target
             if live is None:
                 failed_items += 1
                 log_fn(f"⚠ 卡片已从列表中消失或内容已变化，自动跳过：{card_label}", "warn", step.id, step.name)
@@ -491,7 +501,7 @@ def execute_list_items(
                     "y": card_rect["top"] + card_rect["height"] // 2,
                     "region": card_rect if card_rect["width"] > 0 else None,
                     "selector": selector,
-                    "index": live["index"],
+                    "index": live.get("dom_index", live["index"]),
                     "uid": live.get("uid", ""),
                     "text": live["text"],
                     "href": live.get("href", ""),

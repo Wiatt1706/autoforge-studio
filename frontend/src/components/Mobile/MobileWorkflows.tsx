@@ -1,15 +1,22 @@
-import { useEffect, useState } from 'react'
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { CalendarClock, ChevronDown, ChevronRight, GitFork, Play, Search, Workflow as WorkflowIcon, X } from 'lucide-react'
-import { api, req } from '../../api/client'
+import { api, req, type SavedPCHost } from '../../api/client'
 import { ACTION_MAP } from '../../constants/actions'
 import { t } from '../../locale'
 import type { Workflow, WorkflowStep } from '../../types'
-import { WorkflowAssistant } from '../WorkflowEditor/WorkflowAssistant'
 import { buildStepVisualSummary } from '../WorkflowEditor/stepRegistry'
+import { PageSkeleton } from './MobileShell'
+import type { PageCache } from './pageCache'
 import type { Launcher, Task } from './useMobileSync'
 import type { DeviceActions } from './useDeviceActions'
 
-type Outline = Pick<Workflow, 'id' | 'name' | 'description' | 'mode' | 'steps'>
+const WorkflowAssistant = lazy(() => import('../WorkflowEditor/WorkflowAssistant')
+  .then(module => ({default: module.WorkflowAssistant}))
+  .catch(() => ({default: () => <p className="mc-empty" role="status">
+    {t('流程助手暂时不可用，请检查网络或重新打开应用','Assistant unavailable. Check your network or reopen the app.')}
+  </p>})))
+
+export type Outline = Pick<Workflow, 'id' | 'name' | 'description' | 'mode' | 'steps'>
 type OpenWorkflow = (id: string) => void
 
 function trigger(task: Task) {
@@ -28,8 +35,8 @@ function trigger(task: Task) {
 }
 
 export function MobileSchedules({tasks, open}: {tasks: Task[]; open: OpenWorkflow}) {
-  const ordered = [...tasks].sort((a,b) => Number(!!b.next_run_at) - Number(!!a.next_run_at) ||
-    (a.next_run_at ?? '').localeCompare(b.next_run_at ?? ''))
+  const ordered = useMemo(() => [...tasks].sort((a,b) => Number(!!b.next_run_at) - Number(!!a.next_run_at) ||
+    (a.next_run_at ?? '').localeCompare(b.next_run_at ?? '')), [tasks])
   return <section>
     <div className="mc-heading">
       <h2>{t('定时任务','Schedules')}</h2>
@@ -71,22 +78,26 @@ function RunButton({workflow, actions}: {workflow: Pick<Workflow,'id'|'name'>; a
 
 interface ListProps {
   workflows: Launcher[]
+  search: string
+  onSearch: (value: string) => void
   hostName: string
   open: OpenWorkflow
   actions: DeviceActions
 }
 
-export function MobileWorkflows({workflows, hostName, open, actions}: ListProps) {
-  const [query, setQuery] = useState('')
-  const rows = workflows.filter(w => [w.name, w.description].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
+export function MobileWorkflows({workflows, hostName, open, actions, search:query, onSearch}: ListProps) {
+  const rows = useMemo(() => {
+    const term = query.trim().toLowerCase()
+    return term ? workflows.filter(w => [w.name, w.description].join(' ').toLowerCase().includes(term)) : workflows
+  }, [workflows, query])
   return <section>
     <div className="mc-heading">
       <h2>{t('工作流程','Workflows')} <span>{workflows.length}</span></h2>
     </div>
     {(workflows.length > 5 || query) && <label className="mc-search">
       <Search size={18}/>
-      <input placeholder={t('搜索流程名称或描述','Search workflows')} value={query} onChange={event => setQuery(event.target.value)}/>
-      {query && <button aria-label={t('清除搜索','Clear search')} onClick={() => setQuery('')}><X size={16}/></button>}
+      <input placeholder={t('搜索流程名称或描述','Search workflows')} value={query} onChange={event => onSearch(event.target.value)}/>
+      {query && <button aria-label={t('清除搜索','Clear search')} onClick={() => onSearch('')}><X size={16}/></button>}
     </label>}
     <div className="mc-card mc-list">
       {rows.map(w => <div key={w.id} className="mc-workflow">
@@ -104,13 +115,13 @@ export function MobileWorkflows({workflows, hostName, open, actions}: ListProps)
         {query ? t('没有匹配的流程','No matching workflows') : t('这台电脑还没有工作流程','No workflows on this PC')}
       </div>}
     </div>
-    {actions.enabled && <div className="mt-3">
+    {actions.enabled && <Suspense fallback={<div className="mt-3 h-11"/>}><div className="mt-3">
       <WorkflowAssistant mobile target={hostName} onApply={async plan => {
         await api.createWorkflow({ name: plan.name, steps: plan.steps })
         actions.refresh()
         actions.toast(t('流程已保存，确认后可点启动','Workflow saved. Tap Run when ready.'))
       }}/>
-    </div>}
+    </div></Suspense>}
   </section>
 }
 
@@ -160,36 +171,53 @@ function Steps({steps, depth = 0}: {steps: WorkflowStep[]; depth?: number}) {
   </ol>
 }
 
-export function WorkflowDetail({id, actions, version}: {id: string; actions?: DeviceActions; version: number}) {
-  const [workflow, setWorkflow] = useState<Outline>()
+const OutlineSteps = memo(Steps)
+
+export function WorkflowDetail({id, host, cache, actions, version}: {
+  id: string; host: SavedPCHost; cache: PageCache<Outline>; actions?: DeviceActions; version: number
+}) {
+  const [workflow, setWorkflow] = useState(() => cache.read(id)?.data)
+  const previousVersion = useRef(version)
   const [failed, setFailed] = useState(false)
   const [retry, setRetry] = useState(0)
   useEffect(() => {
+    const manual = previousVersion.current !== version || retry > 0
+    previousVersion.current = version
+    if (!manual && (cache.read(id)?.age ?? Infinity) < 30_000) return
     const controller = new AbortController()
     const timeout = window.setTimeout(() => controller.abort(), 12000)
     let active = true
     const path = '/api/workflows/' + encodeURIComponent(id)
-    const read = (url: string) => req<Outline>(url, {signal:controller.signal, cache:'no-store', redirect:'error'})
+    const read = (url: string) => req<Outline>(url, {signal:controller.signal, cache:'no-store', redirect:'error'}, host)
+    let legacy = false
     setFailed(false)
     read(path + '/mobile-steps').catch(error => {
       if (error.status !== 404 || !active) throw error
+      legacy = true
       return read(path)
     }).then(data => {
       if (!active) return
       if (data.id !== id || !Array.isArray(data.steps)) throw new Error()
+      // Older PCs return the complete workflow, including private parameters.
+      if (!legacy) cache.put(id, data)
       setWorkflow(data)
-    }).catch(() => { if (active) setFailed(true) }).finally(() => clearTimeout(timeout))
+    }).catch(() => {
+      if (active) {
+        cache.clear()
+        setFailed(true)
+      }
+    }).finally(() => clearTimeout(timeout))
     return () => {
       active = false
       clearTimeout(timeout)
       controller.abort()
     }
-  }, [id, retry, version])
+  }, [id, host, cache, retry, version])
   if (failed) return <div className="mc-card mc-empty" role="alert">
     {t('无法读取步骤，请检查电脑连接和流程是否存在','Could not load steps. Check the connection and workflow.')}
     <button className="mc-link" onClick={() => setRetry(retry+1)}>{t('重试','Retry')}</button>
   </div>
-  if (!workflow) return <div className="mc-empty" role="status">{t('正在读取步骤…','Loading steps…')}</div>
+  if (!workflow) return <PageSkeleton label={t('正在读取步骤…','Loading steps…')}/>
   return <section>
     <div className="mc-heading mc-detail">
       <h2>{workflow.name}</h2>
@@ -197,7 +225,7 @@ export function WorkflowDetail({id, actions, version}: {id: string; actions?: De
     </div>
     {workflow.description && <p className="mc-description">{workflow.description}</p>}
     <div className="mc-card">
-      {workflow.steps.length ? <Steps steps={workflow.steps}/> :
+      {workflow.steps.length ? <OutlineSteps steps={workflow.steps}/> :
         <div className="mc-empty">{workflow.mode === 'script' ? t('这是脚本流程，没有可展示的步骤','Script workflow without a step list') : t('此流程暂无步骤','No steps yet')}</div>}
     </div>
   </section>

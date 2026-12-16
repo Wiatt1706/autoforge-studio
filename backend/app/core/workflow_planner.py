@@ -120,23 +120,38 @@ def compile_plan(rows: list) -> list[WorkflowStep]:
     return walk(rows)
 
 
+def try_local_home(prompt: str):
+    """Handle instant home greetings, recording help, workflow lookup, or local deterministic drafts."""
+    if re.fullmatch(r"(?:hi|hello|help|hey|what can you do|你好|您好|帮助|你能做什么)[!！?？。 .]*", prompt, re.I):
+        if re.search("[a-z]", prompt, re.I):
+            return {"reply": "I can build workflows, multidimensional tables, sub-workflows, and schedules. Just describe what you need, or say “List workflows”."}
+        return {"reply": "我可以结合你的语境直接生成完整流程、子流程、多维表格和定时任务。直接描述需求即可，或输入「运行流程」查看已有流程。"}
+    if re.fullmatch(r"(?:如何|怎么)录制(?:一个)?流程[?？]?|how (?:do i|to) record (?:a )?workflow[?]?", prompt, re.I):
+        return {"reply": ("Select Start recording on Home, perform your steps, then stop and review the recording in the editor."
+                          if prompt.isascii() else "在首页点「开始录制」，按顺序完成操作，再停止录制。在流程工坊检查步骤后保存。")}
+    if re.fullmatch(r"(?:list|show)(?: my)? workflows", prompt, re.I):
+        return {"run_name": ""}
+    english_run = re.fullmatch(r"run(?: workflow)?\s+(.+)", prompt, re.I)
+    if english_run:
+        return {"run_name": english_run[1].strip()}
+    run = re.fullmatch(r'(?:请帮我|请|帮我)?\s*(?:运行|执行|启动流程|使用流程)\s*(?:流程)?\s*[「“"]?(.*?)[」”"]?', prompt)
+    if run:
+        return {"run_name": run[1].strip()}
+    plan = local_plan(prompt)
+    if plan:
+        steps = compile_plan(plan.get("steps"))
+        name = plan.get("name")
+        if prompt.isascii() and name != "Log page heading":
+            name = "Open webpage" if any(row[0] == "open" for row in plan["steps"]) else "Wait and log"
+        return {"name": name, "steps": steps, "draft": plan["steps"], "source": "local"}
+    return None
+
+
 def plan_workflow(prompt: str, previous: list | None, ask, *, home: bool = False, history: list | None = None):
     if home:
-        if re.fullmatch(r"(?:hi|hello|help|hey|what can you do|你好|您好|帮助|你能做什么)[!！?？。 .]*", prompt, re.I):
-            if re.search("[a-z]", prompt, re.I):
-                return {"reply": "I can draft workflows or find one to run. Try “Wait 2 seconds, then log: Done” or “List workflows”."}
-            return {"reply": "我可以帮你编排或查找流程。试试「等待 2 秒，然后输出日志：完成」，或输入「运行流程」查看已有流程。"}
-        if re.fullmatch(r"(?:如何|怎么)录制(?:一个)?流程[?？]?|how (?:do i|to) record (?:a )?workflow[?]?", prompt, re.I):
-            return {"reply": ("Select Start recording on Home, perform your steps, then stop and review the recording in the editor."
-                              if prompt.isascii() else "在首页点「开始录制」，按顺序完成操作，再停止录制。在流程工坊检查步骤后保存。")}
-        if re.fullmatch(r"(?:list|show)(?: my)? workflows", prompt, re.I):
-            return {"run_name": ""}
-        english_run = re.fullmatch(r"run(?: workflow)?\s+(.+)", prompt, re.I)
-        if english_run:
-            return {"run_name": english_run[1].strip()}
-        run = re.fullmatch(r'(?:请帮我|请|帮我)?\s*(?:运行|执行|启动流程|使用流程)\s*(?:流程)?\s*[「“"]?(.*?)[」”"]?', prompt)
-        if run:
-            return {"run_name": run[1].strip()}
+        local_home = try_local_home(prompt)
+        if local_home is not None and not previous:
+            return local_home
     plan = None
     if previous:
         compile_plan(previous)

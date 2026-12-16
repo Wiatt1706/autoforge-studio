@@ -19,34 +19,12 @@
 .rf-remote-picture {position:absolute;touch-action:none;user-select:none;overflow:hidden}
 .rf-remote-picture video,.rf-remote-picture canvas {width:100%;height:100%;pointer-events:none}
 
-/* The device, inbox and desk share the same colors at every viewport size. */
-.companion {
-  --rf-ink:#152446;--rf-muted:#60728e;--rf-accent:#345be3;
-  color:var(--rf-ink);font-family:Inter,"Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif;
-}
-.rf-request,.rf-auth-body {
-  border-radius:22px;border:1px solid #ffffffed;background:#ffffffdc;
-  box-shadow:inset 0 1px #fff,0 7px 25px #2845780b;
-}
-.rf-link-warning {display:flex;gap:6px;align-items:center;justify-content:space-between;margin:8px auto 0;
-  width:min(calc(100% - 32px),648px);background:#fff4df;border:1px solid #ffe1ad;border-radius:13px;
-  font-size:12px;line-height:1.5;padding:0 14px;color:#96520d}
-.rf-link-warning button {min-height:40px;min-width:44px;font-weight:600}
-.rf-link-warning button:disabled {opacity:.55}
-.rf-device-art {width:150px;filter:drop-shadow(0 8px 10px #385ec118);flex:none}
-.pair-screen > div:first-child .rf-device-art {width:130px;margin:0 auto 12px}
 .rf-connect-btn {
   display:flex;align-items:center;justify-content:center;gap:10px;color:white;
   background:linear-gradient(175deg,#4774f6,#2d50d9);box-shadow:0 4px 10px #3157d826,inset 0 1px 0 #ffffff2b;
   min-height:44px;font-weight:600;font-size:14px;border-radius:14px;
 }
 .rf-connect-btn:active {background:#2448c7}
-.rf-request h3 {font-size:15px;font-weight:600}
-.rf-request p,.rf-auth-body>p:not([role]) {font-size:12px;color:var(--rf-muted);line-height:1.6;margin-top:3px}
-.rf-request {padding:17px;border-radius:18px}
-.rf-request-tag {display:flex;gap:6px;align-items:center;color:#ae5b13;font-size:12px;font-weight:600;margin-bottom:9px}
-.rf-request>div:last-child {margin-top:14px;gap:6px}
-.rf-request>div:last-child>button {min-height:44px;padding:7px 11px;border-radius:12px;flex:auto}
 .companion .rf-remote {background:radial-gradient(ellipse at top,#dceaff,#f4f7fc 60%);color:var(--rf-ink)}
 .rf-remote-head {background:transparent;padding-inline:18px 10px;gap:10px}
 .rf-remote-head>svg {color:var(--rf-accent)}

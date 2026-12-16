@@ -1339,6 +1339,9 @@ export const WorkflowWorkbench: React.FC<Props> = ({
               {!isCurrentWfRunning && (
                 <WorkflowAssistant
                   key={draft.id}
+                  workflowId={draft.id}
+                  workflowName={draft.name}
+                  scriptCode={draft.script_code}
                   target={selectedStep?.name}
                   side="bottom"
                   align="end"
@@ -1380,6 +1383,39 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                         setSelectedStepId(null)
                       }
                     },
+                  }}
+                  onRefreshWorkflows={onRefresh}
+                  onOpenWorkflow={onSelect}
+                  onReplaceAll={(plan) => {
+                    if (codeDirty || codeSyncError) throw new Error('请先同步代码修改')
+                    commitSteps(plan.steps, { immediateCode: true })
+                    if (plan.steps[0]) setSelectedStepId(plan.steps[0].id)
+                    setFlowScrollTick(t => t + 1)
+                    onNotify('已更新当前流程，可用 Ctrl+Z 撤销', 'success')
+                  }}
+                  onCreateNew={async (res) => {
+                    if (!res.workflow) return
+                    const created = await api.createWorkflow({
+                      name: res.workflow.name.trim(),
+                      description: res.workflow.description || '',
+                      steps: res.workflow.steps,
+                      script_code: res.workflow.script_code,
+                      mode: 'steps',
+                    })
+                    for (const sch of res.artifacts.planned_schedules || []) {
+                      await api.createSchedule({
+                        workflow_id: created.id,
+                        name: sch.name,
+                        trigger_type: sch.trigger_type,
+                        cron_expr: sch.cron_expr || undefined,
+                        interval_seconds: sch.interval_seconds || undefined,
+                        run_at: sch.run_at || undefined,
+                        enabled: !!sch.enabled,
+                      })
+                    }
+                    await onRefresh()
+                    onSelect(created.id)
+                    onNotify(`已创建新流程「${created.name}」`, 'success')
                   }}
                   onApply={(plan, replace) => {
                     if (codeDirty || codeSyncError) throw new Error('请先同步代码修改')

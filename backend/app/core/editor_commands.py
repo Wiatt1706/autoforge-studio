@@ -134,34 +134,43 @@ def _validate(commands, size):
         raise ValueError("操作或参数不受支持，请检查时长、次数和文本内容")
 
 
-def plan_edits(prompt: str, ctx: EditorContext, ask):
+def try_local_edits(prompt: str, ctx: EditorContext):
+    """Attempt deterministic local command parsing without calling an LLM; returns None if AI is needed."""
     if ctx.selected > len(ctx.types):
         raise ValueError("选中步骤已改变")
     if re.fullmatch(r"(?:请|帮我)?(?:运行|启动|执行)(?:当前|这个|此)?(?:工作流|流程)?[。！]?", prompt):
         raise ValueError("助手只能编辑流程，执行请使用工具栏的运行按钮")
     commands = []
-    source = "local"
     for part in re.split(r"[；;\n]|[，,](?=\s*(?:然后|再|并|把|将|第|禁用|启用|删除|复制|定位|折叠|展开))", prompt):
         if not part.strip():
             continue
         rows = _local(part, ctx)
         if rows is None:
-            if len(ctx.types) > 200:
-                raise ValueError("长流程请使用明确行号和操作，例如「禁用第 3 行」")
-            payload = json.dumps({"request": prompt, "selected": ctx.selected, "types": ctx.types},
-                                 ensure_ascii=False, separators=(",", ":"))
-            if len(payload) > 6000:
-                raise ValueError("流程较长，请使用明确的行号和操作")
-            result = ask(payload, system=SYSTEM, expect_json=True, temperature=0, timeout_sec=25, max_tokens=600)
-            if not isinstance(result, dict):
-                raise ValueError("模型没有返回有效操作")
-            if isinstance(result.get("question"), str) and result["question"].strip():
-                return {"question": result["question"][:240]}
-            commands = result.get("commands")
-            source = "ai"
-            break
+            return None
         commands.extend(rows)
         if len(commands) > 40:
             raise ValueError("一次最多处理 40 个操作")
+    if not commands:
+        return None
     _validate(commands, len(ctx.types))
-    return {"commands": commands, "source": source}
+    return {"commands": commands, "source": "local"}
+
+
+def plan_edits(prompt: str, ctx: EditorContext, ask):
+    local_res = try_local_edits(prompt, ctx)
+    if local_res is not None:
+        return local_res
+    if len(ctx.types) > 200:
+        raise ValueError("长流程请使用明确行号和操作，例如「禁用第 3 行」")
+    payload = json.dumps({"request": prompt, "selected": ctx.selected, "types": ctx.types},
+                         ensure_ascii=False, separators=(",", ":"))
+    if len(payload) > 6000:
+        raise ValueError("流程较长，请使用明确的行号和操作")
+    result = ask(payload, system=SYSTEM, expect_json=True, temperature=0, timeout_sec=25, max_tokens=600)
+    if not isinstance(result, dict):
+        raise ValueError("模型没有返回有效操作")
+    if isinstance(result.get("question"), str) and result["question"].strip():
+        return {"question": result["question"][:240]}
+    commands = result.get("commands")
+    _validate(commands, len(ctx.types))
+    return {"commands": commands, "source": "ai"}

@@ -155,6 +155,33 @@ class RecorderTests(unittest.TestCase):
         self.assertEqual(result[0].children[0].else_children, [anchor, added])
         self.assertEqual(loop.children[0].else_children, [anchor])
 
+    def test_relative_drag_scroll_and_browser_click_check_ready(self):
+        r = self.r
+        r._use_relative_coords = True
+        r._capture_thumbnails = True
+        win_chrome = {
+            "hwnd": 101,
+            "title": "Douyin - Google Chrome",
+            "process": "chrome.exe",
+            "class_name": "Chrome_WidgetWin_1",
+            "rect": {"left": 100, "top": 50, "width": 1200, "height": 800},
+        }
+        with patch("app.core.recorder.get_window_at_point", return_value=win_chrome), \
+             patch("app.core.recorder._capture_click_visuals", return_value=("thumb.png", "patch.png")):
+            r._handle_click(10.0, 220, 150, mouse.Button.left, True)
+            r._handle_click(10.1, 222, 151, mouse.Button.left, False)
+            r._handle_click(11.0, 300, 200, mouse.Button.left, True)
+            r._handle_click(11.2, 420, 260, mouse.Button.left, False)
+            r._handle_scroll(12.0, 500, 300, 0, -2)
+
+        click_step, drag_step, scroll_step = r.stop()["steps"]
+        self.assertIs(click_step["params"]["check_ready"], False)
+        self.assertEqual(click_step["params"]["ready_patch"], "patch.png")
+        self.assertTrue(drag_step["params"]["relative_to_window"])
+        self.assertEqual((drag_step["params"]["rel_x1"], drag_step["params"]["rel_y2"]), (200, 210))
+        self.assertTrue(scroll_step["params"]["relative_to_window"])
+        self.assertEqual((scroll_step["params"]["rel_x"], scroll_step["params"]["rel_y"]), (400, 250))
+
 
 class ToolbarTests(unittest.TestCase):
     def test_step_drawer(self):

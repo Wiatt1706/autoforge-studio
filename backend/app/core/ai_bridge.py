@@ -44,9 +44,161 @@ class AIBridge:
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
+        if self._is_anthropic():
+            if self.api_key:
+                headers["x-api-key"] = self.api_key
+            headers["anthropic-version"] = "2023-06-01"
+            return headers
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         return headers
+
+    def _is_anthropic(self) -> bool:
+        return "anthropic" in self.base_url.lower()
+
+    def _ensure_configured(self, vision: bool = False) -> None:
+        if not self.api_key and "localhost" not in self.base_url and "127.0.0.1" not in self.base_url:
+            target = "视觉大模型接口" if vision else "大模型 Base URL 与 API Key"
+            raise MissingModelConfig(f"尚未配置 AI API Key，请前往「数字员工配置」中填写{target}。")
+
+    @staticmethod
+    def _has_image_content(messages: list[dict[str, Any]]) -> bool:
+        for msg in messages:
+            content = msg.get("content")
+            if isinstance(content, list):
+                for part in content:
+                    if isinstance(part, dict) and part.get("type") == "image_url":
+                        return True
+        return False
+
+    def _post_chat(self, payload: dict[str, Any], timeout_sec: float) -> dict[str, Any]:
+        with httpx.Client(timeout=timeout_sec) as client:
+            resp = client.post(f"{self.base_url}/chat/completions", headers=self._headers(), json=payload)
+            if resp.status_code >= 400:
+                raise RuntimeError(f"AI 接口请求失败 ({resp.status_code}): {resp.text[:300]}")
+            return resp.json()
+
+    def _post_anthropic_chat(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        model: str,
+        tools: Optional[list[dict[str, Any]]] = None,
+        tool_choice: str = "auto",
+        temperature: float = 0.1,
+        max_tokens: Optional[int] = 2000,
+        timeout_sec: float = 90.0,
+    ) -> dict[str, Any]:
+        """Translate OpenAI-style messages & tool schemas to Anthropic `/v1/messages` and normalize response."""
+        sys_parts: list[str] = []
+        anth_msgs: list[dict[str, Any]] = []
+
+        for m in messages:
+            role = m.get("role", "user")
+            content = m.get("content")
+            if role == "system":
+                if isinstance(content, str) and content.strip():
+                    sys_parts.append(content.strip())
+                continue
+            if role == "tool":
+                anth_msgs.append({
+                    "role": "user",
+                    "content": [{
+                        "type": "tool_result",
+                        "tool_use_id": m.get("tool_call_id", ""),
+                        "content": str(content or ""),
+                    }],
+                })
+                continue
+            if role == "assistant" and m.get("tool_calls"):
+                blocks: list[dict[str, Any]] = []
+                if isinstance(content, str) and content.strip():
+                    blocks.append({"type": "text", "text": content})
+                for tc in m["tool_calls"]:
+                    fn = tc.get("function") or {}
+                    raw_args = fn.get("arguments", "{}")
+                    parsed = _extract_json(raw_args) if isinstance(raw_args, str) else raw_args
+                    blocks.append({
+                        "type": "tool_use",
+                        "id": tc.get("id", ""),
+                        "name": fn.get("name", ""),
+                        "input": parsed if isinstance(parsed, dict) else {},
+                    })
+                anth_msgs.append({"role": "assistant", "content": blocks})
+                continue
+
+            if isinstance(content, list):
+                blocks = []
+                for part in content:
+                    if not isinstance(part, dict):
+                        continue
+                    if part.get("type") == "text":
+                        blocks.append({"type": "text", "text": part.get("text", "")})
+                    elif part.get("type") == "image_url":
+                        url = (part.get("image_url") or {}).get("url", "")
+                        if url.startswith("data:") and ";base64," in url:
+                            header, b64 = url.split(";base64,", 1)
+                            media_type = header.split("data:", 1)[1] or "image/jpeg"
+                            blocks.append({
+                                "type": "image",
+                                "source": {"type": "base64", "media_type": media_type, "data": b64},
+                            })
+                anth_msgs.append({"role": "user" if role == "user" else "assistant", "content": blocks})
+            else:
+                anth_msgs.append({"role": "user" if role == "user" else "assistant", "content": str(content or "")})
+
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": anth_msgs,
+            "max_tokens": int(max_tokens or 2048),
+            "temperature": temperature,
+        }
+        if sys_parts:
+            payload["system"] = "\n\n".join(sys_parts)
+        if tools:
+            payload["tools"] = [
+                {
+                    "name": (t.get("function") or {}).get("name", ""),
+                    "description": (t.get("function") or {}).get("description", ""),
+                    "input_schema": (t.get("function") or {}).get("parameters", {"type": "object", "properties": {}}),
+                }
+                for t in tools
+            ]
+            if tool_choice == "required":
+                payload["tool_choice"] = {"type": "any"}
+            else:
+                payload["tool_choice"] = {"type": "auto"}
+
+        endpoint = self.base_url if self.base_url.endswith("/messages") else f"{self.base_url}/messages"
+        with httpx.Client(timeout=timeout_sec) as client:
+            resp = client.post(endpoint, headers=self._headers(), json=payload)
+            if resp.status_code >= 400:
+                raise RuntimeError(f"AI 接口请求失败 ({resp.status_code}): {resp.text[:300]}")
+            data = resp.json()
+
+        texts: list[str] = []
+        calls: list[dict[str, Any]] = []
+        for idx, blk in enumerate(data.get("content") or []):
+            if not isinstance(blk, dict):
+                continue
+            if blk.get("type") == "text":
+                texts.append(str(blk.get("text") or ""))
+            elif blk.get("type") == "tool_use":
+                inp = blk.get("input") if isinstance(blk.get("input"), dict) else {}
+                calls.append({
+                    "id": str(blk.get("id") or f"call_{idx}"),
+                    "name": str(blk.get("name") or ""),
+                    "arguments": inp,
+                    "raw_arguments": json.dumps(inp, ensure_ascii=False),
+                })
+
+        return {
+            "content": "\n".join(filter(None, texts)),
+            "tool_calls": calls,
+            "raw_message": data,
+            "finish_reason": str(data.get("stop_reason") or ""),
+            "usage": data.get("usage") or {},
+        }
 
     def ask(
         self,
@@ -58,13 +210,22 @@ class AIBridge:
         timeout_sec: float = 60.0,
         max_tokens: Optional[int] = None,
     ) -> Any:
-        if not self.api_key and "localhost" not in self.base_url and "127.0.0.1" not in self.base_url:
-            raise MissingModelConfig("尚未配置 AI API Key，请前往「数字员工配置」中填写大模型 Base URL 与 API Key。")
+        self._ensure_configured(vision=False)
 
         messages = []
         if system:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
+
+        if self._is_anthropic():
+            res = self._post_anthropic_chat(
+                messages,
+                model=model or self.model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                timeout_sec=timeout_sec,
+            )
+            return _extract_json(res["content"]) if expect_json else res["content"]
 
         payload: dict[str, Any] = {
             "model": model or self.model,
@@ -76,13 +237,213 @@ class AIBridge:
         if expect_json:
             payload["response_format"] = {"type": "json_object"}
 
-        with httpx.Client(timeout=timeout_sec) as client:
-            resp = client.post(f"{self.base_url}/chat/completions", headers=self._headers(), json=payload)
-            if resp.status_code >= 400:
-                raise RuntimeError(f"AI 接口请求失败 ({resp.status_code}): {resp.text[:300]}")
-            data = resp.json()
-            content = data["choices"][0]["message"]["content"]
-            return _extract_json(content) if expect_json else content
+        try:
+            data = self._post_chat(payload, timeout_sec)
+        except RuntimeError as exc:
+            if expect_json and any(code in str(exc) for code in ("(400)", "(422)")):
+                payload.pop("response_format", None)
+                data = self._post_chat(payload, timeout_sec)
+            else:
+                raise
+        content = data["choices"][0]["message"]["content"]
+        return _extract_json(content) if expect_json else content
+
+    @staticmethod
+    def _fallback_parse_text_tool_call(content_str: str, tools: Optional[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+        if not tools or not content_str.strip():
+            return []
+        valid_names = {str((t.get("function") or {}).get("name") or "") for t in tools}
+        parsed = _extract_json(content_str)
+        if not isinstance(parsed, dict):
+            return []
+        tname = str(parsed.get("tool") or parsed.get("name") or "").strip()
+        if tname not in valid_names:
+            return []
+        targs = parsed.get("arguments") or parsed.get("args") or {}
+        if not isinstance(targs, dict):
+            targs = {}
+        return [{
+            "id": "call_fallback_0",
+            "name": tname,
+            "arguments": targs,
+            "raw_arguments": json.dumps(targs, ensure_ascii=False),
+        }]
+
+    def chat_with_tools(
+        self,
+        messages: list[dict[str, Any]],
+        tools: Optional[list[dict[str, Any]]] = None,
+        *,
+        model: str = "",
+        use_vision: bool = False,
+        tool_choice: str = "auto",
+        temperature: float = 0.1,
+        timeout_sec: float = 90.0,
+        max_tokens: Optional[int] = 2000,
+    ) -> dict[str, Any]:
+        """Execute one chat completion round across OpenAI-compatible or Anthropic endpoints with tool schemas."""
+        has_img = use_vision or self._has_image_content(messages)
+        self._ensure_configured(vision=has_img)
+
+        chosen_model = model or (self.vision_model if has_img else self.model)
+        if self._is_anthropic():
+            return self._post_anthropic_chat(
+                messages,
+                model=chosen_model,
+                tools=tools,
+                tool_choice=tool_choice,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                timeout_sec=timeout_sec,
+            )
+
+        payload: dict[str, Any] = {
+            "model": chosen_model,
+            "messages": messages,
+            "temperature": temperature,
+        }
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = tool_choice
+
+        try:
+            data = self._post_chat(payload, timeout_sec)
+        except RuntimeError as exc:
+            if tools and tool_choice == "required" and any(code in str(exc) for code in ("(400)", "(422)")):
+                payload["tool_choice"] = "auto"
+                data = self._post_chat(payload, timeout_sec)
+            else:
+                raise
+
+        choice = (data.get("choices") or [{}])[0]
+        msg = choice.get("message") or {}
+        raw_content = msg.get("content")
+        if isinstance(raw_content, list):
+            text_parts = [p.get("text", "") for p in raw_content if isinstance(p, dict) and p.get("type") == "text"]
+            content_str = "\n".join(filter(None, text_parts))
+        else:
+            content_str = str(raw_content or "")
+
+        normalized_calls: list[dict[str, Any]] = []
+        for idx, tc in enumerate(msg.get("tool_calls") or []):
+            fn = tc.get("function") or {}
+            raw_args = fn.get("arguments", "{}")
+            if isinstance(raw_args, dict):
+                parsed_args = raw_args
+            else:
+                parsed = _extract_json(str(raw_args or "{}"))
+                parsed_args = parsed if isinstance(parsed, dict) else {"_raw": str(raw_args or "")}
+            normalized_calls.append({
+                "id": str(tc.get("id") or f"call_{idx}"),
+                "name": str(fn.get("name") or ""),
+                "arguments": parsed_args,
+                "raw_arguments": raw_args if isinstance(raw_args, str) else json.dumps(parsed_args, ensure_ascii=False),
+            })
+
+        if not normalized_calls and tools:
+            normalized_calls = self._fallback_parse_text_tool_call(content_str, tools)
+
+        return {
+            "content": content_str,
+            "tool_calls": normalized_calls,
+            "raw_message": msg,
+            "finish_reason": str(choice.get("finish_reason") or ""),
+            "usage": data.get("usage") or {},
+        }
+
+    def run_tool_loop(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        tool_executor: Any,
+        *,
+        max_rounds: int = 8,
+        model: str = "",
+        use_vision: bool = False,
+        temperature: float = 0.1,
+        timeout_sec: float = 90.0,
+        max_tokens: Optional[int] = 2400,
+        stop_checker: Any = None,
+        on_round: Any = None,
+    ) -> dict[str, Any]:
+        """Run a bounded multi-turn Tool-Calling loop until the model stops calling tools or max_rounds is hit."""
+        convo = [dict(m) for m in messages]
+        trace: list[dict[str, Any]] = []
+        cap = max(1, min(30, int(max_rounds or 8)))
+        last_content = ""
+        terminated_by_limit = False
+
+        for round_idx in range(1, cap + 1):
+            if stop_checker:
+                stop_checker()
+            resp = self.chat_with_tools(
+                convo,
+                tools=tools,
+                model=model,
+                use_vision=use_vision,
+                temperature=temperature,
+                timeout_sec=timeout_sec,
+                max_tokens=max_tokens,
+            )
+            last_content = resp["content"]
+            calls = resp["tool_calls"]
+            if not calls:
+                convo.append({"role": "assistant", "content": last_content})
+                break
+
+            assistant_entry: dict[str, Any] = {
+                "role": "assistant",
+                "content": last_content or None,
+                "tool_calls": [
+                    {
+                        "id": tc["id"],
+                        "type": "function",
+                        "function": {"name": tc["name"], "arguments": tc["raw_arguments"]},
+                    }
+                    for tc in calls
+                ],
+            }
+            convo.append(assistant_entry)
+
+            round_results: list[dict[str, Any]] = []
+            stop_now = False
+            for tc in calls:
+                if stop_checker:
+                    stop_checker()
+                try:
+                    out = tool_executor(tc["name"], tc["arguments"])
+                except Exception as exc:
+                    out = {"ok": False, "error": str(exc)}
+                if isinstance(out, dict) and out.get("_terminate_loop"):
+                    stop_now = True
+                serialized = json.dumps(out, ensure_ascii=False, default=str)
+                if len(serialized) > 12000:
+                    serialized = serialized[:12000] + "...(truncated)"
+                convo.append({
+                    "role": "tool",
+                    "tool_call_id": tc["id"],
+                    "content": serialized,
+                })
+                entry = {"round": round_idx, "tool": tc["name"], "args": tc["arguments"], "result": out}
+                trace.append(entry)
+                round_results.append(entry)
+
+            if on_round:
+                on_round(round_idx, resp, round_results)
+            if stop_now:
+                break
+        else:
+            terminated_by_limit = True
+
+        return {
+            "content": last_content,
+            "rounds": len({t["round"] for t in trace}) or (1 if last_content else 0),
+            "tool_trace": trace,
+            "messages": convo,
+            "hit_limit": terminated_by_limit,
+        }
 
     def see(
         self,
@@ -94,8 +455,7 @@ class AIBridge:
         timeout_sec: float = 90.0,
     ) -> dict[str, Any]:
         """Capture current screen/window and ask a Vision LLM to analyze or return target [x, y] coordinates."""
-        if not self.api_key and "localhost" not in self.base_url and "127.0.0.1" not in self.base_url:
-            raise MissingModelConfig("尚未配置 AI API Key，请前往「数字员工配置」中填写视觉大模型接口。")
+        self._ensure_configured(vision=True)
 
         snap = capture_to_base64_jpeg(region=region, window_title=window_title, max_width=1600, quality=85)
         img_w = int(snap["orig_width"] * snap["scale"])
@@ -123,13 +483,9 @@ class AIBridge:
             "messages": messages,
             "temperature": 0.1,
         }
-        with httpx.Client(timeout=timeout_sec) as client:
-            resp = client.post(f"{self.base_url}/chat/completions", headers=self._headers(), json=payload)
-            if resp.status_code >= 400:
-                raise RuntimeError(f"视觉大模型请求失败 ({resp.status_code}): {resp.text[:300]}")
-            data = resp.json()
-            raw_text = data["choices"][0]["message"]["content"]
-            parsed = _extract_json(raw_text)
+        data = self._post_chat(payload, timeout_sec)
+        raw_text = data["choices"][0]["message"]["content"]
+        parsed = _extract_json(raw_text)
 
         result: dict[str, Any] = {"raw": raw_text, "parsed": parsed}
         # Map returned image coordinates back to absolute physical desktop coordinates!

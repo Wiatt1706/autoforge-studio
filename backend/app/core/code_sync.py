@@ -214,9 +214,11 @@ def _render_step_body_lines(s: WorkflowStep) -> list[str]:
 
     if t == "web_extract":
         var_name = p.get("save_to") or "web_data"
+        et = p.get("extract_type", "inner_text")
+        extra = f", attr_name={p.get('attr_name', '')!r}" if et == "attr" and p.get("attr_name") else ""
         return [
             f"ctx.vars[{var_name!r}] = ctx.web.extract({p.get('selector', '')!r}, "
-            f"extract_type={p.get('extract_type', 'inner_text')!r})"
+            f"extract_type={et!r}{extra})"
         ]
 
     if t == "web_select":
@@ -248,11 +250,33 @@ def _render_step_body_lines(s: WorkflowStep) -> list[str]:
 
     if t == "pool_pop":
         var_name = p.get("save_to") or "pool_item"
-        extra = ", fresh=True" if p.get("fresh") is True else ""
-        return [f"ctx.vars[{var_name!r}] = ctx.pool.pop({p.get('pool_name', '')!r}{extra})"]
+        extras = []
+        if p.get("fresh") is True:
+            extras.append("fresh=True")
+        if p.get("view_id"):
+            extras.append(f"view_id={p['view_id']!r}")
+        extra_str = (", " + ", ".join(extras)) if extras else ""
+        return [f"ctx.vars[{var_name!r}] = ctx.pool.pop({p.get('pool_name', '')!r}{extra_str})"]
 
     if t == "pool_push":
+        cells = p.get("cells")
+        if isinstance(cells, dict) and cells:
+            return [f"ctx.pool.push({p.get('pool_name', '')!r}, {cells!r})"]
         return [f"ctx.pool.push({p.get('pool_name', '')!r}, {p.get('value', '')!r})"]
+
+    if t == "pool_update":
+        extras = []
+        if p.get("row_id"):
+            extras.append(f"row_id={p['row_id']!r}")
+        if p.get("status"):
+            extras.append(f"status={p['status']!r}")
+        extra_str = (", " + ", ".join(extras)) if extras else ""
+        return [f"ctx.pool.update({p.get('pool_name', '')!r}, {p.get('cells', {})!r}{extra_str})"]
+
+    if t == "pool_find":
+        var_name = p.get("save_to") or "found_row"
+        op_val = p.get("op") or "eq"
+        return [f"ctx.vars[{var_name!r}] = ctx.pool.find({p.get('pool_name', '')!r}, {p.get('field_key', '')!r}, {p.get('value', '')!r}, op={op_val!r})"]
 
     if t == "wait":
         if p.get("smart_wait"):
@@ -315,6 +339,20 @@ def _render_step_body_lines(s: WorkflowStep) -> list[str]:
     if t == "ai_vision":
         var_name = p.get("save_to") or "ai_pos"
         return [f"ctx.vars[{var_name!r}] = ctx.ai.see({p.get('prompt', '')!r}, window_title={p.get('window_title', '')!r})"]
+
+    if t == "ai_agent":
+        var_name = p.get("save_to") or "agent_result"
+        extras = []
+        if p.get("success_criteria"):
+            extras.append(f"success_criteria={p['success_criteria']!r}")
+        if p.get("scope") and p.get("scope") != "auto":
+            extras.append(f"scope={p['scope']!r}")
+        if int(p.get("max_steps", 12) or 12) != 12:
+            extras.append(f"max_steps={int(p['max_steps'])}")
+        if p.get("allow_human_fallback", True) is False:
+            extras.append("allow_human_fallback=False")
+        extra_str = (", " + ", ".join(extras)) if extras else ""
+        return [f"ctx.vars[{var_name!r}] = ctx.ai.agent({p.get('goal', '')!r}{extra_str})"]
 
     return [f"ctx.log('执行步骤 {s.name}: ' + {json.dumps(p, ensure_ascii=False)!r})"]
 
@@ -562,7 +600,8 @@ def steps_to_python(steps: list[WorkflowStep], indent: int = 0, *, _numbers: dic
             if lmode == "data_pool":
                 item_var = str(p.get("item_var") or "row").strip() or "row"
                 pool_name = str(p.get("pool_name") or "").strip()
-                lines.append(f"{pad}for {item_var} in ctx.iter_pool({pool_name!r}, max_items={max_items_v}):")
+                view_arg = f", view_id={p['view_id']!r}" if p.get("view_id") else ""
+                lines.append(f"{pad}for {item_var} in ctx.iter_pool({pool_name!r}, max_items={max_items_v}{view_arg}):")
                 lines.append(f"{pad}    ctx.vars[{item_var!r}] = {item_var}")
             elif lmode == "text_lines":
                 item_var = str(p.get("item_var") or "kw").strip() or "kw"
@@ -942,8 +981,10 @@ def _parse_ctx_call(call: ast.Call, save_to: Optional[str] = None) -> Optional[t
     if chain == ["ctx", "web", "extract"]:
         sel = str(_arg_val(pos, kw, 0, "selector", "") or "")
         et = str(_arg_val(pos, kw, 1, "extract_type", "inner_text") or "inner_text")
+        aname = str(_arg_val(pos, kw, 2, "attr_name", "") or "")
         var = save_to or "web_data"
-        return "web_extract", f"提取网页内容 → {var}", {"selector": sel, "extract_type": et, "save_to": var}
+        extra = {"attr_name": aname} if aname else {}
+        return "web_extract", f"提取网页内容 → {var}", {"selector": sel, "extract_type": et, "save_to": var, **extra}
 
     if chain == ["ctx", "web", "select_option"]:
         sel = str(_arg_val(pos, kw, 0, "selector", "") or "")
@@ -982,12 +1023,40 @@ def _parse_ctx_call(call: ast.Call, save_to: Optional[str] = None) -> Optional[t
     if chain == ["ctx", "pool", "pop"]:
         pname = str(_arg_val(pos, kw, 0, "pool_name", "") or "")
         var = save_to or "pool_item"
-        return "pool_pop", f"数据池取数「{pname}」→ {var}", {"pool_name": pname, "save_to": var, "fresh": _arg_val(pos, kw, 2, "fresh", False) is True}
+        params = {"pool_name": pname, "save_to": var, "fresh": _arg_val(pos, kw, 2, "fresh", False) is True}
+        vid = str(_arg_val(pos, kw, 3, "view_id", "") or "")
+        if vid:
+            params["view_id"] = vid
+        return "pool_pop", f"数据池取数「{pname}」→ {var}", params
 
     if chain == ["ctx", "pool", "push"]:
         pname = str(_arg_val(pos, kw, 0, "pool_name", "") or "")
         val = _arg_val(pos, kw, 1, "item", "")
+        if isinstance(val, dict):
+            return "pool_push", f"追加数据池「{pname}」", {"pool_name": pname, "cells": val, "value": ""}
         return "pool_push", f"追加数据池「{pname}」", {"pool_name": pname, "value": val}
+
+    if chain == ["ctx", "pool", "update"]:
+        pname = str(_arg_val(pos, kw, 0, "pool_name", "") or "")
+        cells = _arg_val(pos, kw, 1, "cells", {})
+        rid = str(_arg_val(pos, kw, 2, "row_id", "") or "")
+        st = str(_arg_val(pos, kw, 3, "status", "") or "")
+        return "pool_update", f"更新数据行「{pname or '当前行'}」", {
+            "pool_name": pname,
+            "cells": cells if isinstance(cells, dict) else {},
+            "row_id": rid,
+            "status": st,
+        }
+
+    if chain == ["ctx", "pool", "find"]:
+        pname = str(_arg_val(pos, kw, 0, "pool_name", "") or "")
+        fkey = str(_arg_val(pos, kw, 1, "field_key", "") or "")
+        val = _arg_val(pos, kw, 2, "value", "")
+        op_val = str(_arg_val(pos, kw, 3, "op", "eq") or "eq")
+        var = save_to or "found_row"
+        return "pool_find", f"查询数据表「{pname}」→ {var}", {
+            "pool_name": pname, "field_key": fkey, "value": val, "op": op_val, "save_to": var,
+        }
 
     if chain == ["ctx", "http", "request"]:
         method = str(_arg_val(pos, kw, 0, "method", "GET") or "GET").upper()
@@ -1018,6 +1087,24 @@ def _parse_ctx_call(call: ast.Call, save_to: Optional[str] = None) -> Optional[t
         win = str(_arg_val(pos, kw, 1, "window_title", "") or "")
         var = save_to or "ai_pos"
         return "ai_vision", f"AI 视觉定位 → {var}", {"prompt": prompt, "window_title": win, "save_to": var}
+
+    if chain == ["ctx", "ai", "agent"]:
+        goal = str(_arg_val(pos, kw, 0, "goal", "") or "")
+        criteria = str(_arg_val(pos, kw, 1, "success_criteria", "") or "")
+        scope = str(_arg_val(pos, kw, 2, "scope", "auto") or "auto")
+        max_steps = int(_arg_val(pos, kw, 3, "max_steps", 12) or 12)
+        allow_human = bool(_arg_val(pos, kw, 4, "allow_human_fallback", True))
+        var = save_to or "agent_result"
+        return "ai_agent", f"AI 自主完成：{goal[:18]}", {
+            "goal": goal,
+            "success_criteria": criteria,
+            "scope": scope,
+            "max_steps": max(1, min(30, max_steps)),
+            "stagnation_limit": 3,
+            "allow_human_fallback": allow_human,
+            "fail_if_unsuccessful": True,
+            "save_to": var,
+        }
 
     if chain == ["ctx", "wait_ready"]:
         if pos or len(kw) != len(call.keywords) or not all(ok for ok, _ in kw.values()):
@@ -1518,7 +1605,10 @@ def _parse_block(
                     pos_p, kw_p = _extract_call_args(stmt.iter)
                     pname = str(_arg_val(pos_p, kw_p, 0, "pool_name", "") or "")
                     m_cap = int(_arg_val(pos_p, kw_p, 1, "max_items", 50) or 50)
+                    vid = str(_arg_val(pos_p, kw_p, 2, "view_id", "") or "")
                     loop_params = {"loop_mode": "data_pool", "pool_name": pname, "item_var": loop_var, "max_items": m_cap}
+                    if vid:
+                        loop_params["view_id"] = vid
                     loop_default_name = f"遍历数据池「{pname[:14]}」"
                 elif iter_chain == ["ctx", "iter_lines"]:
                     pos_l2, kw_l2 = _extract_call_args(stmt.iter)

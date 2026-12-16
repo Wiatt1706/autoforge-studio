@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowUp, ArrowUpRight, Loader2, Plus, Square, Settings2, ListFilter, Globe, Timer } from 'lucide-react'
-import { api, type WorkflowPlan } from '../../api/client'
+import { ArrowUp, ArrowUpRight, Loader2, Plus, Square, Settings2, ListFilter, Globe, Timer, Sparkles, Database, Clock3 } from 'lucide-react'
+import { api, type ArchitectResult } from '../../api/client'
 import type { Workflow, WorkflowStep } from '../../types'
 import { t } from '../../locale'
 
@@ -14,10 +14,11 @@ type Props = {
 }
 type Turn = { user: string; assistant: string }
 const labels: Record<string,string> = {
-  web_goto:'Open page', web_click:'Click element', web_input:'Fill field', web_wait:'Wait for element',
+  web_connect:'Connect browser', web_goto:'Open page', web_click:'Click element', web_input:'Fill field', web_wait:'Wait for element',
   web_extract:'Read text', window_activate:'Focus window', uia_click:'Click control', uia_set_text:'Set text',
   uia_get_text:'Read control', text_input:'Type', log_message:'Log', set_var:'Set variable',
-  wait:'Wait', loop:'Repeat', condition_if:'If',
+  wait:'Wait', loop:'Loop', loop_list:'Loop list', condition_if:'If', ai_ask:'AI ask', ai_vision:'AI vision', ai_agent:'AI agent',
+  pool_pop:'Pool pop', pool_push:'Pool push', pool_update:'Pool update', pool_find:'Pool find', human_approval:'Human assist',
 }
 
 function Preview({ steps }: { steps: WorkflowStep[] }) {
@@ -36,7 +37,7 @@ function Preview({ steps }: { steps: WorkflowStep[] }) {
 export function HomeAssistant({ children, workflows, refresh, open, run, configure }: Props) {
   const [input, setInput] = useState('')
   const [turns, setTurns] = useState<Turn[]>([])
-  const [plan, setPlan] = useState<WorkflowPlan>()
+  const [architectRes, setArchitectRes] = useState<ArchitectResult>()
   const [matches, setMatches] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const [pending, setPending] = useState('')
@@ -45,11 +46,11 @@ export function HomeAssistant({ children, workflows, refresh, open, run, configu
   const composer = useRef<HTMLTextAreaElement>(null)
   const log = useRef<HTMLDivElement>(null)
   const request = useRef<AbortController>()
-  const started = !!(turns.length || pending || error)
+  const started = !!(turns.length || pending || error || architectRes)
   useEffect(() => () => request.current?.abort(), [])
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight
-  }, [turns, busy, error])
+  }, [turns, busy, error, architectRes])
   useEffect(() => {
     const box = composer.current
     if (box) {
@@ -60,7 +61,7 @@ export function HomeAssistant({ children, workflows, refresh, open, run, configu
 
   function reset() {
     setTurns([])
-    setPlan(undefined)
+    setArchitectRes(undefined)
     setMatches([])
     setInput('')
     setError('')
@@ -80,23 +81,24 @@ export function HomeAssistant({ children, workflows, refresh, open, run, configu
     const controller = new AbortController()
     request.current = controller
     try {
-      const result = await api.planHome(text, plan?.draft, controller.signal,
-        turns.slice(-4).map(({user,assistant}) => ({user:user.slice(0,500), assistant:assistant.slice(0,500)})))
+      const history = turns.slice(-4).map(({ user, assistant }) => ({ user: user.slice(0, 500), assistant: assistant.slice(0, 500) }))
+      const res = await api.architectWorkspace(text, history, controller.signal, true, { home: true })
       if (controller.signal.aborted) { setInput(text); return }
       setMatches([])
-      if ('reply' in result) append(text, result.reply)
-      else if ('question' in result) append(text, result.question)
-      else if ('run_name' in result) {
-        const term = result.run_name.toLowerCase()
+      if (typeof res.run_name === 'string') {
+        const term = res.run_name.toLowerCase()
         const exact = workflows.filter(w => w.name.toLowerCase() === term)
         const found = exact.length ? exact : workflows.filter(w => w.name.toLowerCase().includes(term))
         setMatches(found.map(w => w.id))
+        setArchitectRes(undefined)
         append(text, found.length ? t('选择要打开或运行的流程。','Choose a workflow to open or run.') :
           t('没有匹配的流程，试试「运行流程」。','No matches. Try “List workflows”.'))
-      } else {
-        setPlan({...result, name:plan?.name || result.name})
-        append(text, plan ? t('已更新步骤，可以继续调整。','I updated the steps. Review them or ask for another change.') :
-          t('流程草稿已生成。你可以继续修改，或保存到编辑器。','Here’s a draft. Refine it here or save it to the editor.'))
+        return
+      }
+      setArchitectRes(res)
+      append(text, res.reply)
+      if (res.artifacts.created_tables.length || res.artifacts.created_workflows.length || res.artifacts.created_schedules.length) {
+        await refresh()
       }
     } catch (e: any) {
       setInput(text)
@@ -110,17 +112,35 @@ export function HomeAssistant({ children, workflows, refresh, open, run, configu
     }
   }
 
-  async function save() {
-    if (!plan || busy || !plan.name.trim()) return
+  async function saveArchitectResult() {
+    const wf = architectRes?.workflow
+    if (!wf || busy || !wf.name.trim()) return
     setBusy(true)
     setError('')
     try {
-      const w = await api.createWorkflow({ name: plan.name.trim(), steps: plan.steps, mode: 'steps' })
-      setPlan(undefined)
-      setMatches([w.id])
-      append(t('保存并编辑','Save and edit'), t('流程已保存。','Workflow saved.'))
+      const created = await api.createWorkflow({
+        name: wf.name.trim(),
+        description: wf.description || '',
+        steps: wf.steps,
+        script_code: wf.script_code,
+        mode: 'steps',
+      })
+      for (const sch of architectRes?.artifacts.planned_schedules || []) {
+        await api.createSchedule({
+          workflow_id: created.id,
+          name: sch.name,
+          trigger_type: sch.trigger_type,
+          cron_expr: sch.cron_expr || undefined,
+          interval_seconds: sch.interval_seconds || undefined,
+          run_at: sch.run_at || undefined,
+          enabled: !!sch.enabled,
+        })
+      }
+      setArchitectRes(undefined)
+      setMatches([created.id])
+      append(t('保存方案并进入编辑器', 'Save workflow and open editor'), t('流程与关联配置已保存。', 'Workflow and schedules saved.'))
       await refresh()
-      open(w.id)
+      open(created.id)
     } catch (e: any) { setError(e.message) }
     finally { setBusy(false) }
   }
@@ -147,12 +167,53 @@ export function HomeAssistant({ children, workflows, refresh, open, run, configu
       {turns.map(({user,assistant},i) => <div key={i}>
         <p className="bubble">{user}</p><div className="reply"><img src="./icon.svg" alt="Runfold"/><p>{assistant}</p></div>
       </div>)}
-      {plan && <div className="plan glass">
-        <small>{plan.source === 'ai' ? t('AI 草稿','AI draft') : t('本地草稿','Local draft')}</small>
-        <input aria-label={t('流程名称','Workflow name')} maxLength={48} value={plan.name} onChange={e => setPlan({...plan, name:e.target.value})}/>
-        <Preview steps={plan.steps} />
-        <button className="primary" disabled={busy || !plan.name.trim()} onClick={save}>{t('保存并进入编辑器','Save and open editor')}<ArrowUpRight/></button>
-      </div>}
+      {architectRes && (architectRes.workflow || architectRes.artifacts.created_tables.length > 0 || architectRes.artifacts.created_workflows.length > 0 || architectRes.artifacts.planned_schedules.length > 0) && (
+        <div className="plan glass">
+          <small>{architectRes.source === 'local' ? t('本地快速方案', 'Local plan') : t('AI 助手方案', 'AI plan')}</small>
+          {architectRes.artifacts.created_tables.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 text-xs">
+              {architectRes.artifacts.created_tables.map(tb => (
+                <span key={tb.id} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200">
+                  <Database size={12} />已建多维表：{tb.name} ({tb.row_count}行)
+                </span>
+              ))}
+            </div>
+          )}
+          {architectRes.artifacts.created_workflows.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 text-xs">
+              {architectRes.artifacts.created_workflows.map(sw => (
+                <button key={sw.id} type="button" onClick={() => open(sw.id)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-50 text-violet-700 border border-violet-200 hover:bg-violet-100">
+                  <Sparkles size={12} />子流程：{sw.name} ({sw.step_count}步)
+                </button>
+              ))}
+            </div>
+          )}
+          {architectRes.artifacts.planned_schedules.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 text-xs">
+              {architectRes.artifacts.planned_schedules.map((sch, idx) => (
+                <span key={idx} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200">
+                  <Clock3 size={12} />定时规则：{sch.name} ({sch.cron_expr || `${sch.interval_seconds}s`})
+                </span>
+              ))}
+            </div>
+          )}
+          {architectRes.workflow && (
+            <>
+              <input
+                aria-label={t('流程名称','Workflow name')}
+                maxLength={48}
+                value={architectRes.workflow.name}
+                onChange={e => setArchitectRes({ ...architectRes, workflow: { ...architectRes.workflow!, name: e.target.value } })}
+              />
+              <Preview steps={architectRes.workflow.steps} />
+              <button className="primary" disabled={busy || !architectRes.workflow.name.trim()} onClick={saveArchitectResult}>
+                {t('保存并进入编辑器','Save and open editor')}<ArrowUpRight/>
+              </button>
+            </>
+          )}
+        </div>
+      )}
       {workflows.filter(w => matches.includes(w.id)).map(w => <div key={w.id} className="match glass">
         <button onClick={() => open(w.id)}>{w.name}<ArrowUpRight/></button>
         <button className="primary" disabled={busy} onClick={() => launch(w)}>{t('确认运行','Confirm run')}</button>
@@ -163,7 +224,7 @@ export function HomeAssistant({ children, workflows, refresh, open, run, configu
     </div>}
     <div className="composer glass">
       <textarea ref={composer} aria-label={t('描述流程','Describe a task')} rows={1} value={input} disabled={busy} maxLength={1600}
-        placeholder={plan?.draft.some(row => Array.isArray(row) && row[0] === 'wait') ? t('调整步骤，例如把等待改成 3 秒','Try “Change the wait to 3 seconds”') : t('描述要做的事，或查找已有流程…','Describe a task or find an existing workflow…')}
+        placeholder={t('直接描述要自动化的事情（可同时建多维表、子流程与定时任务），或查找已有流程…','Describe any automation task, tables, or schedules, or search existing workflows…')}
         onChange={e => setInput(e.target.value)} onKeyDown={e => {
           if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send() }
         }}/>
@@ -177,6 +238,7 @@ export function HomeAssistant({ children, workflows, refresh, open, run, configu
       <div className="examples">
         <button onClick={() => send(t('打开 https://example.com 并记录第一个标题','Open https://example.com and log the first heading'))}><Globe/>{t('提取网页标题','Extract a heading')}</button>
         <button onClick={() => send(t('等待 2 秒，然后输出日志：完成','Wait 2 seconds, then log: Done'))}><Timer/>{t('等待并记录结果','Wait and log')}</button>
+        <button onClick={() => send(t('帮我建一个二手车车型和话术的多维表，并生成每天9点自动在抖音搜今日用户发私信的工作流','Create a used-car table and daily workflow'))}><Sparkles/>{t('二手车抖音搜客+建表+定时','Used-car Douyin demo')}</button>
         <button onClick={() => send(t('运行流程','List workflows'))}><ListFilter/>{t('查找流程','Find a workflow')}</button>
       </div>
       {children}

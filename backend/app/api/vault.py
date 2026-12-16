@@ -133,6 +133,24 @@ def test_ai_connection():
     try:
         bridge = AIBridge()
         reply = bridge.ask("请仅回复：OK", timeout_sec=20.0)
-        return {"ok": True, "reply": str(reply)[:120]}
+        supports_tools = False
+        try:
+            probe = bridge.chat_with_tools(
+                [{"role": "user", "content": "请调用 ping_tool 工具"}],
+                tools=[{
+                    "type": "function",
+                    "function": {
+                        "name": "ping_tool",
+                        "description": "Connectivity probe",
+                        "parameters": {"type": "object", "properties": {}},
+                    },
+                }],
+                timeout_sec=15.0,
+                max_tokens=120,
+            )
+            supports_tools = bool(probe.get("tool_calls"))
+        except Exception:
+            supports_tools = False
+        return {"ok": True, "reply": str(reply)[:120], "supports_tools": supports_tools}
     except Exception as e:
         return {"ok": False, "error": str(e)}

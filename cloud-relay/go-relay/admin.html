@@ -9,7 +9,7 @@
     * { box-sizing:border-box; }
     body { margin:0; font:14px/1.55 "Segoe UI",system-ui,"Microsoft YaHei",sans-serif; background:var(--bg); color:var(--ink); }
     button,input,select { font:inherit; }
-    .wrap { max-width:1160px; margin:0 auto; padding:20px 16px 48px; }
+    .wrap { max-width:1200px; margin:0 auto; padding:20px 16px 48px; }
     .top { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; margin-bottom:18px; }
     .brand { display:flex; align-items:center; gap:10px; font-size:20px; font-weight:700; letter-spacing:-.02em; }
     .badge { font-size:11px; padding:2px 8px; border-radius:99px; background:#e7eeff; color:var(--brand); font-weight:600; }
@@ -52,9 +52,11 @@
     .tag.bad { background:#fee2e2; color:#b91c1c; }
     .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px; background:#cbd5e1; }
     .dot.on { background:var(--ok); box-shadow:0 0 0 3px #dcfce7; }
-    .login-box { max-width:420px; margin:90px auto; }
+    .login-box { max-width:440px; margin:90px auto; }
     .toast { position:fixed; right:18px; bottom:18px; background:#0f172a; color:#fff; padding:10px 16px; border-radius:12px; font-size:13px; box-shadow:0 10px 30px rgba(0,0,0,.22); z-index:99; display:none; }
     .table-wrap { overflow-x:auto; }
+    .note-btn { cursor:pointer; border-bottom:1px dashed #94a3b8; }
+    .note-btn:hover { color:var(--brand); border-color:var(--brand); }
     @media(max-width:860px) {
       .kpis { grid-template-columns:repeat(2,1fr); }
       .form-grid { grid-template-columns:repeat(2,1fr); }
@@ -64,10 +66,10 @@
 <body>
 <div class="wrap">
   <div id="loginView" class="card login-box" style="display:none">
-    <div class="brand" style="margin-bottom:8px">Runfold 运营后台 <span class="badge">Admin</span></div>
-    <p style="color:var(--soft);margin:0 0 16px">输入服务器的管理员密钥（<code>RUNFOLD_ADMIN_SECRET</code> 或 <code>AUTOFORGE_RELAY_SECRET</code>）即可管理卡密与在线设备。</p>
+    <div class="brand" style="margin-bottom:8px">Runfold 运营后台 <span class="badge">安全隔离版</span></div>
+    <p style="color:var(--soft);margin:0 0 16px">请输入服务器专属管理员密钥 <code>RUNFOLD_ADMIN_SECRET</code>（与客户端中继密钥物理隔离，连续输错 6 次将锁定 IP 15 分钟）。</p>
     <div class="field" style="margin-bottom:12px">
-      <label>管理员密钥</label>
+      <label>专属管理员密钥 (RUNFOLD_ADMIN_SECRET)</label>
       <input id="adminKeyInput" type="password" placeholder="粘贴管理员密钥后回车" autocomplete="current-password">
     </div>
     <button class="btn primary" style="width:100%" onclick="login()">进入管理后台</button>
@@ -78,6 +80,7 @@
     <div class="top">
       <div class="brand">Runfold 云加速与卡密运营后台 <span class="badge" id="verBadge">v2.2</span></div>
       <div class="row">
+        <button class="btn" onclick="downloadBackup()">⬇ 下载全量备份 JSON</button>
         <button class="btn" onclick="refreshAll()">刷新数据</button>
         <button class="btn danger" onclick="logout()">退出登录</button>
       </div>
@@ -85,20 +88,20 @@
 
     <div class="kpis">
       <div class="kpi"><small>在线电脑 / 活跃流</small><strong id="kOnline">-</strong><span id="kMonth">-</span></div>
-      <div class="kpi"><small>本月累计中继流量</small><strong id="kTraffic">-</strong><span id="kEstCost">-</span></div>
-      <div class="kpi"><small>生效会员 / 库存未用卡</small><strong id="kActive">-</strong><span id="kUnused">-</span></div>
+      <div class="kpi"><small>本月总转发流量（中继 + TURN）</small><strong id="kTraffic">-</strong><span id="kEstCost">-</span></div>
+      <div class="kpi"><small>生效会员 / 库存未售卡</small><strong id="kActive">-</strong><span id="kUnused">-</span></div>
       <div class="kpi"><small>累计发卡 / 已作废</small><strong id="kTotal">-</strong><span id="kRevoked">-</span></div>
     </div>
 
     <div class="tabs">
       <button id="tabLic" class="active" onclick="switchTab('lic')">卡密管理与闲鱼发卡</button>
-      <button id="tabDev" onclick="switchTab('dev')">在线设备与流量监控</button>
+      <button id="tabDev" onclick="switchTab('dev')">在线设备与防刷管控</button>
     </div>
 
     <div id="panelLic">
       <div class="card">
         <div class="row" style="justify-content:space-between;margin-bottom:10px">
-          <strong>批量生成卡密（首次激活才开始计天，可直接导入闲鱼自动发货）</strong>
+          <strong>批量生成卡密（首次激活才开始计天，可直接导入闲鱼 / 海外自动发货库存）</strong>
         </div>
         <div class="presets">
           <button class="preset" onclick="applyPreset(20,'pro',7,1,'闲鱼7天体验卡')">⚡ 闲鱼 7天体验卡 (1机)</button>
@@ -108,16 +111,16 @@
         </div>
         <div class="form-grid">
           <div class="field"><label>生成数量</label><input id="gCount" type="number" min="1" max="200" value="10"></div>
-          <div class="field"><label>会员档位</label><select id="gTier"><option value="pro">Pro (20GB/月)</option><option value="ultra">Ultra (80GB/月)</option></select></div>
+          <div class="field"><label>会员档位</label><select id="gTier"><option value="pro">Pro (20GB + TURN)</option><option value="ultra">Ultra (80GB + TURN)</option></select></div>
           <div class="field"><label>有效天数</label><input id="gDays" type="number" min="1" max="3650" value="30"></div>
           <div class="field"><label>最大绑定电脑数</label><input id="gMaxDev" type="number" min="1" max="50" value="3"></div>
-          <div class="field"><label>渠道备注</label><input id="gNote" type="text" value="闲鱼Pro月卡" placeholder="如：闲鱼/官网/出海"></div>
+          <div class="field"><label>备注 / 渠道</label><input id="gNote" type="text" value="闲鱼Pro月卡" placeholder="如：闲鱼/官网/出海"></div>
           <div class="field"><button class="btn primary" style="width:100%" onclick="generateKeys()">立即生成</button></div>
         </div>
         <div id="genResult" style="display:none">
           <div class="row" style="justify-content:space-between;margin-top:12px">
             <strong style="color:var(--ok)" id="genSummary">生成成功</strong>
-            <button class="btn sm primary" onclick="copyGenerated()">一键复制全部卡密（每行 1 个）</button>
+            <button class="btn sm primary" onclick="copyGenerated()">一键复制本批新卡密（每行 1 个）</button>
           </div>
           <div id="genCodes" class="output"></div>
         </div>
@@ -128,19 +131,25 @@
           <div class="row">
             <select id="fStatus" onchange="renderLicenses()">
               <option value="all">全部状态</option>
-              <option value="unused">库存未使用</option>
+              <option value="unused">库存未激活（可售）</option>
               <option value="active">生效中</option>
               <option value="expired">已过期</option>
               <option value="revoked">已作废</option>
             </select>
-            <input id="fSearch" type="search" placeholder="搜索卡密 / 备注 / 设备ID" oninput="renderLicenses()" style="min-width:220px">
+            <select id="fBatch" onchange="renderLicenses()">
+              <option value="all">全部批次</option>
+            </select>
+            <input id="fSearch" type="search" placeholder="搜卡密 / 买家昵称备注 / 设备ID" oninput="renderLicenses()" style="min-width:230px">
           </div>
-          <button class="btn sm" onclick="copyUnusedStock()">复制当前筛选卡密</button>
+          <div class="row">
+            <button class="btn sm primary" onclick="copyOnlyUnusedStock()">仅复制未售库存（防发重卡）</button>
+            <button class="btn sm" onclick="exportUnusedTxt()">导出未售 TXT</button>
+          </div>
         </div>
         <div class="table-wrap">
           <table>
             <thead>
-              <tr><th>卡密</th><th>档位 / 时长</th><th>状态</th><th>已绑设备</th><th>备注</th><th>操作</th></tr>
+              <tr><th>卡密 / 批次</th><th>档位 / 时长</th><th>状态</th><th>已绑设备</th><th>备注（点击可记买家名）</th><th>操作</th></tr>
             </thead>
             <tbody id="licBody"></tbody>
           </table>
@@ -151,13 +160,13 @@
     <div id="panelDev" style="display:none">
       <div class="card">
         <div class="row" style="justify-content:space-between;margin-bottom:12px">
-          <strong>在线与本月有流量记录的电脑</strong>
-          <small style="color:var(--soft)">免费版 P2P 直连永久不限流；中继超 1 GB 自动进省流保底不断网</small>
+          <strong>设备防伪绑定与精准流量监控（数据每 30 秒自动落盘，重启不丢）</strong>
+          <small style="color:var(--soft)">免费版走 P2P 直连 + 100% 精准计量二进制流（1GB 保底）；Pro/Ultra 独占解锁广州 200M TURN</small>
         </div>
         <div class="table-wrap">
           <table>
             <thead>
-              <tr><th>状态 / 设备</th><th>当前档位</th><th>本月已用中继流量</th><th>额度状态</th><th>会话 / 活跃流</th></tr>
+              <tr><th>状态 / 设备 / 最近IP</th><th>当前档位</th><th>本月中继 / TURN 流量</th><th>通道状态</th><th>操作</th></tr>
             </thead>
             <tbody id="devBody"></tbody>
           </table>
@@ -179,7 +188,7 @@ function toast(msg) {
   el.textContent = msg;
   el.style.display = 'block';
   clearTimeout(window._tt);
-  window._tt = setTimeout(() => { el.style.display = 'none'; }, 2400);
+  window._tt = setTimeout(() => { el.style.display = 'none'; }, 2500);
 }
 
 function fmtBytes(n) {
@@ -192,8 +201,11 @@ function fmtBytes(n) {
 
 function fmtDate(ts) {
   if (!ts) return '-';
-  const d = new Date(ts * 1000);
-  return d.toISOString().slice(0, 10);
+  return new Date(ts * 1000).toISOString().slice(0, 10);
+}
+
+function esc(s) {
+  return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
 
 async function api(path, opts = {}) {
@@ -255,16 +267,27 @@ async function refreshAll() {
   document.getElementById('kOnline').textContent = `${metrics.online_devices || 0} 台 / ${metrics.active_streams || 0} 流`;
   document.getElementById('kMonth').textContent = `统计周期 ${metrics.month || '-'}`;
   const totalBytes = Number(metrics.relay_bytes_total || 0);
+  const turnBytes = Number(metrics.turn_bytes_total || 0);
+  const wsBytes = Math.max(0, totalBytes - turnBytes);
   document.getElementById('kTraffic').textContent = fmtBytes(totalBytes);
-  document.getElementById('kEstCost').textContent = `参考出网成本 ≈ ¥${(totalBytes / 1073741824 * 0.45).toFixed(2)}`;
+  document.getElementById('kEstCost').textContent = `中继 ${fmtBytes(wsBytes)} · 广州TURN ${fmtBytes(turnBytes)}`;
   const sum = licRes.summary || {};
   document.getElementById('kActive').textContent = `${sum.active || 0} / ${sum.unused || 0}`;
-  document.getElementById('kUnused').textContent = `生效中 ${sum.active || 0} · 待发库存 ${sum.unused || 0}`;
+  document.getElementById('kUnused').textContent = `生效中 ${sum.active || 0} · 未售库存 ${sum.unused || 0}`;
   document.getElementById('kTotal').textContent = `${sum.total || 0} / ${sum.revoked || 0}`;
   document.getElementById('kRevoked').textContent = `已作废 ${sum.revoked || 0} 张`;
   allLicenses = licRes.licenses || [];
+  updateBatchFilter();
   renderLicenses();
   renderDevices(devRes.devices || []);
+}
+
+function updateBatchFilter() {
+  const sel = document.getElementById('fBatch');
+  const prev = sel.value;
+  const batches = Array.from(new Set(allLicenses.map(r => r.batch).filter(Boolean)));
+  sel.innerHTML = '<option value="all">全部批次</option>' + batches.map(b => `<option value="${esc(b)}">批次 ${esc(b)}</option>`).join('');
+  if (batches.includes(prev)) sel.value = prev;
 }
 
 function licStatus(r) {
@@ -276,11 +299,13 @@ function licStatus(r) {
 
 function filteredLicenses() {
   const st = document.getElementById('fStatus').value;
+  const bt = document.getElementById('fBatch').value;
   const q = document.getElementById('fSearch').value.trim().toLowerCase();
   return allLicenses.filter(r => {
     if (st !== 'all' && licStatus(r) !== st) return false;
+    if (bt !== 'all' && (r.batch || '') !== bt) return false;
     if (!q) return true;
-    const hay = [r.code, r.note || '', ...(r.devices || [])].join(' ').toLowerCase();
+    const hay = [r.code, r.note || '', r.batch || '', ...(r.devices || [])].join(' ').toLowerCase();
     return hay.includes(q);
   });
 }
@@ -302,19 +327,21 @@ function renderLicenses() {
       ? `<span class="tag bad">已作废</span>`
       : `<span class="tag free">已过期 · ${fmtDate(r.expires_at)}</span>`;
     const devs = (r.devices || []).length
-      ? `${r.devices.length}/${r.max_devices} · <span style="color:var(--soft)">${r.devices.join(', ')}</span>`
+      ? `${r.devices.length}/${r.max_devices} · <span style="color:var(--soft)">${esc(r.devices.join(', '))}</span>`
       : `0/${r.max_devices}`;
+    const batchTxt = r.batch ? `<br><small style="color:var(--soft)">批次 ${esc(r.batch)}</small>` : '';
+    const safeNote = esc(r.note || '点击添加买家备注');
     return `<tr>
-      <td class="code">${r.code}</td>
-      <td><span class="tag ${r.tier === 'ultra' ? 'ultra' : 'pro'}">${(r.tier || 'pro').toUpperCase()}</span> ${r.days}天</td>
+      <td><span class="code">${esc(r.code)}</span>${batchTxt}</td>
+      <td><span class="tag ${r.tier === 'ultra' ? 'ultra' : 'pro'}">${esc((r.tier || 'pro').toUpperCase())}</span> ${r.days}天</td>
       <td>${stTag}</td>
       <td>${devs}</td>
-      <td>${(r.note || '-').replace(/</g,'&lt;')}</td>
+      <td><span class="note-btn" data-code="${esc(r.code)}" data-note="${esc(r.note || '')}" onclick="editNote(this)">${safeNote}</span></td>
       <td><div class="row" style="gap:6px">
-        <button class="btn sm" onclick="copyText('${r.code}')">复制</button>
-        <button class="btn sm" onclick="extendKey('${r.code}')">+天数</button>
-        ${(r.devices||[]).length ? `<button class="btn sm" onclick="unbindKey('${r.code}')">解绑换机</button>` : ''}
-        ${!r.revoked ? `<button class="btn sm danger" onclick="revokeKey('${r.code}')">作废</button>` : ''}
+        <button class="btn sm" onclick="copyText('${esc(r.code)}')">复制</button>
+        <button class="btn sm" onclick="extendKey('${esc(r.code)}')">+天数</button>
+        ${(r.devices||[]).length ? `<button class="btn sm" onclick="unbindKey('${esc(r.code)}')">解绑换机</button>` : ''}
+        ${!r.revoked ? `<button class="btn sm danger" onclick="revokeKey('${esc(r.code)}')">作废</button>` : ''}
       </div></td>
     </tr>`;
   }).join('');
@@ -333,13 +360,17 @@ function renderDevices(list) {
       : lic.tier === 'pro' ? '<span class="tag pro">PRO</span>'
       : '<span class="tag free">FREE</span>';
     const limitTxt = q.limit_bytes > 0 ? `${fmtBytes(q.used_bytes)} / ${fmtBytes(q.limit_bytes)}` : `${fmtBytes(q.used_bytes)} / 不限`;
-    const floorTag = q.floor ? '<span class="tag unused">省流保底中</span>' : '<span class="tag ok">高速通道</span>';
+    const subTxt = `<br><small style="color:var(--soft)">中继 ${fmtBytes(d.relay_bytes||0)} · TURN ${fmtBytes(d.turn_bytes||0)}</small>`;
+    const floorTag = d.banned ? '<span class="tag bad">已封禁</span>'
+      : q.floor ? '<span class="tag unused">省流保底中</span>'
+      : '<span class="tag ok">正常可用</span>';
+    const ipTxt = d.last_ip ? ` · IP ${esc(d.last_ip)}` : '';
     return `<tr>
-      <td><span class="dot ${d.online ? 'on' : ''}"></span><strong>${(d.device_name || d.device_id).replace(/</g,'&lt;')}</strong><br><small style="color:var(--soft)">${d.device_id}</small></td>
+      <td><span class="dot ${d.online ? 'on' : ''}"></span><strong>${esc(d.device_name || d.device_id)}</strong><br><small style="color:var(--soft)">${esc(d.device_id)}${ipTxt}</small></td>
       <td>${tierTag}${lic.active && lic.days_left < 9000 ? ` <small style="color:var(--soft)">剩 ${lic.days_left} 天</small>` : ''}</td>
-      <td>${limitTxt}</td>
-      <td>${floorTag}</td>
-      <td>${d.stream_sessions || 0} 次 / 活跃 ${d.active_streams || 0}</td>
+      <td>${limitTxt}${subTxt}</td>
+      <td>${floorTag} <small style="color:var(--soft)">(${d.stream_sessions || 0}次)</small></td>
+      <td><button class="btn sm ${d.banned ? '' : 'danger'}" onclick="toggleBan('${esc(d.device_id)}', ${!d.banned})">${d.banned ? '解除封禁' : '封禁设备'}</button></td>
     </tr>`;
   }).join('');
 }
@@ -355,7 +386,7 @@ async function generateKeys() {
     };
     const res = await api('/api/admin/licenses/generate', { method: 'POST', body: JSON.stringify(payload) });
     lastGenerated = res.codes || [];
-    document.getElementById('genSummary').textContent = `已生成 ${lastGenerated.length} 张 ${payload.tier.toUpperCase()} 卡密（${payload.days}天 / ${payload.max_devices}台电脑）`;
+    document.getElementById('genSummary').textContent = `已生成批次 ${res.batch || ''} · 共 ${lastGenerated.length} 张 ${payload.tier.toUpperCase()} 卡密`;
     document.getElementById('genCodes').textContent = lastGenerated.join('\n');
     document.getElementById('genResult').style.display = 'block';
     toast('生成成功，共 ' + lastGenerated.length + ' 张');
@@ -367,14 +398,37 @@ function copyText(txt) {
   navigator.clipboard.writeText(txt).then(() => toast('已复制到剪贴板')).catch(() => toast('复制失败，请手动选中'));
 }
 function copyGenerated() { copyText(lastGenerated.join('\n')); }
-function copyUnusedStock() {
-  const codes = filteredLicenses().map(r => r.code);
-  if (!codes.length) return toast('当前列表为空');
+function copyOnlyUnusedStock() {
+  const codes = filteredLicenses().filter(r => licStatus(r) === 'unused').map(r => r.code);
+  if (!codes.length) return toast('当前筛选下没有未激活的库存卡密');
   copyText(codes.join('\n'));
+  toast(`已复制 ${codes.length} 张未售库存卡密`);
+}
+function exportUnusedTxt() {
+  const codes = filteredLicenses().filter(r => licStatus(r) === 'unused').map(r => r.code);
+  if (!codes.length) return toast('当前筛选下没有未激活的库存卡密');
+  const blob = new Blob([codes.join('\n') + '\n'], { type: 'text/plain;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `runfold-unused-keys-${codes.length}.txt`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+async function editNote(el) {
+  const code = el.dataset.code;
+  const oldVal = el.dataset.note || '';
+  const next = prompt(`修改卡密 ${code} 的备注（如闲鱼买家昵称/订单号）：`, oldVal);
+  if (next === null) return;
+  try {
+    await api('/api/admin/licenses/note', { method: 'POST', body: JSON.stringify({ code, note: next }) });
+    toast('备注已保存');
+    await refreshAll();
+  } catch (e) { toast('保存失败：' + e.message); }
 }
 
 async function extendKey(code) {
-  const raw = prompt(`给卡密 ${code} 增加多少天？（可输入 30 / 365）`, '30');
+  const raw = prompt(`给卡密 ${code} 增加多少天？（如 30 / 365）`, '30');
   if (!raw) return;
   const add_days = Number(raw);
   if (!Number.isInteger(add_days) || add_days < 1 || add_days > 3650) return toast('请输入 1~3650 的整数天数');
@@ -401,6 +455,32 @@ async function revokeKey(code) {
     toast('卡密已作废');
     await refreshAll();
   } catch (e) { toast('操作失败：' + e.message); }
+}
+
+async function toggleBan(device_id, banned) {
+  if (banned && !confirm(`确定封禁设备 ${device_id}？在线连接将立即断开！`)) return;
+  try {
+    await api('/api/admin/devices/ban', { method: 'POST', body: JSON.stringify({ device_id, banned }) });
+    toast(banned ? '设备已封禁' : '已解除封禁');
+    await refreshAll();
+  } catch (e) { toast('操作失败：' + e.message); }
+}
+
+async function downloadBackup() {
+  try {
+    const res = await fetch('/api/admin/backup', { headers: { 'X-Runfold-Admin-Key': adminKey } });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || ('HTTP ' + res.status));
+    }
+    const blob = await res.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `runfold-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    toast('全量备份下载成功');
+  } catch (e) { toast('备份失败：' + e.message); }
 }
 
 document.getElementById('adminKeyInput').addEventListener('keydown', e => { if (e.key === 'Enter') login(); });

@@ -90,7 +90,7 @@ class _LoopFrame:
 
     def __init__(self, ctx: ExecutionContext, item_var: str) -> None:
         self.ctx = ctx
-        self.keys = tuple(_LOOP_PUBLISHED_FIXED_KEYS) + (item_var, f"{item_var}_remaining")
+        self.keys = tuple(_LOOP_PUBLISHED_FIXED_KEYS) + (item_var, f"{item_var}_id", f"{item_var}_remaining")
         self.values: dict[str, Any] = {}
         self.snapshot = {k: ctx.vars.get(k, _MISSING) for k in self.keys}
         self.prev_loops = ctx.vars.get("loops", _MISSING)
@@ -170,8 +170,19 @@ def _lookup_path(path: str, variables: dict[str, Any], secrets_map: dict[str, st
         return os.environ.get(clean[4:].strip(), "")
     parts = [pt.strip() for pt in clean.split(".") if pt.strip()]
     cur: Any = variables
+    visited: set[tuple[str, str]] = set()
     for part in parts:
         cur = _maybe_parse_json_container(cur)
+        resolver = getattr(cur, "_resolver", None)
+        pool_id = getattr(cur, "_pool_id", "")
+        row_id = getattr(cur, "_row_id", "")
+        if resolver and pool_id and row_id:
+            found, resolved_val = resolver(pool_id, row_id, part, secrets_map, visited)
+            if found:
+                if getattr(resolved_val, "_row_id", ""):
+                    visited = visited | {(row_id, part)}
+                cur = resolved_val
+                continue
         if isinstance(cur, dict) and part in cur:
             cur = cur[part]
         elif isinstance(cur, list) and part.isdigit() and int(part) < len(cur):

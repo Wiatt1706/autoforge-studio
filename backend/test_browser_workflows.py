@@ -88,3 +88,128 @@ class BrowserFlowTests(unittest.TestCase):
         self.assertIn("HIDDEN_WEB_TARGET", codes([goto, wait, click]))
         branch = WorkflowStep(type="condition_if", children=[goto], else_children=[click])
         self.assertIn("CHECK_WEB_TARGET", codes([branch]))
+
+    def test_resolve_target_prefers_visible_candidate_over_hidden_primary(self):
+        import time as _time
+        w = WebSession(stealth_level="off")
+        hidden_loc = Mock()
+        hidden_loc.count.return_value = 1
+        hidden_loc.evaluate_all.return_value = -1  # all matches hidden
+
+        visible_node = Mock()
+        visible_loc = Mock()
+        visible_loc.count.return_value = 2
+        visible_loc.evaluate_all.return_value = 1
+        visible_loc.nth.return_value = visible_node
+
+        page = Mock()
+        page.frames = []
+        page.main_frame = Mock()
+        page.locator.side_effect = lambda q: hidden_loc if q == "#hidden-btn" else visible_loc
+
+        target, _scope, cnt, used = w._resolve_target(
+            page, ["#hidden-btn", ".visible-btn"], deadline=_time.monotonic() + 0.5
+        )
+        self.assertIs(target, visible_node)
+        self.assertEqual(cnt, 2)
+        self.assertEqual(used, ".visible-btn")
+
+    def test_goto_connection_closed_gives_actionable_diagnosis(self):
+        w = WebSession(stealth_level="off")
+        w._context = Mock()
+        w._page = Mock(url="about:blank")
+        w._page.is_closed.return_value = False
+        w._page.goto.side_effect = RuntimeError("Page.goto: net::ERR_CONNECTION_CLOSED at https://www.douyin.com/")
+        with self.assertRaises(RuntimeError) as ctx:
+            w.goto("https://www.douyin.com/")
+        self.assertIn("网页连接被关闭或重置", str(ctx.exception))
+
+    def test_settle_after_action_waits_on_same_tab_url_or_xhr(self):
+        w = WebSession(stealth_level="off")
+        w._context = Mock(pages=[Mock()])
+        page = Mock()
+        page.url = "https://example.com/search?q=1"
+        with patch.object(w, "wait_for_settled") as settle:
+            w._settle_after_action(page, "https://example.com/", 1, 0, 0, 3000)
+            settle.assert_called_once()
+
+    def test_click_nth_supports_xpath_inner_and_verified_click(self):
+        w = WebSession(stealth_level="off", human_level="off")
+        w._context = Mock(pages=[Mock()])
+        page = Mock(url="https://example.com/list")
+        page.is_closed.return_value = False
+        w._page = page
+
+        inner_node = Mock()
+        inner_loc = Mock()
+        inner_loc.count.return_value = 1
+        inner_loc.evaluate_all.return_value = 0
+        inner_loc.nth.return_value = inner_node
+
+        item_loc = Mock()
+        item_loc.locator.return_value = inner_loc
+        all_loc = Mock()
+        all_loc.nth.return_value = item_loc
+        page.locator.return_value = all_loc
+
+        with patch.object(w, "_click_verified_locator", return_value="click") as cv:
+            res = w.click_nth(".card", 0, inner="//button[1]")
+            item_loc.locator.assert_called_once_with("xpath=//button[1]")
+            cv.assert_called_once()
+            self.assertTrue(res["inner"])
+
+    def test_extract_within_current_card_uses_parent_uid(self):
+        w = WebSession(stealth_level="off", human_level="off")
+        page = Mock(url="https://cn.bing.com/search?q=test")
+        page.is_closed.return_value = False
+        page.frames = []
+        page.main_frame = Mock()
+        w._page = page
+
+        uid_card = Mock()
+        uid_card.count.return_value = 1
+        uid_card.first = uid_card
+        child_loc = Mock()
+        child_loc.count.return_value = 1
+        child_loc.evaluate_all.return_value = 0
+        child_node = Mock()
+        child_node.inner_text.return_value = "结果标题"
+        child_loc.nth.return_value = child_node
+        uid_card.locator.return_value = child_loc
+        page.locator.return_value = uid_card
+
+        val = w.extract("h2 a", parent_selector="li.b_algo", parent_index=2, parent_uid="af1_2")
+        page.locator.assert_called_with('[data-af-uid="af1_2"]')
+        uid_card.locator.assert_called_with("h2 a")
+        self.assertEqual(val, "结果标题")
+
+    def test_all_blueprints_are_valid_diagnostic_ready_and_compilable(self):
+        import ast
+        from app.api.blueprints import STANDARD_BLUEPRINTS, install_all_blueprints
+
+        installed = install_all_blueprints()
+        self.assertGreaterEqual(installed["count"], len(STANDARD_BLUEPRINTS))
+        for item in installed["installed"]:
+            wf_dict = item["workflow"]
+            wf = WorkflowCreate(
+                name=wf_dict["name"],
+                description=wf_dict["description"],
+                category=wf_dict["category"],
+                tags=wf_dict["tags"],
+                mode=wf_dict["mode"],
+                steps=[WorkflowStep(**s) for s in wf_dict["steps"]],
+                script_code=wf_dict["script_code"],
+                variables=wf_dict["variables"],
+                settings=wf_dict["settings"],
+            )
+            diag = diagnostics.diagnose_workflow(wf, wf_dict["id"])
+            if wf.name.startswith("案例08"):
+                unexpected = [i for i in diag["issues"] if i["severity"] == "error" and i["code"] != "FILE_SEARCH_MISSING"]
+                self.assertEqual(unexpected, [], f"{wf.name}: {unexpected}")
+            else:
+                self.assertEqual(diag["summary"]["errors"], 0, f"{wf.name}: {diag['issues']}")
+            if wf.mode == "steps":
+                py_code = steps_to_python(wf.steps)
+                ast.parse(py_code)
+            else:
+                ast.parse(wf.script_code)

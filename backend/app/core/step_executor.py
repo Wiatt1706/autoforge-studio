@@ -187,19 +187,46 @@ class StepExecutor(ABC):
             )
 
         if t == "mouse_drag":
+            use_rel = bool(p.get("relative_to_window", False))
+            wt = str(p.get("window_title", ""))
+            if use_rel and wt:
+                activate_window(title_pattern=wt, timeout_sec=3.0, allow_studio_host=bool(p.get("allow_studio_host", False)))
+            x1, y1 = resolve_coords(
+                int(p.get("rel_x1", p.get("x1", 0))) if use_rel else int(p.get("x1", 0)),
+                int(p.get("rel_y1", p.get("y1", 0))) if use_rel else int(p.get("y1", 0)),
+                window_title=wt,
+                relative_to_window=use_rel,
+            )
+            x2, y2 = resolve_coords(
+                int(p.get("rel_x2", p.get("x2", 0))) if use_rel else int(p.get("x2", 0)),
+                int(p.get("rel_y2", p.get("y2", 0))) if use_rel else int(p.get("y2", 0)),
+                window_title=wt,
+                relative_to_window=use_rel,
+            )
             ctx._input_engine.drag(
-                int(p.get("x1", 0)),
-                int(p.get("y1", 0)),
-                int(p.get("x2", 0)),
-                int(p.get("y2", 0)),
+                x1,
+                y1,
+                x2,
+                y2,
                 button=str(p.get("button", "left")),
                 duration_sec=float(p.get("duration_sec", 0.45)),
             )
             return True
 
         if t == "mouse_scroll":
+            use_rel = bool(p.get("relative_to_window", False))
+            wt = str(p.get("window_title", ""))
+            if use_rel and wt:
+                activate_window(title_pattern=wt, timeout_sec=3.0, allow_studio_host=bool(p.get("allow_studio_host", False)))
             x = int(p["x"]) if p.get("x") not in (None, "") else None
             y = int(p["y"]) if p.get("y") not in (None, "") else None
+            if use_rel and wt and p.get("rel_x") not in (None, "") and p.get("rel_y") not in (None, ""):
+                x, y = resolve_coords(
+                    int(p["rel_x"]),
+                    int(p["rel_y"]),
+                    window_title=wt,
+                    relative_to_window=True,
+                )
             ctx._input_engine.scroll(
                 clicks=int(p.get("clicks", -3)),
                 x=x,
@@ -494,6 +521,7 @@ class StepExecutor(ABC):
                 parent_selector=str(card.get("selector", "")) if card else "",
                 parent_index=card.get("index") if card else None,
                 selector_candidates=candidates,
+                parent_uid=str(card.get("uid", "")) if card else "",
             )
             method = str((res or {}).get("click_method", "click"))
             if method == "force":
@@ -543,6 +571,7 @@ class StepExecutor(ABC):
                 parent_selector=str(card.get("selector", "")) if card else "",
                 parent_index=card.get("index") if card else None,
                 selector_candidates=candidates,
+                parent_uid=str(card.get("uid", "")) if card else "",
             )
             want = str(p.get("input_mode", "fill"))
             got = str((res or {}).get("input_mode") or want)
@@ -564,11 +593,15 @@ class StepExecutor(ABC):
             )
 
         if t == "web_extract":
+            card = ctx.current_card if p.get("within_current_card") else None
             val = ctx.web.extract(
                 selector=str(p.get("selector", "")),
                 extract_type=str(p.get("extract_type", "inner_text")),
                 attr_name=str(p.get("attr_name", "")),
                 timeout_ms=int(p.get("timeout_ms", 10000)),
+                parent_selector=str(card.get("selector", "")) if card else "",
+                parent_index=card.get("index") if card else None,
+                parent_uid=str(card.get("uid", "")) if card else "",
             )
             if isinstance(val, str):
                 val = clean_extracted_text(val, str(p.get("clean_mode", "trim")))
@@ -713,10 +746,13 @@ class StepExecutor(ABC):
 
         if t == "pool_pop":
             pool_name = str(p.get("pool_name", "")).strip()
-            item = ctx.pool.read_item(pool_name, fresh=p.get("fresh") is True)
+            view_id = str(p.get("view_id", "")).strip()
+            row_id = str(p.get("row_id", "") or "").strip()
+            item = ctx.pool.read_item(pool_name, fresh=p.get("fresh") is True, view_id=view_id, row_id=row_id)
             save_var = str(p.get("save_to") or "pool_item")
             if item is None:
                 ctx.vars[save_var] = None
+                ctx.vars[f"{save_var}_id"] = ""
                 ctx.vars[f"{save_var}_empty"] = True
                 on_empty = str(p.get("on_empty", "skip_remaining"))
                 if on_empty == "skip_remaining":
@@ -726,6 +762,7 @@ class StepExecutor(ABC):
                 return {"empty": True, "pool": pool_name}
             val = _maybe_parse_json_container(item["value"])
             ctx.vars[save_var] = val
+            ctx.vars[f"{save_var}_id"] = item["id"]
             ctx.vars[f"{save_var}_empty"] = False
             ctx.vars[f"{save_var}_remaining"] = item["remaining"]
             if item.get("reused"):
@@ -736,6 +773,15 @@ class StepExecutor(ABC):
 
         if t == "pool_push":
             pool_name = str(p.get("pool_name", "")).strip()
+            cells = p.get("cells")
+            if isinstance(cells, dict) and len(cells) > 0:
+                created = db.create_pool_row(pool_name, cells)
+                save_var = str(p.get("save_to") or "").strip()
+                if save_var:
+                    ctx.vars[save_var] = db._wrap_runtime_value(created.get("pool_id") or pool_name, created["id"], created["value"])
+                    ctx.vars[f"{save_var}_id"] = created["id"]
+                log_fn(f"➕ 已新增一行到「{pool_name}」(#{created['seq']})", "info", step.id, step.name)
+                return {"added": 1, "pool": pool_name, "row_id": created["id"]}
             val = p.get("value", "")
             if isinstance(val, str):
                 try:
@@ -743,7 +789,78 @@ class StepExecutor(ABC):
                 except Exception:
                     pass
             res = db.push_pool_items(pool_name, val if isinstance(val, list) else [val])
+            save_var = str(p.get("save_to") or "").strip()
+            if save_var and res.get("item_ids"):
+                ctx.vars[f"{save_var}_id"] = res["item_ids"][0]
             return {"added": res["added"], "pool": pool_name}
+
+        if t == "pool_update":
+            pool_name = str(p.get("pool_name", "")).strip()
+            row_id = str(p.get("row_id", "") or "").strip()
+            if not row_id:
+                row_id = ctx.pool.current_row_id(pool_name)
+            if not row_id:
+                raise ValueError(f"无法确定要更新的数据行（请指定行 ID 或将步骤放在数据表循环内部）")
+            cells = p.get("cells")
+            if isinstance(cells, str):
+                try:
+                    cells = json.loads(cells)
+                except Exception:
+                    cells = None
+            status_val = str(p.get("status") or "").strip() or None
+            err_val = p.get("last_error")
+            updated = db.patch_pool_row(
+                pool_name,
+                row_id,
+                cells=cells if isinstance(cells, dict) else None,
+                status=status_val,
+                last_error=str(err_val) if err_val is not None else None,
+            )
+            if not updated:
+                raise RuntimeError(f"未找到目标记录行: {row_id}")
+            log_fn(f"📝 已更新数据表「{pool_name}」第 #{updated['seq']} 行", "info", step.id, step.name)
+            return {"updated": True, "pool": pool_name, "row_id": row_id}
+
+        if t == "pool_find":
+            pool_name = str(p.get("pool_name", "")).strip()
+            field_key = str(p.get("field_key", "")).strip()
+            op = str(p.get("op", "eq") or "eq")
+            target_val = p.get("value", "")
+            status_filter = str(p.get("status", "") or "").strip()
+            save_var = str(p.get("save_to") or "found_row").strip() or "found_row"
+            matches = db.find_pool_rows(
+                pool_name,
+                field_ident=field_key,
+                op=op,
+                value=target_val,
+                status=status_filter,
+                limit=1,
+            )
+            if matches:
+                hit = matches[0]
+                ctx.vars[save_var] = hit.get("runtime_value", hit.get("value"))
+                ctx.vars[f"{save_var}_id"] = hit["id"]
+                ctx.vars[f"{save_var}_found"] = True
+                log_fn(f"🔍 在「{pool_name}」命中记录 #{hit['seq']}", "info", step.id, step.name)
+                return {"found": True, "row_id": hit["id"], "pool": pool_name}
+            if p.get("create_if_missing"):
+                default_cells = p.get("default_cells")
+                if not isinstance(default_cells, dict):
+                    default_cells = {}
+                if field_key and field_key not in default_cells:
+                    default_cells = {field_key: target_val, **default_cells}
+                created = db.create_pool_row(pool_name, default_cells)
+                ctx.vars[save_var] = db._wrap_runtime_value(pool_name, created["id"], created["value"])
+                ctx.vars[f"{save_var}_id"] = created["id"]
+                ctx.vars[f"{save_var}_found"] = False
+                log_fn(f"🔍 未命中，已在「{pool_name}」自动新建记录 #{created['seq']}", "info", step.id, step.name)
+                return {"found": False, "created": True, "row_id": created["id"], "pool": pool_name}
+            ctx.vars[save_var] = None
+            ctx.vars[f"{save_var}_id"] = ""
+            ctx.vars[f"{save_var}_found"] = False
+            if p.get("on_missing") == "fail":
+                raise RuntimeError(f"数据表「{pool_name}」中未找到 {field_key} {op} {target_val!r} 的记录")
+            return {"found": False, "pool": pool_name}
 
         # ---- 7. Control Flow & Data ----
         if t in ("random_choice", "step_group"):
@@ -894,6 +1011,35 @@ class StepExecutor(ABC):
                 res["clicked"] = True
             return res
 
+        if t == "ai_agent":
+            from app.core.ai_agent import run_bounded_agent
+
+            def _update_hud(text: str) -> None:
+                if handle:
+                    handle.hud_context = text
+                    handle.refresh_hud(reason="running")
+
+            res = run_bounded_agent(
+                ctx,
+                goal=str(p.get("goal", "")),
+                success_criteria=str(p.get("success_criteria", "")),
+                scope=str(p.get("scope", "auto") or "auto"),
+                max_steps=int(p.get("max_steps", 12) or 12),
+                stagnation_limit=int(p.get("stagnation_limit", 3) or 3),
+                allow_human_fallback=bool(p.get("allow_human_fallback", True)),
+                allow_pool_access=bool(p.get("allow_pool_access", True)),
+                model=str(p.get("model", "")),
+                window_title=str(p.get("window_title", "")),
+                log_fn=lambda msg, lvl="info": log_fn(msg, lvl, step.id, step.name),
+                hud_fn=_update_hud if handle else None,
+                reserve_web_action=lambda: self._reserve_web_action(ctx, settings),
+            )
+            save_var = str(p.get("save_to") or "agent_result").strip() or "agent_result"
+            ctx.vars[save_var] = res
+            if p.get("fail_if_unsuccessful", True) and not res.get("success"):
+                raise RuntimeError(f"AI 自主代理未达成目标：{res.get('summary') or '超出尝试限制'}")
+            return res
+
         raise ValueError(f"不支持的步骤类型: {t}")
 
     def _eval_structured_condition(self, p: dict[str, Any], ctx: ExecutionContext) -> tuple[bool, str]:
@@ -1023,17 +1169,19 @@ class StepExecutor(ABC):
         try:
             if loop_mode == "data_pool":
                 pool_name = str(p.get("pool_name") or "").strip()
+                view_id = str(p.get("view_id") or "").strip()
                 if not pool_name:
                     raise ValueError("请在循环步骤中选择一个动态数据池")
                 for idx in range(max_cap):
                     if handle:
                         handle.check_stop()
-                    item = db.pop_pool_item(pool_name, run_id=ctx.run_id)
+                    item = db.pop_pool_item(pool_name, run_id=ctx.run_id, view_id=view_id)
                     if item is None:
                         log_fn(f"📦 数据池「{pool_name}」已全部遍历完毕（共 {iterations} 条）", "info", step.id, step.name)
                         break
                     val = _maybe_parse_json_container(item["value"])
                     ctx.vars[item_var] = val
+                    ctx.vars[f"{item_var}_id"] = item["id"]
                     ctx.vars[f"{item_var}_remaining"] = item["remaining"]
                     sig = _run_one_iteration(idx, f"「{pool_name}」(余{item['remaining']})", item)
                     iterations += 1

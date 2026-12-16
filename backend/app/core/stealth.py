@@ -125,20 +125,30 @@ STEALTH_INIT_JS = r"""
     Object.defineProperty(w, '__af_stealth__', { value: 1, enumerable: false, configurable: false });
   } catch (e) { return; }
 
-  // 让被改写的函数看起来仍是原生实现
+  // 仅在确实需要修补环境缺口时才按需安装 Function.prototype.toString 掩码，
+  // 真实 Chrome CDP 模式下尽量保持原生原型链零改动，避免多此一举留下 Proxy 痕迹
   const nativeText = Function.prototype.toString;
   const fakeText = new WeakMap();
-  const mask = (fn, name) => { try { fakeText.set(fn, 'function ' + (name || fn.name || '') + '() { [native code] }'); } catch (e) {} return fn; };
-  try {
-    const proxy = new Proxy(nativeText, {
-      apply(target, self, args) {
-        if (fakeText.has(self)) return fakeText.get(self);
-        return Reflect.apply(target, self, args);
-      }
-    });
-    mask(proxy, 'toString');
-    Function.prototype.toString = proxy;
-  } catch (e) {}
+  let toStringPatched = false;
+  const ensureToStringMask = () => {
+    if (toStringPatched) return;
+    toStringPatched = true;
+    try {
+      const proxy = new Proxy(nativeText, {
+        apply(target, self, args) {
+          if (fakeText.has(self)) return fakeText.get(self);
+          return Reflect.apply(target, self, args);
+        }
+      });
+      fakeText.set(proxy, 'function toString() { [native code] }');
+      Function.prototype.toString = proxy;
+    } catch (e) {}
+  };
+  const mask = (fn, name) => {
+    ensureToStringMask();
+    try { fakeText.set(fn, 'function ' + (name || fn.name || '') + '() { [native code] }'); } catch (e) {}
+    return fn;
+  };
 
   const define = (obj, key, getter) => {
     try {
@@ -147,9 +157,12 @@ STEALTH_INIT_JS = r"""
     } catch (e) {}
   };
 
+  let needsHardening = false;
+
   // 1. navigator.webdriver：最直接的自动化标志
   try {
     if (navigator.webdriver) {
+      needsHardening = true;
       define(Navigator.prototype, 'webdriver', function () { return false; });
     }
   } catch (e) {}
@@ -157,12 +170,15 @@ STEALTH_INIT_JS = r"""
   // 2. 语言 / 平台 / 并发：headless 常见缺口
   try {
     if (!navigator.languages || !navigator.languages.length) {
+      needsHardening = true;
       define(Navigator.prototype, 'languages', function () { return ['zh-CN', 'zh', 'en']; });
     }
     if (navigator.hardwareConcurrency === undefined || navigator.hardwareConcurrency <= 0) {
+      needsHardening = true;
       define(Navigator.prototype, 'hardwareConcurrency', function () { return 8; });
     }
     if (navigator.deviceMemory === undefined) {
+      needsHardening = true;
       define(Navigator.prototype, 'deviceMemory', function () { return 8; });
     }
   } catch (e) {}
@@ -170,6 +186,7 @@ STEALTH_INIT_JS = r"""
   // 3. 插件列表：无头浏览器为空数组，是最常见的判定点之一
   try {
     if (!navigator.plugins || navigator.plugins.length === 0) {
+      needsHardening = true;
       const names = ['PDF Viewer', 'Chrome PDF Viewer', 'Chromium PDF Viewer'];
       const plugins = names.map((n) => ({ name: n, filename: 'internal-pdf-viewer', description: 'Portable Document Format', length: 1 }));
       const arr = {
@@ -189,6 +206,7 @@ STEALTH_INIT_JS = r"""
   // 4. window.chrome：真实 Chrome 一定存在，Playwright 打包版可能缺失
   try {
     if (!w.chrome) {
+      needsHardening = true;
       w.chrome = {
         app: { isInstalled: false, InstallState: { DISABLED: 'disabled', INSTALLED: 'installed', NOT_INSTALLED: 'not_installed' }, RunningState: { CANNOT_RUN: 'cannot_run', READY_TO_RUN: 'ready_to_run', RUNNING: 'running' } },
         runtime: { OnInstalledReason: { CHROME_UPDATE: 'chrome_update', INSTALL: 'install', SHARED_MODULE_UPDATE: 'shared_module_update', UPDATE: 'update' }, OnRestartRequiredReason: { APP_UPDATE: 'app_update', OS_UPDATE: 'os_update', PERIODIC: 'periodic' }, PlatformArch: { ARM: 'arm', ARM64: 'arm64', X86_32: 'x86-32', X86_64: 'x86-64' }, PlatformOs: { ANDROID: 'android', CROS: 'cros', LINUX: 'linux', MAC: 'mac', OPENBSD: 'openbsd', WIN: 'win' } },
@@ -222,9 +240,9 @@ STEALTH_INIT_JS = r"""
     spoof(w.WebGL2RenderingContext && w.WebGL2RenderingContext.prototype);
   } catch (e) {}
 
-  // 6. 通知权限：无头环境默认 denied 且 query 拒绝通知 → 与真实浏览器矛盾
+  // 6. 通知权限：仅当确实在自动化/无头环境修补过时对齐 permissions.query，真实 Chrome 不碰原生实现
   try {
-    if (navigator.permissions && navigator.permissions.query) {
+    if (needsHardening && navigator.permissions && navigator.permissions.query) {
       const origQuery = navigator.permissions.query.bind(navigator.permissions);
       const patched = function (params) {
         if (params && params.name === 'notifications') {
@@ -245,13 +263,16 @@ STEALTH_INIT_JS = r"""
     }
   } catch (e) {}
 
-  // 8. 清掉 Playwright / CDP 注入痕迹
+  // 8. 清掉 Playwright / CDP 注入痕迹（含不可枚举属性）
   try {
     ['__playwright', '__pw_manual', '__PW_inspect', '__puppeteer_evaluation_script__'].forEach((k) => {
       try { delete w[k]; } catch (e) {}
     });
-    Object.keys(w).filter((k) => k.startsWith('cdc_') || k.startsWith('__playwright') || k.startsWith('__pw')).forEach((k) => {
-      try { delete w[k]; } catch (e) {}
+    const keys = new Set([...Object.keys(w), ...Object.getOwnPropertyNames(w)]);
+    keys.forEach((k) => {
+      if (k.startsWith('cdc_') || k === '__pw_manual' || k === '__PW_inspect' || k === '__playwright') {
+        try { delete w[k]; } catch (e) {}
+      }
     });
   } catch (e) {}
 })();
@@ -527,22 +548,23 @@ def probe_element(loc: Any, fx: float, fy: float) -> dict[str, Any]:
             """(el, pt) => {
               const r = el.getBoundingClientRect();
               const style = getComputedStyle(el);
-              const visible = r.width > 0 && r.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+              const visible = r.width > 0 && r.height > 0 && style.visibility !== 'hidden' && style.display !== 'none' && style.opacity !== '0';
               if (!visible) return { ok: false, reason: 'not_visible', rect: { x: r.left, y: r.top, width: r.width, height: r.height } };
+              const disabled = el.disabled === true || el.getAttribute('aria-disabled') === 'true';
               const x = r.left + r.width * pt.fx;
               const y = r.top + r.height * pt.fy;
               const top = document.elementFromPoint(x, y);
               const topLevel = (() => { try { return window === window.top; } catch (e) { return false; } })();
               const rect = { x: r.left, y: r.top, width: r.width, height: r.height };
               const point = { x: x, y: y };
-              if (!top) return { ok: false, reason: 'empty', rect: rect, point: point, topLevel: topLevel };
+              if (!top) return { ok: false, reason: 'empty', rect: rect, point: point, topLevel: topLevel, disabled: disabled };
               let node = top, reach = false;
               while (node) {
                 if (node === el) { reach = true; break; }
                 if (node.parentElement) node = node.parentElement;
                 else { const root = node.getRootNode ? node.getRootNode() : null; node = root && root.host ? root.host : null; }
               }
-              if (reach) return { ok: true, rect: rect, point: point, topLevel: topLevel };
+              if (reach) return { ok: true, rect: rect, point: point, topLevel: topLevel, disabled: disabled };
               const desc = (top.tagName || '').toLowerCase()
                 + (top.id ? '#' + top.id : '')
                 + (typeof top.className === 'string' && top.className.trim()
@@ -558,6 +580,6 @@ def probe_element(loc: Any, fx: float, fy: float) -> dict[str, Any]:
             }""",
             {"fx": fx, "fy": fy},
         )
-        return res or {"ok": False, "reason": "unknown"}
+        return res if isinstance(res, dict) else {"ok": False, "reason": "unknown"}
     except Exception as e:
         return {"ok": False, "reason": "probe_error", "detail": str(e)[:120]}

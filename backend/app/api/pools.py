@@ -6,9 +6,23 @@ from fastapi import Body
 from typing import Any, Literal
 from fastapi import APIRouter, HTTPException
 
+from pydantic import BaseModel, Field
+
+from app.core.ai_architect import generate_tables_with_ai
+from app.core.ai_bridge import MissingModelConfig
 from app.core.runner import broadcaster
 from app.database import db
-from app.models import DataPoolCreate, DataPoolPushRequest, DataPoolUpdate
+from app.models import (
+    DataFieldCreate,
+    DataFieldUpdate,
+    DataPoolCreate,
+    DataPoolPushRequest,
+    DataPoolUpdate,
+    DataRowCreate,
+    DataRowPatch,
+    DataViewCreate,
+    DataViewUpdate,
+)
 
 router = APIRouter(prefix="/api/pools", tags=["pools"])
 
@@ -85,8 +99,8 @@ def list_pools():
 
 @router.get("/{pool_id}")
 def get_pool(pool_id: str, page: int | None = None, query: str = "",
-             status: Literal["", "available", "consumed"] = ""):
-    p = db.get_pool(pool_id, page=page, query=query, status=status)
+             status: Literal["", "available", "consumed"] = "", view_id: str = ""):
+    p = db.get_pool(pool_id, page=page, query=query, status=status, view_id=view_id)
     if not p:
         raise HTTPException(status_code=404, detail="配置数据池不存在")
     return p
@@ -188,3 +202,134 @@ def delete_item(item_id: str):
         raise HTTPException(status_code=404, detail="条目不存在")
     broadcaster.emit("pool_updated", {})
     return {"ok": True}
+
+
+# ---- Multidimensional Table Fields, Views, Rows & Starter Templates ----
+@router.post("/templates/{template_key}")
+def create_template(template_key: str):
+    try:
+        res = db.create_table_template(template_key)
+        broadcaster.emit("pool_updated", {"pool_id": res["primary_id"]})
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/{pool_id}/fields")
+def create_field(pool_id: str, data: DataFieldCreate):
+    try:
+        field = db.create_pool_field(pool_id, data)
+        broadcaster.emit("pool_updated", {"pool_id": pool_id})
+        return field
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.put("/{pool_id}/fields/reorder")
+def reorder_fields(pool_id: str, field_ids: list[str] = Body(embed=True)):
+    try:
+        fields = db.reorder_pool_fields(pool_id, field_ids)
+        broadcaster.emit("pool_updated", {"pool_id": pool_id})
+        return {"fields": fields}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.put("/{pool_id}/fields/{field_id}")
+def update_field(pool_id: str, field_id: str, data: DataFieldUpdate):
+    try:
+        field = db.update_pool_field(pool_id, field_id, data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not field:
+        raise HTTPException(status_code=404, detail="字段不存在")
+    broadcaster.emit("pool_updated", {"pool_id": pool_id})
+    return field
+
+
+@router.delete("/{pool_id}/fields/{field_id}")
+def delete_field(pool_id: str, field_id: str):
+    if not db.delete_pool_field(pool_id, field_id):
+        raise HTTPException(status_code=404, detail="字段不存在")
+    broadcaster.emit("pool_updated", {"pool_id": pool_id})
+    return {"ok": True}
+
+
+@router.post("/{pool_id}/views")
+def create_view(pool_id: str, data: DataViewCreate):
+    try:
+        view = db.create_pool_view(pool_id, data)
+        broadcaster.emit("pool_updated", {"pool_id": pool_id})
+        return view
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.put("/{pool_id}/views/{view_id}")
+def update_view(pool_id: str, view_id: str, data: DataViewUpdate):
+    view = db.update_pool_view(pool_id, view_id, data)
+    if not view:
+        raise HTTPException(status_code=404, detail="视图不存在")
+    broadcaster.emit("pool_updated", {"pool_id": pool_id})
+    return view
+
+
+@router.delete("/{pool_id}/views/{view_id}")
+def delete_view(pool_id: str, view_id: str):
+    if not db.delete_pool_view(pool_id, view_id):
+        raise HTTPException(status_code=404, detail="视图不存在")
+    broadcaster.emit("pool_updated", {"pool_id": pool_id})
+    return {"ok": True}
+
+
+@router.post("/{pool_id}/rows")
+def create_row(pool_id: str, data: DataRowCreate):
+    try:
+        row = db.create_pool_row(pool_id, data.cells, status=data.status)
+        broadcaster.emit("pool_updated", {"pool_id": pool_id})
+        return row
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.patch("/{pool_id}/rows/{item_id}")
+def patch_row(pool_id: str, item_id: str, data: DataRowPatch):
+    try:
+        row = db.patch_pool_row(pool_id, item_id, cells=data.cells, status=data.status, last_error=data.last_error)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if not row:
+        raise HTTPException(status_code=404, detail="记录不存在")
+    broadcaster.emit("pool_updated", {"pool_id": pool_id})
+    return row
+
+
+@router.get("/{pool_id}/link-options")
+def get_link_options(pool_id: str, query: str = "", limit: int = 40):
+    return db.get_link_options(pool_id, query=query, limit=limit)
+
+
+class PoolAIGenerateReq(BaseModel):
+    prompt: str = Field(min_length=1, max_length=1500)
+
+
+@router.post("/ai-generate")
+def ai_generate_tables(req: PoolAIGenerateReq):
+    """Create multidimensional tables, fields, cross-table links, and sample rows from natural language."""
+    try:
+        res = generate_tables_with_ai(req.prompt.strip())
+        if res["artifacts"]["created_tables"] or res["artifacts"]["updated_tables"]:
+            broadcaster.emit("pool_updated", {"pool_id": res.get("primary_id", "")})
+        return res
+    except MissingModelConfig as exc:
+        raise HTTPException(409, "请先在系统设置中配置 AI 模型后再使用 AI 建表。") from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(502, f"AI 建表失败：{str(exc)[:180]}") from exc

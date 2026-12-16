@@ -1,10 +1,22 @@
 """Serve the one Studio build, or send local development navigation to Vite."""
 import os
+import re
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+
+
+class StudioFiles(StaticFiles):
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        # Only Vite's content-addressed bundles survive a deployment unchanged.
+        if response.status_code in (200, 304) and re.fullmatch(
+            r"assets/[^/]+-[\w-]{8}\.(?:js|css)", Path(path).as_posix()
+        ):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
 
 
 def mount_frontend(app: FastAPI, directory: Path, *, frozen: bool) -> None:
@@ -32,4 +44,4 @@ def mount_frontend(app: FastAPI, directory: Path, *, frozen: bool) -> None:
 
     # StaticFiles confines file lookups to dist and gives missing chunks a real 404.
     if directory.is_dir():
-        app.mount("/", StaticFiles(directory=directory), name="studio_static")
+        app.mount("/", StudioFiles(directory=directory), name="studio_static")

@@ -284,6 +284,83 @@ export function StepInspector(props: InspectorProps) {
           </div>
         )}
 
+        {step.type === 'ai_agent' && (
+          <div className="space-y-3">
+            <div>
+              <label className="af-label">目标任务（支持 {'{{变量}}'}）</label>
+              <textarea
+                rows={4}
+                className="af-input text-xs"
+                value={p.goal ?? ''}
+                onChange={(e) => updateParam('goal', e.target.value)}
+                placeholder="例如：在抖音搜索 {{row.car_model}}，筛选今天发布的用户并进入私信发送话术"
+              />
+            </div>
+            <div>
+              <label className="af-label">完成判定标准（选填）</label>
+              <input
+                className="af-input text-xs"
+                value={p.success_criteria ?? ''}
+                onChange={(e) => updateParam('success_criteria', e.target.value)}
+                placeholder="例如：出现私信已发送提示"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="af-label">执行范围</label>
+                <SimpleSelect
+                  className="text-xs"
+                  value={p.scope || 'auto'}
+                  onValueChange={(v) => updateParam('scope', v)}
+                  options={[
+                    { value: 'auto', label: '自动识别（优先网页）' },
+                    { value: 'web', label: '仅网页 (SoM 标注)' },
+                    { value: 'desktop', label: '桌面屏幕截图' },
+                  ]}
+                />
+              </div>
+              <div>
+                <label className="af-label">最大尝试步数</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={30}
+                  className="af-input font-mono text-xs"
+                  value={p.max_steps ?? 12}
+                  onChange={(e) => updateParam('max_steps', Math.max(1, Math.min(30, Number(e.target.value) || 12)))}
+                />
+              </div>
+            </div>
+            {p.scope === 'desktop' && renderWindowPicker('window_title', '桌面截图窗口（可选）')}
+            <div className="space-y-2 rounded-xl bg-[#fafafa] border border-[#eceef2] p-2.5 text-xs text-[#3f3f46]">
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={p.allow_human_fallback !== false}
+                  onChange={(e) => updateParam('allow_human_fallback', e.target.checked)}
+                />
+                遇到登录 / 验证码时暂停请求人工接管
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={p.fail_if_unsuccessful !== false}
+                  onChange={(e) => updateParam('fail_if_unsuccessful', e.target.checked)}
+                />
+                未达成目标时视为本步失败
+              </label>
+            </div>
+            <div>
+              <label className="af-label">结果存入变量</label>
+              <input
+                className="af-input font-mono text-xs"
+                value={p.save_to ?? 'agent_result'}
+                onChange={(e) => updateParam('save_to', e.target.value)}
+              />
+            </div>
+          </div>
+        )}
+
         {/* Unified Progressive-Disclosure Advanced Execution Settings */}
         <div className="pt-2.5 border-t border-[#f0f1f4] space-y-2">
           <button

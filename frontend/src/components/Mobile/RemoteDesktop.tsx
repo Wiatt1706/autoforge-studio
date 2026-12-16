@@ -43,7 +43,7 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
   const preferStream=useRef(false)
   const seq = useRef(0), gesture = useRef(0), tick = useRef(0), frame = useRef(0)
   const tickAt=useRef(0)
-  const freshness=useRef({frame:550,tick:550})
+  const freshness=useRef({frame:1100,tick:1100})
   const pcBusy=useRef(false)
   const [localBusy,setLocalBusy]=useState(false)
   const offlineAt=useRef(0)
@@ -514,7 +514,7 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
           setSignal('poor')
           markStale()
           const silence=now-(offlineAt.current||interruptedAt||(unavailable.current?tickAt.current:Math.min(tickAt.current,frame.current)))
-          if(silence>8500)fail('长时间未收到画面，已停止控制。请重新连接。',true)
+          if(silence>12000)fail('长时间未收到画面，已停止控制。请重新连接。',true)
           // A closed data channel cannot recover. Give the last heartbeat
           // time to expire on the PC before claiming the signed fallback.
           else if((routeLostAt ? now-routeLostAt>1500 : silence>4300)&&navigator.onLine&&!document.hidden)fallback(true)
@@ -560,8 +560,8 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
             return
           }
         }
-        const limit=Math.max(550,Math.min(950,data.frame_ms||550))
-        freshness.current={frame:limit,tick:link.current?.kind==='stream'?limit:550}
+        const limit=Math.max(900,Math.min(1400,data.frame_ms||900))
+        freshness.current={frame:limit,tick:link.current?.kind==='stream'?limit:900}
         if(link.current?.kind==='stream'){
           lagRef.current=limit>=800?250:Math.max(90,lagRef.current)
         }
@@ -576,7 +576,8 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
         interruptedAt=resumeAfter=0
         const {resting:idle,mode}=preferences.current
         const profile=mode==='auto'?quality.profile:mode
-        if(!send('alive',{low:profile!=='clear',profile,idle,auto:mode==='auto',local_pointer:!!data.local_pointer}))return
+        const turnDelta=link.current?.kind==='rtc'?quality.takeTurnBytesDelta():0
+        if(!send('alive',turnDelta>0?{low:profile!=='clear',profile,idle,auto:mode==='auto',local_pointer:!!data.local_pointer,turn_bytes_delta:turnDelta}:{low:profile!=='clear',profile,idle,auto:mode==='auto',local_pointer:!!data.local_pointer}))return
         setKeyboard(!!data.keyboard)
         setBatchText(!!data.batch_text)
         setShortcuts(!!data.shortcuts)
@@ -753,7 +754,7 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
         })
       },relayOnly,resuming?resumeId.current:'',preferStream.current,approval)
       if(link.current?.kind==='rtc'&&link.current.fallback&&!signal.aborted){
-        const timer=setTimeout(fallback,5500)
+        const timer=setTimeout(fallback,7500)
         signal.addEventListener('abort',()=>clearTimeout(timer),{once:true})
       }
     } catch(e:any) {
@@ -824,7 +825,7 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
         {pausedView?<div className="rf-remote-wait" data-private={waiting||!foreground} role="status">
           {waiting?<LockKeyhole size={28}/>:<LoaderCircle className="animate-spin" size={28}/>}
           <strong>{waiting?'电脑已锁屏或桌面暂不可用':!online?'等待网络恢复':'正在恢复连接…'}</strong>
-          <span>{waiting?'请在电脑上解锁或完成系统确认，画面将自动恢复':'已暂停输入，连接后将回到原视图'}</span>
+          <span>{waiting?'Windows 锁屏安全桌面受系统内核保护暂无法远程输密码，请在电脑解锁后自动恢复（日常外出直接关显示器电源、勿按 Win+L，Runfold 防休眠守护可保障 24 小时随时接管）':'已暂停输入，连接后将回到原视图'}</span>
           <button type="button" onClick={()=>void finish(false)}><PhoneOff size={16}/>断开连接</button>
         </div>:state==='stale' ? <div role="alert" className="rf-stale">画面已过期，暂停输入 · 可自由移动指针预瞄</div>:
           localBusy&&<div role="status" className="rf-stale">电脑端正在操作，稍后恢复手机控制</div>}

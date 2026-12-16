@@ -144,24 +144,33 @@ export function FlowFields({
             { value: 'while', label: '满足条件持续循环 (While)' },
           ])}
 
-          {p.loop_mode === 'data_pool' ? (
-            <div className="space-y-2.5 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">
-              {form.select('pool_name', '选择动态数据池', '', [
-                { value: '', label: '-- 请选择数据池 --' },
-                ...pools.map((pl) => ({
-                  value: pl.name,
-                  label: `${pl.name} (余 ${pl.available_count} 条)`,
-                })),
-              ])}
-              <div className="grid grid-cols-2 gap-2">
-                {form.text('item_var', '当前行变量名', 'row')}
-                {form.number('max_items', '最大循环次数 (0=不限)', 50, { min: 0, max: 500 })}
+          {p.loop_mode === 'data_pool' ? (() => {
+            const chosenPool = pools.find(pl => pl.name === p.pool_name || pl.id === p.pool_name)
+            const poolViews = chosenPool?.views || []
+            return (
+              <div className="space-y-2.5 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">
+                {form.select('pool_name', '选择动态数据池', '', [
+                  { value: '', label: '-- 请选择数据池 --' },
+                  ...pools.map((pl) => ({
+                    value: pl.name,
+                    label: `${pl.name} (余 ${pl.available_count} 条)`,
+                  })),
+                ])}
+                {poolViews.length > 0 && form.select('view_id', '限定视图（仅遍历满足条件的行）', '', [
+                  { value: '', label: '全部可用记录' },
+                  ...poolViews.map(v => ({ value: v.id, label: `视图 · ${v.name}` })),
+                ])}
+                <div className="grid grid-cols-2 gap-2">
+                  {form.text('item_var', '当前行变量名', 'row')}
+                  {form.number('max_items', '最大循环次数 (0=不限)', 50, { min: 0, max: 500 })}
+                </div>
+                <div className="text-[11px] text-[#52525b] bg-white p-2 rounded-lg border border-[#eceef2]">
+                  本轮数据 <code className="text-blue-700">{'{{' + (p.item_var || 'row') + '}}'}</code>
+                  {chosenPool?.fields?.length ? <span className="text-slate-400"> · 可用字段：{chosenPool.fields.slice(0, 4).map(f => f.field_key).join('、')}</span> : null}
+                </div>
               </div>
-              <div className="text-[11px] text-[#52525b] bg-white p-2 rounded-lg border border-[#eceef2]">
-                本轮数据 <code className="text-blue-700">{'{{' + (p.item_var || 'row') + '}}'}</code>，子步骤可直接引用。
-              </div>
-            </div>
-          ) : p.loop_mode === 'text_lines' ? (
+            )
+          })() : p.loop_mode === 'text_lines' ? (
             <div className="space-y-2.5 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">
               <div>
                 <label className="af-label">待遍历清单（每行一项）</label>

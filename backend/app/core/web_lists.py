@@ -128,7 +128,15 @@ _LIST_SCAN_JS = r"""([sel, uidPrefix]) => {
     const txt = textOf(node);
     const a = node.tagName === 'A' ? node : node.querySelector('a[href]');
     const href = a ? (a.getAttribute('href') || '') : '';
-    const did = node.getAttribute('data-id') || node.getAttribute('data-key') || node.id || '';
+    const did = node.getAttribute('data-aweme-id') || node.getAttribute('data-item-id')
+      || node.getAttribute('data-id') || node.getAttribute('data-key')
+      || node.getAttribute('data-vid') || node.getAttribute('data-cid')
+      || node.id || '';
+    let mediaHint = '';
+    if (!did && !href && !txt) {
+      const m = node.querySelector('img[src],video[poster]');
+      if (m) mediaHint = (m.getAttribute('poster') || m.getAttribute('src') || '').slice(-64);
+    }
     const attrs = {};
     if (node.attributes) {
       for (const at of Array.from(node.attributes)) {
@@ -139,7 +147,7 @@ _LIST_SCAN_JS = r"""([sel, uidPrefix]) => {
         }
       }
     }
-    const base = [did, href, txt.slice(0, 90)].filter(Boolean).join('|');
+    const base = [did, href, txt.slice(0, 90), mediaHint].filter(Boolean).join('|');
     let fp;
     if (!base) {
       fp = 'uid:' + uid;

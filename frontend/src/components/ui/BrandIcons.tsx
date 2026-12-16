@@ -117,13 +117,29 @@ export function getStepVisualMeta(type: string): StepVisualMeta {
       return { icon: Smartphone, iconBg: 'bg-[#fdf4ff]', iconColor: 'text-[#a21caf]', accentBorder: 'border-[#f5d0fe]', tagLabel: '手机协助' }
     case 'pool_pop':
     case 'pool_push':
-      return { icon: Database, iconBg: 'bg-[#f0fdf4]', iconColor: 'text-[#15803d]', accentBorder: 'border-[#bbf7d0]', tagLabel: type === 'pool_pop' ? '数据池取数' : '写入数据池' }
+    case 'pool_update':
+    case 'pool_find':
+      return {
+        icon: Database,
+        iconBg: 'bg-[#f0fdf4]',
+        iconColor: 'text-[#15803d]',
+        accentBorder: 'border-[#bbf7d0]',
+        tagLabel:
+          type === 'pool_pop'
+            ? '数据池取数'
+            : type === 'pool_push'
+            ? '写入数据表'
+            : type === 'pool_update'
+            ? '更新数据行'
+            : '查询数据表',
+      }
     case 'set_var':
       return { icon: Variable, iconBg: 'bg-[#f0fdf4]', iconColor: 'text-[#15803d]', accentBorder: 'border-[#bbf7d0]', tagLabel: '变量' }
     case 'python_script':
       return { icon: Code2, iconBg: 'bg-[#f5f3ff]', iconColor: 'text-[#6d28d9]', accentBorder: 'border-[#ddd6fe]', tagLabel: '脚本' }
     case 'ai_ask':
     case 'ai_vision':
+    case 'ai_agent':
       return { icon: Sparkles, iconBg: 'bg-[#f5f3ff]', iconColor: 'text-[#6d28d9]', accentBorder: 'border-[#ddd6fe]', tagLabel: 'AI' }
     case 'http_request':
       return { icon: Send, iconBg: 'bg-[#f0fdf4]', iconColor: 'text-[#15803d]', accentBorder: 'border-[#bbf7d0]', tagLabel: '接口' }

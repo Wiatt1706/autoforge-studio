@@ -6,12 +6,21 @@ type Packets = {id:string; received:number; lost:number}
 export class DesktopQuality {
   profile:VideoProfile='clear'
   bytes=0
+  turnBytes=0
+  private lastReportedTurnBytes=0
   private previous?:Packets
   private healthy=0
+
+  takeTurnBytesDelta():number {
+    const delta=Math.max(0,Math.round(this.turnBytes-this.lastReportedTurnBytes))
+    this.lastReportedTurnBytes=this.turnBytes
+    return delta
+  }
 
   measure(stats:RTCStatsReport, buffered:number, current?:VideoProfile) {
     let rtt=0, jitter=0, fps=0, loss=0, resolution=''
     let route='', selected=''
+    const prevBytes=this.bytes
     stats.forEach(s=>{
       if(s.type==='transport' && s.selectedCandidatePairId)selected=s.selectedCandidatePairId
     })
@@ -35,6 +44,9 @@ export class DesktopQuality {
       const count=received-previous.received+dropped
       if(count>=12)loss=dropped/count
     })
+    if(route==='中继'&&this.bytes>prevBytes){
+      this.turnBytes+=this.bytes-prevBytes
+    }
     const actual=current || this.profile
     const slowFrames=fps>0 && fps<({clear:12,balanced:9,economy:7})[actual]
     const severe=loss>=.12 || jitter>110 || buffered>4096 || rtt>=350 || (fps>0 && fps<6)

@@ -8,12 +8,46 @@ export interface WorkflowPlan {
   source: 'local' | 'ai'
 }
 
+export interface ArchitectResult {
+  reply: string
+  source?: 'local' | 'ai'
+  commands?: EditorCommand[]
+  run_name?: string
+  workflow: {
+    name: string
+    description: string
+    apply_mode?: 'create_new' | 'replace_current' | 'append_current'
+    steps: WorkflowStep[]
+    script_code: string
+  } | null
+  artifacts: {
+    created_tables: Array<{ id: string; name: string; mode: string; row_count: number; fields: string[] }>
+    updated_tables: Array<{ id: string; name: string; added: number }>
+    created_workflows: Array<{ id: string; name: string; step_count: number; inputs: string[]; outputs: string[] }>
+    created_schedules: Array<Record<string, any>>
+    planned_schedules: Array<{
+      name: string
+      trigger_type: 'cron' | 'interval' | 'once'
+      cron_expr?: string | null
+      interval_seconds?: number | null
+      run_at?: string | null
+      enabled: boolean
+      workflow_id?: string
+    }>
+  }
+  tool_trace: Array<{ round: number; tool: string; ok: boolean }>
+}
+
 import type {
   ApprovalItem,
   BlueprintCase,
   CDPStatus,
   DashboardStats,
+  DataField,
+  DataFieldType,
   DataPool,
+  DataPoolItem,
+  DataView,
   EditorCommand,
   EnvCheckResult,
   ExecutionQueueInfo,
@@ -28,6 +62,8 @@ import type {
   UpdateCheckResult,
   UpdateDownloadProgress,
   VariableItem,
+  ViewFilterRule,
+  ViewSortRule,
   WindowInfo,
   Workflow,
   WorkflowDiagnosis,
@@ -105,6 +141,35 @@ export const api = {
   planWorkflow: (prompt: string, draft?: unknown[], signal?: AbortSignal) =>
     req<WorkflowPlan | { question: string }>('/api/workflows/plan', {
       method: 'POST', body: JSON.stringify({ prompt, draft }), signal,
+    }),
+  architectWorkspace: (
+    prompt: string,
+    history: { user: string; assistant: string }[],
+    signal?: AbortSignal,
+    allowMutations = true,
+    ctx?: {
+      home?: boolean
+      editor?: { types: string[]; selected: number }
+      existingWorkflowId?: string
+      existingWorkflowName?: string
+      existingScriptCode?: string
+      selectedStepHint?: string
+    }
+  ) =>
+    req<ArchitectResult>('/api/workflows/architect', {
+      method: 'POST',
+      body: JSON.stringify({
+        prompt,
+        history,
+        allow_mutations: allowMutations,
+        home: !!ctx?.home,
+        editor: ctx?.editor ?? null,
+        existing_workflow_id: ctx?.existingWorkflowId || '',
+        existing_workflow_name: ctx?.existingWorkflowName || '',
+        existing_script_code: ctx?.existingScriptCode || '',
+        selected_step_hint: ctx?.selectedStepHint || '',
+      }),
+      signal,
     }),
   listWorkflows: () => req<Workflow[]>('/api/workflows'),
   getWorkflow: (id: string) => req<Workflow>(`/api/workflows/${id}`),
@@ -197,14 +262,19 @@ export const api = {
   deleteApproval: (id: string) => req<{ ok: boolean }>(`/api/approvals/${id}`, { method: 'DELETE' }),
   createDemoApproval: () => req<ApprovalItem>('/api/approvals/test-demo', { method: 'POST' }),
 
-  // Consumable & Cycle Data Pools
+  // Consumable & Cycle Data Pools / Multidimensional Tables
   previewImport: (text: string, csv_file: boolean) =>
     req<unknown[]>('/api/pools/preview', {method: 'POST', body: JSON.stringify({text,csv_file})}),
   listPools: () => req<DataPool[]>('/api/pools'),
+  aiGenerateTables: (prompt: string) =>
+    req<{ reply: string; primary_id: string; artifacts: ArchitectResult['artifacts'] }>('/api/pools/ai-generate', {
+      method: 'POST',
+      body: JSON.stringify({ prompt }),
+    }),
   getPool: (id: string) => req<DataPool>(`/api/pools/${encodeURIComponent(id)}`),
-  poolPage: (id: string, page: number, query: string, status: string, signal: AbortSignal) =>
+  poolPage: (id: string, page: number, query: string, status: string, signal: AbortSignal, viewId = '') =>
     req<DataPool & { page: number; pages: number; matches: number }>(
-      `/api/pools/${encodeURIComponent(id)}?` + new URLSearchParams({ page: String(page), query, status }), { signal }),
+      `/api/pools/${encodeURIComponent(id)}?` + new URLSearchParams({ page: String(page), query, status, ...(viewId ? { view_id: viewId } : {}) }), { signal }),
   editPoolItem: (id: string, itemId: string, previous: string, value: unknown) =>
     req<{ ok: boolean }>(`/api/pools/${encodeURIComponent(id)}/items/${encodeURIComponent(itemId)}`, {
       method: 'PUT', body: JSON.stringify({ previous, value }),
@@ -213,9 +283,9 @@ export const api = {
     req<{ deleted: number }>(`/api/pools/${encodeURIComponent(id)}/delete-items`, {
       method: 'POST', body: JSON.stringify({ item_ids }),
     }),
-  createPool: (data: { name: string; description?: string; mode?: string; initial_items?: any[] }) =>
+  createPool: (data: { name: string; description?: string; mode?: string; initial_items?: any[]; fields?: Array<{ name: string; field_key?: string; field_type?: DataFieldType; config?: Record<string, any> }> }) =>
     req<DataPool>('/api/pools', { method: 'POST', body: JSON.stringify(data) }),
-  updatePool: (id: string, data: { name?: string; description?: string; mode?: string }) =>
+  updatePool: (id: string, data: { name?: string; description?: string; mode?: string; primary_field_id?: string; default_view_id?: string }) =>
     req<DataPool>(`/api/pools/${encodeURIComponent(id)}?summary=true`, { method: 'PUT', body: JSON.stringify(data) }),
   deletePool: (id: string) => req<{ ok: boolean }>(`/api/pools/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   pushPoolItems: (id: string, payload: { items?: any[]; bulk_text?: string; parse_json_lines?: boolean },
@@ -229,6 +299,28 @@ export const api = {
     req<DataPool>(`/api/pools/${encodeURIComponent(id)}/reset`+(options?.summary?'?summary=true':''), {method:'POST',signal:options?.signal}),
   clearPoolConsumed: (id: string) => req<DataPool>(`/api/pools/${encodeURIComponent(id)}/clear-consumed?summary=true`, { method: 'POST' }),
   deletePoolItem: (itemId: string) => req<{ ok: boolean }>(`/api/pools/items/${itemId}`, { method: 'DELETE' }),
+  createTableTemplate: (templateKey: 'account_proxy' | 'task_pipeline') =>
+    req<{ created: string[]; primary_id: string }>(`/api/pools/templates/${encodeURIComponent(templateKey)}`, { method: 'POST' }),
+  createPoolField: (poolId: string, data: { name: string; field_key?: string; field_type: DataFieldType; config?: Record<string, any>; create_reverse?: boolean }) =>
+    req<DataField>(`/api/pools/${encodeURIComponent(poolId)}/fields`, { method: 'POST', body: JSON.stringify(data) }),
+  updatePoolField: (poolId: string, fieldId: string, data: { name?: string; field_key?: string; field_type?: DataFieldType; config?: Record<string, any>; order_index?: number }) =>
+    req<DataField>(`/api/pools/${encodeURIComponent(poolId)}/fields/${encodeURIComponent(fieldId)}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deletePoolField: (poolId: string, fieldId: string) =>
+    req<{ ok: boolean }>(`/api/pools/${encodeURIComponent(poolId)}/fields/${encodeURIComponent(fieldId)}`, { method: 'DELETE' }),
+  createPoolView: (poolId: string, data: { name: string; view_type?: 'grid' | 'kanban'; filters?: ViewFilterRule[]; sorts?: ViewSortRule[]; hidden_fields?: string[]; group_by_field_id?: string }) =>
+    req<DataView>(`/api/pools/${encodeURIComponent(poolId)}/views`, { method: 'POST', body: JSON.stringify(data) }),
+  updatePoolView: (poolId: string, viewId: string, data: { name?: string; view_type?: 'grid' | 'kanban'; filters?: ViewFilterRule[]; sorts?: ViewSortRule[]; hidden_fields?: string[]; group_by_field_id?: string }) =>
+    req<DataView>(`/api/pools/${encodeURIComponent(poolId)}/views/${encodeURIComponent(viewId)}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deletePoolView: (poolId: string, viewId: string) =>
+    req<{ ok: boolean }>(`/api/pools/${encodeURIComponent(poolId)}/views/${encodeURIComponent(viewId)}`, { method: 'DELETE' }),
+  createPoolRow: (poolId: string, cells: Record<string, any>, status: 'available' | 'consumed' = 'available') =>
+    req<DataPoolItem>(`/api/pools/${encodeURIComponent(poolId)}/rows`, { method: 'POST', body: JSON.stringify({ cells, status }) }),
+  patchPoolRow: (poolId: string, itemId: string, data: { cells?: Record<string, any>; status?: 'available' | 'consumed'; last_error?: string }) =>
+    req<DataPoolItem>(`/api/pools/${encodeURIComponent(poolId)}/rows/${encodeURIComponent(itemId)}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  getLinkOptions: (poolId: string, query = '') =>
+    req<Array<{ id: string; seq: number; label: string; status: string }>>(
+      `/api/pools/${encodeURIComponent(poolId)}/link-options?` + new URLSearchParams({ query })
+    ),
 
   // Schedules
   listSchedules: () => req<Schedule[]>('/api/schedules'),
@@ -438,7 +530,7 @@ export const api = {
   deleteTemplate: (id: string) => req<{ ok: boolean }>(`/api/vault/templates/${id}`, { method: 'DELETE' }),
   getConfig: () => req<GlobalConfig>('/api/vault/config'),
   saveConfig: (cfg: GlobalConfig) => req<GlobalConfig>('/api/vault/config', { method: 'PUT', body: JSON.stringify(cfg) }),
-  testAI: () => req<{ ok: boolean; reply?: string; error?: string }>('/api/vault/config/test-ai', { method: 'POST' }),
+  testAI: () => req<{ ok: boolean; reply?: string; supports_tools?: boolean; error?: string }>('/api/vault/config/test-ai', { method: 'POST' }),
   checkUpdate: (force = false) => req<UpdateCheckResult>(`/api/updates/check?force=${force ? 'true' : 'false'}`),
   updateProgress: () => req<UpdateDownloadProgress>('/api/updates/progress'),
   startUpdateInstall: (payload: { download_url?: string; filename?: string; sha256?: string; auto_launch?: boolean }) =>

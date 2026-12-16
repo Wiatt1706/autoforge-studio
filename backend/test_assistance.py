@@ -133,6 +133,15 @@ class WorkflowAssistance(unittest.TestCase):
         self.execute.assert_not_called()
         self.assertIsNone(self.h.assistance)
 
+    def test_remote_lease_matches_bound_method_and_device(self):
+        self.runner._desktop_run_id = None
+        owner, other = DesktopAccess(), DesktopAccess()
+        self.runner.claim_remote("", "", owner.disconnect)
+        self.runner.release_remote(other.disconnect)
+        self.assertTrue(self.runner.queue_snapshot()["desktop_busy"])
+        self.runner.release_remote(owner.disconnect)
+        self.assertFalse(self.runner.queue_snapshot()["desktop_busy"])
+
     def test_timeout_ignores_continue_policy(self):
         self.step.on_error = "continue"
         self.detect.return_value = "pending"
@@ -526,14 +535,14 @@ class RemoteTests(unittest.TestCase):
         track = DesktopVideo(Mock(pointer=p))
         p.apply(dict(op="down", seq=1, gesture=2, x=.5, y=.5))
         track.adapt({"profile":"economy"})
-        self.assertEqual((track.limit, track.fps), (1920, 24))
+        self.assertEqual((track.limit, track.fps), (2560, 30))
         p.apply(dict(op="up", seq=2, gesture=2, x=.5, y=.5))
         track.adapt({"profile":"economy"})
         self.assertEqual((track.limit, track.fps), (960, 12))
         track.adapt({"low":True})
-        self.assertEqual((track.limit, track.fps), (1440, 16))
+        self.assertEqual((track.limit, track.fps), (1440, 20))
         track.adapt({"profile":[], "low":False})
-        self.assertEqual((track.limit, track.fps), (1920, 24))
+        self.assertEqual((track.limit, track.fps), (2560, 30))
 
     def test_expired_drag_and_default_keyboard_deny(self):
         engine=Mock()

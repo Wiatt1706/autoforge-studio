@@ -5,6 +5,7 @@ import { checkRun } from '../../api/remote'
 import { t } from '../../locale'
 import type { ActiveRunInfo, ApprovalItem } from '../../types'
 import { ZoomablePickImage } from './ZoomablePickImage'
+import { PageSkeleton } from './MobileShell'
 import type { DeviceActions } from './useDeviceActions'
 import type { DeviceState } from './useMobileSync'
 
@@ -143,9 +144,9 @@ export function MobileInbox({device, actions, focus, takeOver, takeOverApproval}
     <div className="mc-heading"><h2>{t('待我协助','Inbox')}</h2></div>
     <div className="space-y-3">
       {requests.map(item => <div key={item.key}>{item.content}</div>)}
-      {!requests.length && <div className="mc-card mc-empty"><CheckCheck/>
-        {device.approvals ? t('暂无待办','All caught up') : t('等待同步','Waiting for sync')}
-      </div>}
+      {!requests.length && (device.approvals ? <div className="mc-card mc-empty"><CheckCheck/>
+        {t('暂无待办','All caught up')}
+      </div> : <PageSkeleton/>)}
     </div>
     {!!history.length && <>
       <div className="mc-heading"><h2>{t('最近已处理','Recent decisions')}</h2></div>

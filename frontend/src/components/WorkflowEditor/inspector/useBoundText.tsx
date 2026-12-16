@@ -187,6 +187,7 @@ export function useBoundText(
       for (const f of pl.fields) {
         poolChips.push({ source, label: `${pl.name}.${f}`, expr: `{{${poolVarName}.${f}}}` })
       }
+      poolChips.push({ source, label: `${pl.name} · 行ID`, expr: `{{${poolVarName}._id}}` })
     } else {
       poolChips.push({ source, label: pl.name, expr: `{{${poolVarName}}}` })
     }

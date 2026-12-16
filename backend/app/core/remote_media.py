@@ -22,11 +22,11 @@ from aiortc.mediastreams import MediaStreamError
 from av import VideoFrame
 
 # Raise aiortc's low default bitrates (500 kbps VP8 / 1 Mbps H.264) so desktop
-# text stays sharp on 1080p/1440p screens while remaining bandwidth-friendly.
-_aiortc_vpx.DEFAULT_BITRATE = max(_aiortc_vpx.DEFAULT_BITRATE, 2_000_000)
-_aiortc_vpx.MAX_BITRATE = max(_aiortc_vpx.MAX_BITRATE, 4_000_000)
-_aiortc_h264.DEFAULT_BITRATE = max(_aiortc_h264.DEFAULT_BITRATE, 2_500_000)
-_aiortc_h264.MAX_BITRATE = max(_aiortc_h264.MAX_BITRATE, 5_000_000)
+# text stays razor-sharp on 1080p/2K screens while remaining bandwidth-friendly.
+_aiortc_vpx.DEFAULT_BITRATE = max(_aiortc_vpx.DEFAULT_BITRATE, 3_500_000)
+_aiortc_vpx.MAX_BITRATE = max(_aiortc_vpx.MAX_BITRATE, 6_000_000)
+_aiortc_h264.DEFAULT_BITRATE = max(_aiortc_h264.DEFAULT_BITRATE, 4_000_000)
+_aiortc_h264.MAX_BITRATE = max(_aiortc_h264.MAX_BITRATE, 8_000_000)
 
 from app.core.input_engine import (
     HumanInterventionGuard,
@@ -39,6 +39,7 @@ from app.core.input_engine import (
     user32,
 )
 from app.core.overlay_tools import RuntimeHUDProcess
+from app.core.relay_client import relay_client
 from app.core.remote import DesktopUnavailable, Pointer, access
 from app.core.remote_text import target_window, write_text
 from app.core.runner import broadcaster, runner
@@ -154,7 +155,7 @@ class Screen:
         scale = min(1, limit / max(w, h))
         dims = (int(w * scale) & ~1, int(h * scale) & ~1)
         if dims != (w, h):
-            interp = cv2.INTER_AREA if scale < 0.5 else cv2.INTER_LINEAR
+            interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
             frame = cv2.resize(frame, dims, interpolation=interp)
         return VideoFrame.from_ndarray(frame, format="bgra")
 
@@ -172,7 +173,7 @@ class Screen:
 
 class DesktopVideo(VideoStreamTrack):
     # Prefer reducing temporal detail to making the desktop unreadable.
-    PROFILES = {"clear": (1920, 24), "balanced": (1440, 16), "economy": (960, 12)}
+    PROFILES = {"clear": (2560, 30), "balanced": (1440, 20), "economy": (960, 12)}
 
     def __init__(self, session: "Session"):
         super().__init__()
@@ -521,6 +522,9 @@ class Session:
                 if op == "alive" and 0 <= now - tick <= 4.0 and access.valid(self.key):
                     self.last_alive = now
                     self.track.adapt(data)
+                    tb = data.get("turn_bytes_delta")
+                    if type(tb) is int and 0 < tb <= 64 * 1024 * 1024:
+                        relay_client.report_turn_bytes(tb)
                 if op == "text":
                     self._text(data, False)
                 self.pointer.release_late(data)
@@ -556,6 +560,9 @@ class Session:
             if isinstance(data.get("mods"), list):
                 self.pointer.sync_mods(data["mods"])
             self.track.adapt(data)
+            tb = data.get("turn_bytes_delta")
+            if type(tb) is int and 0 < tb <= 64 * 1024 * 1024:
+                relay_client.report_turn_bytes(tb)
         elif op == "mod_up" and not motion:
             self.pointer.release_late(data)
         elif op == "clipboard" and not motion:
@@ -626,7 +633,7 @@ class Session:
             self.pointer.expire(now)
             seen = max(self.heartbeat, self.last_alive)
             if (not access.valid(self.key)
-                    or now - (seen or self.created) > (15 if seen else 25)):
+                    or now - (seen or self.created) > (18 if seen else 30)):
                 self.end()
                 return
 
@@ -670,11 +677,11 @@ class Session:
                 await self.loop.run_in_executor(self.pool, self.screen.close)
             finally:
                 self.pool.shutdown(wait=False, cancel_futures=True)
-                with access.lock:
-                    if access.session is self:
-                        access.session = None
-                runner.release_remote(self.release)
-                broadcaster.emit("remote_changed", {"busy": False})
+                no_more_sessions = access.remove_session(self)
+                if no_more_sessions:
+                    runner.release_remote(access.disconnect)
+                    runner.release_remote(self.release)
+                broadcaster.emit("remote_changed", {"busy": not no_more_sessions})
                 self.done.set()
                 log.info("远程桌面会话已结束")
 

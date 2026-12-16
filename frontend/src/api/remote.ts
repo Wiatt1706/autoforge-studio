@@ -7,6 +7,7 @@ const local = { 'X-Runfold-Local': 'studio' }
 export interface ShareStatus {
   pairing: boolean; paired: boolean; busy: boolean; code?: string; keyboard: boolean; shortcuts?: boolean
   direct: boolean; binding: string; turn: boolean; hotkey?: string; clipboard?:boolean
+  device_count?: number; active_sessions?: number
 }
 export const localShare = (action?: 'invite'|'permissions'|'disconnect'|'revoke',keyboard=true,direct=true,binding='',shortcuts=keyboard,clipboard=true) => req<ShareStatus>('/api/remote/local', {
   headers: local, cache: 'no-store', signal:AbortSignal.timeout(10000),
@@ -112,25 +113,45 @@ async function readRemote<T>(signal:AbortSignal, read:(attempt:AbortSignal)=>Pro
   }
 }
 
+const BINDING_STORAGE_KEY = 'runfold_remote_binding'
+const localBinding = () => {
+  try { return localStorage.getItem(BINDING_STORAGE_KEY) || '' } catch { return '' }
+}
+const saveLocalBinding = (binding: string) => {
+  try {
+    if (binding) localStorage.setItem(BINDING_STORAGE_KEY, binding)
+    else localStorage.removeItem(BINDING_STORAGE_KEY)
+  } catch { /* ignore */ }
+}
+
 interface Challenge { nonce:string; binding:string; derive_binding?:boolean;stream?:boolean;ice?:boolean;resume?:boolean }
-const challenge = (signal:AbortSignal, target?:Target) => readRemote(signal,s=>post<Challenge>('challenge',{},s,target))
+const challenge = (signal:AbortSignal, target?:Target) => {
+  const b = localBinding()
+  return readRemote(signal,s=>post<Challenge>('challenge',b?{binding:b}:{},s,target))
+}
 
 export async function deviceState(signal:AbortSignal) {
-  const data=await readRemote(signal,s=>req<Pick<ShareStatus,'binding'|'turn'|'direct'|'pairing'>>('/api/remote/device',{
+  const b = localBinding()
+  const qs = b ? '?binding=' + encodeURIComponent(b) : ''
+  const data=await readRemote(signal,s=>req<Pick<ShareStatus,'binding'|'turn'|'direct'|'pairing'>>('/api/remote/device'+qs,{
     signal:s,redirect:'error',cache:'no-store',
   }))
   return {...data,known:!!data.binding && !!await deviceStore(data.binding)}
 }
-export const forgetDevice = (binding:string) => deviceStore(binding,null)
+export const forgetDevice = (binding:string) => {
+  if (localBinding() === binding) saveLocalBinding('')
+  return deviceStore(binding,null)
+}
 
 export async function pairDevice(code:string, signal:AbortSignal, target?:Target) {
   if (!globalThis.crypto?.subtle || !globalThis.indexedDB)
     throw new Error('请用 Runfold 手机应用或 HTTPS 浏览器扫码连接')
   const {nonce,binding,derive_binding}=await challenge(signal,target)
-  if(binding) {
-    if(!await deviceStore(binding))throw new Error('电脑已绑定其他设备，请在电脑上核对授权')
+  if(binding && await deviceStore(binding)) {
+    saveLocalBinding(binding)
     return
   }
+  if(binding && !code) throw new Error('电脑已绑定其他设备，请扫描电脑上的连接二维码')
   if(!/^[A-HJ-NP-Z2-9]{20}$/.test(code))throw new Error('请扫描电脑上的连接二维码')
   const client = hex(crypto.getRandomValues(new Uint8Array(32)))
   const secret = await importSecret(code)
@@ -146,7 +167,10 @@ export async function pairDevice(code:string, signal:AbortSignal, target?:Target
     // Do not replay the grant. Check whether the first reply was lost.
     if(derive_binding && !signal.aborted && (!e.status||e.status>=500)){
       const state=await challenge(signal,target).catch(()=>null)
-      if(state?.binding===id)return
+      if(state?.binding===id){
+        saveLocalBinding(id)
+        return
+      }
     }
     if(derive_binding && e.status>=400 && e.status<500)await forgetDevice(id)
     throw e
@@ -154,6 +178,7 @@ export async function pairDevice(code:string, signal:AbortSignal, target?:Target
   if((derive_binding && id!==result.binding) || result.proof!==await sign(key,nonce,'paired',result.binding))
     throw new Error('电脑身份校验失败，请重新扫码')
   if(!derive_binding)await deviceStore(result.binding,key)
+  saveLocalBinding(result.binding)
 }
 
 async function credentials(code:string, signal:AbortSignal) {

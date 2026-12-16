@@ -120,16 +120,23 @@ async def redeem_local_license(req: LicenseRedeem):
 
 
 @router.get("/device", dependencies=[Depends(pin_required)])
-def device():
+def device(binding: str = ""):
     state = status()
-    return {k: state[k] for k in ("binding", "direct", "turn", "pairing")}
+    matched = binding if (binding and access.has_binding(binding)) else state["binding"]
+    return {"binding": matched, "direct": state["direct"], "turn": state["turn"], "pairing": state["pairing"]}
+
+
+class ChallengeReq(BaseModel):
+    binding: str = Field(default="", max_length=64)
 
 
 @router.post("/challenge", dependencies=[Depends(pin_required)])
-def challenge():
+def challenge(req: ChallengeReq | None = None):
     try:
         with access.lock:
-            return {"nonce": access.challenge(), "binding": access.binding, "derive_binding": True,
+            req_binding = req.binding if req else ""
+            matched = req_binding if (req_binding and access.has_binding(req_binding)) else access.binding
+            return {"nonce": access.challenge(), "binding": matched, "derive_binding": True,
                     "stream": True, "ice": bool(ice_servers()), "resume": True}
     except PermissionError as exc:
         raise HTTPException(403, str(exc))
@@ -217,22 +224,28 @@ def claim(req: DesktopRequest, key: str, pin: str, servers: list):
         if req.resume:
             if req.resume != access.resume_id:
                 raise HTTPException(409, "原连接已结束，请手动重新连接")
-            if access.busy:
+            if req.resume in access._sessions or access._legacy_session is not None:
                 raise HTTPException(423, "正在等待原连接释放")
-        if access.busy or not access.valid(key):
-            raise HTTPException(409, "已有控制者或授权已撤销")
+        if not access.valid(key):
+            raise HTTPException(409, "授权已撤销，请重新扫码")
+        if req.run_id and access.busy:
+            raise HTTPException(409, "已有控制者正在协助此流程")
         if not req.run_id and not access.direct:
             raise HTTPException(403, "这台电脑仅允许响应流程协助")
+        if len(access._sessions) >= 4:
+            raise HTTPException(409, "同时连接的设备已达上限（4台）")
+        already_leased = bool(access._sessions or access._legacy_session)
         session = Session(key, pin, servers)
         session.nonce = req.nonce
         access.resume_id = req.resume or req.nonce
-        access.session = session
+        access.add_session(req.nonce, session)
     session.task = asyncio.create_task(session.supervise())
-    try:
-        runner.claim_remote(req.run_id, req.ticket, session.release, direct=access.direct)
-    except RuntimeError as exc:
-        session.end()
-        raise HTTPException(409, str(exc))
+    if not already_leased:
+        try:
+            runner.claim_remote(req.run_id, req.ticket, access.disconnect, direct=access.direct)
+        except RuntimeError as exc:
+            session.end()
+            raise HTTPException(409, str(exc))
     broadcaster.emit("remote_changed", {"busy": True})
     log.info("已接受远程桌面连接，关联运行 %s", req.run_id or "无")
     return session
@@ -267,7 +280,7 @@ async def start_stream(req: StreamRequest, pin: str = Depends(pin_required)):
     if req.upgrade:
         # Only the same signed, still-owned session may leave a stalled
         # media route. Never replace an active controller or resume a drag.
-        session = access.session
+        session = access.get_session(req.nonce)
         if (not session or session.nonce != req.nonce or session.closed.is_set()
                 or session.stream or session.pointer.held or not access.valid(session.key)
                 or (session.heartbeat and time.monotonic() - session.heartbeat < 1)
@@ -286,7 +299,7 @@ async def start_stream(req: StreamRequest, pin: str = Depends(pin_required)):
 
 
 def active_stream(nonce: str):
-    session = access.session
+    session = access.get_session(nonce)
     if not session or nonce != session.nonce or not session.stream or not session.stream.active():
         raise HTTPException(409, "电脑已结束连接")
     return session.stream
@@ -368,7 +381,7 @@ async def stream_input(request: Request):
 
 @router.post("/close", dependencies=[Depends(pin_required)])
 async def close(req: Proof):
-    session = access.session
+    session = access.get_session(req.nonce)
     if session and session.nonce == req.nonce:
         if not hmac.compare_digest(req.proof, signature(session.key, req.nonce, "close")):
             raise HTTPException(403, "无权断开此连接")
@@ -452,7 +465,7 @@ def _unique_path(folder: Path, filename: str) -> Path:
 
 
 def _active_signed_session(nonce: str, proof: str, *parts: str):
-    session = access.session
+    session = access.get_session(nonce)
     if not session or session.nonce != nonce or session.closed.is_set() or not access.valid(session.key):
         raise HTTPException(409, "远程连接已结束，请重新连接")
     if not proof.isascii() or not hmac.compare_digest(proof, signature(session.key, nonce, *parts)):

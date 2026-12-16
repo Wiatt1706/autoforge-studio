@@ -42,9 +42,23 @@ function Steps({ steps }: { steps: WorkflowStep[] }) {
   </ol>
 }
 
+function countSteps(steps: WorkflowStep[]): number {
+  let n = 0
+  for (const s of steps || []) {
+    n += 1
+    if (s.children?.length) n += countSteps(s.children)
+    if (s.else_children?.length) n += countSteps(s.else_children)
+  }
+  return n
+}
+
 function Preview({ bp }: { bp: BlueprintCase }) {
   const [guide, setGuide] = useState(false)
   const pool = bp.companion_pool
+  const extraPools = bp.extra_pools || []
+  const allPools = [pool, ...extraPools].filter((x): x is NonNullable<typeof pool> => !!x)
+  const vars = Object.entries(bp.workflow.variables || {})
+  const totalSteps = countSteps(bp.workflow.steps || [])
   return <div className="scroll ops-body stack">
     <div>
       <div className="tools mb-2"><span className="badge info">{bp.category}</span><small>{bp.difficulty}</small></div>
@@ -52,10 +66,14 @@ function Preview({ bp }: { bp: BlueprintCase }) {
       <p className="mt-2">{bp.summary}</p>
     </div>
     <div className="tools">{bp.capabilities.map(label => <span className="badge" key={label}>{label}</span>)}</div>
-    {pool && <div className="tools note ok"><Database size={15}/>{t('配套数据池','Includes pool')} · {pool.name}</div>}
+    {allPools.length > 0 && <div className="tools note ok"><Database size={15}/>{t('配套数据池','Includes pool')} · {allPools.map(x => x.name).join('、')}</div>}
+    {vars.length > 0 && <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2 flex flex-wrap gap-x-3 gap-y-1">
+      <strong className="text-slate-700">{t('预置变量','Variables')}:</strong>
+      {vars.map(([k, v]) => <code key={k} className="text-[11px] bg-white border border-slate-200 rounded px-1.5 py-0.5">{k}={String(v)}</code>)}
+    </div>}
     <div className="segments">
       <button aria-pressed={!guide} onClick={() => setGuide(false)}>
-        {bp.mode === 'script' ? t('脚本预览','Script') : t('步骤预览','Steps') + ' · ' + bp.workflow.steps.length}
+        {bp.mode === 'script' ? t('脚本预览','Script') : t('步骤预览','Steps') + ' · ' + totalSteps}
       </button>
       <button aria-pressed={guide} onClick={() => setGuide(true)}>{t('使用指引','Guide')}</button>
     </div>
@@ -64,11 +82,11 @@ function Preview({ bp }: { bp: BlueprintCase }) {
       <ul className="list-disc pl-5 space-y-1">{bp.highlights.map(h => <li key={h}>{h}</li>)}</ul>
       <strong>{t('使用建议','Getting started')}</strong>
       <ol className="list-decimal pl-5 space-y-1">{bp.usage_tips.map(tip => <li key={tip}>{tip}</li>)}</ol>
-      {pool && <div className="stack">
-        <strong>{pool.name} · {pool.mode}</strong>
-        <p>{pool.description}</p>
-        <pre className="code-block">{pool.items.length ? JSON.stringify(pool.items, null, 2) : t('初始为空，运行时写入。','Filled during the run.')}</pre>
-      </div>}
+      {allPools.map(pl => <div className="stack" key={pl.name}>
+        <strong>{pl.name} · {pl.mode}</strong>
+        <p>{pl.description}</p>
+        <pre className="code-block">{pl.items.length ? JSON.stringify(pl.items, null, 2) : t('初始为空，运行时写入。','Filled during the run.')}</pre>
+      </div>)}
     </> : bp.mode === 'script' ? <pre className="code-block">{bp.workflow.script_code}</pre> : <Steps steps={bp.workflow.steps}/>}
   </div>
 }

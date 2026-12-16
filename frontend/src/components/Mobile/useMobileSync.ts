@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { createEventSocket, req, type SavedPCHost } from '../../api/client'
 import type { ApprovalItem, DataPool, DashboardStats, RunLogEntry, RunRecord, Schedule, Workflow } from '../../types'
+import { PageCache } from './pageCache'
 
 export type DeviceTab = 'approvals' | 'pools' | 'workers' | 'monitor' | 'schedules'
 export type DevicePage = {
@@ -19,7 +20,7 @@ export type Task = Pick<Schedule, 'id' | 'name' | 'workflow_id' | 'workflow_name
 export type Launcher = Pick<Workflow,'id'|'name'|'description'> & {step_count:number}
 export type PoolPreview = Omit<DataPool,'items'> & {
   page?:number; pages?:number
-  items?:Pick<NonNullable<DataPool['items']>[number],'id'|'raw_text'|'status'>[]
+  items?:Pick<NonNullable<DataPool['items']>[number],'id'|'seq'|'raw_text'|'status'|'summary_fields'>[]
 }
 
 export type Notice = Pick<ApprovalItem, 'id' | 'title' | 'status' | 'workflow_name' | 'created_at'>
@@ -73,11 +74,21 @@ async function legacySnapshot(view:View,poolId:string|undefined,get:Read):Promis
 
 const backoff=(failures:number)=>Math.round(Math.min(30000,1000*2**Math.min(failures,5))*(.8+.4*Math.random()))
 
+const emptyPage = {
+  approvals:undefined, pool:undefined, workflows:undefined, schedules:undefined, pools:undefined, recent_runs:undefined,
+}
+
+function pageKey({view, poolId, poolPage}: Query) {
+  return poolId ? 'pools:' + JSON.stringify([poolId, poolPage ?? 1]) : view
+}
 
 // A device owns one event stream and at most one snapshot request. Changing
 // tabs replaces just that request, leaving the other computers undisturbed.
 function watchDevice(host: SavedPCHost, publish: (state: DeviceState) => void, alert: DeviceAlert) {
   let state = initialDevice
+  // Never roll shared stats, notification counts or connection state back
+  // when restoring a tab. Only the view-specific fields are reusable.
+  const pages = new PageCache<Omit<Snapshot, 'stats'>>(12)
   function update(patch: Partial<DeviceState>) {
     state = { ...state, ...patch }
     publish(state)
@@ -90,6 +101,7 @@ function watchDevice(host: SavedPCHost, publish: (state: DeviceState) => void, a
   let request:AbortController|undefined, socket:WebSocket|undefined
   let poll:number, reconnect:number, watchdog:number, debounce:number, batch:number
   let pendingLogs:RunLogEntry[]=[]
+  const pollInterval = () => state.stats?.active_runs.length ? 4000 : hasSocket && heartbeat ? 20000 : 6000
   const foreground=()=>!stopped && !document.hidden && navigator.onLine
   const cancel=()=>{
     clearTimeout(poll)
@@ -110,7 +122,7 @@ function watchDevice(host: SavedPCHost, publish: (state: DeviceState) => void, a
   async function sync(manual=false):Promise<boolean>{
     const {view,poolId,poolPage,suspended}=query
     if(!foreground() || suspended || (locked&&!manual))return false
-    if(manual){locked=false;cancel()}
+    if(manual){locked=false;cancel();pages.invalidate()}
     if(request){needsSync=true;return false}
     clearTimeout(poll)
     clearTimeout(debounce)
@@ -122,7 +134,6 @@ function watchDevice(host: SavedPCHost, publish: (state: DeviceState) => void, a
     if(view==='summary')params.set('summary','true')
     if(view==='pools' && poolId)params.set('pool_id',poolId)
     if(poolId && poolPage)params.set('pool_page',String(poolPage))
-    let active=false
     if(manual)update({syncing:true})
     try{
       const get:Read = path => req(path, {signal:ctrl.signal, cache:'no-store', redirect:'error'}, host)
@@ -141,14 +152,19 @@ function watchDevice(host: SavedPCHost, publish: (state: DeviceState) => void, a
       if(request!==ctrl || stopped || ctrl.signal.aborted)return false
       if(!Array.isArray(data?.stats?.active_runs))throw new Error('设备响应无效')
       failures=0
-      active=!!data.stats.active_runs.length
-      const {approvals,...snapshot}=data
+      const {approvals,stats,...snapshot}=data
       const notices = approvals?.filter(a => a.status === 'pending')
         .map(({id, title, status, workflow_name, created_at}) => ({id, title, status, workflow_name, created_at}))
         ?? (data.stats.pending_approvals ? state.notices : [])
+      if (stats.pending_approvals !== state.stats?.pending_approvals) {
+        pages.invalidate('approvals')
+        pages.invalidate('summary')
+      }
+      const fields = view === 'approvals' ? {approvals} : snapshot
+      pages.put(pageKey(query), fields)
+      if (needsSync) pages.invalidate(pageKey(query))
       update({
-        ...snapshot, notices,
-        approvals:view==='approvals' ? approvals : undefined,
+        ...fields, stats, notices,
         status:'online', lastSync:Date.now(), syncing:false,
       })
       if(!socket && !reconnect)connect()
@@ -158,6 +174,8 @@ function watchDevice(host: SavedPCHost, publish: (state: DeviceState) => void, a
       failures++
       if(e?.status===401 || e?.status===403 || e?.pinRequired){
         locked=true
+        pages.clear()
+        pendingLogs=[]
         closeSocket()
         state=initialDevice
         update({status:'locked'})
@@ -170,7 +188,7 @@ function watchDevice(host: SavedPCHost, publish: (state: DeviceState) => void, a
         const again=needsSync
         needsSync=false
         if(!locked && foreground() && !query.suspended){
-          const delay=failures?backoff(failures):again?150:active?4000:hasSocket&&heartbeat?20000:6000
+          const delay=failures?backoff(failures):again?150:pollInterval()
           poll=window.setTimeout(()=>void sync(),delay)
         }
       }
@@ -192,6 +210,7 @@ function watchDevice(host: SavedPCHost, publish: (state: DeviceState) => void, a
   }
   function retrySocket(){
     closeSocket()
+    pages.invalidate()
     if(!foreground() || locked)return
     reconnect=window.setTimeout(connect,backoff(socketFailures++))
     queueSync()
@@ -213,16 +232,28 @@ function watchDevice(host: SavedPCHost, publish: (state: DeviceState) => void, a
           if(pendingLogs.length>120)pendingLogs.shift()
           if(!batch)batch=window.setTimeout(()=>{
             batch=0
-            if(query.view!=='summary')update({logs:[...state.logs,...pendingLogs].slice(-120)})
+            if(query.view!=='summary'){
+              state={...state, logs:[...state.logs,...pendingLogs].slice(-120)}
+              // Other tabs don't display the stream. Keep their lists out of
+              // the 250ms render loop and publish the buffer on tab selection.
+              if(query.view==='monitor' && !query.suspended)publish(state)
+            }
             pendingLogs=[]
           },250)
           return
         }
         if(evt.type==='assist_created'||evt.type==='approval_created'){
           alert(host,evt.type,evt.data??{})
-          queueSync()
-        }else if(['approval_resolved','pool_updated','run_finished','run_started','queue_updated',
-                 'sync_required','remote_changed','assist_changed'].includes(evt.type))queueSync()
+        }
+        if(evt.type==='pool_updated') pages.invalidate('pools')
+        else if(['approval_created','approval_resolved','assist_created','assist_changed'].includes(evt.type)){
+          pages.invalidate('approvals')
+          pages.invalidate('summary')
+          pages.invalidate('monitor')
+        }else if(['run_finished','run_started','queue_updated','sync_required','remote_changed'].includes(evt.type)){
+          pages.invalidate()
+        }else return
+        queueSync()
       },true,host)
       socket=ws
       ws.onopen=()=>{
@@ -245,12 +276,14 @@ function watchDevice(host: SavedPCHost, publish: (state: DeviceState) => void, a
     }catch{retrySocket()}
   }
   function lost(){
+    pages.invalidate()
     cancel()
     closeSocket()
     if(!locked)update({status:'offline'})
   }
   function resume(){
     if(!foreground() || locked)return
+    pages.invalidate()
     failures=socketFailures=0
     if(socket&&(!hasSocket || performance.now()-lastMessage>12000))closeSocket()
     if(!socket){clearTimeout(reconnect);connect()}
@@ -274,16 +307,23 @@ function watchDevice(host: SavedPCHost, publish: (state: DeviceState) => void, a
     select(next: Query) {
       if (started && query.view===next.view && query.poolId===next.poolId &&
           query.poolPage===next.poolPage && query.suspended===next.suspended) return
+      const resumeRemote = query.suspended
       started=true
       cancel()
       query=next
-      if (next.view==='summary') {
-        pendingLogs=[]
-        update({approvals:undefined, pools:undefined, pool:undefined, workflows:undefined, schedules:undefined, recent_runs:undefined, logs:[]})
-      } else if (state.pool && next.poolId!==state.pool.id) {
-        update({pool:undefined})
-      }
-      if (!next.suspended) void sync()
+      if (locked || next.suspended) return
+      if (resumeRemote) pages.invalidate()
+      const cached = pages.read(pageKey(next))
+      const interval = pollInterval()
+      const fresh = state.status === 'online' && cached && cached.age < interval
+      // A stale approval must never become actionable while we revalidate.
+      const fields = next.view === 'approvals' && !fresh ? undefined : cached?.data
+      if (next.view==='summary') pendingLogs=[]
+      update({...emptyPage, ...fields, logs:next.view==='summary' ? [] : state.logs})
+      if (fresh) {
+        // Keep the original poll deadline even when switching repeatedly.
+        poll=window.setTimeout(()=>void sync(), interval - cached.age)
+      } else void sync()
     },
     stop() {
       stopped=true
@@ -301,12 +341,12 @@ function watchDevice(host: SavedPCHost, publish: (state: DeviceState) => void, a
 export function useMobileSync(hosts: SavedPCHost[], page: DevicePage | null, suspended: boolean, onAlert: DeviceAlert) {
   const drivers = useRef(new Map<string, ReturnType<typeof watchDevice>>())
   const [devices, setDevices] = useState<Record<string, DeviceState>>({})
-  useEffect(() => () => {
+  useLayoutEffect(() => () => {
     for (const driver of drivers.current.values()) driver.stop()
     drivers.current.clear()
   }, [])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const current = drivers.current
     for (const [id, driver] of current) {
       const host = hosts.find(h => h.id === id)

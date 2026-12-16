@@ -38,6 +38,18 @@ class FrontendTests(unittest.TestCase):
         self.assertEqual(client.get("/mobile", headers={"x-forwarded-for": "relay"}).text, "studio")
         self.assertEqual(client.get("http://pc.local/mobile").text, "studio")
 
+    def test_only_versioned_bundles_are_immutable(self):
+        assets = self.root / "assets"
+        assets.mkdir()
+        client = self.client()
+        for name in ["MobileApp-aB12_c-3.js", "index-1abcD234.css", "index.js"]:
+            (assets / name).write_text("bundle")
+            result = client.get("/assets/" + name)
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual("immutable" in result.headers.get("cache-control", ""), name != "index.js")
+        self.assertEqual(client.get("/mobile").headers["cache-control"], "no-cache")
+        self.assertNotIn("immutable", client.get("/icon.svg").headers.get("cache-control", ""))
+
     def test_builtin_frontend_and_missing_files(self):
         for client in [self.client(), self.client(frozen=True, dev="5173")]:
             for route in ["/", "/mobile", "/index.html"]:

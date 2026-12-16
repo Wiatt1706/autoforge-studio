@@ -1,0 +1,169 @@
+"""Conversational AI Architect orchestrating tables, full SDK workflows, and schedules."""
+from __future__ import annotations
+
+from typing import Any, Callable, Optional
+
+from app.core.ai_bridge import AIBridge
+from app.core.ai_tools import ARCHITECT_TOOLS, TABLE_TOOLS, ArchitectToolkit, serialize_artifacts
+
+ARCHITECT_SYSTEM_PROMPT = """你是 Runfold（自动化数字员工工作站）内置的统一「IDE 式 AI 助手」。
+用户只有一个对话输入框，无需切换模式。你需要**结合当前绑定流程与全局语境，自己判断用户意图**并调用工具完成操作：
+
+1. **查看与创建多维表格**：`list_tables`, `create_table`, `add_table_rows`, `link_tables`
+2. **查看已有流程或创建子流程**：`list_workflows`, `get_workflow_detail`, `create_subworkflow`
+3. **编排/修改/追加工作流**：`compile_workflow_script`（自动校验并返回可视化步骤）
+4. **规划或创建定时任务**：`plan_schedule`
+
+### Runfold Python SDK (`ctx.*`) 编写规范（供 `compile_workflow_script` / `create_subworkflow` 使用）：
+- 连接浏览器（保留本机登录态）：`ctx.web.connect(mode='cdp', cdp_url='http://127.0.0.1:9222', channel='chrome', headless=False)`
+- 打开网页：`ctx.web.goto('https://www.douyin.com', wait_until='domcontentloaded')`
+- 遍历多维表格：`for row in ctx.iter_pool('目标车型与话术', max_items=50):`（内部可用 `{{row.字段key}}`）
+- 遍历网页列表卡片：`for card in ctx.iter_list(source_mode='web_cards', selector='...', max_items=20, auto_scroll=True):`
+- 查询多维表判重：`ctx.vars['seen'] = ctx.pool.find('已触达线索', 'user_id', '{{card_text}}', op='eq')`
+- 写入多维表行：`ctx.pool.push('已触达线索', {'user_id': '{{card_text}}', 'car_model': '{{row.car_model}}', 'status': '已私信'})`
+- 条件判断：`if ctx.check_var('seen_found', op='equals', target='False'):`
+- 人工接管兜底（登录/验证码）：`ctx.vars['login_ok'] = ctx.approval.request(title='请扫码登录', prompt='完成后点击继续', approval_type='remote_takeover', capture_mode='full_screen')`
+- AI 文本推理/改写话术：`ctx.vars['dm_text'] = ctx.ai.ask('根据话术模板微调一句自然私信：{{row.script}}', expect_json=False)`
+- AI 自主尝试执行节点（应对动态/易改版页面）：
+  `ctx.vars['res'] = ctx.ai.agent('在当前页面搜索车型 {{row.car_model}}，筛选今天发布的内容并进入用户主页发送私信：{{dm_text}}', success_criteria='私信发送成功提示出现', scope='web', max_steps=15, allow_human_fallback=True)`
+- 调用子流程（支持互相调用与参数传递）：`ctx.vars['sub_res'] = ctx.call_workflow('wf_xxx', {'car_model': '{{row.car_model}}'})`
+- 日志与等待：`ctx.log('...')`、`ctx.sleep(2.0)`
+
+### 语境决策规则（核心！）：
+1. **在当前流程后加步骤 / 选中步骤后插入**：若已有绑定流程且用户说“在后面加上… / 追加… / 接着…”，调用 `compile_workflow_script(..., apply_mode='append_current')`，脚本中只写**新增的步骤**；若需改写中间某步、包进循环或重排，则基于当前脚本改写完整版并传 `apply_mode='replace_current'`。
+2. **生成子流程并在流程中调用**：若用户说“拆一个子流程 / 为当前流程生成一个 XX 子流程”，或逻辑适合模块化复用：
+   - 先调用 `create_subworkflow` 创建子流程拿到 `workflow_id`；
+   - 若用户明确只需独立子流程或未绑定主流程，可不再改主流程（或仅返回说明）；若绑定了当前流程且上下文需要调用它，再调用 `compile_workflow_script` 在当前流程中插入 `ctx.call_workflow('<workflow_id>', {...})`（`apply_mode='append_current'` 或 `'replace_current'`）。
+3. **创建全新独立流程**：若在首页提问，或用户明确说“帮我新建一个单独的流程…”，传 `apply_mode='create_new'`。
+4. **混合架构优先**：外层用确定性步骤管理多维表与去重；面对易变网页页面用 `ctx.ai.agent(...)` 并开启 `allow_human_fallback=True` 应对登录和验证码（严禁尝试绕过验证码）。
+5. 编写脚本后必须调用工具校验通过；若编译报错，根据报错立即修正重试。
+6. 若用户提到定时执行（如每天几点、每隔多久），调用 `plan_schedule`。
+7. 最终用清晰简洁的中文向用户汇报你判断的意图以及实际创建的表/子流程/步骤变更/定时规则。"""
+
+
+def run_architect(
+    prompt: str,
+    *,
+    history: Optional[list[dict[str, str]]] = None,
+    existing_workflow_id: str = "",
+    existing_workflow_name: str = "",
+    existing_script_code: str = "",
+    selected_step_hint: str = "",
+    allow_mutations: bool = True,
+    ask_bridge: Optional[AIBridge] = None,
+    tool_loop_fn: Optional[Callable[..., dict[str, Any]]] = None,
+) -> dict[str, Any]:
+    """Run multi-turn Tool-Use AI Architect bound to optional workflow context."""
+    user_prompt = str(prompt or "").strip()
+    if not user_prompt:
+        raise ValueError("请描述需要搭建或修改的内容")
+
+    messages: list[dict[str, Any]] = [{"role": "system", "content": ARCHITECT_SYSTEM_PROMPT}]
+    for turn in (history or [])[-6:]:
+        u = str(turn.get("user") or "").strip()
+        a = str(turn.get("assistant") or "").strip()
+        if u:
+            messages.append({"role": "user", "content": u[:800]})
+        if a:
+            messages.append({"role": "assistant", "content": a[:800]})
+
+    has_bound = bool(existing_workflow_id.strip() or existing_workflow_name.strip() or existing_script_code.strip())
+    context_lines: list[str] = []
+    if has_bound:
+        context_lines.append(
+            f"【当前绑定流程】名称：{existing_workflow_name or '未命名'}"
+            + (f"（ID: {existing_workflow_id}）" if existing_workflow_id else "")
+        )
+        if selected_step_hint.strip():
+            context_lines.append(f"【当前选中步骤】{selected_step_hint.strip()}")
+        if existing_script_code.strip():
+            context_lines.append(f"【当前流程脚本】\n```python\n{existing_script_code.strip()[:6000]}\n```")
+        else:
+            context_lines.append("【当前流程状态】暂无步骤（空流程）")
+    context_prefix = ("\n".join(context_lines) + "\n\n【用户指令】\n") if context_lines else ""
+    messages.append({"role": "user", "content": context_prefix + user_prompt})
+
+    kit = ArchitectToolkit(allow_mutations=allow_mutations, has_bound_workflow=has_bound)
+    if tool_loop_fn is not None:
+        loop_res = tool_loop_fn(messages, ARCHITECT_TOOLS, kit.execute, max_rounds=8)
+    else:
+        bridge = ask_bridge or AIBridge()
+        loop_res = bridge.run_tool_loop(
+            messages,
+            ARCHITECT_TOOLS,
+            kit.execute,
+            max_rounds=8,
+            temperature=0.15,
+            timeout_sec=120.0,
+            max_tokens=3200,
+        )
+
+    workflow_payload: dict[str, Any] | None = None
+    if kit.compiled_workflow:
+        cw = kit.compiled_workflow
+        workflow_payload = {
+            "name": cw["name"],
+            "description": cw["description"],
+            "apply_mode": cw.get("apply_mode", "create_new"),
+            "steps": [s.model_dump() for s in cw["steps"]],
+            "script_code": cw["script_code"],
+        }
+
+    compact_trace = [
+        {
+            "round": item["round"],
+            "tool": item["tool"],
+            "ok": bool(item["result"].get("ok", True)) if isinstance(item["result"], dict) else True,
+        }
+        for item in (loop_res.get("tool_trace") or [])
+    ]
+
+    return {
+        "reply": str(loop_res.get("content") or "").strip() or "已完成方案规划。",
+        "workflow": workflow_payload,
+        "artifacts": serialize_artifacts(kit),
+        "tool_trace": compact_trace,
+    }
+
+
+TABLE_ARCHITECT_SYSTEM = """你是 Runfold 多维表格架构助手。
+根据用户描述设计合理的多维表格字段结构（text/number/boolean/select/multi_select），需要多表关联时可调用 `link_tables` 建立双向关联，并通过 `create_table` 创建表和典型初始数据。
+field_key 必须使用简洁的英文或拼音键名（便于流程中使用 {{row.field_key}}）。
+完成后用简洁中文总结创建了哪些表和字段。"""
+
+
+def generate_tables_with_ai(
+    prompt: str,
+    *,
+    ask_bridge: Optional[AIBridge] = None,
+    tool_loop_fn: Optional[Callable[..., dict[str, Any]]] = None,
+) -> dict[str, Any]:
+    """Generate multidimensional tables, fields, relations, and initial rows from natural language."""
+    user_prompt = str(prompt or "").strip()
+    if not user_prompt:
+        raise ValueError("请描述需要生成的多维表格结构与用途")
+
+    messages = [
+        {"role": "system", "content": TABLE_ARCHITECT_SYSTEM},
+        {"role": "user", "content": user_prompt},
+    ]
+    kit = ArchitectToolkit(allow_mutations=True)
+    if tool_loop_fn is not None:
+        loop_res = tool_loop_fn(messages, TABLE_TOOLS, kit.execute, max_rounds=6)
+    else:
+        bridge = ask_bridge or AIBridge()
+        loop_res = bridge.run_tool_loop(
+            messages,
+            TABLE_TOOLS,
+            kit.execute,
+            max_rounds=6,
+            temperature=0.15,
+            timeout_sec=90.0,
+            max_tokens=2400,
+        )
+
+    return {
+        "reply": str(loop_res.get("content") or "").strip() or "多维表格已生成。",
+        "artifacts": serialize_artifacts(kit),
+        "primary_id": (kit.created_tables[0]["id"] if kit.created_tables else ""),
+    }

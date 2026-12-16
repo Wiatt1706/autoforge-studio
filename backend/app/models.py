@@ -231,24 +231,110 @@ class ApprovalResolveRequest(BaseModel):
     extra_vars: dict[str, Any] = Field(default_factory=dict)
 
 
-# ---- Consumable Data Pool Models ----
+# ---- Consumable Data Pool / Multidimensional Table Models ----
+FieldType = Literal[
+    "text",
+    "number",
+    "boolean",
+    "select",
+    "multi_select",
+    "secret_ref",
+    "link",
+    "lookup",
+    "rollup",
+    "json",
+]
+
+FilterOp = Literal[
+    "eq",
+    "neq",
+    "contains",
+    "not_contains",
+    "gt",
+    "gte",
+    "lt",
+    "lte",
+    "is_empty",
+    "is_not_empty",
+]
+
+
+class DataFieldCreate(BaseModel):
+    name: str
+    field_key: str = ""
+    field_type: FieldType = "text"
+    config: dict[str, Any] = Field(default_factory=dict)
+    create_reverse: bool = True
+
+
+class DataFieldUpdate(BaseModel):
+    name: Optional[str] = None
+    field_key: Optional[str] = None
+    field_type: Optional[FieldType] = None
+    config: Optional[dict[str, Any]] = None
+    order_index: Optional[int] = None
+
+
+class ViewFilterRule(BaseModel):
+    field: str
+    op: FilterOp = "eq"
+    value: Any = ""
+
+
+class ViewSortRule(BaseModel):
+    field: str
+    direction: Literal["asc", "desc"] = "asc"
+
+
+class DataViewCreate(BaseModel):
+    name: str
+    view_type: Literal["grid", "kanban"] = "grid"
+    filters: list[ViewFilterRule] = Field(default_factory=list)
+    sorts: list[ViewSortRule] = Field(default_factory=list)
+    hidden_fields: list[str] = Field(default_factory=list)
+    group_by_field_id: str = ""
+
+
+class DataViewUpdate(BaseModel):
+    name: Optional[str] = None
+    view_type: Optional[Literal["grid", "kanban"]] = None
+    filters: Optional[list[ViewFilterRule]] = None
+    sorts: Optional[list[ViewSortRule]] = None
+    hidden_fields: Optional[list[str]] = None
+    group_by_field_id: Optional[str] = None
+
+
 class DataPoolCreate(BaseModel):
     name: str
     description: str = ""
     mode: Literal["consume_once", "cycle", "random"] = "consume_once"
     initial_items: list[Any] = Field(default_factory=list)
+    fields: list[DataFieldCreate] = Field(default_factory=list)
 
 
 class DataPoolUpdate(BaseModel):
     name: Optional[str] = None
     description: Optional[str] = None
     mode: Optional[Literal["consume_once", "cycle", "random"]] = None
+    primary_field_id: Optional[str] = None
+    default_view_id: Optional[str] = None
 
 
 class DataPoolPushRequest(BaseModel):
     items: list[Any] = Field(default_factory=list)
     bulk_text: str = ""  # Optional multiline text or JSON lines!
     parse_json_lines: bool = True
+
+
+class DataRowCreate(BaseModel):
+    cells: dict[str, Any] = Field(default_factory=dict)
+    status: Literal["available", "consumed"] = "available"
+
+
+class DataRowPatch(BaseModel):
+    cells: Optional[dict[str, Any]] = None
+    status: Optional[Literal["available", "consumed"]] = None
+    last_error: Optional[str] = None
 
 
 # ---- 子流程传参预设（跨主流程复用同一份传参 JSON） ----

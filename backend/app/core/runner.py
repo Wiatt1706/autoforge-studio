@@ -506,7 +506,9 @@ class WorkflowRunner(StepExecutor):
 
     def release_remote(self, end: Callable[[], None]) -> None:
         with self._lock:
-            if self._remote_end is end:
+            # Each lookup of access.disconnect creates a new bound method.
+            # Equality matches the same function on the same receiver.
+            if self._remote_end == end:
                 self._remote_end, self._remote_run = None, ""
                 self._dispatch_next_locked()
 
@@ -1512,7 +1514,7 @@ class WorkflowRunner(StepExecutor):
                             next_step=next_enabled,
                         )
                         ctx.web.check_access(
-                            flush=live_step.type in ("web_click", "web_input", "web_select", "web_scroll"),
+                            flush=live_step.type in ("web_goto", "web_click", "web_input", "web_select", "web_scroll", "web_extract"),
                             stop_text=settings.web_stop_text,
                         )
                         self._check_screen(live_step, ctx, settings, handle)

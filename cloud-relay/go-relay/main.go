@@ -19,6 +19,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -160,7 +161,16 @@ type DeviceUsage struct {
 	month          string
 	relayBytesIn   int64
 	relayBytesOut  int64
+	turnBytes      int64
 	streamSessions int64
+}
+
+type UsagePersist struct {
+	Month          string `json:"month"`
+	RelayBytesIn   int64  `json:"relay_bytes_in"`
+	RelayBytesOut  int64  `json:"relay_bytes_out"`
+	TurnBytes      int64  `json:"turn_bytes"`
+	StreamSessions int64  `json:"stream_sessions"`
 }
 
 func (u *DeviceUsage) resetLocked() {
@@ -169,15 +179,26 @@ func (u *DeviceUsage) resetLocked() {
 		u.month = now
 		u.relayBytesIn = 0
 		u.relayBytesOut = 0
+		u.turnBytes = 0
 		u.streamSessions = 0
 	}
 }
 
-func (u *DeviceUsage) record(inBytes, outBytes int64) {
+func (u *DeviceUsage) record(inBytes, outBytes, turnB int64) {
 	u.mu.Lock()
 	u.resetLocked()
-	u.relayBytesIn += inBytes
-	u.relayBytesOut += outBytes
+	if inBytes > 0 {
+		u.relayBytesIn += inBytes
+	}
+	if outBytes > 0 {
+		u.relayBytesOut += outBytes
+	}
+	if turnB > 0 {
+		if turnB > 500*1024*1024 {
+			turnB = 500 * 1024 * 1024
+		}
+		u.turnBytes += turnB
+	}
 	u.mu.Unlock()
 }
 
@@ -188,12 +209,21 @@ func (u *DeviceUsage) incSession() {
 	u.mu.Unlock()
 }
 
-func (u *DeviceUsage) snapshot() (month string, inB, outB, sess int64) {
+func (u *DeviceUsage) snapshot() (month string, inB, outB, turnB, sess int64) {
 	u.mu.Lock()
 	u.resetLocked()
-	month, inB, outB, sess = u.month, u.relayBytesIn, u.relayBytesOut, u.streamSessions
+	month, inB, outB, turnB, sess = u.month, u.relayBytesIn, u.relayBytesOut, u.turnBytes, u.streamSessions
 	u.mu.Unlock()
 	return
+}
+
+type DeviceMeta struct {
+	DeviceID  string `json:"device_id"`
+	Name      string `json:"name"`
+	TokenHash string `json:"token_hash"`
+	CreatedAt int64  `json:"created_at"`
+	LastIP    string `json:"last_ip"`
+	Banned    bool   `json:"banned"`
 }
 
 type QuotaStatus struct {
@@ -215,6 +245,7 @@ type LicenseRecord struct {
 	ExpiresAt   int64    `json:"expires_at"`
 	Revoked     bool     `json:"revoked"`
 	Note        string   `json:"note"`
+	Batch       string   `json:"batch"`
 	Devices     []string `json:"devices"`
 }
 
@@ -259,19 +290,89 @@ func maskLicenseCode(code string) string {
 }
 
 func adminSecret() string {
-	if s := strings.TrimSpace(os.Getenv("RUNFOLD_ADMIN_SECRET")); s != "" {
-		return s
-	}
-	return relaySecret
+	// SECURITY: Never fall back to relaySecret because relaySecret is shipped inside official installers!
+	return strings.TrimSpace(os.Getenv("RUNFOLD_ADMIN_SECRET"))
 }
 
-func checkAdmin(r *http.Request) bool {
+func clientIP(r *http.Request) string {
+	if xff := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-For"), ",")[0]); xff != "" {
+		return xff
+	}
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil && host != "" {
+		return host
+	}
+	return r.RemoteAddr
+}
+
+func hashToken(tok string) string {
+	sum := sha256.Sum256([]byte(tok))
+	return hex.EncodeToString(sum[:])
+}
+
+type authRateLimiter struct {
+	mu    sync.Mutex
+	fails map[string][]time.Time
+}
+
+var limiter = &authRateLimiter{fails: make(map[string][]time.Time)}
+
+func (l *authRateLimiter) blocked(ip string) bool {
+	maxFails := envInt("RUNFOLD_MAX_AUTH_FAILS", 6)
+	now := time.Now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var kept []time.Time
+	for _, t := range l.fails[ip] {
+		if now.Sub(t) < 15*time.Minute {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) > 0 {
+		l.fails[ip] = kept
+	} else {
+		delete(l.fails, ip)
+	}
+	return len(kept) >= maxFails
+}
+
+func (l *authRateLimiter) fail(ip string) {
+	l.mu.Lock()
+	l.fails[ip] = append(l.fails[ip], time.Now())
+	l.mu.Unlock()
+}
+
+func (l *authRateLimiter) clear(ip string) {
+	l.mu.Lock()
+	delete(l.fails, ip)
+	l.mu.Unlock()
+}
+
+func requireAdmin(w http.ResponseWriter, r *http.Request) bool {
+	ip := clientIP(r)
+	if limiter.blocked(ip) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"detail": "验证失败次数过多，已临时锁定 15 分钟"})
+		return false
+	}
 	s := adminSecret()
 	if s == "" {
+		if relaySecret != "" {
+			writeJSON(w, http.StatusForbidden, map[string]string{"detail": "服务器尚未配置独立的管理员密钥 RUNFOLD_ADMIN_SECRET（禁止复用客户端中继密钥）"})
+			return false
+		}
 		return true
 	}
+	if relaySecret != "" && subtle.ConstantTimeCompare([]byte(s), []byte(relaySecret)) == 1 {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "安全拦截：RUNFOLD_ADMIN_SECRET 禁止与客户端内置的 AUTOFORGE_RELAY_SECRET 相同"})
+		return false
+	}
 	supplied := strings.TrimSpace(r.Header.Get("X-Runfold-Admin-Key"))
-	return subtle.ConstantTimeCompare([]byte(supplied), []byte(s)) == 1
+	if supplied == "" || subtle.ConstantTimeCompare([]byte(supplied), []byte(s)) != 1 {
+		limiter.fail(ip)
+		writeJSON(w, http.StatusForbidden, map[string]string{"detail": "管理员密钥无效"})
+		return false
+	}
+	limiter.clear(ip)
+	return true
 }
 
 func tierQuotaBytes(tier string) int64 {
@@ -401,18 +502,57 @@ type Hub struct {
 	devices     map[string]*ConnectedDevice
 	usage       map[string]*DeviceUsage
 	licenses    map[string]*LicenseRecord
+	deviceMeta  map[string]*DeviceMeta
+	newDevByIP  map[string][]string
 	licenseFile string
+	usageFile   string
+	devicesFile string
+	usageDirty  atomic.Bool
 }
 
 func newHub() *Hub {
+	licFile := strings.TrimSpace(os.Getenv("RUNFOLD_LICENSE_FILE"))
+	useFile := strings.TrimSpace(os.Getenv("RUNFOLD_USAGE_FILE"))
+	devFile := strings.TrimSpace(os.Getenv("RUNFOLD_DEVICES_FILE"))
+	if licFile != "" {
+		dir := filepath.Dir(licFile)
+		if useFile == "" {
+			useFile = filepath.Join(dir, "usage.json")
+		}
+		if devFile == "" {
+			devFile = filepath.Join(dir, "devices.json")
+		}
+	}
 	h := &Hub{
 		devices:     make(map[string]*ConnectedDevice),
 		usage:       make(map[string]*DeviceUsage),
 		licenses:    make(map[string]*LicenseRecord),
-		licenseFile: strings.TrimSpace(os.Getenv("RUNFOLD_LICENSE_FILE")),
+		deviceMeta:  make(map[string]*DeviceMeta),
+		newDevByIP:  make(map[string][]string),
+		licenseFile: licFile,
+		usageFile:   useFile,
+		devicesFile: devFile,
 	}
 	h.loadLicenses()
+	h.loadDevicesMeta()
+	h.loadUsage()
+	go h.periodicFlush()
 	return h
+}
+
+func atomicWriteJSON(path string, v any) {
+	if path == "" {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(path), 0o755)
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err == nil {
+		_ = os.Rename(tmp, path)
+	}
 }
 
 func (h *Hub) loadLicenses() {
@@ -430,18 +570,169 @@ func (h *Hub) loadLicenses() {
 }
 
 func (h *Hub) saveLicensesLocked() {
-	if h.licenseFile == "" {
+	atomicWriteJSON(h.licenseFile, h.licenses)
+}
+
+func (h *Hub) loadDevicesMeta() {
+	if h.devicesFile == "" {
 		return
 	}
-	_ = os.MkdirAll(filepath.Dir(h.licenseFile), 0o755)
-	b, err := json.MarshalIndent(h.licenses, "", "  ")
+	raw, err := os.ReadFile(h.devicesFile)
 	if err != nil {
 		return
 	}
-	tmp := h.licenseFile + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err == nil {
-		_ = os.Rename(tmp, h.licenseFile)
+	var loaded map[string]*DeviceMeta
+	if err := json.Unmarshal(raw, &loaded); err == nil && loaded != nil {
+		h.deviceMeta = loaded
 	}
+}
+
+func (h *Hub) saveDevicesMetaLocked() {
+	atomicWriteJSON(h.devicesFile, h.deviceMeta)
+}
+
+func (h *Hub) loadUsage() {
+	if h.usageFile == "" {
+		return
+	}
+	raw, err := os.ReadFile(h.usageFile)
+	if err != nil {
+		return
+	}
+	var loaded map[string]UsagePersist
+	if err := json.Unmarshal(raw, &loaded); err == nil && loaded != nil {
+		for k, v := range loaded {
+			m := v.Month
+			if m == "" {
+				m = currentMonth()
+			}
+			u := &DeviceUsage{
+				month:          m,
+				relayBytesIn:   v.RelayBytesIn,
+				relayBytesOut:  v.RelayBytesOut,
+				turnBytes:      v.TurnBytes,
+				streamSessions: v.StreamSessions,
+			}
+			u.resetLocked()
+			h.usage[k] = u
+		}
+	}
+}
+
+func (h *Hub) saveUsageSnapshot() {
+	if h.usageFile == "" {
+		return
+	}
+	h.mu.RLock()
+	snap := make(map[string]UsagePersist, len(h.usage))
+	for id, u := range h.usage {
+		month, inB, outB, turnB, sess := u.snapshot()
+		snap[id] = UsagePersist{
+			Month:          month,
+			RelayBytesIn:   inB,
+			RelayBytesOut:  outB,
+			TurnBytes:      turnB,
+			StreamSessions: sess,
+		}
+	}
+	h.mu.RUnlock()
+	atomicWriteJSON(h.usageFile, snap)
+	h.usageDirty.Store(false)
+}
+
+func (h *Hub) periodicFlush() {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for range ticker.C {
+		if h.usageDirty.Load() {
+			h.saveUsageSnapshot()
+		}
+	}
+}
+
+func (h *Hub) verifyOrBindDevice(deviceID, deviceName, suppliedToken, ip string, allowNewCap bool) (bool, string, string) {
+	cleanTok := strings.TrimSpace(suppliedToken)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	meta := h.deviceMeta[deviceID]
+	if meta != nil {
+		if meta.Banned {
+			return false, "该设备已被管理员封禁", ""
+		}
+		if meta.TokenHash != "" {
+			if cleanTok == "" || subtle.ConstantTimeCompare([]byte(hashToken(cleanTok)), []byte(meta.TokenHash)) != 1 {
+				return false, "设备防伪凭证不匹配，禁止冒用设备标识", ""
+			}
+			changed := false
+			if deviceName != "" && meta.Name != deviceName {
+				meta.Name = deviceName
+				changed = true
+			}
+			if ip != "" && meta.LastIP != ip {
+				meta.LastIP = ip
+				changed = true
+			}
+			if changed {
+				h.saveDevicesMetaLocked()
+			}
+			return true, "", ""
+		}
+		issued := ""
+		if len(cleanTok) >= 24 {
+			meta.TokenHash = hashToken(cleanTok)
+		} else {
+			issued = randomHex(24)
+			meta.TokenHash = hashToken(issued)
+		}
+		if deviceName != "" {
+			meta.Name = deviceName
+		}
+		meta.LastIP = ip
+		h.saveDevicesMetaLocked()
+		return true, "", issued
+	}
+
+	maxPerIP := envInt("RUNFOLD_MAX_NEW_DEVICES_PER_IP", 8)
+	if allowNewCap && freeQuotaBytes() > 0 && maxPerIP > 0 && ip != "" && ip != "127.0.0.1" && ip != "::1" {
+		dayKey := time.Now().UTC().Format("2006-01-02") + ":" + ip
+		seen := h.newDevByIP[dayKey]
+		exists := false
+		for _, d := range seen {
+			if d == deviceID {
+				exists = true
+				break
+			}
+		}
+		if !exists && len(seen) >= maxPerIP {
+			return false, "当前网络今日新注册免费设备数已达上限，请激活卡密或明日再试", ""
+		}
+		if !exists {
+			h.newDevByIP[dayKey] = append(seen, deviceID)
+		}
+	}
+
+	issued := ""
+	tokHash := ""
+	if len(cleanTok) >= 24 {
+		tokHash = hashToken(cleanTok)
+	} else {
+		issued = randomHex(24)
+		tokHash = hashToken(issued)
+	}
+	name := deviceName
+	if name == "" {
+		name = deviceID
+	}
+	h.deviceMeta[deviceID] = &DeviceMeta{
+		DeviceID:  deviceID,
+		Name:      name,
+		TokenHash: tokHash,
+		CreatedAt: time.Now().Unix(),
+		LastIP:    ip,
+		Banned:    false,
+	}
+	h.saveDevicesMetaLocked()
+	return true, "", issued
 }
 
 func (h *Hub) deviceLicense(deviceID string) DeviceLicenseView {
@@ -515,8 +806,8 @@ func (h *Hub) getUsage(deviceID string) *DeviceUsage {
 }
 
 func (h *Hub) quotaStatus(deviceID string) QuotaStatus {
-	month, inB, outB, _ := h.getUsage(deviceID).snapshot()
-	total := inB + outB
+	month, inB, outB, turnB, _ := h.getUsage(deviceID).snapshot()
+	total := inB + outB + turnB
 	lic := h.deviceLicense(deviceID)
 	unlimited := isUnlimitedDevice(deviceID)
 	limit := tierQuotaBytes(lic.Tier)
@@ -539,7 +830,11 @@ func (h *Hub) quotaStatus(deviceID string) QuotaStatus {
 }
 
 func (h *Hub) turnConfig(deviceID string) map[string]any {
-	if h.quotaStatus(deviceID).Floor {
+	q := h.quotaStatus(deviceID)
+	if q.Floor {
+		return map[string]any{}
+	}
+	if freeQuotaBytes() > 0 && q.Tier == "free" && strings.TrimSpace(os.Getenv("RUNFOLD_FREE_ALLOW_TURN")) != "1" {
 		return map[string]any{}
 	}
 	secret := strings.TrimSpace(os.Getenv("RUNFOLD_TURN_SECRET"))
@@ -643,6 +938,18 @@ func (h *Hub) handleDeviceWS(w http.ResponseWriter, r *http.Request, deviceID st
 	if name == "" {
 		name = deviceID
 	}
+	suppliedTok := r.Header.Get("X-Runfold-Device-Token")
+	if suppliedTok == "" {
+		suppliedTok = r.URL.Query().Get("token")
+	}
+	allowed, reason, issuedTok := h.verifyOrBindDevice(deviceID, name, suppliedTok, clientIP(r), true)
+	if !allowed {
+		if len(reason) > 120 {
+			reason = reason[:120]
+		}
+		sws.CloseCode(4403, reason)
+		return
+	}
 	dev := &ConnectedDevice{
 		deviceID:      deviceID,
 		deviceName:    name,
@@ -685,10 +992,11 @@ func (h *Hub) handleDeviceWS(w http.ResponseWriter, r *http.Request, deviceID st
 		for _, m := range mobiles {
 			m.close()
 		}
+		h.saveUsageSnapshot()
 		_ = conn.Close()
 	}()
 
-	if err := sws.WriteJSON(map[string]any{
+	regPayload := map[string]any{
 		"type":         "registered",
 		"device_id":    deviceID,
 		"stream_proxy": true,
@@ -696,7 +1004,11 @@ func (h *Hub) handleDeviceWS(w http.ResponseWriter, r *http.Request, deviceID st
 		"turn":         h.turnConfig(deviceID),
 		"quota":        h.quotaStatus(deviceID),
 		"license":      h.deviceLicense(deviceID),
-	}); err != nil {
+	}
+	if issuedTok != "" {
+		regPayload["device_token"] = issuedTok
+	}
+	if err := sws.WriteJSON(regPayload); err != nil {
 		return
 	}
 
@@ -711,6 +1023,10 @@ func (h *Hub) handleDeviceWS(w http.ResponseWriter, r *http.Request, deviceID st
 		}
 		switch msg["type"] {
 		case "ping":
+			if td, ok := msg["turn_bytes_delta"].(float64); ok && td > 0 {
+				h.getUsage(deviceID).record(0, 0, int64(td))
+				h.usageDirty.Store(true)
+			}
 			_ = sws.WriteJSON(map[string]any{
 				"type":    "pong",
 				"ts":      float64(time.Now().UnixNano()) / 1e9,
@@ -794,7 +1110,8 @@ func (h *Hub) pumpStream(src, dst *safeWS, deviceID string, toMobile bool) {
 		}
 		n := int64(len(data))
 		if toMobile {
-			usage.record(0, n)
+			usage.record(0, n, 0)
+			h.usageDirty.Store(true)
 			if mt == websocket.BinaryMessage && n > 1024 && h.quotaStatus(deviceID).Floor {
 				now := time.Now()
 				if nextSend.After(now) {
@@ -808,7 +1125,8 @@ func (h *Hub) pumpStream(src, dst *safeWS, deviceID string, toMobile bool) {
 				nextSend = time.Now().Add(time.Duration(float64(n) / bps * float64(time.Second)))
 			}
 		} else {
-			usage.record(n, 0)
+			usage.record(n, 0, 0)
+			h.usageDirty.Store(true)
 		}
 		if err := dst.WriteMessage(mt, data); err != nil {
 			return
@@ -982,7 +1300,8 @@ func (h *Hub) handleProxyHTTP(w http.ResponseWriter, r *http.Request, deviceID, 
 	if strings.HasPrefix(targetPath, "/api/remote/frame") ||
 		strings.HasPrefix(targetPath, "/api/remote/files/") ||
 		strings.HasPrefix(targetPath, "/api/remote/clipboard/download") {
-		h.getUsage(deviceID).record(int64(len(body)), int64(len(outBytes)))
+		h.getUsage(deviceID).record(int64(len(body)), int64(len(outBytes)), 0)
+		h.usageDirty.Store(true)
 	}
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	for k, v := range res.Headers {
@@ -1004,8 +1323,7 @@ func (h *Hub) handleAdminGenerateLicenses(w http.ResponseWriter, r *http.Request
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !checkAdmin(r) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"detail": "管理员密钥无效"})
+	if !requireAdmin(w, r) {
 		return
 	}
 	var req struct {
@@ -1014,6 +1332,7 @@ func (h *Hub) handleAdminGenerateLicenses(w http.ResponseWriter, r *http.Request
 		Days       int    `json:"days"`
 		MaxDevices int    `json:"max_devices"`
 		Note       string `json:"note"`
+		Batch      string `json:"batch"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "请求参数错误"})
@@ -1041,6 +1360,10 @@ func (h *Hub) handleAdminGenerateLicenses(w http.ResponseWriter, r *http.Request
 		req.MaxDevices = 50
 	}
 	now := time.Now().Unix()
+	batch := strings.TrimSpace(req.Batch)
+	if batch == "" {
+		batch = time.Now().Format("20060102-1504")
+	}
 	codes := make([]string, 0, req.Count)
 	created := make([]*LicenseRecord, 0, req.Count)
 	h.mu.Lock()
@@ -1056,6 +1379,7 @@ func (h *Hub) handleAdminGenerateLicenses(w http.ResponseWriter, r *http.Request
 			MaxDevices: req.MaxDevices,
 			CreatedAt:  now,
 			Note:       req.Note,
+			Batch:      batch,
 			Devices:    []string{},
 		}
 		h.licenses[code] = rec
@@ -1066,6 +1390,7 @@ func (h *Hub) handleAdminGenerateLicenses(w http.ResponseWriter, r *http.Request
 	h.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
+		"batch":    batch,
 		"count":    len(codes),
 		"codes":    codes,
 		"licenses": created,
@@ -1073,8 +1398,7 @@ func (h *Hub) handleAdminGenerateLicenses(w http.ResponseWriter, r *http.Request
 }
 
 func (h *Hub) handleAdminListLicenses(w http.ResponseWriter, r *http.Request) {
-	if !checkAdmin(r) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"detail": "管理员密钥无效"})
+	if !requireAdmin(w, r) {
 		return
 	}
 	now := time.Now().Unix()
@@ -1111,8 +1435,7 @@ func (h *Hub) handleAdminRevokeLicense(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !checkAdmin(r) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"detail": "管理员密钥无效"})
+	if !requireAdmin(w, r) {
 		return
 	}
 	var req struct {
@@ -1141,8 +1464,7 @@ func (h *Hub) handleAdminExtendLicense(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !checkAdmin(r) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"detail": "管理员密钥无效"})
+	if !requireAdmin(w, r) {
 		return
 	}
 	var req struct {
@@ -1183,13 +1505,47 @@ func (h *Hub) handleAdminExtendLicense(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "license": cp})
 }
 
+func (h *Hub) handleAdminNoteLicense(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !requireAdmin(w, r) {
+		return
+	}
+	var req struct {
+		Code string `json:"code"`
+		Note string `json:"note"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "请求参数错误"})
+		return
+	}
+	code := strings.ToUpper(strings.TrimSpace(req.Code))
+	note := strings.TrimSpace(req.Note)
+	if len(note) > 160 {
+		note = note[:160]
+	}
+	h.mu.Lock()
+	rec := h.licenses[code]
+	if rec == nil {
+		h.mu.Unlock()
+		writeJSON(w, http.StatusNotFound, map[string]string{"detail": "卡密不存在"})
+		return
+	}
+	rec.Note = note
+	h.saveLicensesLocked()
+	cp := *rec
+	h.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "license": cp})
+}
+
 func (h *Hub) handleAdminUnbindLicense(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !checkAdmin(r) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"detail": "管理员密钥无效"})
+	if !requireAdmin(w, r) {
 		return
 	}
 	var req struct {
@@ -1227,8 +1583,7 @@ func (h *Hub) handleAdminUnbindLicense(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Hub) handleAdminDevices(w http.ResponseWriter, r *http.Request) {
-	if !checkAdmin(r) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"detail": "管理员密钥无效"})
+	if !requireAdmin(w, r) {
 		return
 	}
 	seen := make(map[string]struct{})
@@ -1239,13 +1594,20 @@ func (h *Hub) handleAdminDevices(w http.ResponseWriter, r *http.Request) {
 	for id := range h.usage {
 		seen[id] = struct{}{}
 	}
+	for id := range h.deviceMeta {
+		seen[id] = struct{}{}
+	}
 	type devRow struct {
 		DeviceID       string            `json:"device_id"`
 		DeviceName     string            `json:"device_name"`
 		Online         bool              `json:"online"`
+		Banned         bool              `json:"banned"`
+		LastIP         string            `json:"last_ip"`
 		UptimeSec      int64             `json:"uptime_sec"`
 		ActiveStreams  int32             `json:"active_streams"`
 		StreamSessions int64             `json:"stream_sessions"`
+		RelayBytes     int64             `json:"relay_bytes"`
+		TurnBytes      int64             `json:"turn_bytes"`
 		Quota          QuotaStatus       `json:"quota"`
 		License        DeviceLicenseView `json:"license"`
 	}
@@ -1259,14 +1621,24 @@ func (h *Hub) handleAdminDevices(w http.ResponseWriter, r *http.Request) {
 	for _, id := range ids {
 		h.mu.RLock()
 		dev := h.devices[id]
+		meta := h.deviceMeta[id]
 		h.mu.RUnlock()
-		_, _, _, sess := h.getUsage(id).snapshot()
+		_, inB, outB, turnB, sess := h.getUsage(id).snapshot()
 		row := devRow{
 			DeviceID:       id,
 			DeviceName:     id,
 			StreamSessions: sess,
+			RelayBytes:     inB + outB,
+			TurnBytes:      turnB,
 			Quota:          h.quotaStatus(id),
 			License:        h.deviceLicense(id),
+		}
+		if meta != nil {
+			if meta.Name != "" {
+				row.DeviceName = meta.Name
+			}
+			row.Banned = meta.Banned
+			row.LastIP = meta.LastIP
 		}
 		if dev != nil {
 			row.DeviceName = dev.deviceName
@@ -1285,6 +1657,88 @@ func (h *Hub) handleAdminDevices(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "devices": rows})
 }
 
+func (h *Hub) handleAdminBanDevice(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !requireAdmin(w, r) {
+		return
+	}
+	var req struct {
+		DeviceID string `json:"device_id"`
+		Banned   bool   `json:"banned"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "请求参数错误"})
+		return
+	}
+	id := strings.TrimSpace(req.DeviceID)
+	if len(id) < 3 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "无效的设备标识"})
+		return
+	}
+	h.mu.Lock()
+	meta := h.deviceMeta[id]
+	if meta == nil {
+		meta = &DeviceMeta{DeviceID: id, Name: id, CreatedAt: time.Now().Unix()}
+		h.deviceMeta[id] = meta
+	}
+	meta.Banned = req.Banned
+	h.saveDevicesMetaLocked()
+	dev := h.devices[id]
+	h.mu.Unlock()
+	if req.Banned && dev != nil {
+		dev.ws.CloseCode(4403, "Device banned by admin")
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "device_id": id, "banned": req.Banned})
+}
+
+func (h *Hub) handleAdminBackup(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	h.saveUsageSnapshot()
+	h.mu.RLock()
+	licCopy := make(map[string]*LicenseRecord, len(h.licenses))
+	for k, v := range h.licenses {
+		cp := *v
+		licCopy[k] = &cp
+	}
+	devCopy := make(map[string]*DeviceMeta, len(h.deviceMeta))
+	for k, v := range h.deviceMeta {
+		cp := *v
+		devCopy[k] = &cp
+	}
+	useCopy := make(map[string]UsagePersist, len(h.usage))
+	for k, u := range h.usage {
+		m, inB, outB, turnB, sess := u.snapshot()
+		useCopy[k] = UsagePersist{
+			Month:          m,
+			RelayBytesIn:   inB,
+			RelayBytesOut:  outB,
+			TurnBytes:      turnB,
+			StreamSessions: sess,
+		}
+	}
+	h.mu.RUnlock()
+	payload := map[string]any{
+		"exported_at": time.Now().Unix(),
+		"month":       currentMonth(),
+		"licenses":    licCopy,
+		"devices":     devCopy,
+		"usage":       useCopy,
+	}
+	fname := "runfold-backup-" + time.Now().Format("2006-01-02") + ".json"
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+fname+`"`)
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(payload)
+}
+
 func (h *Hub) handleRedeemLicense(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodOptions {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -1297,7 +1751,13 @@ func (h *Hub) handleRedeemLicense(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	ip := clientIP(r)
+	if limiter.blocked(ip) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"detail": "验证失败次数过多，已临时锁定 15 分钟"})
+		return
+	}
 	if !checkSecret(r) {
+		limiter.fail(ip)
 		writeJSON(w, http.StatusForbidden, map[string]string{"detail": "中继密钥校验失败"})
 		return
 	}
@@ -1316,11 +1776,30 @@ func (h *Hub) handleRedeemLicense(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "请输入有效的卡密与设备标识"})
 		return
 	}
+	suppliedTok := strings.TrimSpace(r.Header.Get("X-Runfold-Device-Token"))
+	h.mu.RLock()
+	meta := h.deviceMeta[deviceID]
+	h.mu.RUnlock()
+	if meta != nil {
+		if meta.Banned {
+			writeJSON(w, http.StatusForbidden, map[string]string{"detail": "该设备已被封禁"})
+			return
+		}
+		if meta.TokenHash != "" && (suppliedTok == "" || subtle.ConstantTimeCompare([]byte(hashToken(suppliedTok)), []byte(meta.TokenHash)) != 1) {
+			limiter.fail(ip)
+			writeJSON(w, http.StatusForbidden, map[string]string{"detail": "设备防伪凭证不匹配，禁止冒用设备标识"})
+			return
+		}
+	} else if suppliedTok != "" {
+		h.verifyOrBindDevice(deviceID, req.DeviceName, suppliedTok, ip, false)
+	}
+
 	now := time.Now().Unix()
 	h.mu.Lock()
 	rec := h.licenses[code]
 	if rec == nil {
 		h.mu.Unlock()
+		limiter.fail(ip)
 		writeJSON(w, http.StatusNotFound, map[string]string{"detail": "卡密无效，请核对后重试"})
 		return
 	}
@@ -1408,12 +1887,13 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for _, d := range h.devices {
 			streams += d.activeStreams.Load()
 		}
-		var totalIn, totalOut int64
+		var totalIn, totalOut, totalTurn int64
 		tracked := len(h.usage)
 		for _, u := range h.usage {
-			_, inB, outB, _ := u.snapshot()
+			_, inB, outB, turnB, _ := u.snapshot()
 			totalIn += inB
 			totalOut += outB
+			totalTurn += turnB
 		}
 		h.mu.RUnlock()
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -1423,7 +1903,8 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"tracked_devices":   tracked,
 			"relay_bytes_in":    totalIn,
 			"relay_bytes_out":   totalOut,
-			"relay_bytes_total": totalIn + totalOut,
+			"turn_bytes_total":  totalTurn,
+			"relay_bytes_total": totalIn + totalOut + totalTurn,
 			"free_quota_bytes":  freeQuotaBytes(),
 		})
 	case path == "/admin" || path == "/admin/":
@@ -1439,10 +1920,16 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.handleAdminRevokeLicense(w, r)
 	case path == "/api/admin/licenses/extend":
 		h.handleAdminExtendLicense(w, r)
+	case path == "/api/admin/licenses/note":
+		h.handleAdminNoteLicense(w, r)
 	case path == "/api/admin/licenses/unbind":
 		h.handleAdminUnbindLicense(w, r)
 	case path == "/api/admin/devices":
 		h.handleAdminDevices(w, r)
+	case path == "/api/admin/devices/ban":
+		h.handleAdminBanDevice(w, r)
+	case path == "/api/admin/backup":
+		h.handleAdminBackup(w, r)
 	case path == "/api/licenses/redeem":
 		h.handleRedeemLicense(w, r)
 	case strings.HasPrefix(path, "/api/devices/"):
@@ -1485,14 +1972,15 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.mu.RLock()
 			_, online := h.devices[id]
 			h.mu.RUnlock()
-			month, inB, outB, sess := h.getUsage(id).snapshot()
+			month, inB, outB, turnB, sess := h.getUsage(id).snapshot()
 			writeJSON(w, http.StatusOK, map[string]any{
 				"device_id":         id,
 				"online":            online,
 				"month":             month,
 				"relay_bytes_in":    inB,
 				"relay_bytes_out":   outB,
-				"relay_bytes_total": inB + outB,
+				"turn_bytes":        turnB,
+				"relay_bytes_total": inB + outB + turnB,
 				"stream_sessions":   sess,
 				"quota":             h.quotaStatus(id),
 			})

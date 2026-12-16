@@ -198,7 +198,7 @@ class _HTTPFacade:
 
 
 class _PoolFacade:
-    """Consumable / Cycle Data Pool API for scripts (`ctx.pool.pop('accounts')`)."""
+    """Consumable / Cycle Data Pool & Multidimensional Table API for scripts (`ctx.pool.pop('accounts')`)."""
 
     def __init__(self, run_id: str) -> None:
         self._run_id = run_id
@@ -207,11 +207,21 @@ class _PoolFacade:
         self._rows: list[dict[str, dict]] = []
 
     def _remember(self, name: str, item: dict) -> None:
-        if self._rows and item.get("mode") == "consume_once":
+        if self._rows:
             snapshot = deepcopy(item)
             for key in (name, item.get("pool_id"), item.get("pool_name")):
                 if key:
                     self._rows[-1][key] = snapshot
+
+    def current_row_id(self, pool_name: str = "") -> str:
+        """Return the active row ID for `pool_name` (or the innermost active pool row) in this iteration."""
+        for rows in reversed(self._rows):
+            if pool_name and pool_name in rows:
+                return str(rows[pool_name].get("id") or "")
+            if not pool_name and rows:
+                first = next(iter(rows.values()))
+                return str(first.get("id") or "")
+        return ""
 
     @contextmanager
     def iteration(self, name: str = "", item: Optional[dict] = None):
@@ -223,23 +233,74 @@ class _PoolFacade:
         finally:
             self._rows.pop()
 
-    def read_item(self, pool_name: str, *, fresh: bool = False) -> Optional[dict]:
-        if not fresh:
+    def read_item(
+        self,
+        pool_name: str,
+        *,
+        fresh: bool = False,
+        view_id: str = "",
+        row_id: str = "",
+    ) -> Optional[dict]:
+        if not fresh and not row_id:
             for rows in reversed(self._rows):
                 if pool_name in rows:
-                    return {**deepcopy(rows[pool_name]), "reused": True}
-        item = db.pop_pool_item(pool_name, run_id=self._run_id)
+                    cached = rows[pool_name]
+                    if cached.get("mode") == "consume_once":
+                        return {**deepcopy(cached), "reused": True}
+        item = db.pop_pool_item(pool_name, run_id=self._run_id, view_id=view_id, row_id=row_id)
         if item and not fresh:
             self._remember(pool_name, item)
         return item
 
-    def pop(self, pool_name: str, default: Any = None, *, fresh: bool = False) -> Any:
-        res = self.read_item(pool_name, fresh=fresh)
+    def pop(
+        self,
+        pool_name: str,
+        default: Any = None,
+        *,
+        fresh: bool = False,
+        view_id: str = "",
+        row_id: str = "",
+    ) -> Any:
+        res = self.read_item(pool_name, fresh=fresh, view_id=view_id, row_id=row_id)
         return res["value"] if res else default
 
     def push(self, pool_name: str, item: Any) -> dict[str, Any]:
         items = item if isinstance(item, list) else [item]
         return db.push_pool_items(pool_name, items)
+
+    def update(
+        self,
+        pool_name: str,
+        cells: Optional[dict[str, Any]] = None,
+        *,
+        row_id: str = "",
+        status: str = "",
+        last_error: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
+        target_row_id = row_id or self.current_row_id(pool_name)
+        if not target_row_id:
+            raise ValueError(f"未找到数据表「{pool_name or '当前循环'}」对应的记录行 ID")
+        return db.patch_pool_row(
+            pool_name,
+            target_row_id,
+            cells=cells,
+            status=status or None,
+            last_error=last_error,
+        )
+
+    def find(
+        self,
+        pool_name: str,
+        field_key: str,
+        value: Any = None,
+        *,
+        op: str = "eq",
+        status: str = "",
+    ) -> Any:
+        rows = db.find_pool_rows(pool_name, field_ident=field_key, op=op, value=value, status=status, limit=1)
+        if not rows:
+            return None
+        return rows[0].get("runtime_value", rows[0].get("value"))
 
     def remaining(self, pool_name: str) -> int:
         p = db.get_pool(pool_name, include_items=False)
@@ -286,6 +347,53 @@ class _ApprovalFacade:
         )
 
 
+class _AIFacade:
+    """Facade over AIBridge exposing single-turn LLM/Vision and bounded autonomous `ctx.ai.agent(...)`."""
+
+    def __init__(self, bridge: AIBridge, ctx_ref: "ExecutionContext") -> None:
+        self._bridge = bridge
+        self._ctx = ctx_ref
+
+    def ask(self, *args: Any, **kwargs: Any) -> Any:
+        return self._bridge.ask(*args, **kwargs)
+
+    def see(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        return self._bridge.see(*args, **kwargs)
+
+    def chat_with_tools(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        return self._bridge.chat_with_tools(*args, **kwargs)
+
+    def run_tool_loop(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        return self._bridge.run_tool_loop(*args, **kwargs)
+
+    def agent(
+        self,
+        goal: str,
+        *,
+        success_criteria: str = "",
+        scope: str = "auto",
+        max_steps: int = 12,
+        stagnation_limit: int = 3,
+        allow_human_fallback: bool = True,
+        model: str = "",
+        window_title: str = "",
+    ) -> dict[str, Any]:
+        from app.core.ai_agent import run_bounded_agent
+
+        return run_bounded_agent(
+            self._ctx,
+            goal=goal,
+            success_criteria=success_criteria,
+            scope=scope,
+            max_steps=max_steps,
+            stagnation_limit=stagnation_limit,
+            allow_human_fallback=allow_human_fallback,
+            model=model,
+            window_title=window_title,
+            log_fn=self._ctx._log_fn,
+        )
+
+
 class ExecutionContext:
     """The unified `ctx` SDK injected into all Python dynamic scripts and embedded code steps."""
 
@@ -328,7 +436,7 @@ class ExecutionContext:
         self.vision = vision_engine
         self.ocr = _OCRFacade(vision_engine)
         self.web = web_session
-        self.ai = ai_bridge
+        self.ai = _AIFacade(ai_bridge, self)
         self.http = _HTTPFacade()
         self.pool = _PoolFacade(run_id)
         self.approval = _ApprovalFacade(run_id, workflow_id, workflow_name, web_session, stop_checker)
@@ -599,12 +707,12 @@ class ExecutionContext:
         except Exception:
             return match_mode == "not_exists"
 
-    def iter_pool(self, pool_name: str, max_items: int = 50):
-        """Yield parsed items from a Data Pool up to `max_items` (0 = up to 500)."""
+    def iter_pool(self, pool_name: str, max_items: int = 50, *, view_id: str = ""):
+        """Yield parsed items from a Data Pool / Table up to `max_items` (0 = up to 500)."""
         cap = 500 if int(max_items or 0) <= 0 else max(1, min(500, int(max_items)))
         for idx in range(cap):
             self._stop_checker()
-            item = db.pop_pool_item(pool_name, run_id=self.run_id)
+            item = db.pop_pool_item(pool_name, run_id=self.run_id, view_id=view_id)
             if item is None:
                 break
             val = item["value"]

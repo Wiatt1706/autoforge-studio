@@ -709,16 +709,33 @@ def recorder_undo():
 
 @router.get("/recorder/context-data")
 def recorder_context_data():
-    """Returns pools (with sample JSON field names) + variables/secrets for the Floating Recording Director Bar."""
+    """Returns pools (with schema field names & linked paths) + variables/secrets for the Floating Recording Director Bar."""
     bindings = recorder.active_pool_bindings()
+    all_pools = db.list_pools()
+    pools_by_id = {p["id"]: p for p in all_pools}
     pools_out = []
-    for pl in db.list_pools():
+    for pl in all_pools:
         detail = db.get_pool(pl["id"], include_items=True) or pl
         items = detail.get("items") or []
         avail_items = [it for it in items if it.get("status") == "available"]
         sample_item = avail_items[0] if avail_items else (items[0] if items else None)
         sample_val = sample_item["value"] if sample_item else None
-        fields = list(sample_val.keys()) if isinstance(sample_val, dict) else []
+        schema_fields = pl.get("fields") or []
+        if schema_fields:
+            fields: list[str] = []
+            for f in schema_fields:
+                fkey = f["field_key"]
+                if f["field_type"] == "link" and not f.get("config", {}).get("allow_multiple"):
+                    target_pl = pools_by_id.get(f.get("config", {}).get("target_pool_id", ""))
+                    t_fields = target_pl.get("fields") or [] if target_pl else []
+                    if t_fields:
+                        for tf in t_fields:
+                            if tf["field_type"] not in ("link", "lookup", "rollup"):
+                                fields.append(f"{fkey}.{tf['field_key']}")
+                        continue
+                fields.append(fkey)
+        else:
+            fields = list(sample_val.keys()) if isinstance(sample_val, dict) else []
         pools_out.append(
             {
                 "id": pl["id"],
@@ -726,6 +743,8 @@ def recorder_context_data():
                 "mode": pl["mode"],
                 "available_count": pl["available_count"],
                 "fields": fields,
+                "schema_fields": schema_fields,
+                "views": pl.get("views") or [],
                 "sample_value": sample_val,
                 "loop_var": bindings.get(pl["id"]) or bindings.get(pl["name"]),
             }

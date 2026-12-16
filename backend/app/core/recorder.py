@@ -1386,6 +1386,13 @@ class ActionRecorder:
             gap_ms = self._maybe_record_window_switch(win, gap_ms, allow_studio_host=is_studio_host or is_tab_click)
 
             if dist > 14:
+                win_title = (win["title"] if win else "") or ""
+                ephemeral = self._is_ephemeral_shell_window(win)
+                use_rel = self._use_relative_coords and bool(win_title) and not ephemeral
+                rel_x1 = sx - win["rect"]["left"] if win else 0
+                rel_y1 = sy - win["rect"]["top"] if win else 0
+                rel_x2 = x - win["rect"]["left"] if win else 0
+                rel_y2 = y - win["rect"]["top"] if win else 0
                 step = WorkflowStep(
                     id=new_id("step"),
                     name=f"拖拽 ({sx},{sy}) → ({x},{y})",
@@ -1394,6 +1401,10 @@ class ActionRecorder:
                     params={
                         "x1": sx, "y1": sy, "x2": x, "y2": y, "button": sbtn,
                         "duration_sec": round(max(0.05, ts - t0), 2),
+                        "relative_to_window": use_rel,
+                        "window_title": "" if ephemeral else win_title,
+                        "rel_x1": rel_x1, "rel_y1": rel_y1,
+                        "rel_x2": rel_x2, "rel_y2": rel_y2,
                     },
                 )
                 self._append_step(step, gap_ms=gap_ms)
@@ -1441,6 +1452,8 @@ class ActionRecorder:
             else:
                 step_name = f"{label}「{short_title}」" if tab_name else f"{label}「{short_title}」({x}, {y})"
 
+            proc_lower = ((win.get("process") or "") if win else "").lower()
+            is_browser_click = proc_lower in BROWSER_PROCESSES and not tab_name
             step = WorkflowStep(
                 id=new_id("step"),
                 name=step_name,
@@ -1460,7 +1473,7 @@ class ActionRecorder:
                     "hold_ms": int((ts - t0) * 1000) if (ts - t0) >= 0.35 else 0,
                     **card_rel_params,
                     **({"tab_name": tab_name, "allow_studio_host": True} if tab_name else {}),
-                    **({"ready_patch": patch} if patch else {}),
+                    **({"ready_patch": patch, **({"check_ready": False} if is_browser_click else {})} if patch else {}),
                 },
             )
             self._append_step(step, gap_ms=gap_ms)
@@ -1480,6 +1493,11 @@ class ActionRecorder:
                 return
             self._flush_text_buffer()
             target = self._target_list()
+            win_title = (win["title"] if win else "") or ""
+            ephemeral = self._is_ephemeral_shell_window(win)
+            use_rel = self._use_relative_coords and bool(win_title) and not ephemeral
+            rel_x = x - win["rect"]["left"] if win else 0
+            rel_y = y - win["rect"]["top"] if win else 0
             for horizontal, clicks in ((False, dy), (True, dx)):
                 if not clicks:
                     continue
@@ -1492,11 +1510,21 @@ class ActionRecorder:
                         last["name"] = f"滚轮滚动 ({params['clicks']})"
                         self._last_event_time = ts
                         continue
+                gap_ms = self._consume_gap_ms(ts)
+                gap_ms = self._maybe_record_window_switch(win, gap_ms)
+                scroll_params: dict[str, Any] = {"clicks": clicks, "x": x, "y": y, "horizontal": horizontal}
+                if use_rel:
+                    scroll_params.update({
+                        "relative_to_window": True,
+                        "window_title": win_title,
+                        "rel_x": rel_x,
+                        "rel_y": rel_y,
+                    })
                 step = WorkflowStep(
                     name=f"滚轮滚动 ({clicks})", type="mouse_scroll",
-                    params={"clicks": clicks, "x": x, "y": y, "horizontal": horizontal},
+                    params=scroll_params,
                 )
-                self._append_step(step, gap_ms=self._consume_gap_ms(ts))
+                self._append_step(step, gap_ms=gap_ms)
                 self._scroll_id = step.id
             self._notify_change()
 
@@ -1570,6 +1598,7 @@ class ActionRecorder:
                         id=new_id("step"),
                         name=f"组合键 {combo.upper()}",
                         type="hotkey",
+                        delay_after_ms=260 if combo == "alt+tab" else 0,
                         params={"keys": combo},
                     )
                     self._append_step(step, gap_ms=gap_ms)

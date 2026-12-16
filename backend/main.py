@@ -25,6 +25,7 @@ from app.config import (
 from app.frontend import mount_frontend
 from app.core.hotkey_manager import hotkey_manager
 from app.core.input_engine import ensure_dpi_aware
+from app.core.keep_awake import keep_awake_guard
 from app.core.overlay_tools import toolbox_manager
 from app.core.recorder import recorder, stitch_recording
 from app.core.relay_client import ensure_device_identity, relay_client
@@ -77,6 +78,7 @@ async def lifespan(_app: FastAPI):
     recorder.set_callbacks(on_change=_on_recorder_change, on_finish=_on_recorder_finish)
     schedule_manager.start()
     hotkey_manager.start()
+    keep_awake_guard.start()
     # Auto-connect Cloud Relay & persisted 4G/5G Tunnel across PC reboots (non-blocking watchdog!)
     try:
         from app.core.commercial_defaults import official_relay_config
@@ -89,6 +91,7 @@ async def lifespan(_app: FastAPI):
         pass
     yield
     remote.access.disconnect()
+    keep_awake_guard.stop()
     relay_client.stop()
     hotkey_manager.stop()
     schedule_manager.shutdown()

@@ -13,7 +13,7 @@ def check():
     names = ["办公室主机", "设计工作站", "家用电脑", "财务电脑"]
     hosts = [dict(id=str(i), name=name, baseUrl=f"https://phone.invalid/d/pc{i}", pin=str(i+1)*6)
              for i, name in enumerate(names)]
-    errors, writes, details = [], [], []
+    errors, writes, details, reads = [], [], [], []
     sockets = {}
     pending = {0, 1}
     task = dict(id="task", name="每日报表", workflow_id="wf", workflow_name="汇总并发送报表",
@@ -67,6 +67,7 @@ def check():
             return r.abort()
         query = parse_qs(u.query)
         view = query["view"][0]
+        reads.append((i, view, query.get("pool_page", [""])[0]))
         active = [
             dict(run_id="run", workflow_id="wf", workflow_name="汇总并发送报表", step_index=2,
                  step_total=5, elapsed_sec=34, current_step_name="正在导出", lane="exclusive_desktop")
@@ -87,14 +88,23 @@ def check():
                 item.update(prompt="报表已生成，确认后发送给项目组。", approval_type="confirm")
             response["approvals"] = [item] if i in pending else []
         if view == "workers":
-            response["workflows"] = [wf]
+            response["workflows"] = [wf] + [
+                dict(wf, id=str(n), name=f"区域报表 {n}", description="每日汇总") for n in range(22)
+            ]
         if view == "schedules":
             if i == 0:
                 return r.fulfill(status=422, json={})
             response["schedules"] = [task, dict(task, id="pause", name="库存同步", enabled=False,
                                                 trigger_type="interval", interval_seconds=600, next_run_at=None)]
         if view == "pools":
-            response["pools"] = [dict(id="p", name="库存池", available_count=8, total_count=10, mode="cycle")]
+            pool = dict(id="p", name="库存池", available_count=8, total_count=10, mode="cycle")
+            if query.get("pool_id"):
+                number = int(query["pool_page"][0])
+                response["pool"] = dict(pool, page=number, pages=2, items=[
+                    dict(id="item", raw_text=f"第 {number} 批", status="available")
+                ])
+            else:
+                response["pools"] = [pool]
         return r.fulfill(json=response)
 
     def socket(ws):
@@ -167,7 +177,42 @@ def check():
         page.get_by_text("已连接到工作台").wait_for()
         preview("monitor")
         click("数据池")
+        text("库存池").click()
+        text("第 1 批").wait_for()
+        click("下一页")
+        text("第 2 批").wait_for()
+        click("上一页")
+        text("第 1 批").wait_for()
+        click("返回列表")
         text("库存池").wait_for()
+        click("定时任务")
+        text("工作日 09:00").wait_for()
+        click("数据池")
+        text("库存池").wait_for()
+        click("定时任务")
+        text("工作日 09:00").wait_for()
+        assert [p for i, view, p in reads if i == 1 and view == "pools"] == ["", "1", "2"], reads
+        assert reads.count((1, "schedules", "")) == 1, reads
+        # Invalidate a hidden tab. A slow replacement must not blank the list.
+        with page.expect_response("**/pc1/api/runs/mobile?view=schedules"):
+            sockets[1].send('{"type":"pool_updated"}')
+        page.evaluate("""() => {
+            const original = window.fetch
+            window.fetch = (url, init) => String(url).endsWith('/runs/mobile?view=pools')
+              ? new Promise(resolve => {
+                  window.finishPools = () => {
+                    window.fetch = original
+                    resolve(Response.json({stats:{active_runs:[],pending_approvals:0},
+                      pools:[{id:'p',name:'新库存池',mode:'cycle',available_count:7,total_count:10}]}))
+                  }
+                }) : original(url, init)
+        }""")
+        click("数据池")
+        page.wait_for_function("!!window.finishPools")
+        expect(text("库存池")).to_be_visible()
+        expect(page.locator(".mc-skeleton")).to_have_count(0)
+        page.evaluate("window.finishPools()")
+        text("新库存池").wait_for()
         click("定时任务")
         text("工作日 09:00").wait_for()
         preview("schedules")
@@ -187,12 +232,31 @@ def check():
         click("工作流")
         text(wf["name"]).wait_for()
         preview("workflows")
+        search = page.get_by_placeholder("搜索流程名称或描述")
+        search.fill("按区域")
         text(wf["name"]).click()
         text("已禁用").wait_for()
         preview("steps")
-        assert details == [1,1] and len(writes) == 1
+        assert details == [1] and len(writes) == 1, details
+        with page.expect_response("**/pc1/api/workflows/wf/mobile-steps"):
+            click("刷新")
+        page.wait_for_function("document.querySelector('.mc-header button[aria-busy=false]')")
+        assert details == [1, 1], details
         page.go_back()
         page.get_by_role("heading", name="工作流程").wait_for()
+        expect(search).to_have_value("按区域")
+        click("清除搜索")
+        page.locator(".mc-main").evaluate("el => el.scrollTop = 420")
+        page.wait_for_function("document.querySelector('.mc-main').scrollTop >= 400")
+        click("监控")
+        click("工作流")
+        page.wait_for_function("document.querySelector('.mc-main').scrollTop >= 400")
+        assert reads.count((1, "workers", "")) == 2, reads
+        click("返回总控台")
+        page.locator(".mc-pc").nth(1).click()
+        click("工作流")
+        text(wf["name"]).wait_for()
+        assert reads.count((1, "workers", "")) == 2, reads
         click("返回总控台")
         text(names[2]).click()
         page.get_by_placeholder("输入 6 位访问口令").fill("654321")

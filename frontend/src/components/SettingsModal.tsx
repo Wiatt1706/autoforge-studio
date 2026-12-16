@@ -52,6 +52,7 @@ const AI_PRESETS = [
   { label: 'OpenAI (GPT-4o)', base: 'https://api.openai.com/v1', model: 'gpt-4o', vision: 'gpt-4o' },
   { label: 'DeepSeek', base: 'https://api.deepseek.com/v1', model: 'deepseek-chat', vision: 'deepseek-chat' },
   { label: tr('Gemini 兼容', 'Gemini compatible'), base: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash', vision: 'gemini-2.5-flash' },
+  { label: 'Claude (Anthropic)', base: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-20250514', vision: 'claude-sonnet-4-20250514' },
   { label: tr('本地 Ollama', 'Local Ollama'), base: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:14b', vision: 'qwen2.5vl:7b' },
 ]
 
@@ -221,7 +222,10 @@ export const SettingsModal: React.FC<Props> = ({
     setTestingAI(true)
     try {
       const res = await api.testAI()
-      if (res.ok) onNotify(`大模型连通成功！返回：${res.reply}`, 'success')
+      if (res.ok) {
+        const toolBadge = res.supports_tools ? ' · 支持 Tool Calling（架构师/自主代理就绪）' : ' · 仅基础对话（建议换用支持工具调用的模型）'
+        onNotify(`大模型连通成功！返回：${res.reply}${toolBadge}`, res.supports_tools ? 'success' : 'warn')
+      }
       else onNotify(`连通失败: ${res.error}`, 'error')
     } catch (e: any) {
       onNotify(e.message, 'error')
@@ -432,43 +436,10 @@ export const SettingsModal: React.FC<Props> = ({
                   </div>
 
                   <details className="space-y-3 rounded-xl border border-[#e4e4e7] p-3.5">
-                    <summary className="cursor-pointer text-xs font-medium">高级网络设置</summary>
-                    <div className="p-3.5 rounded-xl bg-[#fafafa] border border-[#e4e4e7] flex items-center justify-between gap-3">
-                      <div>
-                        <div className="text-xs font-medium text-[#18181b]">开启公网穿透并自动恢复</div>
-                        <div className="text-[11px] text-[#71717a] mt-0.5">保存后生效，重启、网络恢复或唤醒后自动重连</div>
-                      </div>
-                      <Switch
-                        checked={Boolean(cfg.auto_start_tunnel)}
-                        onCheckedChange={(v) => setCfg({ ...cfg, auto_start_tunnel: v })}
-                      />
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="af-label">固定公网域名（可选）</label>
-                        <input
-                          className="af-input font-mono text-xs"
-                          value={cfg.public_base_url || ''}
-                          onChange={(e) => setCfg({ ...cfg, public_base_url: e.target.value })}
-                          placeholder="https://bot.yourdomain.com"
-                        />
-                      </div>
-                      <div>
-                        <label className="af-label">Cloudflare 固定隧道 Token（选填）</label>
-                        <input
-                          type="password"
-                          className="af-input font-mono text-xs"
-                          value={cfg.cloudflare_tunnel_token || ''}
-                          onChange={(e) => setCfg({ ...cfg, cloudflare_tunnel_token: e.target.value })}
-                          placeholder="eyJhIjoi..."
-                        />
-                      </div>
-                    </div>
-
-                    <div className="pt-3 border-t border-[#f4f4f5] space-y-2.5">
+                    <summary className="cursor-pointer text-xs font-medium">自定义云端中继（高级 · 默认已内置官方节点，无需填写）</summary>
+                    <div className="space-y-2.5 pt-1">
                       <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold text-[#18181b]">云端中继（选填）</span>
+                        <span className="text-xs text-[#52525b]">仅私有部署自建中继服务器时修改以下两项</span>
                         {cfg.device_id && <Badge variant="outline" className="font-mono">设备码 {cfg.device_id}</Badge>}
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -476,14 +447,14 @@ export const SettingsModal: React.FC<Props> = ({
                           className="af-input font-mono text-xs"
                           value={cfg.cloud_relay_url || ''}
                           aria-label="中继地址" onChange={(e) => setCfg({ ...cfg, cloud_relay_url: e.target.value })}
-                          placeholder="wss://relay.yourdomain.com/ws/device"
+                          placeholder="默认：wss://hk.runfold.top/ws/device"
                         />
                         <input
                           type="password"
                           className="af-input font-mono text-xs"
                           value={cfg.cloud_relay_secret || ''}
                           aria-label="中继密钥" onChange={(e) => setCfg({ ...cfg, cloud_relay_secret: e.target.value })}
-                          placeholder="中继密钥（选填）"
+                          placeholder="默认：官方内置密钥"
                         />
                       </div>
                     </div>

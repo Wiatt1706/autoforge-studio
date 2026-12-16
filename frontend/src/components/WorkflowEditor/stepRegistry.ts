@@ -395,6 +395,7 @@ export function buildStepVisualSummary(
     case 'web_click':
     case 'web_wait':
     case 'web_select': {
+      if (step.type === 'web_click' && p.within_current_card) chips.push({ kind: 'flag', label: '卡片内', tone: 'emerald' })
       chips.push({ kind: 'selector', label: p.selector || '未拾取元素' })
       if (step.type === 'web_wait' && p.state) chips.push({ kind: 'flag', label: p.state })
       if (step.type === 'web_select' && (p.label || p.value)) chips.push({ kind: 'text', value: p.label || p.value })
@@ -404,6 +405,7 @@ export function buildStepVisualSummary(
     }
 
     case 'web_input': {
+      if (p.within_current_card) chips.push({ kind: 'flag', label: '卡片内', tone: 'emerald' })
       chips.push({ kind: 'selector', label: p.selector || '未拾取输入框' })
       if (p.text) chips.push({ kind: 'text', value: String(p.text).slice(0, 42) })
       if (p.press_enter) chips.push({ kind: 'flag', label: '↵ 回车', tone: 'blue' })
@@ -414,6 +416,7 @@ export function buildStepVisualSummary(
     case 'web_extract': {
       const out = String(p.save_to || 'web_data')
       outputVar = out
+      if (p.within_current_card) chips.push({ kind: 'flag', label: '卡片内', tone: 'emerald' })
       chips.push({ kind: 'selector', label: p.selector || '未拾取元素' })
       chips.push({ kind: 'var_out', name: out })
       plainText = `提取 ${p.selector || ''} → {{${out}}}`
@@ -488,8 +491,29 @@ export function buildStepVisualSummary(
 
     case 'pool_push': {
       chips.push({ kind: 'target', prefix: '写入池', label: p.pool_name || '未选数据池' })
-      if (p.value) chips.push({ kind: 'text', value: String(p.value).slice(0, 32) })
+      const cellCount = p.cells && typeof p.cells === 'object' ? Object.keys(p.cells).length : 0
+      if (cellCount > 0) chips.push({ kind: 'flag', label: `${cellCount} 个字段`, tone: 'emerald' })
+      else if (p.value) chips.push({ kind: 'text', value: String(p.value).slice(0, 32) })
       plainText = `写入 ${p.pool_name || ''}`
+      break
+    }
+
+    case 'pool_update': {
+      chips.push({ kind: 'target', prefix: '更新行', label: p.pool_name || '当前循环行' })
+      const cellCount = p.cells && typeof p.cells === 'object' ? Object.keys(p.cells).length : 0
+      if (cellCount > 0) chips.push({ kind: 'flag', label: `更新 ${cellCount} 列`, tone: 'emerald' })
+      if (p.status) chips.push({ kind: 'flag', label: p.status === 'available' ? '恢复可用' : '标为已用' })
+      plainText = `更新 ${p.pool_name || '当前行'}`
+      break
+    }
+
+    case 'pool_find': {
+      const out = String(p.save_to || 'found_row')
+      outputVar = out
+      chips.push({ kind: 'target', prefix: '查表', label: p.pool_name || '未选数据表' })
+      if (p.field_key) chips.push({ kind: 'condition', left: p.field_key, op: p.op || '=', right: String(p.value ?? '') })
+      chips.push({ kind: 'var_out', name: out })
+      plainText = `查询 ${p.pool_name || ''} → {{${out}}}`
       break
     }
 
@@ -729,6 +753,18 @@ export function buildStepVisualSummary(
       if (p.auto_click) chips.push({ kind: 'flag', label: '自动点击', tone: 'violet' })
       chips.push({ kind: 'var_out', name: out })
       plainText = String(p.prompt || '')
+      break
+    }
+
+    case 'ai_agent': {
+      const out = String(p.save_to || 'agent_result')
+      outputVar = out
+      const scopeLabel = p.scope === 'web' ? '网页' : p.scope === 'desktop' ? '桌面' : '自动'
+      chips.push({ kind: 'text', value: String(p.goal || '').slice(0, 48) })
+      chips.push({ kind: 'flag', label: `${scopeLabel} · ≤${p.max_steps || 12}步`, tone: 'violet' })
+      if (p.allow_human_fallback !== false) chips.push({ kind: 'flag', label: '可转人工', tone: 'blue' })
+      chips.push({ kind: 'var_out', name: out })
+      plainText = String(p.goal || '')
       break
     }
 

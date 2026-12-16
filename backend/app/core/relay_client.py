@@ -8,15 +8,16 @@ import secrets
 import socket
 import threading
 import time
+from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlencode, urlparse
 
 import httpx
 
-from app.config import SERVER_PORT
+from app.config import DATA_DIR, SERVER_PORT
 from app.core.commercial_defaults import official_relay_config
 from app.core.mobile_events import MobileOutbox
-from app.database import db
+from app.database import VaultCipher, db
 
 
 def ensure_device_identity() -> tuple[str, str]:
@@ -68,6 +69,67 @@ class CloudRelayClient:
         self._quota: dict[str, Any] = {}
         self._license: dict[str, Any] = {}
         self._stream_proxy = False
+        self._device_tokens: dict[str, str] = {}
+        self._pending_turn_bytes = 0
+        self._token_path: Path | None = DATA_DIR / ".relay_device_token"
+
+    def _ensure_device_token(self, dev_id: str) -> str:
+        with self._lock:
+            cached = self._device_tokens.get(dev_id, "")
+            if len(cached) >= 16:
+                return cached
+            saved_map: dict[str, str] = {}
+            if self._token_path and self._token_path.exists():
+                try:
+                    raw = VaultCipher().decrypt(self._token_path.read_text("ascii"))
+                    parsed = json.loads(raw) if raw else {}
+                    if isinstance(parsed, dict):
+                        saved_map = {str(k): str(v) for k, v in parsed.items() if isinstance(v, str) and len(v) >= 16}
+                        self._device_tokens.update(saved_map)
+                except Exception:
+                    saved_map = {}
+            tok = self._device_tokens.get(dev_id, "")
+            if len(tok) >= 16:
+                return tok
+            tok = secrets.token_hex(24)
+            self._device_tokens[dev_id] = tok
+            saved_map[dev_id] = tok
+            self._persist_device_tokens_locked(saved_map)
+            return tok
+
+    def _save_device_token(self, dev_id: str, token: str) -> None:
+        tok = (token or "").strip()
+        if len(tok) < 16:
+            return
+        with self._lock:
+            if self._device_tokens.get(dev_id) == tok:
+                return
+            self._device_tokens[dev_id] = tok
+            self._persist_device_tokens_locked(dict(self._device_tokens))
+
+    def _persist_device_tokens_locked(self, mapping: dict[str, str]) -> None:
+        if not self._token_path:
+            return
+        try:
+            self._token_path.parent.mkdir(parents=True, exist_ok=True)
+            enc = VaultCipher().encrypt(json.dumps(mapping, ensure_ascii=False))
+            tmp = self._token_path.with_suffix(".tmp")
+            tmp.write_text(enc, encoding="ascii")
+            tmp.replace(self._token_path)
+        except Exception:
+            pass
+
+    def report_turn_bytes(self, delta: int) -> None:
+        if type(delta) is not int or delta <= 0:
+            return
+        with self._lock:
+            self._pending_turn_bytes += min(delta, 64 * 1024 * 1024)
+
+    def _pop_turn_bytes(self) -> int:
+        with self._lock:
+            val = self._pending_turn_bytes
+            self._pending_turn_bytes = 0
+            return val
 
     def stun_servers(self) -> list[dict]:
         with self._lock:
@@ -134,7 +196,9 @@ class CloudRelayClient:
             http_base = self._relay_http_base or (_ws_to_http_base(cfg.cloud_relay_url) if cfg.cloud_relay_url else "")
         if not http_base:
             raise RuntimeError("请先在「网络与通知」连接云端中继服务")
-        headers = {"X-Runfold-Relay-Key": cfg.cloud_relay_secret} if cfg.cloud_relay_secret else {}
+        headers: dict[str, str] = {"X-Runfold-Device-Token": self._ensure_device_token(dev_id)}
+        if cfg.cloud_relay_secret:
+            headers["X-Runfold-Relay-Key"] = cfg.cloud_relay_secret
         resp = httpx.post(
             f"{http_base}/api/licenses/redeem",
             json={"code": clean, "device_id": dev_id, "device_name": dev_name},
@@ -279,7 +343,9 @@ class CloudRelayClient:
 
         qs = urlencode({"name": dev_name})
         full_ws = f"{base_ws_url}/{dev_id}?{qs}"
-        headers = {"X-Runfold-Relay-Key": secret} if secret else None
+        headers: dict[str, str] = {"X-Runfold-Device-Token": self._ensure_device_token(dev_id)}
+        if secret:
+            headers["X-Runfold-Relay-Key"] = secret
 
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{SERVER_PORT}", timeout=30.0, trust_env=False) as http_client:
             delay = 1
@@ -297,6 +363,8 @@ class CloudRelayClient:
                         registration = json.loads(await asyncio.wait_for(ws.recv(), 10))
                         if registration.get("type") != "registered" or registration.get("device_id") != dev_id:
                             raise ValueError("registration")
+                        if isinstance(registration.get("device_token"), str):
+                            self._save_device_token(dev_id, registration["device_token"])
                         with self._lock:
                             if stop.is_set():
                                 return
@@ -311,13 +379,31 @@ class CloudRelayClient:
                             self._connected_at = time.time()
                             self._last_error = ""
                         delay = 1
-                        refresh = time.monotonic() + 300
+                        now_m = time.monotonic()
+                        refresh = now_m + 300
+                        turn_flush = now_m + 30
                         while not stop.is_set():
-                            if time.monotonic() >= refresh:
-                                await ws.send('{"type":"ping"}')
-                                refresh = time.monotonic() + 300
+                            now_m = time.monotonic()
+                            has_turn = False
+                            with self._lock:
+                                has_turn = self._pending_turn_bytes > 0
+                            if now_m >= refresh or (has_turn and now_m >= turn_flush):
+                                turn_delta = self._pop_turn_bytes()
+                                payload = (
+                                    json.dumps({"type": "ping", "turn_bytes_delta": turn_delta})
+                                    if turn_delta > 0
+                                    else '{"type":"ping"}'
+                                )
+                                try:
+                                    await ws.send(payload)
+                                except Exception:
+                                    if turn_delta > 0:
+                                        self.report_turn_bytes(turn_delta)
+                                    raise
+                                refresh = now_m + 300
+                                turn_flush = now_m + 30
                             try:
-                                raw = await asyncio.wait_for(ws.recv(), timeout=60)
+                                raw = await asyncio.wait_for(ws.recv(), timeout=25)
                             except asyncio.TimeoutError:
                                 continue
                             if stop.is_set():
@@ -354,7 +440,7 @@ class CloudRelayClient:
                         if isinstance(e, ValueError):
                             self._last_error = "设备注册未通过，请检查中继版本和设备标识"
                         elif "403" in str(e) or "4403" in str(e):
-                            self._last_error = "中继认证失败，请检查中继密钥和服务版本"
+                            self._last_error = "中继认证未通过（密钥不匹配、设备令牌冲突或已被封禁）"
                         else:
                             self._last_error = "中继连接中断，请检查地址、网络或代理，正在重连"
                 finally:
@@ -441,7 +527,10 @@ class CloudRelayClient:
                 "type": "http_res",
                 "req_id": req_id,
                 "status": resp.status_code,
-                "headers": {"content-type": resp.headers.get("content-type", "application/json")},
+                "headers": {
+                    "content-type": resp.headers.get("content-type", "application/json"),
+                    "cache-control": resp.headers.get("cache-control", "no-store"),
+                },
                 "body_b64": base64.b64encode(resp.content).decode("ascii") if resp.content else "",
             }
         except Exception as e:

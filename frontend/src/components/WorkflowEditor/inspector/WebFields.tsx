@@ -99,16 +99,25 @@ export function WebFields({
             </>
           )}
           {step.type === 'web_extract' && (
-            <div className="grid grid-cols-2 gap-2">
-              {form.select('extract_type', '提取类型', 'inner_text', [
-                { value: 'inner_text', label: '元素文本' },
-                { value: 'all_texts', label: '全部列表' },
-                { value: 'value', label: '输入框值' },
-                { value: 'attr', label: '元素属性' },
-                { value: 'html', label: 'HTML' },
-              ])}
-              {form.text('save_to', '存入变量', 'web_data')}
-            </div>
+            <>
+              <div className="grid grid-cols-2 gap-2">
+                {form.select('extract_type', '提取类型', 'inner_text', [
+                  { value: 'inner_text', label: '元素文本' },
+                  { value: 'all_texts', label: '全部列表' },
+                  { value: 'value', label: '输入框值' },
+                  { value: 'attr', label: '元素属性' },
+                  { value: 'html', label: 'HTML' },
+                ])}
+                {form.text('save_to', '存入变量', 'web_data')}
+              </div>
+              {p.extract_type === 'attr' && form.text('attr_name', '属性名 (如 href / src / data-id)', 'href', { className: "af-input font-mono text-xs" })}
+            </>
+          )}
+          {(step.type === 'web_click' || step.type === 'web_input' || step.type === 'web_extract') && (
+            <label className="flex items-center gap-1.5 text-xs text-[#15803d] font-medium cursor-pointer">
+              {form.checkbox('within_current_card')}
+              限定当前循环卡片内（卡片循环内部推荐使用）
+            </label>
           )}
           {step.type === 'web_select' && (
             <div className="grid grid-cols-2 gap-2">

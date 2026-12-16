@@ -17,11 +17,11 @@ from app.core.remote import DesktopUnavailable, access, signature
 _TILE = 128  # aligned to JPEG MCU boundaries, including 4:2:0 encoders
 _PROFILES = {
     # longest edge, JPEG quality, maximum fps, soft bytes/sec
-    "clear": (1920, 86, 18, 450_000),
-    "balanced": (1440, 80, 14, 300_000),
-    "economy": (960, 70, 9, 125_000),
+    "clear": (2560, 90, 24, 650_000),
+    "balanced": (1440, 82, 16, 360_000),
+    "economy": (960, 72, 10, 140_000),
     # Free-tier soft floor: keeps remote takeover readable & responsive when high-speed relay quota is spent.
-    "floor": (720, 60, 7, 45_000),
+    "floor": (720, 62, 8, 45_000),
 }
 
 

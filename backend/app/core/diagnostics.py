@@ -147,6 +147,10 @@ def diagnose_workflow(wf: Workflow | WorkflowCreate, workflow_id: str = "") -> d
                     url = str(p.get("url") or "").strip()
                     if not url or url in ("http://", "https://"):
                         add("error", "EMPTY_URL", "网页跳转 URL 未填写", "请输入完整网址或 {{变量}}", s.id, s.name)
+                elif t == "http_request":
+                    url = str(p.get("url") or "").strip()
+                    if not url or url in ("http://", "https://"):
+                        add("error", "EMPTY_HTTP_URL", "HTTP 请求地址未填写", "请输入完整的接口 URL 或 {{变量}}", s.id, s.name)
                 elif t in ("web_click", "web_input", "web_extract", "web_select"):
                     if not str(p.get("selector") or "").strip():
                         add("error", "EMPTY_SELECTOR", "缺少网页元素选择器", "点击「拾取元素」选择目标", s.id, s.name)
@@ -303,7 +307,9 @@ def diagnose_workflow(wf: Workflow | WorkflowCreate, workflow_id: str = "") -> d
                                 s.id,
                                 s.name,
                             )
-                elif t in ("ai_ask", "ai_vision"):
+                elif t in ("ai_ask", "ai_vision", "ai_agent"):
+                    if t == "ai_agent" and not str(p.get("goal") or "").strip():
+                        add("error", "EMPTY_AI_GOAL", "AI 自主代理节点未填写目标 (goal)", "请明确描述该节点要达成的目标", s.id, s.name)
                     is_local = "127.0.0.1" in (cfg.ai_base_url or "") or "localhost" in (cfg.ai_base_url or "")
                     if not (cfg.ai_api_key or "").strip() and not is_local:
                         add(

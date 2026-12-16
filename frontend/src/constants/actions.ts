@@ -305,8 +305,20 @@ export const ACTION_DEFS: ActionDef[] = [
   {
     type: 'pool_push', label: '向数据池追加条目', category: 'human_pool',
     accent: 'emerald', presentation: 'aux',
-    desc: '将脚本产出的数据动态写入指定数据池供其他任务消费',
-    defaultParams: { pool_name: '示例_待处理任务队列', value: '' },
+    desc: '将脚本产出的数据按列写入指定数据表，支持自动建立跨表关联',
+    defaultParams: { pool_name: '示例_待处理任务队列', value: '', cells: {} },
+  },
+  {
+    type: 'pool_update', label: '更新数据行（写回本行）', category: 'human_pool',
+    accent: 'emerald', presentation: 'aux',
+    desc: '把采集结果或状态写回当前循环行（或指定行），实现单表多阶段接力',
+    defaultParams: { pool_name: '', row_id: '', cells: {}, status: '' },
+  },
+  {
+    type: 'pool_find', label: '查询数据表行', category: 'human_pool',
+    accent: 'emerald', presentation: 'aux',
+    desc: '按字段条件查询记录是否存在（支持找不到时自动新建 Upsert）',
+    defaultParams: { pool_name: '', field_key: '', op: 'eq', value: '', save_to: 'found_row', create_if_missing: false },
   },
 
   // Control Flow & Data
@@ -469,6 +481,23 @@ export const ACTION_DEFS: ActionDef[] = [
     accent: 'violet', presentation: 'action',
     desc: '截取当前屏幕交给视觉大模型理解界面并定位元素坐标（可自动点击！）',
     defaultParams: { prompt: '请找到页面上的「提交」按钮位置', window_title: '', model: '', auto_click: true, save_to: 'ai_pos' },
+  },
+  {
+    type: 'ai_agent', label: 'AI 自主代理执行', category: 'code_ai',
+    accent: 'violet', presentation: 'action',
+    desc: '在最大步数内持续观察页面元素与截图并自动尝试操作，直到达成目标或触发人工接管',
+    defaultParams: {
+      goal: '在当前页面找到目标入口并完成操作',
+      success_criteria: '页面出现操作成功提示',
+      scope: 'auto',
+      max_steps: 12,
+      stagnation_limit: 3,
+      allow_human_fallback: true,
+      fail_if_unsuccessful: true,
+      window_title: '',
+      model: '',
+      save_to: 'agent_result',
+    },
   },
 ]
 

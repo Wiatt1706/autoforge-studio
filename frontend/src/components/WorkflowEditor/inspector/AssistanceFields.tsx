@@ -202,59 +202,160 @@ export function AssistanceFields({
         </div>
       )}
 
-      {/* ---- Consumable Data Pool Inspector ---- */}
-      {(step.type === 'pool_pop' || step.type === 'pool_push') && (
-        <div className="space-y-3 p-3.5 rounded-xl bg-[#fafafa] border border-[#eceef2]">
-          <div className="flex items-center justify-between">
-            <span className="flex items-center gap-1.5 text-xs font-semibold text-[#1d4ed8]">
-              <Database className="w-4 h-4" /> 数据池
-            </span>
-            <button type="button" onClick={loadAuxData} className="text-[11px] text-[#2563eb] hover:underline">刷新</button>
-          </div>
-          <div>
-            <label className="af-label">选择数据池</label>
-            <SimpleSelect
-              className="text-xs"
-              value={p.pool_name || ''}
-              onValueChange={(v) => updateParam('pool_name', v)}
-              options={[
-                { value: '', label: '-- 请选择配置数据池 --' },
-                ...pools.map((pl) => ({
-                  value: pl.name,
-                  label: `${pl.name} [${pl.mode === 'consume_once' ? '用完即消' : pl.mode === 'cycle' ? '循环' : '随机'} · 余 ${pl.available_count} 条]`,
-                })),
-              ]}
-            />
-          </div>
-          {step.type === 'pool_pop' ? (
-            <>
-              {breadcrumb?.some(({step: parent}) => ['loop', 'loop_list'].includes(parent.type)) &&
-                pools.some(pl => [pl.name, pl.id].includes(p.pool_name) && pl.mode === 'consume_once') && (
-                <label className="flex items-center justify-between gap-2 rounded-xl bg-blue-50 px-3 py-2 text-xs text-blue-800">
-                  {p.fresh ? '额外消耗一条' : '同一轮复用同一条'}
-                  <Switch checked={!p.fresh} onCheckedChange={v => updateParam('fresh', !v)} />
-                </label>
-              )}
-              <div className="grid grid-cols-2 gap-2.5">
-                {form.text('save_to', '存入变量', 'pool_item')}
-                {form.select('on_empty', '池空时动作', 'skip_remaining', [
-                  { value: 'skip_remaining', label: '优雅结束流程' },
-                  { value: 'continue', label: '置空继续' },
-                  { value: 'fail', label: '报错终止' },
-                ])}
-              </div>
-              <div className="text-[11px] text-[#52525b] bg-white p-2.5 rounded-lg border border-[#eceef2] leading-relaxed">
-                引用结果 <code>{'{{' + (p.save_to || 'pool_item') + '}}'}</code>
-              </div>
-            </>
-          ) : (
-            <div>
-              <label className="af-label">要写入的值（文本或 JSON，支持 {'{{变量}}'}）</label>
-              <textarea rows={3} className="af-input font-mono text-xs" value={p.value ?? ''} onChange={(e) => updateParam('value', e.target.value)} />
+      {/* ---- Consumable Data Pool & Multidimensional Table Inspector ---- */}
+      {(step.type === 'pool_pop' || step.type === 'pool_push' || step.type === 'pool_update' || step.type === 'pool_find') && (() => {
+        const selectedPool = pools.find(pl => pl.name === p.pool_name || pl.id === p.pool_name)
+        const writableFields = (selectedPool?.fields || []).filter(f => !['lookup', 'rollup'].includes(f.field_type))
+        const poolViews = selectedPool?.views || []
+        const cellsObj: Record<string, any> = p.cells && typeof p.cells === 'object' ? p.cells : {}
+        const updateCell = (key: string, val: any) => {
+          const next = { ...cellsObj }
+          if (val === '' || val === undefined) delete next[key]
+          else next[key] = val
+          updateParam('cells', next)
+        }
+        return (
+          <div className="space-y-3 p-3.5 rounded-xl bg-[#fafafa] border border-[#eceef2]">
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-1.5 text-xs font-semibold text-[#1d4ed8]">
+                <Database className="w-4 h-4" /> {step.type === 'pool_update' ? '更新数据行' : step.type === 'pool_find' ? '查询数据表' : '数据表'}
+              </span>
+              <button type="button" onClick={loadAuxData} className="text-[11px] text-[#2563eb] hover:underline">刷新</button>
             </div>
-          )}
-        </div>
-      )}
+            <div>
+              <label className="af-label">{step.type === 'pool_update' ? '目标数据表（留空默认取当前循环表）' : '选择数据表'}</label>
+              <SimpleSelect
+                className="text-xs"
+                value={p.pool_name || ''}
+                onValueChange={(v) => updateParam('pool_name', v)}
+                options={[
+                  { value: '', label: step.type === 'pool_update' ? '-- 自动跟随当前循环数据表 --' : '-- 请选择数据表 --' },
+                  ...pools.map((pl) => ({
+                    value: pl.name,
+                    label: `${pl.name} [${pl.mode === 'consume_once' ? '用完即消' : pl.mode === 'cycle' ? '循环' : '随机'} · 余 ${pl.available_count} 条]`,
+                  })),
+                ]}
+              />
+            </div>
+
+            {step.type === 'pool_pop' && (
+              <>
+                {poolViews.length > 0 && form.select('view_id', '限定视图（选填）', '', [
+                  { value: '', label: '全部可用记录' },
+                  ...poolViews.map(v => ({ value: v.id, label: `视图 · ${v.name}` })),
+                ])}
+                {breadcrumb?.some(({ step: parent }) => ['loop', 'loop_list'].includes(parent.type)) &&
+                  pools.some(pl => [pl.name, pl.id].includes(p.pool_name) && pl.mode === 'consume_once') && (
+                  <label className="flex items-center justify-between gap-2 rounded-xl bg-blue-50 px-3 py-2 text-xs text-blue-800">
+                    {p.fresh ? '额外消耗一条' : '同一轮复用同一条'}
+                    <Switch checked={!p.fresh} onCheckedChange={v => updateParam('fresh', !v)} />
+                  </label>
+                )}
+                <div className="grid grid-cols-2 gap-2.5">
+                  {form.text('save_to', '存入变量', 'pool_item')}
+                  {form.select('on_empty', '池空时动作', 'skip_remaining', [
+                    { value: 'skip_remaining', label: '优雅结束流程' },
+                    { value: 'continue', label: '置空继续' },
+                    { value: 'fail', label: '报错终止' },
+                  ])}
+                </div>
+                <div className="text-[11px] text-[#52525b] bg-white p-2.5 rounded-lg border border-[#eceef2] leading-relaxed">
+                  引用结果 <code>{'{{' + (p.save_to || 'pool_item') + '}}'}</code> · 行 ID <code>{'{{' + (p.save_to || 'pool_item') + '_id}}'}</code>
+                </div>
+              </>
+            )}
+
+            {step.type === 'pool_push' && (
+              <>
+                {writableFields.length > 0 && (
+                  <div className="space-y-2 rounded-lg border border-[#eceef2] bg-white p-2.5">
+                    <div className="text-[11px] font-medium text-[#334155]">按字段映射写入（支持 {'{{变量}}'}，关联列填行 ID 如 {'{{row._id}}'}）</div>
+                    {writableFields.map(f => (
+                      <div key={f.id} className="space-y-0.5">
+                        <label className="text-[10.5px] text-[#64748b]">{f.name} <span className="font-mono opacity-70">({f.field_type})</span></label>
+                        <input
+                          className="af-input font-mono text-xs h-7"
+                          value={cellsObj[f.field_key] ?? ''}
+                          onChange={e => updateCell(f.field_key, e.target.value)}
+                          placeholder={f.field_type === 'link' ? '如 {{row._id}}' : `填入 ${f.name}`}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <details open={!writableFields.length}>
+                  <summary className="text-[11px] text-[#64748b] cursor-pointer">
+                    {writableFields.length ? '或使用原始文本 / JSON 写入' : '要写入的值（文本或 JSON，支持 {{变量}}）'}
+                  </summary>
+                  <textarea rows={3} className="af-input font-mono text-xs mt-1.5" value={p.value ?? ''} onChange={(e) => updateParam('value', e.target.value)} />
+                </details>
+              </>
+            )}
+
+            {step.type === 'pool_update' && (
+              <>
+                {form.text('row_id', '指定行 ID（留空自动更新本轮循环行）', '', { placeholder: '留空自动关联本轮行，或填 {{row._id}}' })}
+                {writableFields.length > 0 ? (
+                  <div className="space-y-2 rounded-lg border border-[#eceef2] bg-white p-2.5">
+                    <div className="text-[11px] font-medium text-[#334155]">要更新的字段（留空的字段保持原值不变）</div>
+                    {writableFields.map(f => (
+                      <div key={f.id} className="space-y-0.5">
+                        <label className="text-[10.5px] text-[#64748b]">{f.name}</label>
+                        <input
+                          className="af-input font-mono text-xs h-7"
+                          value={cellsObj[f.field_key] ?? ''}
+                          onChange={e => updateCell(f.field_key, e.target.value)}
+                          placeholder={`新值（支持 {{变量}}）`}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div>
+                    <label className="af-label">更新字段 JSON（如 {'{"结果":"{{ai_reply}}"}'}）</label>
+                    <textarea
+                      rows={3}
+                      className="af-input font-mono text-xs"
+                      value={typeof p.cells === 'string' ? p.cells : Object.keys(cellsObj).length ? JSON.stringify(cellsObj, null, 2) : ''}
+                      onChange={e => updateParam('cells', e.target.value)}
+                    />
+                  </div>
+                )}
+                {form.select('status', '更新队列状态', '', [
+                  { value: '', label: '保持原状态不变' },
+                  { value: 'consumed', label: '标为已使用 (consumed)' },
+                  { value: 'available', label: '恢复可用 (available)' },
+                ])}
+              </>
+            )}
+
+            {step.type === 'pool_find' && (
+              <>
+                <div className="grid grid-cols-2 gap-2">
+                  {writableFields.length > 0 ? form.select('field_key', '匹配字段', writableFields[0]?.field_key || '', [
+                    { value: '', label: '-- 选择字段 --' },
+                    ...writableFields.map(f => ({ value: f.field_key, label: f.name })),
+                  ]) : form.text('field_key', '匹配字段名', '')}
+                  {form.select('op', '匹配条件', 'eq', [
+                    { value: 'eq', label: '等于 (=)' },
+                    { value: 'contains', label: '包含' },
+                    { value: 'is_not_empty', label: '非空' },
+                  ])}
+                </div>
+                {p.op !== 'is_not_empty' && form.text('value', '匹配值（支持 {{变量}}）', '')}
+                {form.text('save_to', '结果存入变量', 'found_row')}
+                <label className="flex items-center justify-between text-xs text-[#334155]">
+                  <span>找不到时自动新增一行 (Upsert)</span>
+                  <Switch checked={!!p.create_if_missing} onCheckedChange={v => updateParam('create_if_missing', v)} />
+                </label>
+                <div className="text-[11px] text-[#52525b] bg-white p-2 rounded-lg border border-[#eceef2]">
+                  是否命中 <code>{'{{' + (p.save_to || 'found_row') + '_found}}'}</code> · 行 ID <code>{'{{' + (p.save_to || 'found_row') + '_id}}'}</code>
+                </div>
+              </>
+            )}
+          </div>
+        )
+      })()}
     </>
   )
 }

@@ -10,15 +10,19 @@ router = APIRouter(prefix="/api/blueprints", tags=["blueprints"])
 
 _DEFAULT_SETTINGS = {
     "human_like": True,
+    "human_level": "medium",
+    "stealth_level": "balanced",
     "mouse_speed": 1.0,
-    "default_delay_ms": 200,
+    "default_delay_ms": 180,
+    "web_action_interval_ms": 800,
+    "smart_pacing": True,
     "screenshot_on_error": True,
     "show_hud": True,
-    "failsafe_corner": True,
+    "failsafe_corner": False,
     "timeout_sec": 300,
-    "browser_mode": 'cdp',
-    "cdp_url": 'http://127.0.0.1:9222',
-    "browser_channel": 'chrome',
+    "browser_mode": "cdp",
+    "cdp_url": "http://127.0.0.1:9222",
+    "browser_channel": "chrome",
     "headless": False,
 }
 
@@ -29,38 +33,57 @@ def _step(step_id: str, kind: str, name: str, params: dict[str, Any], **options:
 
 STANDARD_BLUEPRINTS: list[dict[str, Any]] = [
     {
-        "id": "bp_web_login_remote_assist",
-        "name": "网页自动登录 + 区域截图手机反馈反写",
+        "id": "bp_bing_batch_search_collect",
+        "name": "必应多关键词搜索 → 卡片内抽取 → 数据池归档",
         "category": "网页自动化",
-        "difficulty": "入门推荐",
+        "difficulty": "入门必学 · 可直接运行",
         "mode": "steps",
         "icon": "globe",
-        "summary": "通过 CDP 接管本机 Chrome 保留登录态，自动填写加密凭据，遇到图形验证或风控画面时截取局部区域推送到手机客户端，收到反馈后精准反写并继续。",
-        "capabilities": ["CDP 网页接管", "加密凭据库", "远程截图反馈", "DOM 校验"],
+        "summary": "最典型的「批量查询并回写结果」实战范本：从输入数据池逐条取出关键词，在真实必应搜索页拟真输入并回车，等待结果加载后遍历结果卡片（不点开详情页，直接限定卡片内抽取标题与链接）并归档到输出数据池。",
+        "capabilities": ["数据池循环", "拟真键入回车", "卡片内局部抽取", "网络收敛等待"],
         "highlights": [
-            "零明文密码：登录凭据直接引用 {{secret.demo_web_password}} 本地 Fernet 加密库",
-            "远程人机闭环：截图仅发送关键局部区域到移动工作台，回复后自动反写输入框",
-            "断点容错：登录完成后自动提取页面元素文本校验结果，失败自动截屏留证",
+            "完整展示 loop(data_pool) 消费输入池、完成后继续执行循环外收尾日志的标准写法",
+            "在 loop_list（click_before_children=false）内配合「限定当前卡片内」精确抽取每条标题与 href",
+            "默认配置 1200ms 网页动作间隔 + 均衡防检测 + 备用选择器自愈，适合长期定时查询临摹",
         ],
         "usage_tips": [
-            "运行前点击「一键启动可接管 Chrome」打开 9222 调试端口",
-            "将示例 URL 与 CSS 选择器替换成你的目标后台（可用「网页拾取」一键捕获）",
-            "如需手机 4G/5G 接收截图，点击右上角「手机客户端」开启公网穿透并扫码",
+            "可直接点击「运行」体验（无需登录、国内外网络均可直接访问 cn.bing.com）",
+            "可在「审批与数据池 → 案例_待搜索关键词」增删你要定时查询的关键词，结果会写入「案例_必应搜索结果池」",
+            "临摹改造为其他网站查询时，只需替换网址以及输入框 / 列表项 / 标题的选择器即可",
         ],
-        "companion_pool": None,
+        "companion_pool": {
+            "name": "案例_待搜索关键词",
+            "description": "输入数据池：每条为待查询关键词，支持用完即消或改为循环复用",
+            "mode": "consume_once",
+            "items": [
+                "Python 自动化脚本",
+                "Playwright 选择器教程",
+                "FastAPI 接口文档",
+            ],
+        },
+        "extra_pools": [
+            {
+                "name": "案例_必应搜索结果池",
+                "description": "输出数据池：存放必应搜索卡片内抽取的关键词、标题与链接",
+                "mode": "consume_once",
+                "items": [],
+            },
+        ],
         "workflow": {
-            "name": "案例01 · 网页登录与手机远程协助",
-            "description": "标准范例：CDP 接管浏览器 + 加密凭据填表 + 手机截图反馈反写 + 登录态校验",
+            "name": "案例01 · 必应批量搜索与卡片内结果采集",
+            "description": "标准范例：数据池循环驱动真实网页搜索 + 卡片内局部提取标题/链接 + 写入结果池",
             "category": "标准案例",
-            "tags": ["标准案例", "网页自动化", "远程协助"],
+            "tags": ["标准案例", "网页自动化", "批量查询"],
             "mode": "steps",
             "variables": {
-                "target_url": "https://example.com/login",
-                "username": "admin@company.com",
+                "search_home": "https://cn.bing.com/",
             },
-            "settings": {**_DEFAULT_SETTINGS, "mouse_speed": 1.1, "default_delay_ms": 180},
+            "settings": {**_DEFAULT_SETTINGS, "web_action_interval_ms": 1200},
             "steps": [
-                _step("bp1_s1", "web_connect", "连接本机 Chrome (CDP 9222)",
+                _step(
+                    "bp1_s1",
+                    "web_connect",
+                    "连接或启动真实 Chrome (CDP)",
                     {
                         "mode": "cdp",
                         "cdp_url": "http://127.0.0.1:9222",
@@ -68,275 +91,399 @@ STANDARD_BLUEPRINTS: list[dict[str, Any]] = [
                         "headless": False,
                         "profile_name": "default",
                     },
-                    comment="优先复用你已经登录或配置好代理的真实 Chrome 浏览器",
+                    comment="优先接管本机已开启 9222 的 Chrome，保留真实登录态与 Cookie；未启动时自动拉起",
                 ),
-                _step("bp1_s2", "web_goto", "打开目标登录页面",
-                    {"url": "{{target_url}}", "wait_until": "domcontentloaded", "timeout_ms": 30000},
-                    comment="URL 使用流程变量 {{target_url}}，便于多环境复用",
-                ),
-                _step("bp1_s3", "web_input", "填写登录账号",
+                _step(
+                    "bp1_s2",
+                    "loop",
+                    "遍历待搜索关键词池",
                     {
-                        "selector": "input[name='username']",
+                        "loop_mode": "data_pool",
+                        "pool_name": "案例_待搜索关键词",
+                        "item_var": "kw",
+                        "max_items": 20,
+                        "on_item_error": "continue_item",
+                    },
+                    comment="使用 data_pool 模式遍历输入池，池空后正常结束循环并继续后续收尾步骤",
+                    children=[
+                        _step(
+                            "bp1_c1",
+                            "web_goto",
+                            "打开必应首页",
+                            {"url": "{{search_home}}", "wait_until": "domcontentloaded", "timeout_ms": 30000},
+                            comment="加载完成后会自动等待页面初始请求与 DOM 渲染收敛",
+                        ),
+                        _step(
+                            "bp1_c2",
+                            "web_input",
+                            "拟真输入关键词并回车搜索",
+                            {
+                                "selector": "#sb_form_q",
+                                "selector_candidates": ["input[name='q']", "textarea[name='q']"],
+                                "text": "{{kw}}",
+                                "input_mode": "type",
+                                "clear_before": True,
+                                "press_enter": True,
+                                "delay_ms": 40,
+                                "timeout_ms": 10000,
+                            },
+                            comment="采用拟真逐字键入，回车后自动等待搜索页跳转与结果请求落定",
+                        ),
+                        _step(
+                            "bp1_c3",
+                            "web_wait",
+                            "等待搜索结果列表出现",
+                            {"selector": "li.b_algo h2 a", "state": "visible", "timeout_ms": 15000},
+                            comment="显式锚定结果标题出现后再进入列表遍历，防止网络慢时抓空",
+                        ),
+                        _step(
+                            "bp1_c4",
+                            "loop_list",
+                            "遍历前 3 条搜索结果卡片（卡片内模式）",
+                            {
+                                "source_mode": "web_cards",
+                                "selector": "li.b_algo",
+                                "click_before_children": False,
+                                "dedupe": True,
+                                "auto_scroll": False,
+                                "max_items": 3,
+                                "on_item_error": "continue_item",
+                                "return_mode": "none",
+                            },
+                            comment="关闭「点击后再执行子步骤」，直接在当前列表页逐卡提取内部字段",
+                            children=[
+                                _step(
+                                    "bp1_l1",
+                                    "web_extract",
+                                    "提取卡片内结果标题",
+                                    {
+                                        "selector": "h2 a",
+                                        "extract_type": "inner_text",
+                                        "save_to": "result_title",
+                                        "within_current_card": True,
+                                        "timeout_ms": 6000,
+                                    },
+                                    comment="开启 within_current_card 后仅在当前 li.b_algo 卡片内查找 h2 a",
+                                ),
+                                _step(
+                                    "bp1_l2",
+                                    "web_extract",
+                                    "提取卡片内跳转链接 href",
+                                    {
+                                        "selector": "h2 a",
+                                        "extract_type": "attr",
+                                        "attr_name": "href",
+                                        "save_to": "result_url",
+                                        "within_current_card": True,
+                                        "timeout_ms": 6000,
+                                    },
+                                ),
+                                _step(
+                                    "bp1_l3",
+                                    "condition_if",
+                                    "过滤空标题后写入结果池",
+                                    {
+                                        "cond_type": "var_check",
+                                        "var_name": "result_title",
+                                        "op": "not_empty",
+                                        "target": "",
+                                    },
+                                    children=[
+                                        _step(
+                                            "bp1_t1",
+                                            "pool_push",
+                                            "追加结构化结果到输出数据池",
+                                            {
+                                                "pool_name": "案例_必应搜索结果池",
+                                                "value": '{"keyword":"{{kw}}","title":"{{result_title}}","url":"{{result_url}}"}',
+                                            },
+                                        ),
+                                    ],
+                                ),
+                            ],
+                        ),
+                    ],
+                ),
+                _step(
+                    "bp1_s3",
+                    "log_message",
+                    "输出批量检索完成汇总",
+                    {"message": "全部关键词检索与结果入池已完成，可前往「审批与数据池 → 案例_必应搜索结果池」查看结果", "level": "success"},
+                ),
+            ],
+        },
+    },
+    {
+        "id": "bp_books_list_detail_crawl",
+        "name": "公开书店 · 点击列表子链接进详情 → 抓取 → 返回",
+        "category": "网页列表与详情",
+        "difficulty": "核心实用 · 可直接运行",
+        "mode": "steps",
+        "icon": "database",
+        "summary": "演示「列表页 → 点击每张卡片里的标题链接进详情 → 抓取完整详情字段 → 条件校验入池 → 浏览器后退列表继续下一项」的标准闭环，目标站点为永久在线的公开书店沙盒 books.toscrape.com。",
+        "capabilities": ["项内精准点击", "详情页采集", "网页元素条件判断", "后退恢复列表"],
+        "highlights": [
+            "loop_list 使用 click_inner='h3 a' 精准点击卡片内的标题链接，避免点到卡片空白区无效",
+            "return_mode='browser_back' 在处理完详情页后自动退回列表并等待列表恢复",
+            "演示 cond_type='web_element' 免写代码直接判断详情页元素文本（是否 In stock）",
+        ],
+        "usage_tips": [
+            "books.toscrape.com 为专门的公开自动化练习站点，选择器长期稳定、可直接点击运行",
+            "在你的实际业务中，可将 article.product_pod 与 h3 a 用「智能列表拾取」替换为任意列表与操作按钮",
+        ],
+        "companion_pool": {
+            "name": "案例_书目详情采集池",
+            "description": "存放从 books.toscrape.com 详情页采集到的有货书目信息",
+            "mode": "consume_once",
+            "items": [],
+        },
+        "workflow": {
+            "name": "案例02 · 网页列表进详情抓取与自动返回",
+            "description": "标准范例：项内子元素点击进详情 + 多字段抽取 + 网页元素条件过滤 + browser_back 自动回退",
+            "category": "标准案例",
+            "tags": ["标准案例", "列表循环", "详情采集"],
+            "mode": "steps",
+            "variables": {
+                "catalog_url": "https://books.toscrape.com/",
+            },
+            "settings": {**_DEFAULT_SETTINGS, "web_action_interval_ms": 900},
+            "steps": [
+                _step(
+                    "bp2_s1",
+                    "web_connect",
+                    "连接浏览器 (CDP)",
+                    {"mode": "cdp", "cdp_url": "http://127.0.0.1:9222", "channel": "chrome", "headless": False},
+                ),
+                _step(
+                    "bp2_s2",
+                    "web_goto",
+                    "打开公开书店列表页",
+                    {"url": "{{catalog_url}}", "wait_until": "domcontentloaded", "timeout_ms": 30000},
+                ),
+                _step(
+                    "bp2_s3",
+                    "loop_list",
+                    "逐本点开图书详情页并采集",
+                    {
+                        "source_mode": "web_cards",
+                        "selector": "article.product_pod",
+                        "click_before_children": True,
+                        "click_inner": "h3 a",
+                        "after_click_wait_ms": 350,
+                        "dedupe": True,
+                        "auto_scroll": True,
+                        "scroll_delta_y": 600,
+                        "scroll_wait_ms": 900,
+                        "max_items": 4,
+                        "on_item_error": "continue_item",
+                        "return_mode": "browser_back",
+                    },
+                    comment="click_inner 指向每张卡片内的书名链接；每本处理完后自动 browser_back 回到列表",
+                    children=[
+                        _step(
+                            "bp2_c1",
+                            "web_wait",
+                            "确认详情页主标题已加载",
+                            {"selector": "div.product_main h1", "state": "visible", "timeout_ms": 10000},
+                        ),
+                        _step(
+                            "bp2_c2",
+                            "web_extract",
+                            "提取书名",
+                            {"selector": "div.product_main h1", "extract_type": "inner_text", "save_to": "book_title", "timeout_ms": 8000},
+                        ),
+                        _step(
+                            "bp2_c3",
+                            "web_extract",
+                            "提取价格",
+                            {"selector": "div.product_main p.price_color", "extract_type": "inner_text", "save_to": "book_price", "timeout_ms": 8000},
+                        ),
+                        _step(
+                            "bp2_c4",
+                            "condition_if",
+                            "校验是否有现货 (In stock)",
+                            {
+                                "cond_type": "web_element",
+                                "selector": "div.product_main p.instock",
+                                "match_mode": "text_contains",
+                                "target": "In stock",
+                                "within_current_card": False,
+                            },
+                            children=[
+                                _step(
+                                    "bp2_t1",
+                                    "pool_push",
+                                    "有现货则写入书目采集池",
+                                    {
+                                        "pool_name": "案例_书目详情采集池",
+                                        "value": '{"title":"{{book_title}}","price":"{{book_price}}","status":"In stock"}',
+                                    },
+                                ),
+                            ],
+                            else_children=[
+                                _step(
+                                    "bp2_e1",
+                                    "log_message",
+                                    "无库存书目跳过入池",
+                                    {"message": "跳过无库存书籍：{{book_title}}", "level": "warn"},
+                                ),
+                            ],
+                        ),
+                    ],
+                ),
+                _step(
+                    "bp2_s4",
+                    "log_message",
+                    "书目遍历采集结束",
+                    {"message": "已完成公开书店前 4 本书的详情采集与库存校验", "level": "success"},
+                ),
+            ],
+        },
+    },
+    {
+        "id": "bp_quotes_login_mobile_assist",
+        "name": "真实表单登录 + 登录态校验 + 手机验证插槽",
+        "category": "网页自动化",
+        "difficulty": "进阶实用 · 可直接运行",
+        "mode": "steps",
+        "icon": "globe",
+        "summary": "基于真实可访问的 quotes.toscrape.com/login 演示完整登录闭环：填写账号密码、预留「手机端截图反馈反写验证码」节点（默认禁用便于直接实跑，需要时一键开启）、提交后自动检测退出按钮判断是否登录成功并抓取内容。",
+        "capabilities": ["真实表单登录", "手机验证码插槽", "登录态分支校验", "拟真键入"],
+        "highlights": [
+            "完全可实跑的真实登录表单，不再使用 404 假地址",
+            "预置 human_approval 网页元素截图反写步骤，遇到真实图形验证码只需启用该步并填入选择器",
+            "登录后用 web_element 检查退出按钮 a[href='/logout'] 存在性，成功则抽取数据，失败则截屏留证",
+        ],
+        "usage_tips": [
+            "直接点击「运行」即可观察登录 quotes.toscrape.com 并抽取首条名言的完整过程",
+            "正式业务站点建议在「系统设置 → 变量与凭据」配置加密键，把 {{demo_pass}} 替换为 {{secret.你的密码键}}",
+        ],
+        "companion_pool": None,
+        "workflow": {
+            "name": "案例03 · 网页登录闭环与手机验证协同",
+            "description": "标准范例：真实表单填写 + 可选手机验证码反写 + 登录后 DOM 状态校验",
+            "category": "标准案例",
+            "tags": ["标准案例", "网页登录", "手机协助"],
+            "mode": "steps",
+            "variables": {
+                "login_url": "https://quotes.toscrape.com/login",
+                "username": "runfold_demo",
+                "demo_pass": "demo_pass_2026",
+            },
+            "settings": {**_DEFAULT_SETTINGS, "stealth_level": "balanced"},
+            "steps": [
+                _step(
+                    "bp3_s1",
+                    "web_connect",
+                    "连接浏览器 (CDP)",
+                    {"mode": "cdp", "cdp_url": "http://127.0.0.1:9222", "channel": "chrome", "headless": False},
+                ),
+                _step(
+                    "bp3_s2",
+                    "web_goto",
+                    "打开真实登录页面",
+                    {"url": "{{login_url}}", "wait_until": "domcontentloaded", "timeout_ms": 30000},
+                ),
+                _step(
+                    "bp3_s3",
+                    "web_input",
+                    "填写用户名",
+                    {
+                        "selector": "#username",
+                        "selector_candidates": ["input[name='username']"],
                         "text": "{{username}}",
-                        "input_mode": "fill",
+                        "input_mode": "type",
                         "clear_before": True,
                         "press_enter": False,
-                        "delay_ms": 30,
+                        "delay_ms": 35,
                         "timeout_ms": 10000,
                     },
-                    comment="请使用右侧「拾取网页元素」替换为目标站点的账号框选择器",
                 ),
-                _step("bp1_s4", "web_input", "填写本地加密密码",
+                _step(
+                    "bp3_s4",
+                    "web_input",
+                    "填写密码（正式环境建议改用 {{secret.xxx}}）",
                     {
-                        "selector": "input[type='password']",
-                        "text": "{{secret.demo_web_password}}",
-                        "input_mode": "fill",
+                        "selector": "#password",
+                        "selector_candidates": ["input[name='password']", "input[type='password']"],
+                        "text": "{{demo_pass}}",
+                        "input_mode": "type",
                         "clear_before": True,
                         "press_enter": False,
-                        "delay_ms": 30,
+                        "delay_ms": 35,
                         "timeout_ms": 10000,
                     },
-                    comment="在「系统配置 → 加密凭据库」添加 demo_web_password 即可安全注入",
+                    comment="真实项目请在「系统设置 → 凭据库」保存密钥，并填入 {{secret.xxx}}",
                 ),
-                _step("bp1_s5", "human_approval", "📱 截取验证区发手机并自动反写",
+                _step(
+                    "bp3_s5",
+                    "human_approval",
+                    "📱 截取验证码发手机并反写（演练站无验证码，默认禁用）",
                     {
-                        "title": "请查看登录验证区域并回复",
-                        "prompt": "查看截图中的图形校验或风控提示，在手机回复结果后将自动写入输入框",
+                        "title": "请查看登录验证码并回复",
+                        "prompt": "在手机查看截取的验证区域后回复验证码，服务端将自动填入并提交",
                         "approval_type": "text_input",
                         "capture_mode": "web_selector",
-                        "web_selector": "img.captcha-img",
-                        "region": None,
-                        "save_to": "client_feedback",
-                        "auto_input_selector": "input[name='captcha']",
+                        "web_selector": "form",
+                        "save_to": "captcha_code",
+                        "auto_input_selector": "",
                         "auto_type_desktop": False,
-                        "target_x": None,
-                        "target_y": None,
-                        "clear_before": False,
+                        "clear_before": True,
                         "press_enter": False,
                         "timeout_sec": 300,
                         "on_reject": "fail",
                     },
-                    comment="可将截图范围改为网页选择器或框选区域；收到手机回复后自动填入下方输入框",
+                    enabled=False,
+                    comment="目标站点存在图形验证码时启用此步，并把 web_selector 与 auto_input_selector 拾取为验证码图片与输入框",
                 ),
-                _step("bp1_s6", "web_click", "点击登录按钮",
+                _step(
+                    "bp3_s6",
+                    "web_click",
+                    "点击 Login 提交登录",
                     {
-                        "selector": "button[type='submit']",
+                        "selector": "input[type='submit']",
+                        "selector_candidates": ["button[type='submit']", ".btn-primary"],
                         "button": "left",
                         "clicks": 1,
                         "force": False,
                         "timeout_ms": 10000,
                     },
-                    comment="支持 CSS / XPath / text=登录 等多种定位方式",
                 ),
-                _step("bp1_s7", "web_wait", "等待后台首页加载完成",
-                    {"selector": ".dashboard-header", "state": "visible", "timeout_ms": 15000},
-                    comment="确认关键导航元素出现，避免页面未就绪导致后续误点",
-                ),
-                _step("bp1_s8", "log_message", "提取当前登录态并记录日志",
-                    {"message": "登录成功，远程反馈值：{{client_feedback}}", "level": "success"},
-                    comment="验证整个登录闭环完成",
-                ),
-            ],
-        },
-    },
-    {
-        "id": "bp_pool_batch_multi_segment",
-        "name": "数据池用完即消 + 多段输入框批量录入",
-        "category": "数据池批量",
-        "difficulty": "核心实用",
-        "mode": "steps",
-        "icon": "database",
-        "summary": "从「用完即消」JSON 数据池循环取数，精准点击复合多段输入框的每一分段写入数据（关闭 Ctrl+A 误清），池空自动优雅结束，并可在手机端随时远程补料。",
-        "capabilities": ["消费型数据池", "多段坐标反写", "JSON 字段映射", "循环自动收尾"],
-        "highlights": [
-            "导入时自动创建配套 JSON 样本池「案例_批量工单录入队列」（含客户/区号/号码/单号）",
-            "多段输入框最佳实践：开启 click_first 精确落点 + 关闭 clear_before 防止跨段误清",
-            "pool_pop 设置 on_empty=skip_remaining，全部消费完自动安全停机不报错",
-        ],
-        "usage_tips": [
-            "导入后可在「审批与数据池」查看自动生成的样本池，并可在手机端随时粘贴新行",
-            "将步骤中「激活窗口」标题及三个输入框坐标用十字准星取点替换为你的业务软件",
-            "建议先开启「断点调试」跑第一条数据核对落点，再放开全量自动消费",
-        ],
-        "companion_pool": {
-            "name": "案例_批量工单录入队列",
-            "description": "标准案例配套数据池：JSON 多字段结构，支持用完即消与手机端实时补充",
-            "mode": "consume_once",
-            "items": [
-                {"customer": "星辰科技有限公司", "phone_prefix": "138", "phone_body": "00138001", "order_no": "ORD-2026-001"},
-                {"customer": "极光智造工坊", "phone_prefix": "139", "phone_body": "00139002", "order_no": "ORD-2026-002"},
-                {"customer": "云帆数字贸易", "phone_prefix": "186", "phone_body": "00186003", "order_no": "ORD-2026-003"},
-            ],
-        },
-        "workflow": {
-            "name": "案例02 · 数据池多段输入框批量录入",
-            "description": "标准范例：循环消费 JSON 数据池 + 多段输入框精准定点反写 + 拟真节奏控制",
-            "category": "标准案例",
-            "tags": ["标准案例", "数据池", "多段输入"],
-            "mode": "steps",
-            "variables": {},
-            "settings": {**_DEFAULT_SETTINGS, "mouse_speed": 1.15, "default_delay_ms": 150, "timeout_sec": 600},
-            "steps": [
-                _step("bp2_s1", "window_activate", "置顶目标录入软件窗口",
+                _step(
+                    "bp3_s7",
+                    "condition_if",
+                    "校验是否出现 Logout 退出入口",
                     {
-                        "title_pattern": "记事本|Notepad",
-                        "process_pattern": "",
-                        "timeout_sec": 5,
-                        "maximize": False,
+                        "cond_type": "web_element",
+                        "selector": "a[href='/logout']",
+                        "match_mode": "exists",
                     },
-                    comment="请修改为你的目标客户端窗口标题正则（如 ERP|工单|Chrome）",
-                ),
-                _step("bp2_s2", "loop", "循环消费数据池直至清空",
-                    {
-                        "loop_mode": "times",
-                        "times": 100,
-                        "expression": "",
-                        "items": "",
-                        "item_var": "item",
-                        "max_iterations": 100,
-                    },
-                    comment="上限设为 100，池空后由 pool_pop 自动优雅结束循环",
                     children=[
-                        _step("bp2_c1", "pool_pop", "📦 取出下一条客户工单数据",
-                            {
-                                "pool_name": "案例_批量工单录入队列",
-                                "save_to": "row",
-                                "on_empty": "skip_remaining",
-                            },
-                            comment="consume_once 模式取出后立即标记已消费，避免重复录入",
+                        _step(
+                            "bp3_t1",
+                            "web_extract",
+                            "提取登录后首条名言正文",
+                            {"selector": ".quote span.text", "extract_type": "inner_text", "save_to": "first_quote", "timeout_ms": 8000},
                         ),
-                        _step("bp2_c2", "text_input", "输入客户名称（Unicode 防乱码）",
-                            {
-                                "text": "{{row.customer}}",
-                                "mode": "human_unicode",
-                                "click_first": True,
-                                "x": 420,
-                                "y": 260,
-                                "clear_before": True,
-                                "press_enter": False,
-                                "char_delay_ms": 20,
-                                "restore_clipboard": True,
-                            },
-                            comment="用右侧「取输入框坐标」定位客户框；中文输入绝不受输入法干扰",
-                        ),
-                        _step("bp2_c3", "text_input", "写入多段输入框 · 第 1 段（号段前3位）",
-                            {
-                                "text": "{{row.phone_prefix}}",
-                                "mode": "unicode",
-                                "click_first": True,
-                                "x": 420,
-                                "y": 320,
-                                "clear_before": False,
-                                "press_enter": False,
-                                "char_delay_ms": 15,
-                                "restore_clipboard": True,
-                            },
-                            comment="复合输入框务必开启 click_first 定点并关闭 clear_before 避免误清其他段",
-                        ),
-                        _step("bp2_c4", "text_input", "写入多段输入框 · 第 2 段（号段后8位）",
-                            {
-                                "text": "{{row.phone_body}}",
-                                "mode": "unicode",
-                                "click_first": True,
-                                "x": 540,
-                                "y": 320,
-                                "clear_before": False,
-                                "press_enter": False,
-                                "char_delay_ms": 15,
-                                "restore_clipboard": True,
-                            },
-                            comment="精准点击第二段独立坐标，彻底解决焦点回跳第一段的问题",
-                        ),
-                        _step("bp2_c5", "key_press", "回车提交本条工单",
-                            {"key": "enter", "count": 1, "hold_ms": 0},
-                            comment="也可替换为点击「提交」按钮或 UIA 控件",
-                        ),
-                        _step("bp2_c6", "wait", "拟真随机节流停顿",
-                            {"ms": 800, "min_ms": 600, "max_ms": 1200},
-                            comment="随机 600~1200ms 停顿，降低高频提交触发风控概率",
-                        ),
-                        _step("bp2_c7", "log_message", "记录单条录入回执",
-                            {
-                                "message": "已完成工单 {{row.order_no}} · 客户 {{row.customer}}",
-                                "level": "success",
-                            },
-                        ),
-                    ],
-                ),
-            ],
-        },
-    },
-    {
-        "id": "bp_vision_ocr_patrol_alert",
-        "name": "桌面视觉巡检 + RapidOCR 识字 + 异常手机决策",
-        "category": "视觉与巡检",
-        "difficulty": "进阶实用",
-        "mode": "steps",
-        "icon": "eye",
-        "summary": "定时激活监控/ERP/客户端窗口，通过离线 RapidOCR 读取全窗口文字并用 IF 分支判断异常；发现异常立即截屏推手机端多选处置，正常则自动点击刷新。",
-        "capabilities": ["RapidOCR 离线识字", "IF 条件分支", "手机多选决策", "Webhook 告警"],
-        "highlights": [
-            "100% 本地离线 RapidOCR 识别中英文界面，无需依赖控件树也能读懂老旧/自绘软件",
-            "条件分支 (THEN / ELSE) 实现「异常上报人工处置 / 正常自动续巡」双通路",
-            "配合「定时触发」设置每 15 分钟巡检一次，防重入锁避免任务堆叠",
-        ],
-        "usage_tips": [
-            "在「视觉与拾取 → RapidOCR 实验室」可先预览目标窗口文字识别效果",
-            "修改 IF 表达式中的关键字（如 异常 / 断开 / 失败）以适配你的监控画面",
-            "在「定时触发」页绑定此流程即可 7×24 小时无人值守巡检",
-        ],
-        "companion_pool": None,
-        "workflow": {
-            "name": "案例03 · 桌面视觉巡检与手机异常决策",
-            "description": "标准范例：RapidOCR 窗口巡检 + 条件分支 + 手机多选审批 + Webhook 通知",
-            "category": "标准案例",
-            "tags": ["标准案例", "OCR", "无人巡检"],
-            "mode": "steps",
-            "variables": {
-                "alert_webhook": "https://open.feishu.cn/open-apis/bot/v2/hook/your-token",
-            },
-            "settings": {**_DEFAULT_SETTINGS, "show_hud": False},
-            "steps": [
-                _step("bp3_s1", "window_activate", "激活待巡检桌面窗口",
-                    {"title_pattern": "", "process_pattern": "", "timeout_sec": 5, "maximize": False},
-                    comment="留空则直接巡检当前主屏幕",
-                ),
-                _step("bp3_s2", "ocr_read", "RapidOCR 提取画面全部文字",
-                    {"window_title": "", "save_to": "screen_text"},
-                    comment="离线识别中英文文字并写入 {{screen_text}}",
-                ),
-                _step("bp3_s3", "condition_if", "判断是否出现异常/告警关键字",
-                    {
-                        "expression": "any(k in str(vars.get('screen_text', '')) for k in ['异常', '失败', '断开', 'Error', 'Timeout'])",
-                    },
-                    comment="可自由修改为任意 Python 布尔表达式",
-                    children=[
-                        _step("bp3_t1", "screenshot", "截取异常现场留档",
-                            {"window_title": "", "filename": "", "save_to": "alert_shot"},
-                        ),
-                        _step("bp3_t2", "human_approval", "📱 推送异常截图至手机端选择处置方案",
-                            {
-                                "title": "⚠ 巡检发现界面异常，请指示处置",
-                                "prompt": "OCR 检测到异常关键字，请查看现场截图并选择处理方式",
-                                "approval_type": "choice",
-                                "capture_mode": "full_screen",
-                                "options": ['重新尝试刷新', '人工已接管', '忽略本次'],
-                                "save_to": "patrol_decision",
-                                "timeout_sec": 300,
-                                "on_reject": "skip_remaining",
-                            },
-                            comment="使用 choice 多选模式，在手机上一键决定后续动作",
-                        ),
-                        _step("bp3_t3", "log_message", "记录手机人工决策结果",
-                            {
-                                "message": "异常已由手机端决策处理：{{patrol_decision}}（截图：{{alert_shot}}）",
-                                "level": "warn",
-                            },
+                        _step(
+                            "bp3_t2",
+                            "log_message",
+                            "记录登录成功与抓取结果",
+                            {"message": "登录成功（已确认 Logout 入口），首条内容：{{first_quote}}", "level": "success"},
                         ),
                     ],
                     else_children=[
-                        _step("bp3_e1", "log_message", "状态正常 · 记录巡检健康日志",
-                            {"message": "界面巡检正常，未检测到异常关键字", "level": "success"},
+                        _step(
+                            "bp3_e1",
+                            "screenshot",
+                            "登录未生效 · 截屏留证",
+                            {"window_title": "", "filename": "", "save_to": "login_fail_shot"},
+                        ),
+                        _step(
+                            "bp3_e2",
+                            "log_message",
+                            "登录校验未通过",
+                            {"message": "未检测到退出入口，请查看截图：{{login_fail_shot}}", "level": "error"},
                         ),
                     ],
                 ),
@@ -344,254 +491,399 @@ STANDARD_BLUEPRINTS: list[dict[str, Any]] = [
         },
     },
     {
-        "id": "bp_desktop_uia_sync",
-        "name": "跨应用桌面 UIA 精准操控（防窗口位移）",
-        "category": "桌面 UIA",
-        "difficulty": "开箱即跑",
+        "id": "bp_desktop_notepad_uia_verify",
+        "name": "Windows 记事本 · 动态写入 + OCR 回读闭环校验",
+        "category": "桌面自动化",
+        "difficulty": "零依赖 · 开箱即跑",
         "mode": "steps",
         "icon": "monitor",
-        "summary": "零外部依赖、可直接本机实跑的标准桌面示例：启动 Windows 记事本，等待窗口出现，通过 UIA 控件定位与防乱码 Unicode 引擎自动撰写日报模板并保存。",
-        "capabilities": ["程序启动", "窗口等待", "UIA 控件树", "防乱码中文输入"],
+        "summary": "零网络依赖的桌面自动化标杆：动态生成时间戳变量 → 启动记事本并置顶 → Ctrl+N 新建干净标签页（兼容 Win11 多标签记事本）→ 防输入法乱码写入中文内容 → 用 RapidOCR 回读窗口文字并校验是否成功落地。",
+        "capabilities": ["动态表达式", "窗口激活与快捷键", "防乱码 Unicode", "OCR 回读校验"],
         "highlights": [
-            "开箱即可点击「运行」在本机记事本直观体验全套桌面引擎能力",
-            "演示 app_launch → window_wait → set_var 表达式 → text_input 中文输入标准链路",
-            "支持在「视觉与拾取 → UIA 控件树」探测任意桌面软件的 Name / AutomationId",
+            "不依赖任何外网，点击「运行」即可在你的 Windows 桌面上完整跑通",
+            "专门使用 Ctrl+N 新建页签，避免 Win11 记事本恢复旧会话导致内容混杂",
+            "写入后用 ocr_read + condition_if(var_check) 做真正的结果闭环核验，而非只写入不管结果",
         ],
         "usage_tips": [
-            "直接点击「运行」即可在你的 Windows 桌面上看到记事本自动打开并流利输入中文报告",
-            "学会此链路后，可将 Notepad 替换为企业微信、ERP、SAP、财税客户端等原生桌面软件",
+            "直接点击「运行」即可完整观看启动、写入与 OCR 回读核验流程",
+            "适配企业微信/ERP/财税软件时，可把文本输入与校验替换为对应软件的控件树 (UIA) 操作",
         ],
         "companion_pool": None,
         "workflow": {
-            "name": "案例04 · 桌面软件自动撰写日报（开箱可跑）",
-            "description": "标准范例：启动记事本 + 窗口等待 + Python 表达式生成时间戳 + Unicode 中文拟真写入",
+            "name": "案例04 · 桌面软件动态写入与 OCR 闭环核验",
+            "description": "标准范例：启动记事本 + Ctrl+N 干净标签 + Unicode 中文写入 + RapidOCR 回读核验",
             "category": "标准案例",
-            "tags": ["标准案例", "桌面UIA", "开箱即跑"],
+            "tags": ["标准案例", "桌面自动化", "开箱即跑"],
             "mode": "steps",
             "variables": {
                 "author": "Runfold",
                 "department": "运营自动化组",
             },
-            "settings": {**_DEFAULT_SETTINGS, "mouse_speed": 1.2, "default_delay_ms": 150, "timeout_sec": 120},
+            "settings": {**_DEFAULT_SETTINGS, "mouse_speed": 1.15, "default_delay_ms": 150, "timeout_sec": 120},
             "steps": [
-                _step("bp4_s1", "set_var", "生成当日时间戳变量",
+                _step(
+                    "bp4_s1",
+                    "set_var",
+                    "生成当前时间戳变量",
                     {
                         "key": "today_str",
                         "value": "__import__('datetime').datetime.now().strftime('%Y-%m-%d %H:%M')",
                         "is_expression": True,
                     },
-                    comment="勾选 Python 表达式即可动态计算日期、拼接字符串或处理数据",
+                    comment="勾选 Python 表达式可计算日期、拼接字符串或处理变量",
                 ),
-                _step("bp4_s2", "app_launch", "启动 Windows 记事本",
+                _step(
+                    "bp4_s2",
+                    "app_launch",
+                    "启动 Windows 记事本",
                     {"target": "notepad.exe", "args": "", "wait_ms": 900},
-                    comment="支持任意 exe 绝对路径或系统命令",
                 ),
-                _step("bp4_s3", "window_activate", "等待记事本窗口就绪并置顶",
-                    {
-                        "title_pattern": "记事本|Notepad",
-                        "process_pattern": "Notepad",
-                        "timeout_sec": 8,
-                        "maximize": False,
-                    },
-                    comment="同时兼容中英文系统标题",
+                _step(
+                    "bp4_s3",
+                    "window_activate",
+                    "等待记事本窗口出现并置顶",
+                    {"title_pattern": "记事本|Notepad", "process_pattern": "Notepad", "timeout_sec": 8, "maximize": False},
                 ),
-                _step("bp4_s4", "text_input", "防输入法乱码写入中文日报内容",
+                _step(
+                    "bp4_s4",
+                    "hotkey",
+                    "新建空白标签页 (Ctrl+N)",
+                    {"keys": "ctrl+n"},
+                    delay_after_ms=260,
+                    comment="兼容 Windows 11 多标签记事本，确保在全新空白页输入",
+                ),
+                _step(
+                    "bp4_s5",
+                    "text_input",
+                    "Unicode 防乱码写入中文巡检单",
                     {
-                        "text": "【Runfold 数字员工自动日报】\n生成时间：{{today_str}}\n执行角色：{{author}} ({{department}})\n\n1. 今日自动巡检与数据核对全部完成。\n2. 零输入法乱码测试通过，支持随时扩展至 ERP / CRM / 办公软件。\n",
+                        "text": "【Runfold 自动报告】\n时间：{{today_str}}\n执行人：{{author}}（{{department}}）\n状态：写入完成并待 OCR 核验\n",
                         "mode": "human_unicode",
                         "click_first": False,
                         "x": 0,
                         "y": 0,
                         "clear_before": False,
                         "press_enter": False,
-                        "char_delay_ms": 18,
+                        "char_delay_ms": 16,
                         "restore_clipboard": True,
                     },
-                    comment="使用 Win32 KEYEVENTF_UNICODE 引擎，无论当前中英文输入法都 100% 精准",
+                    comment="使用 KEYEVENTF_UNICODE 引擎，无论当前中英文输入法都可稳定输入中文",
                 ),
-                _step("bp4_s5", "log_message", "输出完成日志",
-                    {"message": "记事本自动化演示执行完毕 ({{today_str}})", "level": "success"},
+                _step(
+                    "bp4_s6",
+                    "wait",
+                    "等待画面稳定后回读",
+                    {"ms": 400, "smart_wait": False},
+                ),
+                _step(
+                    "bp4_s7",
+                    "ocr_read",
+                    "RapidOCR 回读记事本窗口文字",
+                    {"window_title": "记事本|Notepad", "save_to": "verify_text"},
+                    comment="将当前记事本窗口内的文字识别出来用于结果核验",
+                ),
+                _step(
+                    "bp4_s8",
+                    "condition_if",
+                    "校验是否包含已写入标识",
+                    {
+                        "cond_type": "var_check",
+                        "var_name": "verify_text",
+                        "op": "contains",
+                        "target": "Runfold",
+                    },
+                    children=[
+                        _step(
+                            "bp4_t1",
+                            "log_message",
+                            "核验通过 · 记录成功日志",
+                            {"message": "记事本写入与 OCR 闭环核验通过（{{today_str}}）", "level": "success"},
+                        ),
+                    ],
+                    else_children=[
+                        _step(
+                            "bp4_e1",
+                            "screenshot",
+                            "未检测到预期内容 · 截屏留证",
+                            {"window_title": "记事本|Notepad", "filename": "", "save_to": "notepad_err_shot"},
+                        ),
+                        _step(
+                            "bp4_e2",
+                            "log_message",
+                            "回读校验未命中",
+                            {"message": "OCR 回读结果未匹配预期关键字，截图：{{notepad_err_shot}}", "level": "warn"},
+                        ),
+                    ],
                 ),
             ],
         },
     },
     {
-        "id": "bp_python_sdk_collector",
-        "name": "Python 动态脚本：网页采集 → 数据池回灌 → 手机审批",
-        "category": "Python 脚本",
-        "difficulty": "开发者推荐",
-        "mode": "script",
-        "icon": "code",
-        "summary": "纯 Python 动态脚本数字员工范本：完整展示 ctx.web 网页数据抽取、数据清洗去重、ctx.pool.push 批量入池供下游消费、以及 ctx.approval.request 手机端确认闭环。",
-        "capabilities": ["全功能 ctx SDK", "JS 注入抽取", "动态写数据池", "代码内手机审批"],
+        "id": "bp_http_health_patrol_alert",
+        "name": "接口健康巡检 → 条件分支 → 异常手机端决策",
+        "category": "巡检与告警",
+        "difficulty": "零依赖 · 开箱即跑",
+        "mode": "steps",
+        "icon": "eye",
+        "summary": "完整的无人值守服务巡检样板：调用 HTTP 接口探测状态 → 通过点号路径变量判断返回字段是否为 ok → 正常记录日志，异常时立即截屏并推送到手机端多选处置（重新刷新 / 人工接管 / 忽略）。",
+        "capabilities": ["HTTP JSON 探测", "点号字段判断", "手机多选处置", "定时无人巡检"],
         "highlights": [
-            "IDE 级 Monaco 编辑器自带 ctx.* 智能补全与 SDK 速查面板",
-            "一条脚本打通「采集 → 清洗 → 写入数据池 → 推送手机审阅」全流程",
-            "任意可视化步骤流也可点击顶部「转代码」无损升级为同类 Python 脚本",
+            "默认探测 Runfold 本地健康接口 http://127.0.0.1:18766/api/health，无需配置外网即可实跑",
+            "示范 health_resp.status 点号路径取值 + 可视化 var_check 条件分支（告别手写复杂表达式）",
+            "可直接在「定时触发」中设置每 10 分钟执行一次，遇异常才打扰手机",
         ],
         "usage_tips": [
-            "在流程工坊中可直接编辑代码，支持取点、框选找图、网页拾取一键插入代码片段",
-            "如需跳过手机确认环节直接测试采集逻辑，将 NEED_MOBILE_CONFIRM 改为 False 即可",
+            "把流程变量 health_url 改为你自己的业务接口地址即可直接用于生产巡检",
+            "如要演示异常分支触发手机确认，可暂时把校验目标值 ok 改为 fail 后点击运行",
+        ],
+        "companion_pool": None,
+        "workflow": {
+            "name": "案例05 · 接口巡检与异常手机决策闭环",
+            "description": "标准范例：HTTP 请求探测 + 点号字段校验 + 正常放行 / 异常截屏推手机多选",
+            "category": "标准案例",
+            "tags": ["标准案例", "接口巡检", "手机决策"],
+            "mode": "steps",
+            "variables": {
+                "health_url": "http://127.0.0.1:18766/api/health",
+            },
+            "settings": {**_DEFAULT_SETTINGS, "show_hud": False},
+            "steps": [
+                _step(
+                    "bp5_s1",
+                    "http_request",
+                    "请求目标健康检查接口",
+                    {
+                        "method": "GET",
+                        "url": "{{health_url}}",
+                        "headers": "{}",
+                        "body": "",
+                        "save_to": "health_resp",
+                    },
+                    comment="返回 JSON 会自动解析，后续可通过 {{health_resp.字段}} 直接引用",
+                ),
+                _step(
+                    "bp5_s2",
+                    "condition_if",
+                    "校验接口返回 status 是否为 ok",
+                    {
+                        "cond_type": "var_check",
+                        "var_name": "health_resp.status",
+                        "op": "equals",
+                        "target": "ok",
+                    },
+                    children=[
+                        _step(
+                            "bp5_t1",
+                            "log_message",
+                            "状态正常 · 记录巡检绿灯",
+                            {"message": "巡检正常：{{health_url}} 返回 status={{health_resp.status}}", "level": "success"},
+                        ),
+                    ],
+                    else_children=[
+                        _step(
+                            "bp5_e1",
+                            "screenshot",
+                            "截取当前异常现场画面",
+                            {"window_title": "", "filename": "", "save_to": "alert_shot"},
+                        ),
+                        _step(
+                            "bp5_e2",
+                            "human_approval",
+                            "📱 推送异常给手机端选择处置方式",
+                            {
+                                "title": "⚠ 接口巡检异常，请选择处置动作",
+                                "prompt": "目标 {{health_url}} 返回异常（响应：{{health_resp}}），请点击处理选项",
+                                "approval_type": "choice",
+                                "capture_mode": "full_screen",
+                                "options": ["重新尝试探测", "人工已接管排查", "忽略本次告警"],
+                                "save_to": "patrol_decision",
+                                "timeout_sec": 300,
+                                "on_reject": "skip_remaining",
+                            },
+                        ),
+                        _step(
+                            "bp5_e3",
+                            "log_message",
+                            "记录手机端处置决定",
+                            {"message": "异常已由手机端决策：{{patrol_decision}}（现场截图：{{alert_shot}}）", "level": "warn"},
+                        ),
+                    ],
+                ),
+            ],
+        },
+    },
+    {
+        "id": "bp_python_books_collector",
+        "name": "Python 脚本实战：书店列表批量抽取 → 价格过滤 → 入池",
+        "category": "Python 脚本",
+        "difficulty": "开发者推荐 · 可直接运行",
+        "mode": "script",
+        "icon": "code",
+        "summary": "真正具有工程参考价值的 Python 数字员工脚本：使用可见的 CDP 浏览器打开 books.toscrape.com，一次性注入 JS 提取当页全部书目价格与星级，在 Python 中按价格上限过滤后批量写入数据池。",
+        "capabilities": ["可见 CDP 操控", "JS 批量结构化抽取", "Python 过滤清洗", "批量写入数据池"],
+        "highlights": [
+            "不再隐藏无头跑空壳，默认使用可见 CDP 真实浏览器方便调试与观察",
+            "展示 eval_js 一次往返提取整页结构化数据，再结合 Python 逻辑过滤的高效范式",
+            "采集结果直接 ctx.pool.push 写入「案例_脚本图书采集池」，供下游步骤流消费",
+        ],
+        "usage_tips": [
+            "可直接点击「运行」测试脚本，几秒内即可看到过滤后的平价书目写入数据池",
+            "在代码编辑器中可用右侧「网页拾取 / 取点」直接生成代码片段插入当前光标处",
         ],
         "companion_pool": {
-            "name": "案例_脚本采集结果池",
-            "description": "由 Python 脚本自动采集并写入的结果队列，可供其他录入流程消费",
+            "name": "案例_脚本图书采集池",
+            "description": "由 Python 脚本从 books.toscrape.com 抽取并按价格过滤后写入的数据池",
             "mode": "consume_once",
             "items": [],
         },
         "workflow": {
-            "name": "案例05 · Python SDK 网页采集与回灌",
-            "description": "标准范例：使用 ctx.web + ctx.pool + ctx.approval 编写高可扩展数字员工脚本",
+            "name": "案例06 · Python SDK 真实列表采集与过滤入池",
+            "description": "标准范例：ctx.web 可见采集 + JS 批量结构化提取 + Python 价格过滤 + ctx.pool 批量写入",
             "category": "标准案例",
-            "tags": ["标准案例", "Python脚本", "数据回灌"],
+            "tags": ["标准案例", "Python脚本", "批量采集"],
             "mode": "script",
             "variables": {
-                "target_url": "https://example.com",
-                "output_pool": "案例_脚本采集结果池",
+                "target_url": "https://books.toscrape.com/",
+                "max_price": 35.0,
+                "output_pool": "案例_脚本图书采集池",
             },
-            "settings": {**_DEFAULT_SETTINGS, "default_delay_ms": 100, "browser_mode": "persistent", "headless": True},
+            "settings": {**_DEFAULT_SETTINGS, "default_delay_ms": 120},
             "steps": [],
-            "script_code": '''# Runfold 标准动态 Python 数字员工脚本
-# 可用核心 SDK: ctx.web / ctx.pool / ctx.approval / ctx.mouse / ctx.input / ctx.ocr / ctx.ai / ctx.http
-
+            "script_code": '''# Runfold Python SDK 实战：网页批量结构化提取 + 清洗过滤 + 数据池沉淀
 import datetime
+import re
 
-TARGET_URL = ctx.vars.get("target_url", "https://example.com")
-OUTPUT_POOL = ctx.vars.get("output_pool", "案例_脚本采集结果池")
-NEED_MOBILE_CONFIRM = False  # 设为 True 可体验采集后推送手机端确认再入池
+TARGET_URL = ctx.vars.get("target_url", "https://books.toscrape.com/")
+MAX_PRICE = float(ctx.vars.get("max_price", 35.0))
+OUTPUT_POOL = ctx.vars.get("output_pool", "案例_脚本图书采集池")
 
-ctx.log(f"🚀 启动数字员工采集任务：{TARGET_URL}")
+ctx.log(f"🚀 启动书目采集任务：{TARGET_URL}（筛选价格 <= £{MAX_PRICE}）")
 
-# 1. 连接浏览器（headless 独立模式可直接运行，也可改为 mode='cdp' 接管已登录 Chrome）
-ctx.web.connect(mode="persistent", channel="chrome", headless=True, profile_name="collector_demo")
+# 1. 连接本机真实 Chrome (CDP)；若未启动会自动打开 9222 调试浏览器
+ctx.web.connect(mode="cdp", channel="chrome", headless=False)
 ctx.web.goto(TARGET_URL, wait_until="domcontentloaded")
 
-# 2. 在真实页面上下文执行 JS 一次性结构化抽取信息
-page_info = ctx.web.eval_js("""
-() => ({
-    title: document.title,
-    url: location.href,
-    headings: Array.from(document.querySelectorAll('h1, h2')).map(e => e.innerText.trim()).filter(Boolean).slice(0, 5),
-    links_count: document.querySelectorAll('a').length
+# 2. 一次页面 JS 往返提取整页全部书籍卡片结构化数据（比逐个元素往返快得多）
+books = ctx.web.eval_js("""
+() => Array.from(document.querySelectorAll('article.product_pod')).map(card => {
+    const a = card.querySelector('h3 a');
+    const p = card.querySelector('p.price_color');
+    const stock = card.querySelector('p.instock');
+    return {
+        title: a ? (a.getAttribute('title') || a.innerText || '').trim() : '',
+        url: a ? a.href : '',
+        price_text: p ? p.innerText.trim() : '',
+        in_stock: stock ? /in stock/i.test(stock.innerText || '') : false,
+    };
 })
-""")
-ctx.log(f"📄 采集结果：{page_info}")
+""") or []
 
-# 3. 构造标准结构化记录
-record = {
-    "title": page_info.get("title", ""),
-    "url": page_info.get("url", TARGET_URL),
-    "links_count": page_info.get("links_count", 0),
-    "captured_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-}
-ctx.vars["collected_record"] = record
+ctx.log(f"📄 本页共扫描到 {len(books)} 本书，开始清洗并按价格筛选...")
 
-# 4. 可选：推送到移动工作台人工复核后再写入数据池
-approved = True
-if NEED_MOBILE_CONFIRM:
-    ctx.log("📱 挂起等待手机客户端复核确认...")
-    res = ctx.approval.request(
-        title="确认将采集数据写入消费池？",
-        prompt=f"标题：{record['title']}（链接数 {record['links_count']}）",
-        approval_type="confirm",
-        capture_mode="none",
-        timeout_sec=180,
-    )
-    approved = bool(res.get("approved"))
+# 3. Python 清洗与条件过滤
+now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+matched = []
+for b in books:
+    m = re.search(r"([0-9]+(?:\.[0-9]+)?)", b.get("price_text", ""))
+    price_val = float(m.group(1)) if m else 9999.0
+    if b.get("in_stock") and price_val <= MAX_PRICE:
+        matched.append({
+            "title": b["title"],
+            "price": price_val,
+            "price_text": b["price_text"],
+            "url": b["url"],
+            "captured_at": now_str,
+        })
 
-# 5. 回灌写入下游数据池，供其他录入/发布流程自动消费
-if approved:
-    ctx.pool.push(OUTPUT_POOL, record)
-    left = ctx.pool.remaining(OUTPUT_POOL)
-    ctx.log(f"✅ 已成功写入数据池「{OUTPUT_POOL}」，当前池内可用 {left} 条", level="success")
+# 4. 写入下游数据池
+if matched:
+    ctx.pool.push(OUTPUT_POOL, matched[:10])
+    ctx.vars["collected_count"] = len(matched[:10])
+    ctx.log(f"✅ 已筛选并写入 {len(matched[:10])} 条平价有货书籍至「{OUTPUT_POOL}」", level="success")
 else:
-    ctx.log("⚠ 手机端已拒绝本次入池", level="warn")
+    ctx.vars["collected_count"] = 0
+    ctx.log("⚠ 未筛选到符合价格条件的书籍", level="warn")
 ''',
         },
     },
     {
-        "id": "bp_ai_vision_orchestrator",
-        "name": "AI 视觉定位 + 大模型结构化提取闭环",
+        "id": "bp_ai_web_summary_pool",
+        "name": "网页文本提取 → AI 大模型结构化摘要 → 数据池",
         "category": "AI 智能体",
-        "difficulty": "高阶扩展",
+        "difficulty": "高阶扩展 · 需配模型",
         "mode": "steps",
         "icon": "sparkles",
-        "summary": "结合 RapidOCR 与多模态大模型：读取复杂非标界面文字，让 AI 按严格 JSON 结构抽取关键字段并回灌数据池，同时支持 AI 视觉自动识别动态按钮坐标并点击。",
-        "capabilities": ["AI 结构化 JSON", "AI 视觉识图点击", "RapidOCR 辅助", "数据池自动归档"],
+        "summary": "先通过网页自动化精准打开目标页面并提取正文文本，再交给 AI 大模型按严格 JSON Schema 提炼主题、要点与标签，最后自动归档至数据池，替代盲目全屏 OCR。",
+        "capabilities": ["网页正文提取", "AI JSON 结构化", "数据池归档", "多模型兼容"],
         "highlights": [
-            "OpenAI / DeepSeek / Gemini / 本地 Ollama 全协议兼容，一套流程随心切换底座模型",
-            "ai_ask 开启 expect_json=true，直接产出可供后续步骤点号引用的字典对象",
-            "ai_vision 在传统坐标和模板失效的动态页面上提供兜底视觉点击能力",
+            "OpenAI / DeepSeek / Gemini / 本地 Ollama 全协议兼容",
+            "使用 web_extract 提取干净网页文本再喂给 ai_ask(expect_json=true)，准确率远高于全屏乱扫",
+            "产出的 JSON 自动存入 {{ai_summary}} 并写入「案例_AI结构化提取库」",
         ],
         "usage_tips": [
-            "先在「数字员工配置 → AI 大模型接口」填入 API Key 并点击「测试连通性」",
-            "根据你的场景调整 AI Prompt 与需要抽取的字段名（如客户名、金额、单号）",
+            "运行前先在「系统设置 → AI 模型」填入 API Key（或配置本地 Ollama 地址）并测试连通性",
+            "把 target_url 替换为你的目标文章/公告/查询结果页，即可一键结构化摘要并入库",
         ],
         "companion_pool": {
             "name": "案例_AI结构化提取库",
-            "description": "存放 AI 大模型从屏幕非标文本中自动提取的 JSON 结构化记录",
+            "description": "存放 AI 大模型从网页正文中自动提炼出的 JSON 结构化摘要",
             "mode": "consume_once",
             "items": [],
         },
         "workflow": {
-            "name": "案例06 · AI 视觉定位与结构化提取",
-            "description": "标准范例：OCR 读屏 + 大模型 JSON 结构化解析 + 写入数据池 + AI 视觉兜底定位",
+            "name": "案例07 · 网页正文采集与 AI 结构化入池",
+            "description": "标准范例：打开目标网页 + 提取正文 + AI 大模型 JSON 结构化解析 + 写入数据池",
             "category": "标准案例",
-            "tags": ["标准案例", "AI决策", "视觉识图"],
+            "tags": ["标准案例", "AI决策", "网页摘要"],
             "mode": "steps",
-            "variables": {},
+            "variables": {
+                "target_url": "https://quotes.toscrape.com/",
+            },
             "settings": {**_DEFAULT_SETTINGS},
             "steps": [
-                {
-                    "id": "bp6_s1",
-                    "name": "OCR 提取当前屏幕非标业务文本",
-                    "type": "ocr_read",
-                    "comment": "先离线提取画面全部文字，减少多模态 Token 消耗并提升精准度",
-                    "params": {"window_title": "", "save_to": "raw_screen_text"},
-                },
-                {
-                    "id": "bp6_s2",
-                    "name": "AI 大模型抽取结构化 JSON 摘要",
-                    "type": "ai_ask",
-                    "comment": "开启 expect_json 后，返回值自动解析为 dict 存入 {{ai_summary}}",
-                    "params": {
-                        "prompt": "请从以下屏幕 OCR 文本中提取核心主题、关键数字与待办事项，返回 JSON：{\"topic\": \"...\", \"key_values\": [], \"action_needed\": false}\n\n原始文本：\n{{raw_screen_text}}",
-                        "system": "你是严谨的桌面信息结构化抽取助手，只返回合法 JSON。",
+                _step(
+                    "bp7_s1",
+                    "web_connect",
+                    "连接浏览器 (CDP)",
+                    {"mode": "cdp", "cdp_url": "http://127.0.0.1:9222", "channel": "chrome", "headless": False},
+                ),
+                _step(
+                    "bp7_s2",
+                    "web_goto",
+                    "打开待分析网页",
+                    {"url": "{{target_url}}", "wait_until": "domcontentloaded", "timeout_ms": 30000},
+                ),
+                _step(
+                    "bp7_s3",
+                    "web_extract",
+                    "提取页面主体文本内容",
+                    {"selector": "body", "extract_type": "inner_text", "clean_mode": "trim", "save_to": "page_text", "timeout_ms": 10000},
+                ),
+                _step(
+                    "bp7_s4",
+                    "ai_ask",
+                    "AI 大模型提炼结构化 JSON 摘要",
+                    {
+                        "prompt": "请阅读以下网页内容，提炼核心主题、3条关键摘要与分类标签，严格返回 JSON：{\"topic\": \"...\", \"summary\": [\"...\"], \"tags\": [\"...\"]}\n\n网页正文：\n{{page_text}}",
+                        "system": "你是严谨的信息结构化抽取助手，只返回合法 JSON。",
                         "model": "",
                         "expect_json": True,
                         "save_to": "ai_summary",
                     },
-                },
-                {
-                    "id": "bp6_s3",
-                    "name": "将结构化结果写入下游数据池",
-                    "type": "pool_push",
-                    "comment": "将 AI 产出的结果沉淀到数据池，供其他流程或手机端审阅",
-                    "params": {
-                        "pool_name": "案例_AI结构化提取库",
-                        "value": "{{ai_summary}}",
-                    },
-                },
-                {
-                    "id": "bp6_s4",
-                    "name": "AI 视觉识图定位关键按钮（默认禁用，按需启用）",
-                    "type": "ai_vision",
-                    "enabled": False,
-                    "comment": "启用后将截屏交给多模态视觉模型查找按钮坐标并自动拟真点击",
-                    "params": {
-                        "prompt": "请定位当前界面上的「确定」或「提交」按钮中心位置",
-                        "window_title": "",
-                        "model": "",
-                        "auto_click": True,
-                        "save_to": "ai_btn_pos",
-                    },
-                },
-                {
-                    "id": "bp6_s5",
-                    "name": "输出 AI 解析与归档日志",
-                    "type": "log_message",
-                    "params": {"message": "AI 已提取并入池：{{ai_summary}}", "level": "success"},
-                },
+                    comment="开启 expect_json 后，返回值自动解析为字典存入 {{ai_summary}}",
+                ),
+                _step(
+                    "bp7_s5",
+                    "pool_push",
+                    "将结构化 JSON 写入数据池",
+                    {"pool_name": "案例_AI结构化提取库", "value": "{{ai_summary}}"},
+                ),
+                _step(
+                    "bp7_s6",
+                    "log_message",
+                    "输出 AI 结构化归档结果",
+                    {"message": "已完成网页分析并入池：{{ai_summary}}", "level": "success"},
+                ),
             ],
         },
     },
@@ -599,59 +891,59 @@ else:
         "id": "bp_vm_list_collection",
         "name": "桌面列表 · 虚拟机随机入口与条件采集",
         "category": "桌面自动化",
-        "difficulty": "进阶",
+        "difficulty": "进阶定制",
         "mode": "steps",
         "icon": "monitor",
-        "summary": "检索并打开应用，逐项等待虚拟机就绪。随机选一个入口，读取结果，符合条件时保存到数据池。",
-        "capabilities": ["文件检索", "桌面列表", "随机入口", "条件入池"],
-        "highlights": ["按界面文字判断虚拟机是否就绪", "记录来源、入口和识别结果", "等待超时停止，避免误点"],
+        "summary": "检索并打开桌面管理应用，逐项点击列表等待虚拟机就绪，随机切换业务入口后用智能等待与 OCR 读取结果，仅当符合正则条件时保存至数据池。",
+        "capabilities": ["文件检索", "桌面列表 (UIA)", "随机入口", "条件正则入池"],
+        "highlights": ["按界面就绪文字判断虚拟机是否加载完成", "随机入口支持防连续重复，交替覆盖多个入口", "正则校验结果合格后再入池，避免脏数据"],
         "usage_tips": [
-            "填写可信目录和应用文件名，替换管理应用窗口标题并拾取列表。在流程设置的默认变量中填写 vm_window。初次只处理一项。",
-            "替换就绪文字、入口和返回按钮，框选虚拟机内的识别区域。请保持虚拟机可见且未锁屏。",
-            "根据真实结果修改判断规则。先单项验证返回列表的操作，再增加处理上限。",
+            "在第一步填入真实管理软件目录与文件名，在流程变量中填写 vm_window，初次将 max_items 设为 1 试跑",
+            "替换就绪文字、入口名称与返回按钮文字，并框选虚拟机内识别区域",
+            "单条验证通过后再调大遍历上限",
         ],
         "companion_pool": {"name": "虚拟机采集结果", "description": "符合条件的列表项及入口和结果文本", "items": []},
         "workflow": {
-            "name": "案例07 · 虚拟机入口与条件采集",
+            "name": "案例08 · 虚拟机入口与条件采集",
             "variables": {"vm_window": "虚拟机窗口"},
             "description": "按实际应用修改检索目录、窗口、列表、就绪文字和入口，验证后再批量运行。",
             "tags": ["标准案例", "桌面自动化", "条件采集"],
             "steps": [
-                {"id": "bp7_find", "type": "file_search", "name": "检索并打开管理应用",
+                {"id": "bp8_find", "type": "file_search", "name": "检索并打开管理应用",
                  "params": {"directory": "", "pattern": "", "recursive": True, "mode": "unique",
                             "open_result": True, "timeout_sec": 30, "save_to": "file_path"}},
-                {"id": "bp7_app", "type": "window_activate", "name": "等待管理应用并置顶",
+                {"id": "bp8_app", "type": "window_activate", "name": "等待管理应用并置顶",
                  "params": {"title_pattern": "管理应用窗口", "timeout_sec": 30}},
                 {
-                    "id": "bp7_list", "type": "loop_list", "name": "逐项打开虚拟机",
+                    "id": "bp8_list", "type": "loop_list", "name": "逐项打开虚拟机",
                     "comment": "请拾取目标列表，在处理规则中设置虚拟机加载后出现的文字及区域。",
                     "params": {"source_mode": "uia_items", "item_var": "source_row", "click_before_children": True,
                                "initial_wait_sec": 10, "after_click_mode": "smart", "ready_text": "选择入口",
                                "ready_window_title": "{{vm_window}}", "ready_exact": True,
                                "max_wait_ms": 120000, "max_items": 1, "dedupe": True, "auto_scroll": True, "on_item_error": "fail"},
                     "children": [
-                        {"id": "bp7_choice", "type": "random_choice", "name": "选择业务入口",
+                        {"id": "bp8_choice", "type": "random_choice", "name": "选择业务入口",
                          "params": {"avoid_repeat": True, "save_to": "entry"},
                          "children": [
-                             {"id": "bp7_a", "type": "ocr_click", "name": "入口一",
+                             {"id": "bp8_a", "type": "ocr_click", "name": "入口一",
                               "params": {"query": "入口一", "window_title": "{{vm_window}}", "exact": True, "timeout_sec": 10}},
-                             {"id": "bp7_b", "type": "ocr_click", "name": "入口二",
+                             {"id": "bp8_b", "type": "ocr_click", "name": "入口二",
                               "params": {"query": "入口二", "window_title": "{{vm_window}}", "exact": True, "timeout_sec": 10}},
                          ]},
-                        {"id": "bp7_wait", "type": "wait", "name": "等待结果页就绪",
+                        {"id": "bp8_wait", "type": "wait", "name": "等待结果页就绪",
                          "params": {"smart_wait": True, "ready_text": "处理完成", "ready_window_title": "{{vm_window}}",
                                     "ready_exact": True, "max_wait_ms": 60000}},
-                        {"id": "bp7_read", "type": "ocr_read", "name": "识别本轮结果",
+                        {"id": "bp8_read", "type": "ocr_read", "name": "识别本轮结果",
                          "comment": "建议框选结果区域，避免读入其他窗口或浮窗文字。",
                          "params": {"window_title": "{{vm_window}}", "save_to": "result_text", "clean_mode": "trim"}},
-                        {"id": "bp7_if", "type": "condition_if", "name": "检查结果状态",
+                        {"id": "bp8_if", "type": "condition_if", "name": "检查结果状态",
                          "params": {"cond_type": "var_check", "var_name": "result_text", "op": "regex", "target": r"状态\s*[:：]\s*合格"},
                          "children": [
-                             {"id": "bp7_push", "type": "pool_push", "name": "保存符合条件的记录",
+                             {"id": "bp8_push", "type": "pool_push", "name": "保存符合条件的记录",
                               "params": {"pool_name": "虚拟机采集结果",
                                          "value": '{"来源":"{{source_row}}","入口":"{{entry.name}}","结果":"{{result_text}}"}'}},
                          ]},
-                        {"id": "bp7_back", "type": "ocr_click", "name": "回到管理应用",
+                        {"id": "bp8_back", "type": "ocr_click", "name": "回到管理应用",
                          "comment": "替换为实际退出详情、返回列表的步骤。",
                          "params": {"query": "返回列表", "window_title": "{{vm_window}}", "exact": True, "timeout_sec": 10}},
                     ],
@@ -659,7 +951,137 @@ else:
             ],
         },
     },
+    {
+        "id": "bp_douyin_usedcar_ai_dm",
+        "name": "抖音二手车线索搜寻 + 车型话术表 + AI 自主私信（混合范例）",
+        "tagline": "多维表驱动车型话术 + AI 自主尝试操作页面 + 人工扫码/滑块兜底 + 线索台账留档",
+        "difficulty": "进阶 · AI 混合实战",
+        "featured": False,
+        "badge": "AI Agent + 多维表",
+        "requires_real_network": True,
+        "usage_tips": [
+            "请先在「系统设置 → AI 模型」中配置支持视觉与工具调用的多模态模型（如 GPT-4o / Gemini）",
+            "启动浏览器调试端口并提前扫码登录抖音网页版，再运行本流程",
+            "风控提示：控制每日私信数量并保持较长等待间隔，遇到滑块/登录会通过人工接管兜底",
+        ],
+        "companion_pool": {
+            "name": "案例_二手车目标车型与话术",
+            "description": "维护要搜索的二手车目标车型与对应推销话术，支持循环复用",
+            "mode": "cycle",
+            "items": [
+                {
+                    "car_model": "二手思域",
+                    "script": "你好，看到你今天刚发的思域车源信息，我们专收/置换高性价比精品思域，支持上门检测和当天打款，方便聊下车况和心理价位吗？",
+                },
+                {
+                    "car_model": "二手雅阁",
+                    "script": "你好，关注到你发布的雅阁车源，我们在本地收售中高端日系车，全程透明检测不压价，感兴趣的话可以发我个年份和公里数帮您估价。",
+                },
+            ],
+        },
+        "extra_pools": [
+            {
+                "name": "案例_抖音已触达线索台账",
+                "description": "记录已尝试/已发送私信的用户与结果，避免重复打扰",
+                "mode": "consume_once",
+                "items": [],
+            }
+        ],
+        "workflow": {
+            "name": "案例09 · 抖音二手车 AI 自主搜索与话术私信",
+            "description": "确定性骨架（CDP 浏览器 + 多维车型话术表 + 线索台账）结合 ai_ask 话术微调与 ai_agent 自主页面探索执行",
+            "category": "AI 实战范例",
+            "tags": ["AI Agent", "多维表格", "混合编排", "风控兜底"],
+            "mode": "steps",
+            "variables": {},
+            "settings": {
+                **_DEFAULT_SETTINGS,
+                "human_level": "high",
+                "stealth_level": "strict",
+                "web_action_interval_ms": 1800,
+                "web_action_limit": 80,
+            },
+            "steps": [
+                _step(
+                    "bp9_conn",
+                    "web_connect",
+                    "连接已登录的本机 Chrome",
+                    {"mode": "cdp", "cdp_url": "http://127.0.0.1:9222", "channel": "chrome", "headless": False},
+                ),
+                _step(
+                    "bp9_goto",
+                    "web_goto",
+                    "打开抖音搜索首页",
+                    {"url": "https://www.douyin.com", "wait_until": "domcontentloaded", "timeout_ms": 30000},
+                ),
+                _step(
+                    "bp9_loop",
+                    "loop",
+                    "遍历「二手车目标车型与话术」",
+                    {"loop_mode": "data_pool", "pool_name": "案例_二手车目标车型与话术", "item_var": "row", "max_items": 10, "on_item_error": "continue_item"},
+                    children=[
+                        _step(
+                            "bp9_ai_polish",
+                            "ai_ask",
+                            "微调自然口吻的车型话术",
+                            {
+                                "prompt": "请将下面这条二手车联系话术稍微润色成更像真实车主/车商的自然开场白（不超过60字，保留核心意思，不要生硬）：\n车型：{{row.car_model}}\n原话术：{{row.script}}",
+                                "expect_json": False,
+                                "save_to": "dm_text",
+                            },
+                        ),
+                        _step(
+                            "bp9_agent",
+                            "ai_agent",
+                            "AI 自主搜索今日用户并发送私信",
+                            {
+                                "goal": "1. 在抖音搜索「{{row.car_model}}」；2. 切换筛选为最新发布/一天内；3. 找到一条今天发布的真实车源视频，进入作者主页并打开私信窗口发送：{{dm_text}}；4. 如遇未登录或滑块验证码，请调用 ask_human 交由人工完成。",
+                                "success_criteria": "已成功发出私信（或确认找到目标用户并完成私信发送状态），并在 data 中返回 target_user 字段",
+                                "scope": "web",
+                                "max_steps": 18,
+                                "stagnation_limit": 3,
+                                "allow_human_fallback": True,
+                                "fail_if_unsuccessful": False,
+                                "save_to": "agent_result",
+                            },
+                        ),
+                        _step(
+                            "bp9_log_pool",
+                            "pool_push",
+                            "记录触达结果到线索台账",
+                            {
+                                "pool_name": "案例_抖音已触达线索台账",
+                                "value": '{"car_model":"{{row.car_model}}","success":"{{agent_result.success}}","summary":"{{agent_result.summary}}"}',
+                            },
+                        ),
+                        _step(
+                            "bp9_wait",
+                            "wait",
+                            "发送后拟人冷却间隔",
+                            {"ms": 5000, "smart_wait": False},
+                        ),
+                    ],
+                ),
+            ],
+        },
+    },
 ]
+
+
+def _ensure_pool(cp: dict[str, Any]) -> tuple[bool, str]:
+    pool_name = cp["name"]
+    existing_pool = db.get_pool(pool_name, include_items=False)
+    if existing_pool:
+        return False, pool_name
+    db.create_pool(
+        DataPoolCreate(
+            name=pool_name,
+            description=cp.get("description", ""),
+            mode=cp.get("mode", "consume_once"),
+            initial_items=cp.get("items") or [],
+        )
+    )
+    return True, pool_name
 
 
 def _install_one(bp: dict[str, Any]) -> dict[str, Any]:
@@ -667,18 +1089,9 @@ def _install_one(bp: dict[str, Any]) -> dict[str, Any]:
     pool_name = ""
     cp = bp.get("companion_pool")
     if cp:
-        pool_name = cp["name"]
-        existing_pool = db.get_pool(pool_name, include_items=False)
-        if not existing_pool:
-            db.create_pool(
-                DataPoolCreate(
-                    name=pool_name,
-                    description=cp.get("description", ""),
-                    mode=cp.get("mode", "consume_once"),
-                    initial_items=cp.get("items") or [],
-                )
-            )
-            pool_created = True
+        pool_created, pool_name = _ensure_pool(cp)
+    for ep in bp.get("extra_pools") or []:
+        _ensure_pool(ep)
 
     wf_spec = bp["workflow"]
     wf_create = WorkflowCreate(

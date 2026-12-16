@@ -250,6 +250,60 @@ export interface ApprovalItem {
   resolved_at?: string | null
 }
 
+export type DataFieldType =
+  | 'text'
+  | 'number'
+  | 'boolean'
+  | 'select'
+  | 'multi_select'
+  | 'secret_ref'
+  | 'link'
+  | 'lookup'
+  | 'rollup'
+  | 'json'
+
+export interface SelectOption {
+  id: string
+  label: string
+  color?: string
+}
+
+export interface DataField {
+  id: string
+  pool_id: string
+  name: string
+  field_key: string
+  field_type: DataFieldType
+  config: Record<string, any>
+  order_index: number
+  is_system?: boolean
+  created_at?: string
+  updated_at?: string
+}
+
+export interface ViewFilterRule {
+  field: string
+  op: 'eq' | 'neq' | 'contains' | 'not_contains' | 'gt' | 'gte' | 'lt' | 'lte' | 'is_empty' | 'is_not_empty'
+  value?: any
+}
+
+export interface ViewSortRule {
+  field: string
+  direction: 'asc' | 'desc'
+}
+
+export interface DataView {
+  id: string
+  pool_id: string
+  name: string
+  view_type: 'grid' | 'kanban'
+  filters: ViewFilterRule[]
+  sorts: ViewSortRule[]
+  hidden_fields: string[]
+  group_by_field_id?: string
+  order_index: number
+}
+
 export interface DataPoolItem {
   id: string
   seq: number
@@ -259,6 +313,10 @@ export interface DataPoolItem {
   consumed_at?: string | null
   consumed_by_run_id?: string | null
   created_at: string
+  updated_at?: string
+  last_error?: string
+  resolved?: Record<string, any>
+  summary_fields?: Array<{ name: string; key: string; type: string; text: string }>
 }
 
 export interface DataPool {
@@ -267,11 +325,15 @@ export interface DataPool {
   description: string
   mode: 'consume_once' | 'cycle' | 'random'
   cycle_cursor: number
+  primary_field_id?: string
+  default_view_id?: string
   total_count: number
   available_count: number
   consumed_count: number
   created_at: string
   updated_at: string
+  fields?: DataField[]
+  views?: DataView[]
   items?: DataPoolItem[]
 }
 
@@ -438,6 +500,12 @@ export interface BlueprintCase {
     mode: string
     items: any[]
   } | null
+  extra_pools?: Array<{
+    name: string
+    description: string
+    mode: string
+    items: any[]
+  }>
   workflow: {
     name: string
     description: string

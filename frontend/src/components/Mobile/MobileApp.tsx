@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Activity, Bell, CalendarClock, ChevronLeft, Database, QrCode, RefreshCw, Settings2, Workflow } from 'lucide-react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ChevronLeft, QrCode, RefreshCw, Settings2 } from 'lucide-react'
 import {
   getBrowserPin, listSavedHosts, saveHostsList, setActiveHost, setBrowserPin, type SavedPCHost,
 } from '../../api/connection'
@@ -13,20 +13,13 @@ import { DevicePin } from './DevicePin'
 import { MobileInbox } from './MobileInbox'
 import { DesktopEntry, MobileMonitor } from './MobileMonitor'
 import { MobilePools } from './MobilePools'
-import { MobileSchedules, MobileWorkflows, WorkflowDetail } from './MobileWorkflows'
-import { RemoteDesktop } from './RemoteDesktop'
+import { MobileSchedules, MobileWorkflows, WorkflowDetail, type Outline } from './MobileWorkflows'
+import { MobileContent, MobileNav, RemotePanel } from './MobileShell'
+import { PageCache } from './pageCache'
 import { useConnections } from './useConnections'
 import { useDeviceActions } from './useDeviceActions'
 import { initialDevice, useMobileSync, type DeviceAlert, type DevicePage, type DeviceTab } from './useMobileSync'
 import './console.css'
-
-const tabs = [
-  { id:'monitor', label:t('监控','Monitor'), icon:Activity },
-  { id:'pools', label:t('数据池','Pools'), icon:Database },
-  { id:'schedules', label:t('定时任务','Tasks'), icon:CalendarClock },
-  { id:'workers', label:t('工作流','Flows'), icon:Workflow },
-  { id:'approvals', label:t('协助','Inbox'), icon:Bell },
-] as const
 
 // The browser connection has its own PIN and no saved-host ID. A direct
 // connection and a saved copy of the same relay path share one stream.
@@ -105,6 +98,9 @@ export function MobileApp() {
   const device = (host && devices[host.id]) || initialDevice
   const online = device.status === 'online'
   const locked = device.status === 'locked'
+  const outlines = useMemo(() => new PageCache<Outline>(6), [host, locked])
+  const [search, setSearch] = useState('')
+  useLayoutEffect(() => setSearch(''), [host, locked])
   const syncing = host ? device.syncing : Object.values(devices).some(item => item.syncing)
   const actions = useDeviceActions(host?.id, online, refresh, (msg, ok) =>
     showToast(host && hosts.length > 1 ? host.name + ' · ' + msg : msg, ok))
@@ -150,7 +146,8 @@ export function MobileApp() {
       else save(hosts.map(h => h.id === host.id ? {...h,pin} : h))
       showToast(t('口令验证通过','Connected'))
     }}/>
-    if (page.workflowId) return <WorkflowDetail id={page.workflowId} version={detailVersion}
+    if (page.workflowId) return <WorkflowDetail key={page.workflowId} id={page.workflowId} version={detailVersion}
+      host={host} cache={outlines}
       actions={page.tab === 'workers' ? actions : undefined}/>
     switch (page.tab) {
       case 'monitor': return <>
@@ -164,15 +161,16 @@ export function MobileApp() {
           takeOverApproval={approval => setRemote({approval})}/>
         {desktop}
       </>
-      case 'pools': return <MobilePools page={page} device={device} actions={actions} navigate={navigate}/>
+      case 'pools': return (page.poolId || device.pools) && <MobilePools key={page.poolId} page={page} device={device} actions={actions} navigate={navigate}/>
       case 'schedules': return device.schedules && <MobileSchedules tasks={device.schedules} open={openWorkflow}/>
       case 'workers': return device.workflows && <MobileWorkflows workflows={device.workflows}
+        search={search} onSearch={setSearch}
         hostName={host.name} open={openWorkflow} actions={actions}/>
     }
   }
 
   return <div className="companion mc-shell">
-    {remote && host && !locked && <RemoteDesktop host={host.name} run={remote.run} approval={remote.approval} logs={device.logs} initialCode={remote.code}
+    {remote && host && !locked && <RemotePanel host={host.name} run={remote.run} approval={remote.approval} logs={device.logs} initialCode={remote.code}
       onPair={raw => {setRemote(null); connections.pair(raw)}}
       exit={() => setRemote(null)}
       onResolved={ok => {
@@ -208,16 +206,10 @@ export function MobileApp() {
         {device.lastSync > 0 && ' · ' + t('上次同步 ','Last sync ') + new Date(device.lastSync).toLocaleTimeString()}</span>
       <button onClick={retry} disabled={syncing || !navigator.onLine}>{t('重试','Retry')}</button>
     </div>}
-    <main className="mc-main" key={JSON.stringify([page?.id, page?.tab, page?.poolId, page?.workflowId])}>
-      {content() ?? <div role="status" className="mc-card mc-empty">{t('等待同步','Waiting for sync')}</div>}
-    </main>
-    {host && !locked && !detail && <nav className="mc-nav" aria-label={t('电脑工作台','Computer workspace')}>
-      {tabs.map(({id, label, icon:Icon}) => <button key={id} aria-current={page?.tab === id ? 'page' : undefined}
-        onClick={() => switchTab(id)}>
-        <span><Icon size={20}/>{id === 'approvals' && count > 0 && <b className="mc-badge">{count}</b>}</span>
-        {label}
-      </button>)}
-    </nav>}
+    <MobileContent key={JSON.stringify([host?.id, locked])} page={page}>
+      {content()}
+    </MobileContent>
+    {host && page && !locked && !detail && <MobileNav active={page.tab} count={count} select={switchTab}/>}
     {connections.overlays}
   </div>
 }

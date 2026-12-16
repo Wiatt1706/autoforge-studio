@@ -81,12 +81,165 @@ def _unlimited_devices() -> set[str]:
 
 
 def _admin_secret() -> str:
-    return (os.environ.get("RUNFOLD_ADMIN_SECRET", "").strip() or RELAY_SECRET)
+    # SECURITY: Never fall back to RELAY_SECRET when RELAY_SECRET is set, because
+    # RELAY_SECRET is bundled inside official desktop installers!
+    return os.environ.get("RUNFOLD_ADMIN_SECRET", "").strip()
+
+
+def _data_dir() -> Path | None:
+    raw = os.environ.get("RUNFOLD_LICENSE_FILE", "").strip()
+    return Path(raw).parent if raw else None
 
 
 def _license_file() -> Path | None:
     raw = os.environ.get("RUNFOLD_LICENSE_FILE", "").strip()
     return Path(raw) if raw else None
+
+
+def _usage_file() -> Path | None:
+    raw = os.environ.get("RUNFOLD_USAGE_FILE", "").strip()
+    if raw:
+        return Path(raw)
+    d = _data_dir()
+    return (d / "usage.json") if d else None
+
+
+def _devices_file() -> Path | None:
+    raw = os.environ.get("RUNFOLD_DEVICES_FILE", "").strip()
+    if raw:
+        return Path(raw)
+    d = _data_dir()
+    return (d / "devices.json") if d else None
+
+
+def _atomic_write_json(path: Path | None, payload: Any) -> None:
+    if not path:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(path)
+    except Exception:
+        pass
+
+
+# Brute-force IP rate limiter for /api/admin/* and /api/licenses/redeem
+_AUTH_FAILURES: dict[str, list[float]] = {}
+_MAX_AUTH_FAILS = int(os.environ.get("RUNFOLD_MAX_AUTH_FAILS", "6") or "6")
+_LOCKOUT_SEC = 900.0
+
+
+def _client_ip(request: Request) -> str:
+    xff = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    if xff:
+        return xff
+    return request.client.host if request.client else "unknown"
+
+
+def _check_rate_limit(ip: str) -> None:
+    now = time.monotonic()
+    arr = [t for t in _AUTH_FAILURES.get(ip, []) if now - t < _LOCKOUT_SEC]
+    if arr:
+        _AUTH_FAILURES[ip] = arr
+    else:
+        _AUTH_FAILURES.pop(ip, None)
+    if len(arr) >= _MAX_AUTH_FAILS:
+        raise HTTPException(429, "验证失败次数过多，已临时锁定 15 分钟")
+
+
+def _record_auth_failure(ip: str) -> None:
+    now = time.monotonic()
+    arr = [t for t in _AUTH_FAILURES.get(ip, []) if now - t < _LOCKOUT_SEC]
+    arr.append(now)
+    _AUTH_FAILURES[ip] = arr
+
+
+def _clear_auth_failures(ip: str) -> None:
+    _AUTH_FAILURES.pop(ip, None)
+
+
+DEVICE_META: dict[str, dict[str, Any]] = {}
+_NEW_DEVICE_BY_IP: dict[str, list[str]] = {}
+
+
+def _load_devices_meta() -> None:
+    path = _devices_file()
+    if not path or not path.is_file():
+        return
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            DEVICE_META.clear()
+            for k, v in data.items():
+                if isinstance(k, str) and isinstance(v, dict):
+                    DEVICE_META[k] = v
+    except Exception:
+        pass
+
+
+def _save_devices_meta() -> None:
+    _atomic_write_json(_devices_file(), DEVICE_META)
+
+
+def _hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def verify_or_bind_device(device_id: str, device_name: str, supplied_token: str, ip: str, *, allow_new_cap: bool = True) -> tuple[bool, str, str]:
+    """Returns (allowed, reason, newly_issued_token)."""
+    meta = DEVICE_META.get(device_id)
+    clean_tok = (supplied_token or "").strip()
+    if meta:
+        if meta.get("banned"):
+            return False, "该设备已被管理员封禁", ""
+        expected_hash = str(meta.get("token_hash") or "")
+        if expected_hash:
+            if not clean_tok or not hmac.compare_digest(_hash_token(clean_tok), expected_hash):
+                return False, "设备防伪凭证不匹配，禁止冒用设备标识", ""
+            if device_name and meta.get("name") != device_name:
+                meta["name"] = device_name
+                _save_devices_meta()
+            return True, "", ""
+        # Legacy registered device upgrading to token auth
+        issued = ""
+        if len(clean_tok) >= 24:
+            meta["token_hash"] = _hash_token(clean_tok)
+        else:
+            issued = secrets.token_hex(24)
+            meta["token_hash"] = _hash_token(issued)
+        if device_name:
+            meta["name"] = device_name
+        meta["last_ip"] = ip
+        _save_devices_meta()
+        return True, "", issued
+
+    # Brand-new device_id: limit per-IP daily registrations in commercial quota mode
+    max_per_ip = int(os.environ.get("RUNFOLD_MAX_NEW_DEVICES_PER_IP", "8") or "8")
+    if allow_new_cap and _free_quota_bytes() > 0 and max_per_ip > 0 and ip not in ("unknown", "127.0.0.1", "::1", "testclient"):
+        day_key = f"{time.strftime('%Y-%m-%d', time.gmtime())}:{ip}"
+        seen = _NEW_DEVICE_BY_IP.setdefault(day_key, [])
+        if device_id not in seen and len(seen) >= max_per_ip:
+            return False, "当前网络今日新注册免费设备数已达上限，请激活卡密或明日再试", ""
+        if device_id not in seen:
+            seen.append(device_id)
+
+    issued = ""
+    if len(clean_tok) >= 24:
+        tok_hash = _hash_token(clean_tok)
+    else:
+        issued = secrets.token_hex(24)
+        tok_hash = _hash_token(issued)
+    DEVICE_META[device_id] = {
+        "device_id": device_id,
+        "name": device_name or device_id,
+        "token_hash": tok_hash,
+        "created_at": int(time.time()),
+        "last_ip": ip,
+        "banned": False,
+    }
+    _save_devices_meta()
+    return True, "", issued
 
 
 _CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -109,19 +262,11 @@ def _load_licenses() -> None:
 
 
 def _save_licenses() -> None:
-    path = _license_file()
-    if not path:
-        return
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(LICENSES, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(path)
-    except Exception:
-        pass
+    _atomic_write_json(_license_file(), LICENSES)
 
 
 _load_licenses()
+_load_devices_meta()
 
 
 def _make_license_code(tier: str) -> str:
@@ -198,6 +343,7 @@ class DeviceUsage:
     month: str = field(default_factory=_current_month)
     relay_bytes_in: int = 0
     relay_bytes_out: int = 0
+    turn_bytes: int = 0
     stream_sessions: int = 0
 
     def reset_if_new_month(self) -> None:
@@ -206,14 +352,60 @@ class DeviceUsage:
             self.month = now
             self.relay_bytes_in = 0
             self.relay_bytes_out = 0
+            self.turn_bytes = 0
             self.stream_sessions = 0
 
     @property
     def total_bytes(self) -> int:
-        return self.relay_bytes_in + self.relay_bytes_out
+        return self.relay_bytes_in + self.relay_bytes_out + self.turn_bytes
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "month": self.month,
+            "relay_bytes_in": self.relay_bytes_in,
+            "relay_bytes_out": self.relay_bytes_out,
+            "turn_bytes": self.turn_bytes,
+            "stream_sessions": self.stream_sessions,
+        }
 
 
 USAGE: dict[str, DeviceUsage] = {}
+_USAGE_LAST_SAVE = 0.0
+
+
+def _load_usage() -> None:
+    path = _usage_file()
+    if not path or not path.is_file():
+        return
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            USAGE.clear()
+            for k, v in data.items():
+                if isinstance(k, str) and isinstance(v, dict):
+                    u = DeviceUsage(
+                        month=str(v.get("month") or _current_month()),
+                        relay_bytes_in=int(v.get("relay_bytes_in") or 0),
+                        relay_bytes_out=int(v.get("relay_bytes_out") or 0),
+                        turn_bytes=int(v.get("turn_bytes") or 0),
+                        stream_sessions=int(v.get("stream_sessions") or 0),
+                    )
+                    u.reset_if_new_month()
+                    USAGE[k] = u
+    except Exception:
+        pass
+
+
+def _save_usage(force: bool = False) -> None:
+    global _USAGE_LAST_SAVE
+    now = time.monotonic()
+    if not force and now - _USAGE_LAST_SAVE < 20.0:
+        return
+    _USAGE_LAST_SAVE = now
+    _atomic_write_json(_usage_file(), {k: u.to_dict() for k, u in USAGE.items()})
+
+
+_load_usage()
 
 
 def get_usage(device_id: str) -> DeviceUsage:
@@ -225,10 +417,12 @@ def get_usage(device_id: str) -> DeviceUsage:
     return rec
 
 
-def record_relay_bytes(device_id: str, bytes_in: int = 0, bytes_out: int = 0) -> DeviceUsage:
+def record_relay_bytes(device_id: str, bytes_in: int = 0, bytes_out: int = 0, turn_bytes: int = 0) -> DeviceUsage:
     rec = get_usage(device_id)
     rec.relay_bytes_in += max(0, bytes_in)
     rec.relay_bytes_out += max(0, bytes_out)
+    rec.turn_bytes += max(0, min(turn_bytes, 500 * 1024 * 1024))
+    _save_usage(force=False)
     return rec
 
 
@@ -325,11 +519,14 @@ DEVICES: dict[str, ConnectedDevice] = {}
 def turn_config(device_id: str) -> dict:
     """Only registered PCs receive temporary media credentials. Never send the shared secret.
 
-    When a free device hits its monthly relay quota, omit paid TURN credentials so
-    P2P via STUN is still attempted first, while the binary stream smoothly drops
-    to the soft floor without disconnecting the user.
+    In commercial quota mode (RUNFOLD_RELAY_FREE_QUOTA_MB > 0), external UDP TURN is
+    reserved for active Pro/Ultra devices (unless RUNFOLD_FREE_ALLOW_TURN=1) so Free
+    users enjoy 100% free STUN P2P + 100% byte-accurate binary WS relay with soft floor!
     """
-    if quota_status(device_id)["floor"]:
+    q = quota_status(device_id)
+    if q["floor"]:
+        return {}
+    if _free_quota_bytes() > 0 and q.get("tier") == "free" and os.getenv("RUNFOLD_FREE_ALLOW_TURN", "0") != "1":
         return {}
     secret = os.getenv("RUNFOLD_TURN_SECRET", "").strip()
     urls = [s.strip() for s in os.getenv("RUNFOLD_TURN_URLS", "").split(",")
@@ -358,6 +555,7 @@ def relay_health():
 def relay_metrics():
     total_in = sum(u.relay_bytes_in for u in USAGE.values())
     total_out = sum(u.relay_bytes_out for u in USAGE.values())
+    total_turn = sum(u.turn_bytes for u in USAGE.values())
     return {
         "month": _current_month(),
         "online_devices": len(DEVICES),
@@ -365,7 +563,8 @@ def relay_metrics():
         "tracked_devices": len(USAGE),
         "relay_bytes_in": total_in,
         "relay_bytes_out": total_out,
-        "relay_bytes_total": total_in + total_out,
+        "turn_bytes_total": total_turn,
+        "relay_bytes_total": total_in + total_out + total_turn,
         "free_quota_bytes": _free_quota_bytes(),
     }
 
@@ -395,6 +594,7 @@ def device_metrics(device_id: str):
         "month": rec.month,
         "relay_bytes_in": rec.relay_bytes_in,
         "relay_bytes_out": rec.relay_bytes_out,
+        "turn_bytes": rec.turn_bytes,
         "relay_bytes_total": rec.total_bytes,
         "stream_sessions": rec.stream_sessions,
         "quota": quota_status(device_id),
@@ -411,10 +611,20 @@ def get_device_license(device_id: str):
     }
 
 
-def _require_admin(x_runfold_admin_key: str = Header(default="")) -> None:
+def _require_admin(request: Request, x_runfold_admin_key: str) -> None:
+    ip = _client_ip(request)
+    _check_rate_limit(ip)
     secret = _admin_secret()
-    if secret and not hmac.compare_digest(x_runfold_admin_key.encode(), secret.encode()):
+    if not secret:
+        if RELAY_SECRET:
+            raise HTTPException(403, "服务器尚未配置独立的管理员密钥 RUNFOLD_ADMIN_SECRET（禁止复用客户端中继密钥）")
+        return
+    if RELAY_SECRET and hmac.compare_digest(secret.encode(), RELAY_SECRET.encode()):
+        raise HTTPException(503, "安全拦截：RUNFOLD_ADMIN_SECRET 禁止与客户端内置的 AUTOFORGE_RELAY_SECRET 相同")
+    if not x_runfold_admin_key or not hmac.compare_digest(x_runfold_admin_key.encode(), secret.encode()):
+        _record_auth_failure(ip)
         raise HTTPException(403, "管理员密钥无效")
+    _clear_auth_failures(ip)
 
 
 class GenerateLicensesReq(BaseModel):
@@ -423,12 +633,14 @@ class GenerateLicensesReq(BaseModel):
     days: int = Field(default=30, ge=1, le=3650)
     max_devices: int = Field(default=3, ge=1, le=50)
     note: str = Field(default="", max_length=120)
+    batch: str = Field(default="", max_length=40)
 
 
 @app.post("/api/admin/licenses/generate")
-def admin_generate_licenses(req: GenerateLicensesReq, x_runfold_admin_key: str = Header(default="")):
-    _require_admin(x_runfold_admin_key)
+def admin_generate_licenses(req: GenerateLicensesReq, request: Request, x_runfold_admin_key: str = Header(default="")):
+    _require_admin(request, x_runfold_admin_key)
     now = int(time.time())
+    batch = req.batch.strip() or time.strftime("%Y%m%d-%H%M", time.localtime(now))
     created: list[dict[str, Any]] = []
     for _ in range(req.count):
         code = _make_license_code(req.tier)
@@ -444,17 +656,18 @@ def admin_generate_licenses(req: GenerateLicensesReq, x_runfold_admin_key: str =
             "expires_at": 0,
             "revoked": False,
             "note": req.note,
+            "batch": batch,
             "devices": [],
         }
         LICENSES[code] = rec
         created.append(rec)
     _save_licenses()
-    return {"ok": True, "count": len(created), "codes": [r["code"] for r in created], "licenses": created}
+    return {"ok": True, "batch": batch, "count": len(created), "codes": [r["code"] for r in created], "licenses": created}
 
 
 @app.get("/api/admin/licenses")
-def admin_list_licenses(x_runfold_admin_key: str = Header(default="")):
-    _require_admin(x_runfold_admin_key)
+def admin_list_licenses(request: Request, x_runfold_admin_key: str = Header(default="")):
+    _require_admin(request, x_runfold_admin_key)
     now = int(time.time())
     items = list(LICENSES.values())
     active = sum(1 for r in items if not r.get("revoked") and int(r.get("expires_at") or 0) > now)
@@ -472,8 +685,8 @@ class RevokeLicenseReq(BaseModel):
 
 
 @app.post("/api/admin/licenses/revoke")
-def admin_revoke_license(req: RevokeLicenseReq, x_runfold_admin_key: str = Header(default="")):
-    _require_admin(x_runfold_admin_key)
+def admin_revoke_license(req: RevokeLicenseReq, request: Request, x_runfold_admin_key: str = Header(default="")):
+    _require_admin(request, x_runfold_admin_key)
     code = req.code.strip().upper()
     rec = LICENSES.get(code)
     if not rec:
@@ -489,8 +702,8 @@ class ExtendLicenseReq(BaseModel):
 
 
 @app.post("/api/admin/licenses/extend")
-def admin_extend_license(req: ExtendLicenseReq, x_runfold_admin_key: str = Header(default="")):
-    _require_admin(x_runfold_admin_key)
+def admin_extend_license(req: ExtendLicenseReq, request: Request, x_runfold_admin_key: str = Header(default="")):
+    _require_admin(request, x_runfold_admin_key)
     code = req.code.strip().upper()
     rec = LICENSES.get(code)
     if not rec:
@@ -507,14 +720,31 @@ def admin_extend_license(req: ExtendLicenseReq, x_runfold_admin_key: str = Heade
     return {"ok": True, "license": rec}
 
 
+class UpdateNoteReq(BaseModel):
+    code: str = Field(min_length=6, max_length=64)
+    note: str = Field(default="", max_length=160)
+
+
+@app.post("/api/admin/licenses/note")
+def admin_update_license_note(req: UpdateNoteReq, request: Request, x_runfold_admin_key: str = Header(default="")):
+    _require_admin(request, x_runfold_admin_key)
+    code = req.code.strip().upper()
+    rec = LICENSES.get(code)
+    if not rec:
+        raise HTTPException(404, "卡密不存在")
+    rec["note"] = req.note.strip()
+    _save_licenses()
+    return {"ok": True, "license": rec}
+
+
 class UnbindLicenseReq(BaseModel):
     code: str = Field(min_length=6, max_length=64)
     device_id: str = Field(default="", max_length=64)
 
 
 @app.post("/api/admin/licenses/unbind")
-def admin_unbind_license(req: UnbindLicenseReq, x_runfold_admin_key: str = Header(default="")):
-    _require_admin(x_runfold_admin_key)
+def admin_unbind_license(req: UnbindLicenseReq, request: Request, x_runfold_admin_key: str = Header(default="")):
+    _require_admin(request, x_runfold_admin_key)
     code = req.code.strip().upper()
     rec = LICENSES.get(code)
     if not rec:
@@ -529,25 +759,77 @@ def admin_unbind_license(req: UnbindLicenseReq, x_runfold_admin_key: str = Heade
 
 
 @app.get("/api/admin/devices")
-def admin_list_devices(x_runfold_admin_key: str = Header(default="")):
-    _require_admin(x_runfold_admin_key)
-    ids = set(DEVICES.keys()) | set(USAGE.keys())
+def admin_list_devices(request: Request, x_runfold_admin_key: str = Header(default="")):
+    _require_admin(request, x_runfold_admin_key)
+    ids = set(DEVICES.keys()) | set(USAGE.keys()) | set(DEVICE_META.keys())
     rows = []
     for dev_id in ids:
         dev = DEVICES.get(dev_id)
         rec = get_usage(dev_id)
+        meta = DEVICE_META.get(dev_id) or {}
         rows.append({
             "device_id": dev_id,
-            "device_name": dev.device_name if dev else dev_id,
+            "device_name": dev.device_name if dev else str(meta.get("name") or dev_id),
             "online": dev is not None,
+            "banned": bool(meta.get("banned")),
+            "last_ip": str(meta.get("last_ip") or ""),
             "uptime_sec": int(time.time() - dev.connected_at) if dev else 0,
             "active_streams": dev.active_streams if dev else 0,
             "stream_sessions": rec.stream_sessions,
+            "relay_bytes": rec.relay_bytes_in + rec.relay_bytes_out,
+            "turn_bytes": rec.turn_bytes,
             "quota": quota_status(dev_id),
             "license": device_license(dev_id),
         })
     rows.sort(key=lambda r: (not r["online"], -r["quota"]["used_bytes"]))
     return {"ok": True, "devices": rows}
+
+
+class BanDeviceReq(BaseModel):
+    device_id: str = Field(min_length=3, max_length=64)
+    banned: bool = True
+
+
+@app.post("/api/admin/devices/ban")
+async def admin_ban_device(req: BanDeviceReq, request: Request, x_runfold_admin_key: str = Header(default="")):
+    _require_admin(request, x_runfold_admin_key)
+    meta = DEVICE_META.setdefault(req.device_id, {
+        "device_id": req.device_id,
+        "name": req.device_id,
+        "token_hash": "",
+        "created_at": int(time.time()),
+        "last_ip": "",
+        "banned": False,
+    })
+    meta["banned"] = bool(req.banned)
+    _save_devices_meta()
+    if req.banned:
+        dev = DEVICES.get(req.device_id)
+        if dev:
+            try:
+                await dev.ws.close(code=4403, reason="Device banned by admin")
+            except Exception:
+                pass
+    return {"ok": True, "device_id": req.device_id, "banned": bool(req.banned)}
+
+
+@app.get("/api/admin/backup")
+def admin_download_backup(request: Request, x_runfold_admin_key: str = Header(default="")):
+    _require_admin(request, x_runfold_admin_key)
+    _save_usage(force=True)
+    payload = {
+        "exported_at": int(time.time()),
+        "month": _current_month(),
+        "licenses": LICENSES,
+        "devices": DEVICE_META,
+        "usage": {k: u.to_dict() for k, u in USAGE.items()},
+    }
+    fname = f"runfold-backup-{time.strftime('%Y-%m-%d')}.json"
+    return Response(
+        content=json.dumps(payload, ensure_ascii=False, indent=2),
+        media_type="application/json",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"', "Cache-Control": "no-store"},
+    )
 
 
 @app.get("/admin", response_class=HTMLResponse)
@@ -566,12 +848,33 @@ class RedeemLicenseReq(BaseModel):
 
 
 @app.post("/api/licenses/redeem")
-async def redeem_license(req: RedeemLicenseReq, x_runfold_relay_key: str = Header(default="")):
+async def redeem_license(
+    req: RedeemLicenseReq,
+    request: Request,
+    x_runfold_relay_key: str = Header(default=""),
+    x_runfold_device_token: str = Header(default=""),
+):
+    ip = _client_ip(request)
+    _check_rate_limit(ip)
     if RELAY_SECRET and not hmac.compare_digest(x_runfold_relay_key.encode(), RELAY_SECRET.encode()):
+        _record_auth_failure(ip)
         raise HTTPException(403, "中继密钥校验失败")
+    meta = DEVICE_META.get(req.device_id)
+    if meta:
+        if meta.get("banned"):
+            raise HTTPException(403, "该设备已被封禁")
+        if meta.get("token_hash") and (
+            not x_runfold_device_token or not hmac.compare_digest(_hash_token(x_runfold_device_token.strip()), meta["token_hash"])
+        ):
+            _record_auth_failure(ip)
+            raise HTTPException(403, "设备防伪凭证不匹配，禁止冒用设备标识")
+    elif x_runfold_device_token.strip():
+        verify_or_bind_device(req.device_id, req.device_name, x_runfold_device_token, ip, allow_new_cap=False)
+
     code = req.code.strip().upper()
     rec = LICENSES.get(code)
     if not rec:
+        _record_auth_failure(ip)
         raise HTTPException(404, "卡密无效，请核对后重试")
     if rec.get("revoked"):
         raise HTTPException(403, "该卡密已作废")
@@ -621,6 +924,14 @@ async def ws_device_tunnel(websocket: WebSocket, device_id: str):
         return
 
     device_name = websocket.query_params.get("name") or device_id
+    supplied_tok = websocket.headers.get("x-runfold-device-token") or websocket.query_params.get("token") or ""
+    xff = (websocket.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    ws_ip = xff or (websocket.client.host if websocket.client else "unknown")
+    allowed, reason, issued_tok = verify_or_bind_device(device_id, device_name, supplied_tok, ws_ip)
+    if not allowed:
+        await websocket.close(code=4403, reason=reason[:120])
+        return
+
     await websocket.accept()
 
     old = DEVICES.get(device_id)
@@ -634,7 +945,7 @@ async def ws_device_tunnel(websocket: WebSocket, device_id: str):
     DEVICES[device_id] = dev
 
     try:
-        await websocket.send_text(json.dumps({
+        reg_payload: dict[str, Any] = {
             "type": "registered",
             "device_id": device_id,
             "stream_proxy": True,
@@ -642,7 +953,10 @@ async def ws_device_tunnel(websocket: WebSocket, device_id: str):
             "turn": turn_config(device_id),
             "quota": quota_status(device_id),
             "license": device_license(device_id),
-        }))
+        }
+        if issued_tok:
+            reg_payload["device_token"] = issued_tok
+        await websocket.send_text(json.dumps(reg_payload))
         while True:
             raw = await websocket.receive_text()
             dev.last_seen = time.time()
@@ -650,6 +964,9 @@ async def ws_device_tunnel(websocket: WebSocket, device_id: str):
             mtype = msg.get("type")
 
             if mtype == "ping":
+                turn_delta = int(msg.get("turn_bytes_delta") or 0)
+                if turn_delta > 0:
+                    record_relay_bytes(device_id, turn_bytes=turn_delta)
                 await websocket.send_text(json.dumps({
                     "type": "pong",
                     "ts": time.time(),
@@ -675,6 +992,7 @@ async def ws_device_tunnel(websocket: WebSocket, device_id: str):
     except Exception:
         pass
     finally:
+        _save_usage(force=True)
         if DEVICES.get(device_id) is dev:
             DEVICES.pop(device_id, None)
         for fut in dev.pending.values():

@@ -26,7 +26,7 @@ class DesktopUnavailable(RuntimeError):
 
 
 class DesktopAccess:
-    """One paired phone. Only an unused pairing code and challenges expire."""
+    """Trusted mobile bindings and active remote sessions (supports multi-device)."""
 
     def __init__(self, path: Path | None = None) -> None:
         self.lock = threading.RLock()
@@ -35,6 +35,7 @@ class DesktopAccess:
         self._key = ""
         self._code = ""
         self.binding = ""
+        self._devices: dict[str, dict[str, Any]] = {}
         self.direct = False
         self._expires = 0.0
         self._nonces: dict[str, float] = {}
@@ -44,59 +45,149 @@ class DesktopAccess:
         # Only the last accepted session can sign a continuation. This is
         # intentionally volatile, unlike the long-lived device binding.
         self.resume_id = ""
-        self.session: Any = None
+        self._sessions: dict[str, Any] = {}
+        self._legacy_session: Any = None
         if path and path.exists():
             try:
                 saved = json.loads(self._cipher.decrypt(path.read_text("ascii")))
-                if len(saved["key"]) == 64 and saved["binding"]:
-                    self.binding = saved["binding"]
-                    self.keyboard = saved["keyboard"] is True
-                    self.shortcuts = self.keyboard and saved.get("shortcuts") is True
-                    self.clipboard = saved.get("clipboard", True) is True
-                    self.direct = saved["direct"] is True
+                if isinstance(saved.get("devices"), dict):
+                    for b, info in saved["devices"].items():
+                        if isinstance(b, str) and b and isinstance(info, dict) and len(str(info.get("key") or "")) == 64:
+                            kb = info.get("keyboard") is True
+                            self._devices[b] = {
+                                "key": info["key"],
+                                "direct": info.get("direct", True) is True,
+                                "keyboard": kb,
+                                "shortcuts": kb and info.get("shortcuts") is True,
+                                "clipboard": info.get("clipboard", True) is True,
+                            }
+                    latest = str(saved.get("latest") or "")
+                    if latest not in self._devices and self._devices:
+                        latest = next(iter(self._devices))
+                    if latest in self._devices:
+                        cur = self._devices[latest]
+                        self.binding = latest
+                        self._key = cur["key"]
+                        self.direct = cur["direct"]
+                        self.keyboard = cur["keyboard"]
+                        self.shortcuts = cur["shortcuts"]
+                        self.clipboard = cur["clipboard"]
+                elif len(saved.get("key", "")) == 64 and saved.get("binding"):
+                    b = saved["binding"]
+                    kb = saved["keyboard"] is True
+                    sc = kb and saved.get("shortcuts") is True
+                    cb = saved.get("clipboard", True) is True
+                    dr = saved["direct"] is True
+                    self._devices[b] = {
+                        "key": saved["key"],
+                        "direct": dr,
+                        "keyboard": kb,
+                        "shortcuts": sc,
+                        "clipboard": cb,
+                    }
+                    self.binding = b
+                    self.keyboard = kb
+                    self.shortcuts = sc
+                    self.clipboard = cb
+                    self.direct = dr
                     self._key = saved["key"]
             except (OSError, ValueError, KeyError, TypeError):
                 pass  # Damaged or unreadable grants never authorize a session.
 
     @property
+    def session(self) -> Any:
+        with self.lock:
+            if self._legacy_session is not None:
+                return self._legacy_session
+            if self._sessions:
+                return next(reversed(self._sessions.values()))
+            return None
+
+    @session.setter
+    def session(self, value: Any) -> None:
+        with self.lock:
+            if value is None:
+                self._legacy_session = None
+                self._sessions.clear()
+            else:
+                self._legacy_session = value
+
+    def add_session(self, nonce: str, sess: Any) -> None:
+        with self.lock:
+            self._sessions[nonce] = sess
+
+    def get_session(self, nonce: str = "") -> Any:
+        with self.lock:
+            if nonce and nonce in self._sessions:
+                return self._sessions[nonce]
+            if self._legacy_session is not None and (not nonce or getattr(self._legacy_session, "nonce", "") == nonce):
+                return self._legacy_session
+            return self.session if not nonce else None
+
+    def remove_session(self, sess: Any) -> bool:
+        """Remove session and return True if no active sessions remain."""
+        with self.lock:
+            if self._legacy_session is sess:
+                self._legacy_session = None
+            for k, v in list(self._sessions.items()):
+                if v is sess:
+                    self._sessions.pop(k, None)
+            return not self.busy
+
+    @property
     def busy(self) -> bool:
-        return self.session is not None
+        with self.lock:
+            return self._legacy_session is not None or bool(self._sessions)
 
     def status(self) -> dict:
         with self.lock:
             return {"pairing": bool(self._code and self._expires > time.monotonic()),
-                    "paired": bool(self._key), "busy": self.busy, "binding": self.binding,
+                    "paired": bool(self._devices), "busy": self.busy, "binding": self.binding,
+                    "device_count": len(self._devices),
+                    "active_sessions": len(self._sessions) + (1 if self._legacy_session is not None else 0),
                     "keyboard": self.keyboard, "shortcuts": self.shortcuts, "direct": self.direct,
                     "clipboard": self.clipboard}
 
     def enable(self, *, keyboard: bool = False, direct: bool = True, shortcuts: bool = False,
                clipboard: bool = False) -> str:
         with self.lock:
-            if self.busy or self._key:
-                raise RuntimeError("请先撤销已绑定手机的权限")
             self._nonces.clear()
             self.keyboard = keyboard
             self.shortcuts = keyboard and shortcuts
             self.clipboard = clipboard
             self.direct = direct
             self._code = "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(20))
-            self._expires = time.monotonic() + 300
+            self._expires = time.monotonic() + 3600
             return self._code
 
     def _save(self, binding: str, key: str, direct: bool, keyboard: bool, shortcuts: bool, clipboard: bool) -> None:
         if self._path:
-            data = json.dumps(dict(key=key, binding=binding, keyboard=keyboard,
-                                   shortcuts=shortcuts, direct=direct, clipboard=clipboard))
+            data = json.dumps(dict(
+                devices=self._devices,
+                latest=binding,
+                key=key,
+                binding=binding,
+                keyboard=keyboard,
+                shortcuts=shortcuts,
+                direct=direct,
+                clipboard=clipboard,
+            ))
             temp = self._path.with_suffix(".tmp")
             temp.write_text(self._cipher.encrypt(data), encoding="ascii")
             temp.replace(self._path)
 
     def permissions(self, binding: str, direct: bool, keyboard: bool, shortcuts: bool, clipboard: bool = False) -> None:
         with self.lock:
-            if not self._key or binding != self.binding or self.busy:
+            if not self._devices or (binding and binding not in self._devices) or self.busy:
                 raise RuntimeError("请先断开远控并确认当前绑定的手机")
-            self._save(binding, self._key, direct, keyboard, keyboard and shortcuts, clipboard)
-            self.direct, self.keyboard, self.shortcuts = direct, keyboard, keyboard and shortcuts
+            target = binding or self.binding
+            sc = keyboard and shortcuts
+            if target in self._devices:
+                self._devices[target].update(direct=direct, keyboard=keyboard, shortcuts=sc, clipboard=clipboard)
+            for dev in self._devices.values():
+                dev.update(direct=direct, keyboard=keyboard, shortcuts=sc, clipboard=clipboard)
+            self._save(target, self._devices[target]["key"], direct, keyboard, sc, clipboard)
+            self.direct, self.keyboard, self.shortcuts = direct, keyboard, sc
             self.clipboard = clipboard
             self.resume_id = ""
 
@@ -110,24 +201,32 @@ class DesktopAccess:
             # Both sides can derive the ID before committing. A lost HTTP reply
             # must not leave the only valid device key stranded on the PC.
             binding = signature(self._code, nonce, "binding", client)[:32]
-            self._save(binding, key, self.direct, self.keyboard, self.shortcuts, self.clipboard)
+            self._devices[binding] = {
+                "key": key,
+                "direct": self.direct,
+                "keyboard": self.keyboard,
+                "shortcuts": self.shortcuts,
+                "clipboard": self.clipboard,
+            }
             self.binding, self._key = binding, key
-            self._code = ""
-            self._nonces.clear()
+            self._save(binding, key, self.direct, self.keyboard, self.shortcuts, self.clipboard)
             return binding, signature(key, nonce, "paired", binding)
 
     def disconnect(self) -> None:
         with self.lock:
             self.resume_id = ""
             self._nonces.clear()
-            session = self.session
-        if session:
-            session.end()
+            sessions = list(self._sessions.values())
+            if self._legacy_session is not None:
+                sessions.append(self._legacy_session)
+        for sess in sessions:
+            sess.end()
 
     def revoke(self) -> None:
         with self.lock:
             self._key = ""
             self._code = self.binding = ""
+            self._devices.clear()
             self.direct = False
             self._expires = 0
             self.keyboard = False
@@ -140,31 +239,38 @@ class DesktopAccess:
             finally:
                 self.disconnect()
 
-    def challenge(self) -> str:
+    def challenge(self, binding: str = "") -> str:
         with self.lock:
             now = time.monotonic()
-            if not self._key and (not self._code or now >= self._expires):
+            if not self._devices and (not self._code or now >= self._expires):
                 raise PermissionError("请在电脑「连接手机」中生成连接二维码")
             self._nonces = {n: d for n, d in self._nonces.items() if d > now}
-            if len(self._nonces) >= 32:
+            if len(self._nonces) >= 64:
                 raise RuntimeError("请求过于频繁，请稍后再试")
             nonce = secrets.token_urlsafe(24)
             self._nonces[nonce] = now + 45
             return nonce
+
+    def has_binding(self, binding: str) -> bool:
+        with self.lock:
+            return bool(binding) and binding in self._devices
 
     def verify(self, nonce: str, proof: str, *parts: str, consume: bool = True) -> str:
         with self.lock:
             until = self._nonces.get(nonce, 0)
             if consume:
                 self._nonces.pop(nonce, None)
-            if (time.monotonic() >= until or not self._key
-                    or not proof.isascii() or not hmac.compare_digest(signature(self._key, nonce, *parts), proof)):
+            if time.monotonic() >= until or not self._devices or not proof.isascii():
                 raise PermissionError("设备校验失败，请检查绑定状态后重连")
-            return self._key
+            for dev in self._devices.values():
+                k = dev["key"]
+                if hmac.compare_digest(signature(k, nonce, *parts), proof):
+                    return k
+            raise PermissionError("设备校验失败，请检查绑定状态后重连")
 
     def valid(self, key: str) -> bool:
         with self.lock:
-            return bool(key) and key == self._key
+            return bool(key) and any(d["key"] == key for d in self._devices.values())
 
 
 access = DesktopAccess(DATA_DIR / ".remote-device")

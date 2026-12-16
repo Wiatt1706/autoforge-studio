@@ -17,15 +17,13 @@ Write-Host "[1/3] 正在上传新版 Go 中继与部署配置（不会覆盖你�
 scp -r (Join-Path $Root "cloud-relay\go-relay") "${Server}:~/runfold-relay/"
 if ($LASTEXITCODE -ne 0) { throw "上传 go-relay 失败" }
 
-scp (Join-Path $Root "cloud-relay\deploy\docker-compose.cn.yml") (Join-Path $Root "cloud-relay\deploy\gen_keys.sh") "${Server}:~/runfold-relay/deploy/"
+scp (Join-Path $Root "cloud-relay\deploy\docker-compose.cn.yml") (Join-Path $Root "cloud-relay\deploy\gen_keys.sh") (Join-Path $Root "cloud-relay\deploy\deploy_remote.sh") "${Server}:~/runfold-relay/deploy/"
 if ($LASTEXITCODE -ne 0) { throw "上传 deploy 配置失败" }
 
 Write-Host ""
-Write-Host "[2/3] 正在香港服务器重新编译并重启中继容器..." -ForegroundColor Yellow
-$remoteCmd = "cd ~/runfold-relay/deploy && sed -i 's/\r$//' gen_keys.sh && chmod +x gen_keys.sh && sudo docker compose -f docker-compose.cn.yml up -d --build"
-if (-not $SkipGenKeys) {
-    $remoteCmd += " && sleep 2 && echo '--- 新生成的 5 张 30 天 Pro 测试卡密 ---' && ./gen_keys.sh 5 pro 30 3 '首批测试月卡'"
-}
+Write-Host "[2/3] 正在校验独立后台密钥并重新编译重启中继容器..." -ForegroundColor Yellow
+$extraArg = if ($SkipGenKeys) { "" } else { " --gen-keys" }
+$remoteCmd = "cd ~/runfold-relay/deploy && sed -i 's/\r$//' gen_keys.sh deploy_remote.sh && chmod +x gen_keys.sh deploy_remote.sh && ./deploy_remote.sh$extraArg"
 ssh -t $Server $remoteCmd
 if ($LASTEXITCODE -ne 0) { throw "远程部署执行失败" }
 

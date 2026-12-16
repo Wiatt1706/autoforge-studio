@@ -435,6 +435,10 @@ class RelayTests(unittest.TestCase):
                                    "no_proxy":"127.0.0.1"}):
             hub = runpy.run_path(str(path))["app"]
 
+            @hub.get("/assets/MobileApp-aB12_c-3.js")
+            def mobile_bundle():
+                return Response("bundle", headers={"Cache-Control":"public, max-age=31536000, immutable"})
+
             @hub.get("/api/runs/stats")
             def stats(request:Request):
                 if request.headers.get("x-autoforge-pin") != "246810":
@@ -469,6 +473,9 @@ class RelayTests(unittest.TestCase):
                         self.assertEqual(httpx.get(url,trust_env=False).status_code,401)
                         res = httpx.get(url,headers={"X-AutoForge-Pin":"246810"},trust_env=False)
                         self.assertEqual(res.json(),{"relayed":"1"})
+                        self.assertEqual(res.headers["cache-control"], "no-store")
+                        bundle = httpx.get(state["public_device_base"] + "/assets/MobileApp-aB12_c-3.js", trust_env=False)
+                        self.assertIn("immutable", bundle.headers["cache-control"])
                         from websockets.sync.client import connect
                         from websockets.exceptions import ConnectionClosed
                         stream=state["public_device_base"].replace("http://","ws://")+"/ws/events?pin=246810&client=mobile"
@@ -694,3 +701,182 @@ class RelayTests(unittest.TestCase):
                 admin_page = client.get("/admin")
                 self.assertEqual(admin_page.status_code, 200)
                 self.assertIn("Runfold", admin_page.text)
+
+    def test_admin_secret_isolation_anti_spoofing_turn_gating_and_persistence(self):
+        path = Path(__file__).resolve().parent.parent / "cloud-relay" / "server.py"
+        temp_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        lic_file = temp_dir / "licenses.json"
+
+        # 1. Equal RUNFOLD_ADMIN_SECRET and AUTOFORGE_RELAY_SECRET must be rejected (503)
+        with patch.dict(os.environ, {
+            "AUTOFORGE_RELAY_SECRET": "same-secret-123",
+            "RUNFOLD_ADMIN_SECRET": "same-secret-123",
+            "RUNFOLD_LICENSE_FILE": str(lic_file),
+        }):
+            bad_mod = runpy.run_path(str(path))
+            with TestClient(bad_mod["app"]) as bad_client:
+                self.assertEqual(
+                    bad_client.get("/api/admin/licenses", headers={"X-Runfold-Admin-Key": "same-secret-123"}).status_code,
+                    503,
+                )
+
+        # 2. Properly isolated secrets + brute-force lockout + device_token anti-spoofing + TURN gating + persistence
+        with patch.dict(os.environ, {
+            "AUTOFORGE_RELAY_SECRET": "bundled-client-secret",
+            "RUNFOLD_ADMIN_SECRET": "isolated-owner-admin-secret",
+            "RUNFOLD_TURN_SECRET": "gz-turn-secret",
+            "RUNFOLD_TURN_URLS": "turn:43.139.223.159:3478?transport=udp",
+            "RUNFOLD_LICENSE_FILE": str(lic_file),
+            "RUNFOLD_RELAY_FREE_QUOTA_MB": "1024",
+            "RUNFOLD_MAX_AUTH_FAILS": "3",
+        }):
+            hub_mod = runpy.run_path(str(path))
+            with TestClient(hub_mod["app"]) as client:
+                # Client-bundled secret CANNOT log into /admin; 3 wrong tries triggers HTTP 429 lockout
+                for _ in range(3):
+                    r = client.get(
+                        "/api/admin/licenses",
+                        headers={"X-Runfold-Admin-Key": "bundled-client-secret", "X-Forwarded-For": "203.0.113.9"},
+                    )
+                    self.assertEqual(r.status_code, 403)
+                locked = client.get(
+                    "/api/admin/licenses",
+                    headers={"X-Runfold-Admin-Key": "isolated-owner-admin-secret", "X-Forwarded-For": "203.0.113.9"},
+                )
+                self.assertEqual(locked.status_code, 429)
+
+                # Legitimate admin IP succeeds
+                admin_headers = {"X-Runfold-Admin-Key": "isolated-owner-admin-secret", "X-Forwarded-For": "198.51.100.1"}
+                gen = client.post(
+                    "/api/admin/licenses/generate",
+                    headers=admin_headers,
+                    json={"count": 1, "tier": "pro", "days": 30, "max_devices": 2, "note": "闲鱼买家A", "batch": "XY-01"},
+                )
+                self.assertEqual(gen.status_code, 200)
+                self.assertEqual(gen.json()["batch"], "XY-01")
+                code = gen.json()["codes"][0]
+
+                # Update buyer note inline
+                note_res = client.post(
+                    "/api/admin/licenses/note",
+                    headers=admin_headers,
+                    json={"code": code, "note": "闲鱼买家A-已好评"},
+                )
+                self.assertEqual(note_res.status_code, 200)
+                self.assertEqual(note_res.json()["license"]["note"], "闲鱼买家A-已好评")
+
+                # Device connects with its device_token; in commercial mode, Free tier gets NO TURN credentials
+                dev_token = "a" * 48
+                with client.websocket_connect(
+                    "/ws/device/pc_vip",
+                    headers={"x-runfold-relay-key": "bundled-client-secret", "x-runfold-device-token": dev_token},
+                ) as ws:
+                    reg = ws.receive_json()
+                    self.assertEqual(reg["type"], "registered")
+                    self.assertEqual(reg["turn"], {})
+                    # Report TURN bytes delta via ping
+                    ws.send_json({"type": "ping", "turn_bytes_delta": 204800})
+                    pong = ws.receive_json()
+                    self.assertGreaterEqual(pong["quota"]["used_bytes"], 204800)
+
+                # Spoofing pc_vip without matching X-Runfold-Device-Token is blocked on redeem & WS!
+                spoof_redeem = client.post(
+                    "/api/licenses/redeem",
+                    headers={"X-Runfold-Relay-Key": "bundled-client-secret", "X-Runfold-Device-Token": "b" * 48},
+                    json={"code": code, "device_id": "pc_vip"},
+                )
+                self.assertEqual(spoof_redeem.status_code, 403)
+
+                # Legitimate pc_vip redeems Pro key -> immediately receives Guangzhou TURN credentials!
+                ok_redeem = client.post(
+                    "/api/licenses/redeem",
+                    headers={"X-Runfold-Relay-Key": "bundled-client-secret", "X-Runfold-Device-Token": dev_token},
+                    json={"code": code, "device_id": "pc_vip"},
+                )
+                self.assertEqual(ok_redeem.status_code, 200)
+                self.assertIn("urls", hub_mod["turn_config"]("pc_vip"))
+
+                # Admin ban blocks device immediately; unban restores access
+                ban_res = client.post(
+                    "/api/admin/devices/ban",
+                    headers=admin_headers,
+                    json={"device_id": "pc_vip", "banned": True},
+                )
+                self.assertEqual(ban_res.status_code, 200)
+                allowed, _, _ = hub_mod["verify_or_bind_device"]("pc_vip", "VIP", dev_token, "127.0.0.1")
+                self.assertFalse(allowed)
+
+                client.post(
+                    "/api/admin/devices/ban",
+                    headers=admin_headers,
+                    json={"device_id": "pc_vip", "banned": False},
+                )
+                allowed2, _, _ = hub_mod["verify_or_bind_device"]("pc_vip", "VIP", dev_token, "127.0.0.1")
+                self.assertTrue(allowed2)
+
+                # Full backup endpoint returns licenses, devices, and usage
+                hub_mod["_save_usage"](force=True)
+                bkp = client.get("/api/admin/backup", headers=admin_headers)
+                self.assertEqual(bkp.status_code, 200)
+                self.assertIn(code, bkp.json()["licenses"])
+                self.assertIn("pc_vip", bkp.json()["devices"])
+                self.assertEqual(bkp.json()["usage"]["pc_vip"]["turn_bytes"], 204800)
+
+            # 3. Simulate container restart: reload module from disk and verify usage + licenses + device tokens persist!
+            reloaded = runpy.run_path(str(path))
+            self.assertEqual(reloaded["get_usage"]("pc_vip").turn_bytes, 204800)
+            self.assertEqual(reloaded["device_license"]("pc_vip")["tier"], "pro")
+            ok_reload, _, _ = reloaded["verify_or_bind_device"]("pc_vip", "VIP", "wrong-token", "127.0.0.1")
+            self.assertFalse(ok_reload)
+
+    def test_keep_awake_guard_lifecycle(self):
+        from app.core.keep_awake import KeepAwakeGuard
+        guard = KeepAwakeGuard()
+        guard.start()
+        time.sleep(0.05)
+        guard.stop()
+        self.assertFalse(guard.active)
+
+    def test_multi_device_pairing_and_concurrent_sessions(self):
+        from app.core.remote import DesktopAccess, signature
+        temp_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        store_path = temp_dir / ".remote-device"
+        acc = DesktopAccess(store_path)
+        code = acc.enable(keyboard=True, direct=True, shortcuts=True, clipboard=True)
+
+        # Device A pairs using the QR code
+        n1 = acc.challenge()
+        c1 = "1" * 64
+        b1, _ = acc.pair(n1, c1, signature(code, n1, "pair", c1))
+        k1 = signature(code, n1, "device", c1)
+
+        # Device B pairs using the SAME QR code without revoking Device A!
+        n2 = acc.challenge()
+        c2 = "2" * 64
+        b2, _ = acc.pair(n2, c2, signature(code, n2, "pair", c2))
+        k2 = signature(code, n2, "device", c2)
+
+        self.assertNotEqual(b1, b2)
+        self.assertEqual(acc.status()["device_count"], 2)
+        self.assertTrue(acc.valid(k1))
+        self.assertTrue(acc.valid(k2))
+
+        # Both devices can authenticate independently after restart
+        reloaded = DesktopAccess(store_path)
+        self.assertEqual(reloaded.status()["device_count"], 2)
+        self.assertTrue(reloaded.valid(k1))
+        self.assertTrue(reloaded.valid(k2))
+        vn1 = reloaded.challenge(b1)
+        self.assertEqual(reloaded.verify(vn1, signature(k1, vn1, "offer", "sdp1"), "offer", "sdp1"), k1)
+        vn2 = reloaded.challenge(b2)
+        self.assertEqual(reloaded.verify(vn2, signature(k2, vn2, "offer", "sdp2"), "offer", "sdp2"), k2)
+
+        # Concurrent sessions tracked cleanly
+        s1, s2 = Mock(nonce="n1"), Mock(nonce="n2")
+        reloaded.add_session("n1", s1)
+        reloaded.add_session("n2", s2)
+        self.assertEqual(reloaded.status()["active_sessions"], 2)
+        self.assertIs(reloaded.get_session("n1"), s1)
+        self.assertIs(reloaded.get_session("n2"), s2)
+        self.assertFalse(reloaded.remove_session(s1))
+        self.assertTrue(reloaded.remove_session(s2))

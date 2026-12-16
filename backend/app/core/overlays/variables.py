@@ -285,13 +285,15 @@ def open_panel(panel: RecorderPanel, prefer_extracted: bool = False):
                 pop_step = {"name": f"从数据池「{pname}」取一条", "type": "pool_pop", "params": {"pool_name": pname, "save_to": "pool_item", "on_empty": "skip_remaining"}}
                 current = pl.get("loop_var") if pl.get("mode") == "consume_once" else None
                 variable = current or "pool_item"
-                if fields and isinstance(sample, dict):
+                if fields:
                     for f in fields:
-                        sval = str(sample.get(f, ""))
+                        top_key = f.split(".", 1)[0]
+                        raw_v = sample.get(top_key, "") if isinstance(sample, dict) else ""
+                        sval = "" if isinstance(raw_v, (dict, list)) else str(raw_v)
                         s_short = sval.replace("\n", " ")[:32]
                         items.append({
                             "cat": "pool",
-                            "badge": "本轮" if current else "数据池",
+                            "badge": "本轮" if current else "数据表",
                             "badge_bg": C_GREEN_TINT,
                             "badge_fg": C_GREEN_INK,
                             "title": f"{pname}.{f}",
