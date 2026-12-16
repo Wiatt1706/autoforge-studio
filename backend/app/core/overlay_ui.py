@@ -559,7 +559,7 @@ def main_recorder_pill_light(api_base: str) -> None:
         d = ImageDraw.Draw(img)
         d.ellipse([2, 2, 30, 30], fill=_hex_rgba(halo_hex))
         d.ellipse([8, 8, 24, 24], fill=_hex_rgba(inner_hex))
-        return ImageTk.PhotoImage(img.resize((16, 16), Image.Resampling.LANCZOS))
+        return ImageTk.PhotoImage(img.resize((16, 16), Image.Resampling.LANCZOS), master=dot_canvas)
 
     dot_imgs = {
         "rec_on": _make_dot_img("#DC2626", "#FEE2E2"),
@@ -1152,10 +1152,10 @@ def main_recorder_pill_light(api_base: str) -> None:
         except (tk.TclError, ValueError):
             pass
         http.close()
-    try:
-        root.destroy()
-    except Exception:
-        pass
+        try:
+            root.destroy()
+        except Exception:
+            pass
 
 
 # ============================================================================
@@ -1305,8 +1305,11 @@ def main_toolbox_light(api_base: str, initial_workflow_id: str = "") -> None:
         root.after(650, poll)
 
     root.after(200, poll)
-    root.mainloop()
     try:
-        root.destroy()
-    except Exception:
-        pass
+        root.mainloop()
+    finally:
+        http.close()
+        try:
+            root.destroy()
+        except Exception:
+            pass

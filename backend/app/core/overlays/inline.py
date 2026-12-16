@@ -29,7 +29,7 @@ def open_inline_cropper(root: Any, on_done: Callable[[dict[str, Any]], None], sa
     win.geometry(f"{vw}x{vh}+{vx}+{vy}")
     win.configure(cursor="crosshair", bg="black")
 
-    tk_dim = ImageTk.PhotoImage(dimmed)
+    tk_dim = ImageTk.PhotoImage(dimmed, master=win)
     canvas = tk.Canvas(win, width=vw, height=vh, highlightthickness=0, bd=0)
     canvas.pack(fill="both", expand=True)
     canvas.create_image(0, 0, anchor="nw", image=tk_dim)
@@ -126,7 +126,7 @@ def open_inline_point_picker(root: Any, on_done: Callable[[dict[str, Any]], None
     win.geometry(f"{vw}x{vh}+{vx}+{vy}")
     win.configure(cursor="crosshair", bg="black")
 
-    tk_dim = ImageTk.PhotoImage(dimmed)
+    tk_dim = ImageTk.PhotoImage(dimmed, master=win)
     canvas = tk.Canvas(win, width=vw, height=vh, highlightthickness=0, bd=0)
     canvas.pack(fill="both", expand=True)
     canvas.create_image(0, 0, anchor="nw", image=tk_dim)

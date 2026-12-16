@@ -37,7 +37,7 @@ def _picker_canvas(*, dim: bool = False):
     canvas.pack(fill="both", expand=True)
     background = ImageEnhance.Brightness(img).enhance(0.42) if dim else img
     # Keep the Tk image alive for the entire selection, even after this function returns.
-    canvas.background_image = ImageTk.PhotoImage(background)
+    canvas.background_image = ImageTk.PhotoImage(background, master=canvas)
     canvas.create_image(0, 0, anchor="nw", image=canvas.background_image)
     return root, canvas, img, vx, vy, vw, vh
 
@@ -177,7 +177,7 @@ def pick_point() -> None:
         half = 7
         box = (max(0, px_x - half), max(0, px_y - half), min(vw, px_x + half + 1), min(vh, px_y + half + 1))
         crop = img.crop(box).resize((120, 120), resample=0)
-        loupe_tk = ImageTk.PhotoImage(crop)
+        loupe_tk = ImageTk.PhotoImage(crop, master=canvas)
         state["loupe_ref"] = loupe_tk
 
         ox = cx + 22 if cx + 190 < vw else cx - 185
@@ -642,7 +642,7 @@ def bind_crop_drag(canvas, img, origin, drag, selection, on_complete, *, badge_t
         w, h = x1 - x0, y1 - y0
         if w > 2 and h > 2:
             sub = img.crop((x0, y0, x1, y1))
-            tk_sub = ImageTk.PhotoImage(sub)
+            tk_sub = ImageTk.PhotoImage(sub, master=canvas)
             drag["crop_ref"] = tk_sub
             canvas.coords(sel_img_id, x0, y0)
             canvas.itemconfig(sel_img_id, image=tk_sub)

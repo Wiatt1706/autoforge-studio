@@ -190,7 +190,10 @@ class ToolbarTests(unittest.TestCase):
     def test_switching_drawers_cancels_pending_phone_request_without_resuming(self):
         self.check_drawers(switch_panels=True)
 
-    def check_drawers(self, switch_panels):
+    def test_english_recorder_labels(self):
+        self.check_drawers(switch_panels=False, english=True)
+
+    def check_drawers(self, switch_panels, english=False):
         import tkinter as tk
         from app.core import overlay_ui as ui
         from app.core.overlays import phone
@@ -202,6 +205,14 @@ class ToolbarTests(unittest.TestCase):
         def hidden(factory, *args, **kwargs):
             widget = factory(*args, **kwargs)
             widget.withdraw()
+            if factory is make_root:
+                def _cleanup_root(w=widget):
+                    try:
+                        if w.winfo_exists():
+                            w.destroy()
+                    except Exception:
+                        pass
+                self.addCleanup(_cleanup_root)
             if factory is make_dialog:
                 dialogs.append(widget)
             return widget
@@ -217,7 +228,12 @@ class ToolbarTests(unittest.TestCase):
                         scope_stack=[{"branch": "loop"}])
 
         def check(root):
-            self.assertTrue({"步骤", "暂停", "变量", "提取", "循环", "条件", "手机协助"} <= buttons.keys())
+            expected_labels = (
+                {"Steps", "Pause", "Variables", "Extract", "Loop", "Condition", "Phone"}
+                if english
+                else {"步骤", "暂停", "变量", "提取", "循环", "条件", "手机协助"}
+            )
+            self.assertTrue(expected_labels <= buttons.keys())
             if switch_panels:
                 for label in ("提取", "循环", "条件", "变量", "手机协助"):
                     buttons[label].command()
@@ -225,13 +241,14 @@ class ToolbarTests(unittest.TestCase):
                     self.assertEqual(sum(d.winfo_exists() for d in dialogs), 1)
                 # The mocked phone reply is queued on Tk. Switch before it arrives.
                 buttons["发手机并等待回填"].command()
-            buttons["步骤"].command()
+            buttons["Steps" if english else "步骤"].command()
             root.update()
             self.assertIn("跳过本轮", buttons)
             self.assertIn("提取结果", buttons)
             buttons["1 秒"].command()
             root.update()
 
+        self.enterContext(patch.object(ui, "ENGLISH", english))
         self.enterContext(patch.object(ui, "_apply_google_light_glass"))
         self.enterContext(patch.object(ui, "ensure_dpi_aware"))
         self.enterContext(patch.object(ui, "CanvasPillButton", side_effect=button))

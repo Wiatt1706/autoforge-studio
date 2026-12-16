@@ -194,6 +194,7 @@ def _render_pill_photo(
     icon: str = "",
     icon_color: str = C_INK,
     icon_x: int = 16,
+    master: Any = None,
 ) -> ImageTk.PhotoImage:
     """Create a 2x-supersampled anti-aliased rounded pill background + optional crisp icon."""
     s = 2
@@ -211,7 +212,7 @@ def _render_pill_photo(
     if icon:
         _draw_vector_icon(draw, icon, icon_x * s, (h * s) // 2, 13 * s, icon_color)
     out = img.resize((w, h), Image.Resampling.LANCZOS)
-    return ImageTk.PhotoImage(out)
+    return ImageTk.PhotoImage(out, master=master)
 
 
 class CanvasPillButton:
@@ -324,10 +325,10 @@ class CanvasPillButton:
         self._w = w
         self.canvas.config(width=w, height=self.height)
         self._img_normal = _render_pill_photo(
-            w, self.height, self.radius, cfg["bg"], cfg["border"], self.parent_bg, ic, cfg["icon_color"], icon_x
+            w, self.height, self.radius, cfg["bg"], cfg["border"], self.parent_bg, ic, cfg["icon_color"], icon_x, master=self.canvas
         )
         self._img_hover = _render_pill_photo(
-            w, self.height, self.radius, cfg["hover_bg"], cfg["hover_border"], self.parent_bg, ic, cfg["icon_color"], icon_x
+            w, self.height, self.radius, cfg["hover_bg"], cfg["hover_border"], self.parent_bg, ic, cfg["icon_color"], icon_x, master=self.canvas
         )
         self._redraw()
 
@@ -418,7 +419,7 @@ class CanvasToggleSwitch:
         kx = (w * s - 4 - knob_r * 2) if checked else 4
         ky = 4
         d.ellipse([kx, ky, kx + knob_r * 2, ky + knob_r * 2], fill=_hex_rgba("#FFFFFF"))
-        return ImageTk.PhotoImage(img.resize((w, h), Image.Resampling.LANCZOS))
+        return ImageTk.PhotoImage(img.resize((w, h), Image.Resampling.LANCZOS), master=self.sw)
 
     def _draw(self) -> None:
         self.sw.delete("all")

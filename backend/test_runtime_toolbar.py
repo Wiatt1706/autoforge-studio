@@ -188,6 +188,13 @@ class RuntimeToolbarTests(unittest.TestCase):
         import tkinter as tk
         root = tk.Tk()
         root.withdraw()
+        def _cleanup_root():
+            try:
+                if root.winfo_exists():
+                    root.destroy()
+            except Exception:
+                pass
+        self.addCleanup(_cleanup_root)
         incoming = Queue()
         buttons = {}
         original = ui.CanvasPillButton
