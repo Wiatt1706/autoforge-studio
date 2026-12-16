@@ -10,7 +10,6 @@ from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from app.config import THUMBNAILS_DIR
-from app.core.approval_engine import approval_manager
 from app.core.extracted_text import clean_extracted_text
 from app.core.list_loop import execute_list_items
 from app.core.run_context import (
@@ -69,7 +68,10 @@ class StepExecutor(ABC):
             "__name__": "__autoforge_script__",
         }
         compiled = compile(code, "<autoforge_script>", "exec")
-        exec(compiled, ns, ns)
+        try:
+            exec(compiled, ns, ns)
+        except (SystemExit, KeyboardInterrupt) as exc:
+            raise RuntimeError("Python 步骤提前退出") from exc
 
     def _eval_expr(self, expr: str, ctx: ExecutionContext) -> Any:
         # IMPORTANT: In Python 3, generator expressions & comprehensions inside eval()
@@ -494,17 +496,7 @@ class StepExecutor(ABC):
 
         # ---- 6. Human Approval & Consumable Data Pools ----
         if t == "human_approval":
-            from app.core.runner import runner as _runner
-
             apr_type = str(p.get("approval_type", "text_input"))
-            allow_takeover = apr_type == "remote_takeover" or p.get("allow_takeover", True) is not False
-            default_capture = "full_screen" if apr_type == "remote_takeover" else "full_screen"
-            capture_mode = str(p.get("capture_mode") or default_capture)
-
-            if handle:
-                handle.paused_reason = "approval"
-                handle.step_states[step.id] = {"status": "waiting_approval"}
-                handle.refresh_hud(detail=str(p.get("title") or step.name))
             log_fn(
                 f"📱 已发送{'远程接管屏幕' if apr_type == 'remote_takeover' else '审批/人工协助'}请求至手机端「{p.get('title', step.name)}」，挂起等待处理...",
                 "warn",
@@ -516,46 +508,21 @@ class StepExecutor(ABC):
             if isinstance(opts, str):
                 opts = [o.strip() for o in opts.split(",") if o.strip()]
 
-            def _bind_takeover(rec: dict[str, Any]) -> None:
-                if handle and allow_takeover:
-                    handle.approval_takeover = {
-                        "id": rec["id"],
-                        "title": rec.get("title", ""),
-                        "prompt": rec.get("prompt", ""),
-                        "approval_type": apr_type,
-                    }
-                    handle.refresh_hud(detail=f"等待手机处理 · {rec.get('title') or step.name}")
-
-            try:
-                apr_res = approval_manager.request_approval(
-                    run_id=ctx.run_id,
-                    workflow_id=workflow_id,
-                    workflow_name=handle.workflow_name if handle else "",
-                    title=str(p.get("title") or step.name),
-                    prompt=str(p.get("prompt", "")),
-                    approval_type=apr_type,
-                    options=opts,
-                    capture_mode=capture_mode,
-                    window_title=str(p.get("window_title", "")),
-                    region=p.get("region"),
-                    web_selector=str(p.get("web_selector", "")),
-                    web_session=ctx.web,
-                    step_id=step.id,
-                    step_name=step.name,
-                    timeout_sec=int(p.get("timeout_sec", 300)),
-                    notify_webhook=str(p.get("notify_webhook", "")),
-                    stop_checker=handle.check_stop if handle else None,
-                    on_created=_bind_takeover,
-                    takeover_active=(lambda: _runner.is_remote_connected_for(ctx.run_id)) if handle else None,
-                )
-            finally:
-                if handle:
-                    handle.approval_takeover = None
-                    _runner.disconnect_remote_for(ctx.run_id)
-                    if handle.human_guard:
-                        handle.human_guard.arm_grace(0.75)
-                    handle.paused_reason = ""
-                    handle.refresh_hud()
+            apr_res = ctx.approval.request(
+                title=str(p.get("title") or step.name),
+                prompt=str(p.get("prompt", "")),
+                approval_type=apr_type,
+                allow_takeover=p.get("allow_takeover", True) is not False,
+                options=opts,
+                capture_mode=str(p.get("capture_mode") or "full_screen"),
+                window_title=str(p.get("window_title", "")),
+                region=p.get("region"),
+                web_selector=str(p.get("web_selector", "")),
+                step_id=step.id,
+                step_name=step.name,
+                timeout_sec=int(p.get("timeout_sec", 300)),
+                notify_webhook=str(p.get("notify_webhook", "")),
+            )
 
             save_var = str(p.get("save_to") or "captcha_code")
             ctx.vars[save_var] = apr_res.get("text", "")
@@ -846,6 +813,7 @@ class StepExecutor(ABC):
             except Exception as item_err:
                 if on_item_error == "continue_item":
                     failed_items += 1
+                    ctx.pool.require_review()
                     log_fn(f"⚠ 第 {idx_num + 1} 轮执行异常，已跳过继续下一轮：{item_err}", "warn", step.id, step.name)
                     return "continue"
                 raise
@@ -856,23 +824,35 @@ class StepExecutor(ABC):
                 view_id = str(p.get("view_id") or "").strip()
                 if not pool_name:
                     raise ValueError("请在循环步骤中选择一个动态数据池")
+                reliable = p.get("reliable_consume", False)
+                if reliable and not any(child.enabled for child in step.children):
+                    raise ValueError("可靠消费需要至少一个已启用的循环子步骤")
+                before = ctx.pool.review_count
                 for idx in range(max_cap):
                     if handle:
                         handle.check_stop()
-                    item = db.pop_pool_item(pool_name, run_id=ctx.run_id, view_id=view_id)
-                    if item is None:
-                        log_fn(f"📦 数据池「{pool_name}」已全部遍历完毕（共 {iterations} 条）", "info", step.id, step.name)
-                        break
-                    val = _maybe_parse_json_container(item["value"])
-                    ctx.vars[item_var] = val
-                    ctx.vars[f"{item_var}_id"] = item["id"]
-                    ctx.vars[f"{item_var}_remaining"] = item["remaining"]
-                    sig = _run_one_iteration(idx, f"「{pool_name}」(余{item['remaining']})", item)
-                    iterations += 1
-                    if sig == "break":
-                        break
-                log_fn(f"✓ 数据池循环完成：共执行 {iterations} 轮" + (f"（跳过异常 {failed_items} 轮）" if failed_items else ""), "success", step.id, step.name)
-                return {"iterations": iterations, "failed_items": failed_items, "loop_mode": loop_mode}
+                    with ctx.pool.acquire(pool_name, reliable=reliable, view_id=view_id, step_id=step.id,
+                                          check_stop=handle.check_stop if handle else None) as item:
+                        if item is None:
+                            log_fn(f"📦 数据池「{pool_name}」无更多可用行（共 {iterations} 条）", "info", step.id, step.name)
+                            break
+                        ctx.vars[item_var] = _maybe_parse_json_container(item["value"])
+                        ctx.vars[f"{item_var}_id"] = item["id"]
+                        ctx.vars[f"{item_var}_remaining"] = item["remaining"]
+                        sig = _run_one_iteration(idx, f"「{pool_name}」(余{item['remaining']})", item)
+                        iterations += 1
+                        if sig == "break":
+                            if reliable:
+                                ctx.pool.require_review()
+                            break
+                reviews = ctx.pool.review_count - before
+                result = {"iterations": iterations, "failed_items": failed_items, "loop_mode": loop_mode}
+                if reviews:
+                    log_fn(f"数据池循环执行 {iterations} 轮，{reviews} 行待核对，请在数据中心确认结果", "warn", step.id, step.name)
+                    result["review_count"] = reviews
+                else:
+                    log_fn(f"✓ 数据池循环完成：共执行 {iterations} 轮" + (f"（跳过异常 {failed_items} 轮）" if failed_items else ""), "success", step.id, step.name)
+                return result
 
             if loop_mode == "text_lines":
                 raw_txt = str(p.get("items_text") or "")

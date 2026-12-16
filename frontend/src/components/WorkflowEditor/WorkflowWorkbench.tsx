@@ -12,6 +12,7 @@ import {
   CheckCircle2,
   ChevronRight,
   Download,
+  History,
   Info,
   Layers,
   Loader2,
@@ -26,7 +27,7 @@ import {
   XCircle,
   Zap,
 } from 'lucide-react'
-import { api, type WorkflowMetricsResult, type WorkflowOptimizeResult } from '../../api/client'
+import { api, type ProposalKind, type WorkflowMetricsResult, type WorkflowOptimizeResult } from '../../api/client'
 import { useCodeSync } from './useCodeSync'
 import { createNewStep } from '../../constants/actions'
 import type { ActiveRunInfo, StepExecState, Workflow, WorkflowDiagnosis, WorkflowStep } from '../../types'
@@ -59,6 +60,8 @@ import { SimpleSelect } from '../ui/select'
 import { cn } from '../../lib/utils'
 
 const StepInspector = React.lazy(() => import('./StepInspector').then(m => ({ default: m.StepInspector })))
+
+const WorkflowVersions = React.lazy(() => import('./WorkflowVersions').then(m => ({ default: m.WorkflowVersions })))
 
 const ScriptModeEditor = React.lazy(() => import('./ScriptModeEditor').then(m => ({ default: m.ScriptModeEditor })))
 
@@ -99,8 +102,12 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   onNotify,
 }) => {
   const [draft, setDraft] = useState<Workflow | null>(null)
+  const savedDraft = useRef<Workflow | null>(null)
+  const [review, setReview] = useState<{ kind: ProposalKind | 'versions'; saved: Workflow; tick: number }>()
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
+  const saveInFlight = useRef(false)
+  const [conflictId, setConflictId] = useState<string>()
   // Auto-save: an edit tick restarts the debounce for every change (steps, params, code)
   const [editTick, setEditTick] = useState(0)
   const editVersion = useRef(0)
@@ -226,7 +233,6 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   const recordingRef = useRef(false)
   recordingRef.current = recording
   const [postRecordSummary, setPostRecordSummary] = useState<{ count: number; stepIds: Set<string> } | null>(null)
-  const [abstractBusy, setAbstractBusy] = useState(false)
   const [wfMetrics, setWfMetrics] = useState<WorkflowMetricsResult | null>(null)
   const preRecordIdsRef = useRef<Set<string>>(new Set())
   const [recOpts, setRecOpts] = useState(defaultRecorderOptions)
@@ -234,45 +240,48 @@ export const WorkflowWorkbench: React.FC<Props> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const currentWf = workflows.find((w) => w.id === selectedId) || workflows[0] || null
 
-  // Sync draft when switching workflow (auto-hydrating legacy script-only workflows into unified steps!)
-  useEffect(() => {
-    if (currentWf && (!draft || draft.id !== currentWf.id)) {
-      resetForWorkflowChange()
-      setAutoSavedAt('')
-      setCollapsedIds(new Set())
-      const cloned: Workflow = JSON.parse(JSON.stringify(currentWf))
-      setDraft(cloned)
-      setVarsJsonText(JSON.stringify(cloned.variables || {}, null, 2))
-      setDirty(false)
-      setSelectedStepId(null)
-      setShowInspector(false)
-      setMenu(null)
-      setPostRecordSummary(null)
-      setDiag(null)
-      setDiagOpen(false)
-      setOptResult(null)
-      setOptOpen(false)
-      setUndoStack([])
-      setRedoStack([])
-      setPackMode(false)
-      setPackIds([])
+  // A restored draft also resets pending code sync, selection and the old undo history.
+  function loadDraft(workflow: Workflow) {
+    savedDraft.current = workflow
+    setConflictId(undefined)
+    setReview(undefined)
+    resetForWorkflowChange()
+    setAutoSavedAt('')
+    setCollapsedIds(new Set())
+    const cloned: Workflow = JSON.parse(JSON.stringify(workflow))
+    setDraft(cloned)
+    setVarsJsonText(JSON.stringify(cloned.variables || {}, null, 2))
+    setDirty(false)
+    setSelectedStepId(null)
+    setShowInspector(false)
+    setMenu(null)
+    setPostRecordSummary(null)
+    setDiag(null)
+    setDiagOpen(false)
+    setOptResult(null)
+    setOptOpen(false)
+    setUndoStack([])
+    setRedoStack([])
+    setPackMode(false)
+    setPackIds([])
 
-      if ((!cloned.steps || cloned.steps.length === 0) && cloned.script_code?.trim()) {
-        setCodeText(cloned.script_code)
-        api
-          .syncCode(cloned.script_code, [])
-          .then((res) => {
-            if (draftRef.current?.steps === cloned.steps && res.ok && res.steps.length) {
-              setDraft((prev) => (prev && prev.id === cloned.id ? { ...prev, steps: res.steps } : prev))
-            }
-          })
-          .catch(() => {})
-      } else if (viewMode === 'code' || viewMode === 'split') {
-        renderCodeForSteps(cloned.steps || [])
-      } else {
-        setCodeText(cloned.script_code || '')
-      }
+    setCodeText(cloned.script_code || '')
+    if ((!cloned.steps || cloned.steps.length === 0) && cloned.script_code?.trim()) {
+      api
+        .syncCode(cloned.script_code, [])
+        .then((res) => {
+          if (draftRef.current?.steps === cloned.steps && res.ok && res.steps.length) {
+            setDraft((prev) => (prev && prev.id === cloned.id ? { ...prev, steps: res.steps } : prev))
+          }
+        })
+        .catch(() => {})
+    } else if (viewMode === 'code' || viewMode === 'split') {
+      renderCodeForSteps(cloned.steps || [])
     }
+  }
+
+  useEffect(() => {
+    if (currentWf && (!draft || draft.id !== currentWf.id)) loadDraft(currentWf)
   }, [currentWf?.id, workflows.length])
 
   // Reload fresh workflow directly from server after recorder finishes
@@ -284,6 +293,9 @@ export const WorkflowWorkbench: React.FC<Props> = ({
       api
         .getWorkflow(draft.id)
         .then(async (fresh) => {
+          if (draftRef.current?.id !== fresh.id) return
+          savedDraft.current = fresh
+          setReview(undefined)
           const allNewIds = collectAllStepIds(fresh.steps || []).filter((id) => !prevIds.has(id))
           preRecordIdsRef.current = new Set()
           setDraft(fresh)
@@ -417,29 +429,15 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     onNotify('已重做流程修改', 'info')
   }, [redoStack, scheduleCodeRefresh, onNotify])
 
-  const runMetricOptimize = async (allowAiRewrite: boolean) => {
+  const showMetrics = async () => {
     const target = draftRef.current
     if (!target || optBusy) return
-    if (allowAiRewrite && (dirty || codeDirty)) {
-      const saved = await handleSave({ silent: true })
-      if (!saved) return
-    }
     setOptBusy(true)
     try {
-      const res = await api.optimizeWorkflowAI(target.id, { allow_ai_rewrite: allowAiRewrite })
+      const res = await api.optimizeWorkflowAI(target.id, { allow_ai_rewrite: false })
+      if (draftRef.current?.id !== target.id) return
       setOptResult(res)
       setOptOpen(true)
-      if (allowAiRewrite) {
-        if (res.workflow?.steps?.length) {
-          commitSteps(res.workflow.steps, { immediateCode: true })
-          onNotify(res.reply || tr('AI 已根据量化瓶颈优化流程（支持 Ctrl+Z 撤销）', 'AI optimized bottlenecks (Ctrl+Z to undo)'), 'success')
-          if (res.artifacts?.created_tables?.length || res.artifacts?.created_workflows?.length) {
-            await onRefresh()
-          }
-        } else {
-          onNotify(res.reply || res.summary, 'info')
-        }
-      }
     } catch (e: unknown) {
       onNotify(e instanceof Error ? e.message : tr('量化优化分析失败', 'Metric optimization failed'), 'error')
     } finally {
@@ -502,8 +500,14 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     }
   }
 
-  const handleSave = async (opts?: { silent?: boolean }): Promise<Workflow | null> => {
-    if (!draft) return null
+  const handleSave = async (opts?: { silent?: boolean; copy?: boolean }): Promise<Workflow | null> => {
+    const base = savedDraft.current
+    if (!draft || !base || base.id !== draft.id || saveInFlight.current) return null
+    if (conflictId === draft.id && !opts?.copy) {
+      onNotify(tr('草稿有冲突，请先另存副本或重新加载。', 'Save a copy or reload the changed draft first.'), 'warn')
+      return null
+    }
+    saveInFlight.current = true
     setSaving(true)
     try {
       const synced = await syncCodeIntoDraft(false)
@@ -517,7 +521,8 @@ export const WorkflowWorkbench: React.FC<Props> = ({
       }
       // Empty script_code asks the server to render in the same save request.
       const latestCode = viewMode === 'steps' ? '' : codeText
-      const saved = await api.updateWorkflow(synced.id, {
+      if (base !== savedDraft.current || synced.id !== base.id) return null
+      const payload: Partial<Workflow> = {
         name: synced.name,
         description: synced.description,
         category: synced.category,
@@ -530,8 +535,22 @@ export const WorkflowWorkbench: React.FC<Props> = ({
         outputs: synced.outputs || [],
         settings: synced.settings,
         hotkey: synced.hotkey || null,
-      })
-      if (draftRef.current?.id !== synced.id || editVersion.current !== editTick) return null
+      }
+      if (opts?.copy) {
+        const copy = await api.createWorkflow({ ...payload, name: synced.name + tr('（副本）', ' (copy)'), hotkey: null })
+        await onRefresh()
+        if (base === savedDraft.current && editVersion.current === editTick) {
+          onSelect(copy.id)
+          loadDraft(copy)
+        }
+        onNotify(tr('已另存为新流程。', 'Saved as a new workflow.'), 'success')
+        return copy
+      }
+      const saved = await api.updateWorkflow(synced.id, { ...payload, expected_edit_revision: base.edit_revision })
+      if (draftRef.current?.id !== synced.id || base !== savedDraft.current) return null
+      // Keep our own latest successful revision even if typing continued during the request.
+      savedDraft.current = saved
+      if (editVersion.current !== editTick) return null
       if (viewModeRef.current === 'steps') setCodeText(saved.script_code)
       setDraft({ ...saved, steps: synced.steps })
       setDirty(false)
@@ -544,9 +563,11 @@ export const WorkflowWorkbench: React.FC<Props> = ({
       if (!opts?.silent) onNotify(`已保存「${saved.name}」`, 'success')
       return saved
     } catch (e: any) {
-      onNotify(`保存失败: ${e.message}`, 'error')
+      if (e.status === 409 && base === savedDraft.current) setConflictId(base.id)
+      else onNotify(e.message, 'error')
       return null
     } finally {
+      saveInFlight.current = false
       setSaving(false)
     }
   }
@@ -559,14 +580,14 @@ export const WorkflowWorkbench: React.FC<Props> = ({
 
   // Auto-save: debounce ~1.2s after the last edit, skip while saving/recording or on code syntax errors
   useEffect(() => {
-    if (!draft || saving || recording) return
+    if (!draft || saving || recording || conflictId === draft.id) return
     if (!dirty && !codeDirty) return
     if (codeSyncError) return
     const timer = window.setTimeout(() => {
       void handleSaveRef.current({ silent: true })
     }, 1200)
     return () => window.clearTimeout(timer)
-  }, [editTick, dirty, codeDirty, codeSyncError, draft?.id, saving, recording])
+  }, [editTick, dirty, codeDirty, codeSyncError, draft?.id, saving, recording, conflictId])
 
   const launchRun = async (opts: {
     debug_mode?: boolean
@@ -601,6 +622,36 @@ export const WorkflowWorkbench: React.FC<Props> = ({
     onNewWorkflow(options)
   }
 
+  const openReview = async (kind: ProposalKind | 'versions') => {
+    if (!draft || saving || recording) return
+    try {
+      JSON.parse(varsJsonText || '{}')
+    } catch {
+      onNotify(tr('请先在流程设置中修正变量 JSON。', 'Fix the variables JSON in workflow settings first.'), 'error')
+      return
+    }
+    const source = dirty || codeDirty ? await handleSave({ silent: true }) : savedDraft.current
+    if (source && source.id === draftRef.current?.id && editTick === editVersion.current) {
+      setReview({ kind, saved: source, tick: editTick })
+    }
+  }
+
+  function loadReviewedDraft(workflow: Workflow, keepUndo = false) {
+    setReview(undefined)
+    if (review && review.saved === savedDraft.current && workflow.id === draftRef.current?.id
+        && review.tick === editVersion.current && !recordingRef.current) {
+      const previous = draftRef.current.steps
+      loadDraft(workflow)
+      if (keepUndo) setUndoStack([...undoStack.slice(-(MAX_HISTORY - 1)), previous])
+      onClearRunStates?.()
+      onNotify(keepUndo ? tr('已应用并保存草稿，可用 Ctrl+Z 撤销', 'Draft saved. Press Ctrl+Z to undo.')
+        : tr('已加载保存的草稿', 'Saved draft loaded'), 'success')
+    } else {
+      onNotify(tr('编辑器已变更，保留了本地修改。', 'The editor changed. Local edits were kept.'), 'warn')
+    }
+    void onRefresh()
+  }
+
   const createComponent = async () => {
     try {
       const compCount = workflows.filter((w) => w.category === '组件流程').length
@@ -615,6 +666,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
       })
       await onRefresh()
       onSelect(created.id)
+      savedDraft.current = created
       setDraft(created)
       setVarsJsonText('{}')
       setDirty(false)
@@ -808,6 +860,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
         }
         if (res.workflow) {
           const allNewIds = collectAllStepIds(res.workflow.steps || []).filter((id) => !prevIds.has(id))
+          savedDraft.current = res.workflow
           setDraft(res.workflow)
           setDirty(false)
           setCodeDirty(false)
@@ -1256,6 +1309,19 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                 </Button>
               )}
 
+              {conflictId === draft.id && <div className="tools text-xs" role="alert">
+                <strong className="text-amber-700">{tr('草稿冲突，自动保存已暂停', 'Draft changed. Autosave paused.')}</strong>
+                <button disabled={saving} onClick={() => void handleSave({ copy: true })}>{tr('另存副本', 'Save a copy')}</button>
+                <button disabled={saving} onClick={async () => {
+                  if (!confirm(tr('放弃本窗口未保存的修改并加载最新草稿？', 'Discard unsaved changes and reload the latest draft?'))) return
+                  try {
+                    const fresh = await api.getWorkflow(draft.id)
+                    if (draftRef.current?.id === draft.id && editVersion.current === editTick) loadDraft(fresh)
+                  } catch (e) {
+                    onNotify(String(e), 'error')
+                  }
+                }}>{tr('重新加载草稿', 'Reload draft')}</button>
+              </div>}
               {(saving || dirty || codeDirty || autoSavedAt) && (
                 <span role="status" className="hidden sm:inline-flex shrink-0 text-xs items-center gap-1 text-slate-500"
                   title={autoSavedAt && !dirty && !codeDirty ? tr(`已保存 ${autoSavedAt}`, `Saved ${autoSavedAt}`) : undefined}>
@@ -1267,12 +1333,12 @@ export const WorkflowWorkbench: React.FC<Props> = ({
               {wfMetrics && wfMetrics.sample_count > 0 && (
                 <button
                   type="button"
-                  onClick={() => void runMetricOptimize(false)}
+                  onClick={() => void showMetrics()}
                   aria-label={tr('量化体检与优化', 'Workflow metrics & optimization')}
                   className="hidden xl:inline-flex shrink-0 items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 hover:bg-blue-50 hover:text-blue-700 text-[11px] font-medium text-slate-600 transition"
                   title={tr(
-                    `点击查看量化瓶颈 · 样本 ${wfMetrics.sample_count} 次 · 缓存命中 ${wfMetrics.total_cache_hits} 次`,
-                    `Inspect bottlenecks · ${wfMetrics.sample_count} samples · ${wfMetrics.total_cache_hits} cache hits`
+                    `步骤执行 ${wfMetrics.sample_count} 次 · P95 ${wfMetrics.p95_step_ms ?? '—'} ms · ${wfMetrics.total_ai_tokens ?? '—'} Token · 缓存命中 ${wfMetrics.total_cache_hits} 次`,
+                    `${wfMetrics.sample_count} step executions · P95 ${wfMetrics.p95_step_ms ?? '—'} ms · ${wfMetrics.total_ai_tokens ?? '—'} tokens · ${wfMetrics.total_cache_hits} cache hits`
                   )}
                 >
                   {Math.round(wfMetrics.overall_success_rate)}% · {(wfMetrics.avg_step_ms / 1000).toFixed(1)}s
@@ -1390,6 +1456,7 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                   ],
                   [
                     { label: tr('保存', 'Save'), icon: Save, action: () => handleSave(), disabled: saving, hint: 'Ctrl+S' },
+                    { label: tr('发布与版本', 'Publish & versions'), icon: History, action: () => openReview('versions'), disabled: saving || codeSyncing || optBusy },
                     { label: tr('新建流程', 'New workflow'), icon: Plus, action: () => openCreation(), className: showLeftList ? 'lg:hidden' : '' },
                     { label: tr('新建组件', 'New component'), icon: Layers, action: createComponent },
                     { label: tr('导入流程', 'Import'), icon: Upload, action: () => fileInputRef.current?.click(), className: showLeftList ? 'lg:hidden' : '' },
@@ -1574,11 +1641,11 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                       <Button
                         size="xs"
                         variant="tonalBlue"
-                        disabled={optBusy || isCurrentWfRunning}
-                        onClick={() => void runMetricOptimize(true)}
+                        disabled={optBusy || isCurrentWfRunning || saving || codeSyncing}
+                        onClick={() => void openReview('optimize')}
                       >
                         {optBusy ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
-                        {tr('AI 一键按指标优化', 'AI optimize')}
+                        {tr('AI 按指标优化', 'AI optimize')}
                       </Button>
                       <button type="button" onClick={() => setOptOpen(false)} className="p-1 rounded-lg hover:bg-[#f4f5f8] text-[#71717a]">
                         <X className="w-3.5 h-3.5" />
@@ -1632,33 +1699,11 @@ export const WorkflowWorkbench: React.FC<Props> = ({
                   </span>
                   <button
                     type="button"
-                    disabled={abstractBusy}
-                    onClick={async () => {
-                      if (!draftRef.current) return
-                      setAbstractBusy(true)
-                      try {
-                        const res = await api.abstractWorkflow({
-                          workflow_id: draftRef.current.id,
-                          workflow_name: draftRef.current.name,
-                          steps: draftRef.current.steps || [],
-                        })
-                        if (res.workflow?.steps?.length) {
-                          commitSteps(res.workflow.steps, { immediateCode: true })
-                        }
-                        setPostRecordSummary(null)
-                        onNotify(res.reply || tr('AI 已清洗并优化录制步骤，支持 Ctrl+Z 撤销', 'AI abstracted steps (Ctrl+Z to undo)'), 'success')
-                        if (res.artifacts?.created_tables?.length || res.artifacts?.created_workflows?.length) {
-                          await onRefresh()
-                        }
-                      } catch (err) {
-                        onNotify(err instanceof Error ? err.message : tr('AI 清洗抽象失败', 'AI abstraction failed'), 'error')
-                      } finally {
-                        setAbstractBusy(false)
-                      }
-                    }}
+                    disabled={saving || codeSyncing || optBusy}
+                    onClick={() => void openReview('abstract')}
                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-medium transition whitespace-nowrap disabled:opacity-50"
                   >
-                    {abstractBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                    <Sparkles className="w-3 h-3" />
                     {tr('AI 清洗抽象', 'AI abstract')}
                   </button>
                   {canOptimize && <button
@@ -1765,6 +1810,12 @@ export const WorkflowWorkbench: React.FC<Props> = ({
         </div>
       )}
 
+      {review && review.saved.id === draft?.id && review.tick === editTick && !recording && !dirty && !codeDirty && (
+        <React.Suspense fallback={null}>
+          <WorkflowVersions kind={review.kind} saved={review.saved} running={isCurrentWfRunning}
+            close={() => setReview(undefined)} notify={onNotify} onRunStarted={onRunStarted} loadDraft={loadReviewedDraft}/>
+        </React.Suspense>
+      )}
       <WorkflowSettingsModal
         open={showSettings} draft={draft} patchDraft={patchDraft} varsJsonText={varsJsonText}
         onVariablesChange={value => {

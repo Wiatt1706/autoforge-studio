@@ -1,27 +1,52 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
-import { Activity, Bell, CalendarClock, Database, Sparkles, Workflow, type LucideIcon } from 'lucide-react'
+import { Activity, Bell, Blocks, CalendarClock, Database, Sparkles, Workflow, type LucideIcon } from 'lucide-react'
 import { t } from '../../locale'
 import type { DevicePage, DeviceTab } from './useMobileSync'
 import type { RemoteDesktop } from './RemoteDesktop'
 
-const tabs = {
-  monitor: { label:t('监控','Monitor'), icon:Activity },
-  ai: { label:t('AI遥控','AI'), icon:Sparkles },
-  pools: { label:t('数据池','Pools'), icon:Database },
-  schedules: { label:t('定时任务','Tasks'), icon:CalendarClock },
+// Only top-level destinations occupy bottom bar space. Child pages keep their
+// existing history, scroll and sync keys even when their grouping changes.
+const automation = {
   workers: { label:t('工作流','Flows'), icon:Workflow },
-  approvals: { label:t('协助','Inbox'), icon:Bell },
-} satisfies Record<DeviceTab, {label:string; icon:LucideIcon}>
+  schedules: { label:t('定时任务','Schedules'), icon:CalendarClock },
+  pools: { label:t('数据池','Pools'), icon:Database },
+} satisfies Partial<Record<DeviceTab, {label:string; icon:LucideIcon}>>
 
-export function MobileNav({active, count, select}: {
-  active: DeviceTab; count: number; select: (tab: DeviceTab) => void
-}) {
+type AutomationTab = keyof typeof automation
+const isAutomation = (tab: DeviceTab): tab is AutomationTab => Object.prototype.hasOwnProperty.call(automation, tab)
+const destinations = {
+  monitor: { label:t('概览','Overview'), icon:Activity },
+  automation: { label:t('自动化','Automation'), icon:Blocks },
+  ai: { label:t('AI 遥控','AI remote'), icon:Sparkles },
+  approvals: { label:t('协助','Inbox'), icon:Bell },
+} satisfies Record<Exclude<DeviceTab, AutomationTab> | 'automation', {label:string; icon:LucideIcon}>
+
+type NavigationProps = {active: DeviceTab; select: (tab: DeviceTab) => void}
+
+export function AutomationNav({active, select}: NavigationProps) {
+  if (!isAutomation(active)) return null
+  return <nav className="mc-sections" aria-label={t('自动化功能','Automation tools')}>
+    {(Object.keys(automation) as AutomationTab[]).map(id => {
+      const {label, icon:Icon} = automation[id]
+      return <button key={id} aria-current={active === id ? 'page' : undefined} onClick={() => select(id)}>
+        <Icon size={16}/>{label}
+      </button>
+    })}
+  </nav>
+}
+
+export function MobileNav({active, count, select}: NavigationProps & {count:number}) {
+  const [lastTool, setLastTool] = useState<AutomationTab>('workers')
+  useEffect(() => {
+    if (isAutomation(active)) setLastTool(active)
+  }, [active])
+  const current = isAutomation(active) ? 'automation' : active
   return <nav className="mc-nav" aria-label={t('电脑工作台','Computer workspace')}>
-    {(Object.keys(tabs) as DeviceTab[]).map(id => {
-      const {label, icon:Icon} = tabs[id]
-      return <button key={id} aria-current={active === id ? 'page' : undefined}
-        onClick={() => select(id)}>
-        <span><Icon size={20}/>{id === 'approvals' && count > 0 && <b className="mc-badge">{count}</b>}</span>
+    {(Object.keys(destinations) as (keyof typeof destinations)[]).map(id => {
+      const {label, icon:Icon} = destinations[id]
+      return <button key={id} aria-current={current === id ? 'page' : undefined}
+        onClick={() => select(id === 'automation' ? lastTool : id)}>
+        <span><Icon size={22}/>{id === 'approvals' && count > 0 && <b className="mc-badge">{count > 99 ? '99+' : count}</b>}</span>
         {label}
       </button>
     })}

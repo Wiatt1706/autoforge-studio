@@ -15,7 +15,7 @@ import { DesktopEntry, MobileMonitor } from './MobileMonitor'
 import { MobileAI } from './MobileAI'
 import { MobilePools } from './MobilePools'
 import { MobileSchedules, MobileWorkflows, WorkflowDetail, type Outline } from './MobileWorkflows'
-import { MobileContent, MobileNav, RemotePanel } from './MobileShell'
+import { AutomationNav, MobileContent, MobileNav, RemotePanel } from './MobileShell'
 import { PageCache } from './pageCache'
 import { useConnections } from './useConnections'
 import { useDeviceActions } from './useDeviceActions'
@@ -127,11 +127,12 @@ export function MobileApp() {
   if (connections.welcome) return <>{connections.welcome}{connections.overlays}{feedback}</>
 
   const detail = !!(page?.poolId || page?.workflowId)
+  const navigation = host && page && !locked && !detail ? page : null
   const switchTab = (tab: DeviceTab, focus?: string) => {
     if (host) navigate({id:host.id,tab,focus})
   }
-  const openWorkflow = (workflowId: string) => {
-    if (page) navigate({...page,workflowId})
+  const openWorkflow = (workflowId: string, workflowVersionId?: string) => {
+    if (page) navigate({...page,workflowId,workflowVersionId})
   }
   const desktop = <DesktopEntry run={desktopJob} enabled={online} open={() => setRemote({run:desktopJob})}/>
   const retry = () => {
@@ -147,20 +148,15 @@ export function MobileApp() {
       else save(hosts.map(h => h.id === host.id ? {...h,pin} : h))
       showToast(t('口令验证通过','Connected'))
     }}/>
-    if (page.workflowId) return <WorkflowDetail key={page.workflowId} id={page.workflowId} version={detailVersion}
+    if (page.workflowId) return <WorkflowDetail key={JSON.stringify([page.workflowId, page.workflowVersionId])}
+      id={page.workflowId} versionId={page.workflowVersionId} version={detailVersion}
       host={host} cache={outlines}
       actions={page.tab === 'workers' ? actions : undefined}/>
     switch (page.tab) {
-      case 'monitor': return <>
-        {desktop}
-        <MobileMonitor device={device} actions={actions} open={openWorkflow}
+      case 'monitor': return <MobileMonitor desktop={desktop} device={device} actions={actions} open={openWorkflow}
           inbox={run => switchTab('approvals','assist:' + run.run_id)}/>
-      </>
-      case 'ai': return <>
-        {desktop}
-        <MobileAI host={host} device={device} actions={actions}
+      case 'ai': return <MobileAI host={host} device={device} actions={actions}
           openWorkflow={openWorkflow} onTakeOver={() => setRemote({run:desktopJob})}/>
-      </>
       case 'approvals': return <>
         <MobileInbox device={device} actions={actions} focus={page.focus}
           takeOver={run => setRemote({run})}
@@ -175,7 +171,7 @@ export function MobileApp() {
     }
   }
 
-  return <div className="companion mc-shell">
+  return <div className="companion mc-shell" data-device={!!host}>
     {remote && host && !locked && <RemotePanel host={host.name} run={remote.run} approval={remote.approval} logs={device.logs} initialCode={remote.code}
       onPair={raw => {setRemote(null); connections.pair(raw)}}
       exit={() => setRemote(null)}
@@ -212,10 +208,11 @@ export function MobileApp() {
         {device.lastSync > 0 && ' · ' + t('上次同步 ','Last sync ') + new Date(device.lastSync).toLocaleTimeString()}</span>
       <button onClick={retry} disabled={syncing || !navigator.onLine}>{t('重试','Retry')}</button>
     </div>}
+    {navigation && <AutomationNav active={navigation.tab} select={switchTab}/>}
     <MobileContent key={JSON.stringify([host?.id, locked])} page={page}>
       {content()}
     </MobileContent>
-    {host && page && !locked && !detail && <MobileNav active={page.tab} count={count} select={switchTab}/>}
+    {navigation && <MobileNav key={navigation.id} active={navigation.tab} count={count} select={switchTab}/>}
     {connections.overlays}
   </div>
 }

@@ -29,6 +29,23 @@ def _extract_json(text: str) -> Any:
     return raw
 
 
+def usage_tokens(usage: Any) -> int | None:
+    """Count a reported total once. Missing or malformed counters are not zero."""
+    if not isinstance(usage, dict):
+        return None
+    if "total_tokens" in usage:
+        parts = (usage["total_tokens"],)
+    elif "input_tokens" in usage:
+        parts = (usage["input_tokens"], usage.get("output_tokens"),
+                 usage.get("cache_read_input_tokens", 0), usage.get("cache_creation_input_tokens", 0))
+    else:
+        parts = (usage.get("prompt_tokens"), usage.get("completion_tokens"))
+    if not all(type(value) is int and value >= 0 for value in parts):
+        return None
+    total = sum(parts)
+    return total if total < 2**63 else None
+
+
 class MissingModelConfig(RuntimeError):
     pass
 
@@ -42,6 +59,8 @@ class AIBridge:
         self.api_key = api_key or cfg.ai_api_key or ""
         self.model = model or cfg.ai_model or "gpt-4o"
         self.vision_model = vision_model or cfg.ai_vision_model or self.model
+        # One bridge per worker, shared with its subworkflows and SDK calls.
+        self.reported_tokens: int | None = 0
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
@@ -72,12 +91,25 @@ class AIBridge:
                         return True
         return False
 
+    def _post_model(self, endpoint: str, payload: dict[str, Any], timeout_sec: float) -> dict[str, Any]:
+        try:
+            with httpx.Client(timeout=timeout_sec) as client:
+                resp = client.post(endpoint, headers=self._headers(), json=payload)
+                if resp.status_code >= 400:
+                    raise RuntimeError(f"AI 接口请求失败 ({resp.status_code}): {resp.text[:300]}")
+                data = resp.json()
+        except Exception:
+            # A failed request may still have reached the provider.
+            self.reported_tokens = None
+            raise
+        count = usage_tokens(data.get("usage")) if isinstance(data, dict) else None
+        if self.reported_tokens is not None:
+            total = self.reported_tokens + count if count is not None else None
+            self.reported_tokens = total if total is not None and total < 2**63 else None
+        return data
+
     def _post_chat(self, payload: dict[str, Any], timeout_sec: float) -> dict[str, Any]:
-        with httpx.Client(timeout=timeout_sec) as client:
-            resp = client.post(f"{self.base_url}/chat/completions", headers=self._headers(), json=payload)
-            if resp.status_code >= 400:
-                raise RuntimeError(f"AI 接口请求失败 ({resp.status_code}): {resp.text[:300]}")
-            return resp.json()
+        return self._post_model(f"{self.base_url}/chat/completions", payload, timeout_sec)
 
     def _post_anthropic_chat(
         self,
@@ -171,11 +203,7 @@ class AIBridge:
                 payload["tool_choice"] = {"type": "auto"}
 
         endpoint = self.base_url if self.base_url.endswith("/messages") else f"{self.base_url}/messages"
-        with httpx.Client(timeout=timeout_sec) as client:
-            resp = client.post(endpoint, headers=self._headers(), json=payload)
-            if resp.status_code >= 400:
-                raise RuntimeError(f"AI 接口请求失败 ({resp.status_code}): {resp.text[:300]}")
-            data = resp.json()
+        data = self._post_model(endpoint, payload, timeout_sec)
 
         texts: list[str] = []
         calls: list[dict[str, Any]] = []

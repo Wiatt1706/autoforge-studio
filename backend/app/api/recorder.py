@@ -45,17 +45,20 @@ def recorder_start(req: RecorderStartReq = RecorderStartReq()):
         )
     if recorder.status(compact=True)["save_failed"]:
         raise HTTPException(status_code=409, detail="请先重试保存或放弃上一段录制")
-    st = recorder.start(
-        record_delays=req.record_delays,
-        min_delay_ms=req.min_delay_ms,
-        delay_mode=req.delay_mode,
-        auto_window_activate=req.auto_window_activate,
-        use_relative_coords=req.use_relative_coords,
-        capture_thumbnails=req.capture_thumbnails,
-        ignore_studio=req.ignore_studio,
-        target_workflow_id=req.target_workflow_id,
-        insert_after_step_id=req.insert_after_step_id,
-    )
+    try:
+        st = recorder.start(
+            record_delays=req.record_delays,
+            min_delay_ms=req.min_delay_ms,
+            delay_mode=req.delay_mode,
+            auto_window_activate=req.auto_window_activate,
+            use_relative_coords=req.use_relative_coords,
+            capture_thumbnails=req.capture_thumbnails,
+            ignore_studio=req.ignore_studio,
+            target_workflow_id=req.target_workflow_id,
+            insert_after_step_id=req.insert_after_step_id,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if req.show_pill:
         toolbox_manager.open_recorder_pill()
     return st

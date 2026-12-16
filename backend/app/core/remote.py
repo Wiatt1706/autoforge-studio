@@ -159,13 +159,16 @@ class DesktopAccess:
             rows.sort(key=lambda r: (not r["online"], -r["paired_at"]))
             return rows
 
+    def _expire_pairs_locked(self, now: float) -> None:
+        self._pending_pairs = {
+            pid: p for pid, p in self._pending_pairs.items() if p["expires"] > now
+        }
+
     def pending_pairs(self) -> list[dict[str, Any]]:
         with self.lock:
-            now = time.monotonic()
-            self._pending_pairs = {
-                pid: p for pid, p in self._pending_pairs.items()
-                if p.get("expires", 0) > now and p.get("status") == "pending"
-            }
+            # Studio refreshes immediately after a decision. Only the phone
+            # consumes that decision, even when it is no longer listed here.
+            self._expire_pairs_locked(time.monotonic())
             return [
                 {
                     "pending_id": pid,
@@ -173,11 +176,10 @@ class DesktopAccess:
                     "label": p["label"],
                     "created_at": p["created_at"],
                 }
-                for pid, p in self._pending_pairs.items()
+                for pid, p in self._pending_pairs.items() if p["status"] == "pending"
             ]
 
     def request_pair(self, client: str, label: str = "", pin: str = "", expected_pin: str = "") -> dict[str, Any]:
-        import hashlib
         clean_client = (client or "").strip() or secrets.token_hex(32)
         clean_label = (label or "手机设备").strip()[:40] or "手机设备"
         binding = hashlib.sha256(clean_client.encode("utf-8")).hexdigest()[:32]
@@ -187,11 +189,7 @@ class DesktopAccess:
                 key = secrets.token_hex(32)
                 self._commit_device_locked(binding, key, clean_label)
                 return {"status": "approved", "binding": binding, "key": key}
-            # Clean expired pending requests
-            self._pending_pairs = {
-                pid: p for pid, p in self._pending_pairs.items()
-                if p.get("expires", 0) > now
-            }
+            self._expire_pairs_locked(now)
             for pid, p in self._pending_pairs.items():
                 if p.get("binding") == binding and p.get("status") == "pending":
                     return {"status": "pending", "pending_id": pid, "verify_code": p["verify_code"]}
@@ -216,6 +214,8 @@ class DesktopAccess:
             if not p or p.get("expires", 0) <= time.monotonic():
                 self._pending_pairs.pop(pending_id, None)
                 raise LookupError("配对请求已过期，请让手机重新发起连接")
+            if p["status"] != "pending":
+                raise LookupError("配对请求已处理")
             if not approve:
                 p["status"] = "rejected"
                 p["expires"] = time.monotonic() + 30
@@ -237,6 +237,9 @@ class DesktopAccess:
             status = p.get("status")
             if status == "approved":
                 self._pending_pairs.pop(pending_id, None)
+                # Revocation or a newer approval may have invalidated this grant.
+                if self._devices.get(p["binding"], {}).get("key") != p["key"]:
+                    return {"status": "expired"}
                 return {"status": "approved", "binding": p["binding"], "key": p["key"]}
             if status == "rejected":
                 self._pending_pairs.pop(pending_id, None)
@@ -244,22 +247,22 @@ class DesktopAccess:
             return {"status": "pending", "verify_code": p["verify_code"]}
 
     def _commit_device_locked(self, binding: str, key: str, label: str) -> None:
-        self._devices[binding] = {
-            "key": key,
+        # A rescan rotates the key without re-enabling permissions the PC disabled.
+        device = self._devices.setdefault(binding, {
             "direct": True,
             "keyboard": True,
             "shortcuts": True,
             "clipboard": True,
-            "label": label,
             "paired_at": int(time.time()),
-        }
+        })
+        device.update(key=key, label=label)
         self.binding = binding
         self._key = key
-        self.direct = True
-        self.keyboard = True
-        self.shortcuts = True
-        self.clipboard = True
-        self._save(binding, key, True, True, True, True)
+        self.direct = device["direct"]
+        self.keyboard = device["keyboard"]
+        self.shortcuts = device["shortcuts"]
+        self.clipboard = device["clipboard"]
+        self._save(binding, key, self.direct, self.keyboard, self.shortcuts, self.clipboard)
 
     def revoke_device(self, binding: str) -> bool:
         target_sessions: list[Any] = []
@@ -381,6 +384,7 @@ class DesktopAccess:
             self._key = ""
             self._code = self.binding = ""
             self._devices.clear()
+            self._pending_pairs.clear()
             self.direct = False
             self._expires = 0
             self.keyboard = False

@@ -240,8 +240,11 @@ def capture_to_base64_jpeg(
     window_title: str = "",
     max_width: int = 1600,
     quality: int = 82,
+    *,
+    keep_click_reference: bool = False,
 ) -> dict[str, Any]:
     bgr, ox, oy = capture_screen(region=region, window_title=window_title)
+    reference = bgr if keep_click_reference else None
     h, w = bgr.shape[:2]
     scale = 1.0
     if w > max_width:
@@ -259,7 +262,22 @@ def capture_to_base64_jpeg(
         "offset_x": ox,
         "offset_y": oy,
         "scale": scale,
+        **({"click_reference": reference} if reference is not None else {}),
     }
+
+
+def click_patch_unchanged(frame: dict[str, Any], x: int, y: int) -> bool:
+    """Compare only the actual click area, in physical pixels, after planning."""
+    ref = frame["click_reference"]
+    ox, oy = frame["offset_x"], frame["offset_y"]
+    h, w = ref.shape[:2]
+    left, top = max(0, x - ox - 12), max(0, y - oy - 12)
+    right, bottom = min(w, x - ox + 13), min(h, y - oy + 13)
+    original = ref[top:bottom, left:right]
+    current, _, _ = capture_screen(region={
+        "left": ox + left, "top": oy + top, "width": right - left, "height": bottom - top,
+    })
+    return np.array_equal(original, current)
 
 
 def resolve_template_path(template_ref: str) -> Path:

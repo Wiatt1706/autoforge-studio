@@ -91,6 +91,7 @@ export interface Workflow {
   inputs?: WorkflowInput[]
   outputs?: WorkflowOutput[]
   settings: WorkflowSettings
+  edit_revision?: string
   webhook_token: string
   hotkey?: string | null
   created_at: string
@@ -99,7 +100,12 @@ export interface Workflow {
   last_run_status?: string | null
 }
 
-export interface Schedule {
+export interface WorkflowVersionRef {
+  version_id?: string
+  version_number?: number | null
+}
+
+export interface Schedule extends WorkflowVersionRef {
   id: string
   workflow_id: string
   workflow_name: string
@@ -129,7 +135,7 @@ export interface RunLogEntry {
   extra?: Record<string, any>
 }
 
-export interface RunRecord {
+export interface RunRecord extends WorkflowVersionRef {
   id: string
   workflow_id: string
   workflow_name: string
@@ -155,7 +161,7 @@ export interface StepExecState {
   reason?: string
 }
 
-export interface QueuedJobInfo {
+export interface QueuedJobInfo extends WorkflowVersionRef {
   run_id: string
   workflow_id: string
   workflow_name: string
@@ -193,7 +199,7 @@ export interface WorkflowDiagnosis {
   issues: DiagnosticIssue[]
 }
 
-export interface ActiveRunInfo {
+export interface ActiveRunInfo extends WorkflowVersionRef {
   assistance?: { id: string; message: string; expires_at: number | null; retry: boolean; manual?: boolean } | null
   run_id: string
   workflow_id: string
@@ -304,12 +310,17 @@ export interface DataView {
   order_index: number
 }
 
+export type PoolReviewDecision = 'complete' | 'release'
+
 export interface DataPoolItem {
   id: string
   seq: number
   value: any
   raw_text: string
-  status: 'available' | 'consumed'
+  status: 'available' | 'consumed' | 'claimed' | 'review'
+  claim_run_id?: string | null
+  claim_step_id?: string | null
+  review_id?: string | null
   consumed_at?: string | null
   consumed_by_run_id?: string | null
   created_at: string
@@ -330,6 +341,8 @@ export interface DataPool {
   total_count: number
   available_count: number
   consumed_count: number
+  claimed_count?: number
+  review_count?: number
   created_at: string
   updated_at: string
   fields?: DataField[]
@@ -370,6 +383,8 @@ export interface MobileInfo {
     device_id: string
     device_name: string
     relay_url: string
+    official_available?: boolean
+    device_token_mismatch?: boolean
     public_device_base: string
     mobile_url: string
     error: string

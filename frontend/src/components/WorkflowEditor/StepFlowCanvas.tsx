@@ -339,7 +339,7 @@ export const StepFlowCanvas: React.FC<StepFlowCanvasProps> = ({
           target.tagName === 'SELECT' ||
           target.isContentEditable ||
           target.closest('.monaco-editor'))
-      if (isEditable || target?.closest('[role="dialog"]')) return
+      if (isEditable || target?.closest('[role="dialog"], [role="alertdialog"]')) return
 
       // 搜索状态优先：Esc 只退出搜索，不触发步骤取消选中/退出多选
       if (e.key === 'Escape' && searchQuery.trim()) {

@@ -13,6 +13,7 @@ globalThis.location = new URL('http://localhost/')
 const server = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false } })
 const { resolveClientRoute, clientRoute } = await server.ssrLoadModule('/src/runtime.ts')
 const connection = await server.ssrLoadModule('/src/api/connection.ts')
+const remote = await server.ssrLoadModule('/src/api/remote.ts')
 await server.close()
 
 test('exact routes, native shell and legacy query select the correct client', () => {
@@ -42,4 +43,26 @@ test('mobile host and PIN never change the desktop API or media target', () => {
   clientRoute.mobile = true
   connection.setActiveHost(null)
   assert.equal(connection.getStoredPin(), 'direct')
+})
+
+test('fixed QR retries reuse a phone identity only for the same PC and never forward another PIN', async t => {
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    requests.push({url, headers: init.headers, client: JSON.parse(init.body || '{}').client})
+    return Response.json({status: 'pending'})
+  })
+  clientRoute.mobile = true
+  connection.setStoredPin('another-pc')
+  const signal = new AbortController().signal
+  const scan = base => remote.requestPair(base, 'Android 手机', '', signal)
+  const base = 'https://relay.example/d/pc1'
+  await scan(base)
+  await scan(base + '/')
+  await scan('https://relay.example/d/pc2')
+  await remote.pollPair(base, 'ticket', signal)
+  assert.match(requests[0].client, /^[a-f0-9]{64}$/)
+  assert.equal(requests[0].client, requests[1].client)
+  assert.notEqual(requests[0].client, requests[2].client)
+  assert.equal(requests[3].url, base + '/api/remote/pair-status/ticket')
+  for (const request of requests) assert.equal(request.headers['X-AutoForge-Pin'], undefined)
 })

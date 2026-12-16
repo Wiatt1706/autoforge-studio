@@ -118,12 +118,8 @@ class VaultRepositoryMixin:
         data = cfg.model_dump()
         self._encrypt_network_secrets(data)  # type: ignore[attr-defined]
         api_key = data.pop("ai_api_key", "")
-        if api_key and not api_key.startswith("••••"):
+        if api_key:
             data["ai_api_key_enc"] = self._cipher.encrypt(api_key)  # type: ignore[attr-defined]
-        else:
-            existing = self.get_global_config()
-            if existing.ai_api_key:
-                data["ai_api_key_enc"] = self._cipher.encrypt(existing.ai_api_key)  # type: ignore[attr-defined]
         with self._tx() as conn:  # type: ignore[attr-defined]
             conn.execute(
                 """

@@ -1,6 +1,9 @@
 from __future__ import annotations
+import re
+
 from fastapi import APIRouter, File, HTTPException, Response, UploadFile
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationInfo, field_validator
+from app.api.versions import router as versions_router, version_errors
 from app.core.ai_abstractor import abstract_workflow_with_ai
 from app.core.ai_architect import run_architect
 from app.core.ai_bridge import AIBridge, MissingModelConfig
@@ -9,6 +12,7 @@ from app.core.workflow_planner import plan_workflow, try_local_home
 from app.core.code_sync import python_to_steps, steps_to_python
 from app.core.diagnostics import diagnose_workflow
 from app.core.hotkey_manager import hotkey_manager
+from app.core.rehearsal import preview_workflow
 from app.core.runner import runner
 from app.database import db
 from app.models import (
@@ -21,6 +25,7 @@ from app.models import (
 )
 
 router = APIRouter(prefix="/api/workflows", tags=["workflows"])
+router.include_router(versions_router)
 
 
 class RenderCodeRequest(BaseModel):
@@ -46,16 +51,28 @@ def get_workflow(workflow_id: str):
 
 
 @router.get("/{workflow_id}/mobile-steps")
-def mobile_steps(workflow_id: str, response: Response):
+def mobile_steps(workflow_id: str, response: Response, version_id: str = ""):
     """Load a single outline on demand, without workflow credentials or recorder images."""
     response.headers["Cache-Control"] = "private, no-store"
-    wf = get_workflow(workflow_id)
+    binding = {}
+    if version_id:
+        try:
+            bundle, number = db.get_workflow_release(workflow_id, version_id)
+            wf = bundle[workflow_id]
+            binding = {"version_id": version_id, "version_number": number}
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(404, "找不到对应的发布版本") from exc
+    else:
+        wf = get_workflow(workflow_id)
 
     def outline(step: WorkflowStep):
         # Only the number of Python lines is displayed. Raw scripts, HTTP
         # payloads and subflow arguments are unnecessary for a step preview.
         params = {k: v for k, v in step.params.items()
                   if k not in {"code", "script", "headers", "body", "variables", "items_text"}}
+        if version_id:
+            # A historic version may still hold values that were removed from the live draft.
+            params = {}
         if step.type == "python_script":
             params["line_count"] = str(step.params.get("code") or "").count("\n") + 1
         return {
@@ -66,7 +83,7 @@ def mobile_steps(workflow_id: str, response: Response):
         }
 
     return {"id": wf.id, "name": wf.name, "description": wf.description, "mode": wf.mode,
-            "steps": [outline(step) for step in wf.steps]}
+            "steps": [outline(step) for step in wf.steps], **binding}
 
 
 @router.post("", response_model=Workflow)
@@ -89,7 +106,8 @@ def update_workflow(workflow_id: str, data: WorkflowUpdate):
     # Ensure unified steps <-> script_code consistency on save
     if data.steps is not None and (data.script_code is None or not data.script_code.strip()):
         data.script_code = steps_to_python(data.steps)
-    wf = db.update_workflow(workflow_id, data)
+    with version_errors():
+        wf = db.update_workflow(workflow_id, data)
     if not wf:
         raise HTTPException(status_code=404, detail="工作流不存在")
     if data.hotkey is not None:
@@ -134,6 +152,15 @@ def generate_draft(req: PlanRequest):
         raise HTTPException(502, "无法生成草稿，请检查电脑端 AI 配置、模型兼容性和网络") from exc
 
 
+def _is_saved_preview(prompt: str) -> bool:
+    if " ".join(prompt.lower().split()).rstrip(".?!") == "preview current workflow":
+        return True
+    return bool(re.fullmatch(
+        r"(?:请)?(?:帮我)?(?:静态)?(?:预演|试跑)(?:一下)?(?:(?:当前|这个|此|本)?(?:流程|工作流))?[。！!？?]?",
+        "".join(prompt.split()),
+    ))
+
+
 class ArchitectRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=2000)
     history: list[HomeTurn] = Field(default_factory=list, max_length=6)
@@ -145,6 +172,13 @@ class ArchitectRequest(BaseModel):
     selected_step_hint: str = ""
     allow_mutations: bool = True
 
+    @field_validator("existing_script_code", mode="before")
+    @classmethod
+    def discard_unused_preview_script(cls, value, info: ValidationInfo):
+        # The editor includes the raw draft even for local commands. A large
+        # draft should not block a saved-version preview or reach the model.
+        return "" if _is_saved_preview(info.data.get("prompt", "")) else value
+
 
 @router.post("/architect")
 def architect_workspace(req: ArchitectRequest):
@@ -154,6 +188,18 @@ def architect_workspace(req: ArchitectRequest):
         raise HTTPException(422, "请描述需要执行或搭建的内容")
     try:
         empty_artifacts = {"created_tables": [], "updated_tables": [], "created_workflows": [], "created_schedules": [], "planned_schedules": []}
+        if _is_saved_preview(prompt):
+            workflow_id = req.existing_workflow_id.strip()
+            saved = db.get_workflow(workflow_id) if workflow_id else None
+            preview = preview_workflow(saved) if saved else None
+            reply = (
+                "本次仅检查已保存版本，不含未保存的修改。" + preview["summary"]
+                if preview else "请先在流程编辑器打开已保存的流程，再输入「预演当前流程」。本次未运行流程。"
+            )
+            return {
+                "reply": reply, "source": "local", "preview": preview,
+                "workflow": None, "artifacts": empty_artifacts, "tool_trace": [],
+            }
         if req.editor is not None:
             local_edit = try_local_edits(prompt, req.editor)
             if local_edit is not None:
@@ -309,9 +355,7 @@ def duplicate_workflow(workflow_id: str):
 
 @router.post("/{workflow_id}/run")
 def run_workflow(workflow_id: str, req: RunRequest = RunRequest()):
-    wf = db.get_workflow(workflow_id)
-    if not wf:
-        raise HTTPException(status_code=404, detail="工作流不存在")
+    wf = get_workflow(workflow_id)
     run_id = runner.start_workflow_async(
         wf,
         override_vars=req.variables,
@@ -326,7 +370,7 @@ def run_workflow(workflow_id: str, req: RunRequest = RunRequest()):
         priority=req.priority,
         on_conflict=req.on_conflict,
     )
-    run_rec = db.get_run(run_id)
+    run_rec = db.get_run_status(run_id)
     st = run_rec["status"] if run_rec else "running"
     return {
         "run_id": run_id,
@@ -339,9 +383,7 @@ def run_workflow(workflow_id: str, req: RunRequest = RunRequest()):
 
 @router.post("/{workflow_id}/to-python")
 def convert_to_python(workflow_id: str):
-    wf = db.get_workflow(workflow_id)
-    if not wf:
-        raise HTTPException(status_code=404, detail="工作流不存在")
+    wf = get_workflow(workflow_id)
     code = steps_to_python(wf.steps)
     return {"code": code}
 
@@ -358,16 +400,13 @@ def diagnose_draft_workflow(data: WorkflowCreate, workflow_id: str = ""):
 
 @router.get("/{workflow_id}/diagnose")
 def diagnose_saved_workflow(workflow_id: str):
-    wf = db.get_workflow(workflow_id)
-    if not wf:
-        raise HTTPException(status_code=404, detail="工作流不存在")
+    wf = get_workflow(workflow_id)
     return diagnose_workflow(wf, workflow_id=wf.id)
 
 
 @router.get("/{workflow_id}/metrics")
 def get_workflow_metrics(workflow_id: str, limit: int = 500):
-    wf = db.get_workflow(workflow_id)
-    if not wf:
+    if not db.workflow_exists(workflow_id):
         raise HTTPException(status_code=404, detail="工作流不存在")
     return db.get_workflow_metrics_summary(workflow_id, limit_rows=limit)
 
@@ -382,9 +421,7 @@ def optimize_workflow_endpoint(workflow_id: str, req: OptimizeWorkflowRequest = 
     """Run quantitative runtime diagnosis and optionally ask AI to harden bottlenecks."""
     from app.core.ai_optimizer import optimize_workflow_with_metrics
 
-    wf = db.get_workflow(workflow_id)
-    if not wf:
-        raise HTTPException(status_code=404, detail="工作流不存在")
+    wf = get_workflow(workflow_id)
     return optimize_workflow_with_metrics(
         workflow_id=workflow_id,
         workflow_name=wf.name,

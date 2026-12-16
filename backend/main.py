@@ -12,6 +12,7 @@ from app.api import remote
 from app.config import (
     APP_VERSION,
     APPROVALS_DIR,
+    DB_PATH,
     ENV_MODE,
     FRONTEND_DIST_DIR,
     IS_FROZEN,
@@ -30,7 +31,7 @@ from app.core.overlay_tools import toolbox_manager
 from app.core.recorder import recorder, stitch_recording
 from app.core.relay_client import ensure_device_identity, relay_client
 from app.core.mobile_events import MobileOutbox
-from app.core.runner import broadcaster
+from app.core.runner import broadcaster, runner
 from app.core.scheduler import schedule_manager
 from app.core.tunnel_engine import tunnel_manager
 from app.database import db
@@ -73,35 +74,39 @@ def _on_recorder_finish(finish_payload: dict) -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     broadcaster.set_loop(asyncio.get_running_loop())
-    broadcaster.add_hook(relay_client.forward_event)
-    ensure_device_identity()
-    recorder.set_callbacks(on_change=_on_recorder_change, on_finish=_on_recorder_finish)
-    schedule_manager.start()
-    hotkey_manager.start()
-    keep_awake_guard.start()
-    # Auto-connect Cloud Relay & persisted 4G/5G Tunnel across PC reboots (non-blocking watchdog!)
-    try:
-        from app.core.commercial_defaults import official_relay_config
-        cfg = db.get_global_config()
-        official_url, _ = official_relay_config()
-        if (cfg.cloud_relay_url or "").strip() or official_url:
-            relay_client.start()
-        tunnel_manager.restore_on_boot(port=SERVER_PORT)
-    except Exception:
-        pass
-    yield
-    remote.access.disconnect()
-    keep_awake_guard.stop()
-    relay_client.stop()
-    hotkey_manager.stop()
-    schedule_manager.shutdown()
-    tunnel_manager.stop(persist=False)
-    toolbox_manager.close_recorder_pill()
-    toolbox_manager.close_toolbox()
-    try:
-        db.close_pooled_connections()
-    except Exception:
-        pass
+    with runner.runtime_session(DB_PATH):
+        try:
+            broadcaster.add_hook(relay_client.forward_event)
+            ensure_device_identity()
+            recorder.set_callbacks(on_change=_on_recorder_change, on_finish=_on_recorder_finish)
+            schedule_manager.start()
+            hotkey_manager.start()
+            keep_awake_guard.start()
+            # Auto-connect Cloud Relay & persisted 4G/5G Tunnel across PC reboots (non-blocking watchdog!)
+            try:
+                from app.core.commercial_defaults import official_relay_config
+                cfg = db.get_global_config()
+                official_url, _ = official_relay_config()
+                if (cfg.cloud_relay_url or "").strip() or official_url:
+                    relay_client.start()
+                tunnel_manager.restore_on_boot(port=SERVER_PORT)
+            except Exception:
+                pass
+            yield
+        finally:
+            runner.begin_shutdown()
+            schedule_manager.shutdown()
+            try:
+                recorder.stop()
+            except Exception:
+                logging.exception("关闭服务时保存录制失败")
+            remote.access.disconnect()
+            keep_awake_guard.stop()
+            relay_client.stop()
+            hotkey_manager.stop()
+            tunnel_manager.stop(persist=False)
+            toolbox_manager.close_recorder_pill()
+            toolbox_manager.close_toolbox()
 
 
 app = FastAPI(
@@ -144,6 +149,10 @@ async def lan_pin_guard(request: Request, call_next):
                     "/api/workflows/transcribe",
                 }
                 or norm_path.endswith("/optimize")
+                or (norm_path.startswith("/api/workflows/") and (
+                    {"versions", "proposals"} & set(norm_path.split("/")) or "version_id" in request.query_params
+                ))
+                or (norm_path.startswith("/api/pools/") and norm_path.endswith("/resolve"))
                 or norm_path.startswith("/api/tools/recorder/")
                 or (norm_path.startswith("/api/tools/skills") and request.method != "GET")
             ):

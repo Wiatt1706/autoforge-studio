@@ -10,21 +10,77 @@ from app.models import new_id
 from app.storage.connection import utc_now_iso
 
 
+def insert_run(
+    conn: sqlite3.Connection, workflow_id: str, workflow_name: str, trigger_type: str, total_steps: int,
+    variables: dict[str, Any], *, queued: bool, version_id: str, version_number: int | None, now: str,
+) -> str:
+    """One admission path for manual runs and the scheduler's larger transaction."""
+    run_id = new_id("run")
+    conn.execute(
+        """
+        INSERT INTO runs (
+            id, workflow_id, workflow_name, trigger_type, status, started_at, total_steps, completed_steps,
+            variables_json, version_id, version_number, dispatched, takeover_count
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
+        """,
+        (run_id, workflow_id, workflow_name, trigger_type, "queued" if queued else "running", now,
+         total_steps, json.dumps(variables, ensure_ascii=False, default=str), version_id, version_number,
+         int(not queued), None if queued else 0),
+    )
+    return run_id
+
+
+def dispatch_run(conn: sqlite3.Connection, run_id: str) -> bool:
+    """Mark dispatch in the same transaction as validation, including legacy queued rows."""
+    return conn.execute(
+        """UPDATE runs SET status = 'running', current_step = '启动中...', dispatched = 1, takeover_count = 0
+           WHERE id = ? AND status = 'queued' AND finished_at IS NULL
+             AND completed_steps = 0 AND dispatched IS NOT 1""",
+        (run_id,),
+    ).rowcount == 1
+
+
 class RunRepositoryMixin:
-    def create_run(self, workflow_id: str, workflow_name: str, trigger_type: str, total_steps: int, variables: dict[str, Any]) -> str:
-        run_id = new_id("run")
+    def create_run(self, workflow_id: str, workflow_name: str, trigger_type: str, total_steps: int,
+                   variables: dict[str, Any], *, queued: bool = False,
+                   version_id: str = "", version_number: int | None = None) -> str:
+        with self._tx() as conn:  # type: ignore[attr-defined]
+            return insert_run(conn, workflow_id, workflow_name, trigger_type, total_steps, variables,
+                              queued=queued, version_id=version_id, version_number=version_number, now=utc_now_iso())
+
+    def dispatch_queued_run(self, run_id: str) -> bool:
+        with self._tx() as conn:  # type: ignore[attr-defined]
+            return dispatch_run(conn, run_id)
+
+    def record_run_takeover(self, run_id: str) -> None:
+        with self._tx() as conn:  # type: ignore[attr-defined]
+            conn.execute(
+                "UPDATE runs SET takeover_count = takeover_count + 1 WHERE id = ? AND dispatched = 1",
+                (run_id,),
+            )
+
+    def close_interrupted_runs(self) -> int:
+        """Only the exclusive runtime owner may call this, before admitting new runs."""
         now = utc_now_iso()
         with self._tx() as conn:  # type: ignore[attr-defined]
             conn.execute(
-                """
-                INSERT INTO runs (
-                    id, workflow_id, workflow_name, trigger_type, status, started_at,
-                    total_steps, completed_steps, variables_json
-                ) VALUES (?, ?, ?, ?, 'running', ?, ?, 0, ?)
-                """,
-                (run_id, workflow_id, workflow_name, trigger_type, now, total_steps, json.dumps(variables, ensure_ascii=False, default=str)),
+                """UPDATE approvals SET status = 'cancelled', resolved_at = ?
+                   WHERE status = 'pending' AND run_id IN
+                       (SELECT id FROM runs WHERE status IN ('running', 'queued'))""", (now,),
             )
-        return run_id
+            conn.execute(
+                """UPDATE schedule_occurrences SET reason = '服务重启，原运行已派发，请核对实际结果'
+                   WHERE run_id IN (SELECT id FROM runs WHERE status = 'running')"""
+            )
+            return conn.execute(
+                """UPDATE runs SET status = 'failed', finished_at = ?, current_step = '',
+                       error_message = CASE WHEN status = 'queued'
+                         THEN '服务重启，原排队请求已中止，请核对后手动启动'
+                         ELSE '服务重启，先前执行结果未知，请核对已执行的操作，系统未自动重放' END
+                   WHERE status = 'running' OR (status = 'queued' AND NOT EXISTS (
+                       SELECT 1 FROM schedule_occurrences o WHERE o.run_id = runs.id AND o.status = 'admitted'
+                   ))""", (now,),
+            ).rowcount
 
     def update_run(self, run_id: str, **fields: Any) -> None:
         if not fields:
@@ -103,12 +159,19 @@ class RunRepositoryMixin:
         with self._tx() as conn:  # type: ignore[attr-defined]
             rows = conn.execute(
                 """
-                SELECT id, workflow_name, started_at, status, duration_ms
+                SELECT id, workflow_name, started_at, status, duration_ms, version_id, version_number
                 FROM runs WHERE status IN ('completed', 'stopped', 'failed')
                 ORDER BY started_at DESC, rowid DESC LIMIT 5
                 """
             )
             return [dict(row) for row in rows]
+
+    @staticmethod
+    def _row_to_run(row: sqlite3.Row) -> dict[str, Any]:
+        run = dict(row)
+        for key in ("variables", "result"):
+            run[key] = json.loads(run.pop(f"{key}_json") or "{}")
+        return run
 
     def list_runs(self, limit: int = 50, workflow_id: Optional[str] = None) -> list[dict[str, Any]]:
         with self._tx() as conn:  # type: ignore[attr-defined]
@@ -116,26 +179,27 @@ class RunRepositoryMixin:
                 rows = conn.execute(
                     "SELECT * FROM runs WHERE workflow_id = ? ORDER BY started_at DESC LIMIT ?",
                     (workflow_id, limit),
-                ).fetchall()
+                )
             else:
-                rows = conn.execute("SELECT * FROM runs ORDER BY started_at DESC LIMIT ?", (limit,)).fetchall()
-            out = []
-            for r in rows:
-                d = dict(r)
-                d["variables"] = json.loads(d.pop("variables_json", "{}") or "{}")
-                d["result"] = json.loads(d.pop("result_json", "{}") or "{}")
-                out.append(d)
-            return out
+                rows = conn.execute("SELECT * FROM runs ORDER BY started_at DESC LIMIT ?", (limit,))
+            return [self._row_to_run(row) for row in rows]
 
-    def get_run(self, run_id: str) -> Optional[dict[str, Any]]:
+    def get_run_status(self, run_id: str) -> dict[str, Any] | None:
+        with self._tx() as conn:  # type: ignore[attr-defined]
+            row = conn.execute(
+                "SELECT id, status, version_number, error_message FROM runs WHERE id = ?", (run_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_run(self, run_id: str, *, include_logs: bool = True) -> Optional[dict[str, Any]]:
         with self._tx() as conn:  # type: ignore[attr-defined]
             row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
             if not row:
                 return None
-            d = dict(row)
-            d["variables"] = json.loads(d.pop("variables_json", "{}") or "{}")
-            d["result"] = json.loads(d.pop("result_json", "{}") or "{}")
-            logs = conn.execute("SELECT * FROM run_logs WHERE run_id = ? ORDER BY id ASC", (run_id,)).fetchall()
+            d = self._row_to_run(row)
+            if not include_logs:
+                return d
+            logs = conn.execute("SELECT * FROM run_logs WHERE run_id = ? ORDER BY id ASC", (run_id,))
             d["logs"] = [
                 {
                     "id": l["id"],
@@ -152,8 +216,9 @@ class RunRepositoryMixin:
 
     def delete_run(self, run_id: str) -> bool:
         with self._tx() as conn:  # type: ignore[attr-defined]
-            conn.execute("DELETE FROM run_logs WHERE run_id = ?", (run_id,))
-            cur = conn.execute("DELETE FROM runs WHERE id = ?", (run_id,))
+            cur = conn.execute("DELETE FROM runs WHERE id = ? AND status NOT IN ('queued','running')", (run_id,))
+            if not cur.rowcount and conn.execute("SELECT 1 FROM runs WHERE id = ?", (run_id,)).fetchone():
+                raise ValueError("排队或运行中的记录不能删除，请先停止运行")
             return cur.rowcount > 0
 
     def prune_old_runs(self, *, max_runs: int = 500) -> int:

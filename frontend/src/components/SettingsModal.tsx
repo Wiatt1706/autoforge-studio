@@ -27,6 +27,7 @@ import { APP_VERSION, RELEASES_PAGE_URL } from '../constants/release'
 import type {
   EnvCheckResult,
   GlobalConfig,
+  MobileInfo,
   UpdateCheckResult,
   UpdateDownloadProgress,
   VariableItem,
@@ -67,6 +68,98 @@ export const SECTIONS: { id: SettingsSection; label: string; keywords: string; i
 function fmtSize(bytes?: number): string {
   if (!bytes || bytes <= 0) return ''
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function RelaySettings({ cfg, baseline, saving, change }: {
+  cfg: GlobalConfig
+  baseline: GlobalConfig | null
+  saving: boolean
+  change: (cfg: GlobalConfig) => void
+}) {
+  const [status, setStatus] = useState<MobileInfo['relay']>()
+  const [error, setError] = useState('')
+  const [retrying, setRetrying] = useState(false)
+  const newDevice = !!baseline?.device_id && !cfg.device_id
+  const edited = newDevice || cfg.cloud_relay_url !== baseline?.cloud_relay_url || cfg.cloud_relay_secret !== baseline?.cloud_relay_secret
+  useEffect(() => {
+    if (saving || retrying) return
+    const ctrl = new AbortController()
+    let timer: number
+    async function refresh() {
+      try {
+        const next = await api.relayStatus(ctrl.signal)
+        if (ctrl.signal.aborted) return
+        setStatus(next)
+        setError('')
+      } catch {
+        if (!ctrl.signal.aborted) setError('无法读取云中继状态')
+      }
+      if (!ctrl.signal.aborted) timer = window.setTimeout(refresh, 2500)
+    }
+    void refresh()
+    return () => { ctrl.abort(); clearTimeout(timer) }
+  }, [saving, retrying])
+
+  async function reconnect() {
+    setRetrying(true)
+    try {
+      setStatus(await api.relayConnect())
+      setError('')
+    } catch (e: any) {
+      setError(e.message)
+    } finally {
+      setRetrying(false)
+    }
+  }
+
+  const problem = error || status?.error
+  const message = newDevice ? '保存后将按新设备注册' : edited ? '保存后将使用新配置连接' : saving || retrying ? '正在更新连接…'
+    : problem || (status?.connected ? '已连接' : status?.running ? '正在连接…'
+      : !status ? '正在读取状态…' : status.relay_url ? '尚未连接' : '未配置中继地址')
+  return (
+    <div className="space-y-2.5 rounded-xl border border-[#e4e4e7] p-3.5 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <strong>云中继</strong>
+        {cfg.device_id && <Badge variant="outline" className="font-mono">设备码 {cfg.device_id}</Badge>}
+      </div>
+      <div className="flex items-center justify-between gap-2">
+        <span role="status" className={edited ? 'text-slate-500' : problem ? 'text-red-600' : status?.connected ? 'text-green-700' : 'text-slate-600'}>{message}</span>
+        {!status?.connected && <Button variant="outline" size="xs" disabled={edited || saving || retrying || !status?.relay_url}
+          onClick={reconnect}><RefreshCw size={13} />重新连接</Button>}
+      </div>
+      {(newDevice || (status?.device_token_mismatch && status.device_id === cfg.device_id && !edited)) && (
+        <div className="space-y-1 rounded-lg bg-amber-50 p-2.5 text-amber-900">
+          <p>若无法恢复原凭证，可按新设备注册。手机需重新扫码，原设备的套餐不会自动迁移。</p>
+          <button type="button" className="font-medium underline" disabled={saving || retrying}
+            onClick={() => change({ ...cfg, device_id: newDevice ? baseline?.device_id : '' })}>
+            {newDevice ? '保留原设备码' : '按新设备注册'}
+          </button>
+        </div>
+      )}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <label>
+          <span className="af-label">中继地址</span>
+          <input className="af-input font-mono text-xs" aria-label="中继地址" autoComplete="off"
+            value={cfg.cloud_relay_url || ''}
+            onChange={e => change({ ...cfg, cloud_relay_url: e.target.value })}
+            placeholder={status?.official_available ? '留空使用内置节点' : 'wss://域名/ws/device'} />
+        </label>
+        <label>
+          <span className="af-label">中继密钥</span>
+          <input type="password" className="af-input font-mono text-xs" aria-label="中继密钥" autoComplete="off"
+            value={cfg.cloud_relay_secret || ''}
+            onFocus={e => e.target.select()}
+            onChange={e => change({ ...cfg, cloud_relay_secret: e.target.value })}
+            placeholder="节点的客户端密钥" />
+        </label>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[#52525b]">
+        <span>{status?.official_available ? '两项留空使用内置中继。' : '连接自建中继需填写地址。'}更换节点时请重新填写密钥。</span>
+        <button type="button" className="text-blue-600 disabled:text-slate-400" disabled={saving || !(cfg.cloud_relay_url || cfg.cloud_relay_secret)}
+          onClick={() => change({ ...cfg, cloud_relay_url: '', cloud_relay_secret: '' })}>清空中继配置</button>
+      </div>
+    </div>
+  )
 }
 
 export const SettingsModal: React.FC<Props> = ({
@@ -207,7 +300,7 @@ export const SettingsModal: React.FC<Props> = ({
       const saved = await api.saveConfig(cfg)
       setCfg(current => current === cfg ? saved : current)
       setBaseline(saved)
-      onNotify(tr('系统设置已保存生效', 'Settings saved'), 'success')
+      onNotify(tr('系统设置已保存', 'Settings saved'), 'success')
       return true
     } catch (e: any) {
       onNotify(e.message, 'error')
@@ -421,11 +514,11 @@ export const SettingsModal: React.FC<Props> = ({
                         className="af-input text-xs"
                         value={cfg.device_name || ''}
                         onChange={(e) => setCfg({ ...cfg, device_name: e.target.value })}
-                        placeholder="如：办公室主力机"
+                        placeholder="留空使用本机名称"
                       />
                     </div>
                     <div>
-                      <label className="af-label">手机 PIN（留空免密）</label>
+                      <label className="af-label">手机 PIN（公网访问时留空自动生成）</label>
                       <input
                         className="af-input font-mono text-xs"
                         type="password" autoComplete="off" value={cfg.mobile_pin || ''}
@@ -435,30 +528,7 @@ export const SettingsModal: React.FC<Props> = ({
                     </div>
                   </div>
 
-                  <details className="space-y-3 rounded-xl border border-[#e4e4e7] p-3.5">
-                    <summary className="cursor-pointer text-xs font-medium">自定义云端中继（高级 · 默认已内置官方节点，无需填写）</summary>
-                    <div className="space-y-2.5 pt-1">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs text-[#52525b]">仅私有部署自建中继服务器时修改以下两项</span>
-                        {cfg.device_id && <Badge variant="outline" className="font-mono">设备码 {cfg.device_id}</Badge>}
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        <input
-                          className="af-input font-mono text-xs"
-                          value={cfg.cloud_relay_url || ''}
-                          aria-label="中继地址" onChange={(e) => setCfg({ ...cfg, cloud_relay_url: e.target.value })}
-                          placeholder="默认：wss://hk.runfold.top/ws/device"
-                        />
-                        <input
-                          type="password"
-                          className="af-input font-mono text-xs"
-                          value={cfg.cloud_relay_secret || ''}
-                          aria-label="中继密钥" onChange={(e) => setCfg({ ...cfg, cloud_relay_secret: e.target.value })}
-                          placeholder="默认：官方内置密钥"
-                        />
-                      </div>
-                    </div>
-                  </details>
+                  <RelaySettings cfg={cfg} baseline={baseline} saving={saving} change={setCfg} />
 
                   <div className="pt-3 border-t border-[#f4f4f5] space-y-3">
                     <div className="text-xs font-semibold text-[#18181b]">审批通知</div>
@@ -629,6 +699,7 @@ export const SettingsModal: React.FC<Props> = ({
                         type="password"
                         className="af-input font-mono text-xs"
                         value={cfg.ai_api_key}
+                        onFocus={e => e.target.select()}
                         onChange={(e) => setCfg({ ...cfg, ai_api_key: e.target.value })}
                         placeholder="sk-..."
                       />

@@ -1,0 +1,487 @@
+"""One set of tool contracts for model proposals and local replay."""
+from __future__ import annotations
+
+from typing import Any, Callable
+from urllib.parse import urlsplit
+
+from app.core.run_context import StopRequestedError
+from app.core.vision_engine import click_patch_unchanged
+from app.database import db
+
+
+def build_agent_tools(*, is_web: bool, allow_human: bool, allow_pool: bool = True) -> list[dict[str, Any]]:
+    tools: list[dict[str, Any]] = []
+    if is_web:
+        tools.extend([
+            {
+                "type": "function",
+                "function": {
+                    "name": "web_click",
+                    "description": "点击当前网页中指定编号 element_id 的可交互元素（对应红色数字角标）",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "element_id": {"type": "integer", "description": "元素编号"},
+                            "reason": {"type": "string", "description": "点击原因"},
+                        },
+                        "required": ["element_id"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "web_input",
+                    "description": "向指定编号 element_id 的输入框或富文本私信框输入文本（自动拟人键入，兼容 contenteditable）",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "element_id": {"type": "integer", "description": "输入框编号"},
+                            "text": {"type": "string", "description": "要输入的文本内容"},
+                            "clear_before": {"type": "boolean", "description": "输入前是否清空，默认 true"},
+                            "press_enter": {"type": "boolean", "description": "输入后是否按回车发送，默认 false"},
+                        },
+                        "required": ["element_id", "text"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "web_scroll",
+                    "description": "滚动当前网页以查看更多内容或按钮",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "direction": {"type": "string", "enum": ["down", "up"]},
+                            "amount": {"type": "integer", "description": "滚动像素，默认 550"},
+                        },
+                        "required": ["direction"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "web_press_key",
+                    "description": "在当前网页发送单个按键，如 Escape、Enter、Tab",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"key": {"type": "string"}},
+                        "required": ["key"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "web_goto",
+                    "description": "跳转到指定 HTTP/HTTPS 网址",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"url": {"type": "string"}},
+                        "required": ["url"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "web_back",
+                    "description": "浏览器后退到上一页",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "web_list_tabs",
+                    "description": "查看当前浏览器所有打开的标签页索引、标题和 URL",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "web_switch_tab",
+                    "description": "切换到指定索引或标题关键字的浏览器标签页",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "index": {"type": "integer", "description": "标签页索引（从0开始）"},
+                            "match": {"type": "string", "description": "标题或URL匹配关键字"},
+                        },
+                    },
+                },
+            },
+        ])
+    else:
+        tools.extend([
+            {
+                "type": "function",
+                "function": {
+                    "name": "desktop_click",
+                    "description": "点击桌面截图中的指定像素坐标 (x, y)",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "x": {"type": "integer"},
+                            "y": {"type": "integer"},
+                            "button": {"type": "string", "enum": ["left", "right"]},
+                            "clicks": {"type": "integer"},
+                        },
+                        "required": ["x", "y"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "desktop_type",
+                    "description": "在当前聚焦位置输入文本",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "text": {"type": "string"},
+                            "press_enter": {"type": "boolean"},
+                        },
+                        "required": ["text"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "desktop_hotkey",
+                    "description": "按下组合快捷键，如 ctrl+w 或 alt+tab",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"keys": {"type": "string"}},
+                        "required": ["keys"],
+                    },
+                },
+            },
+        ])
+
+    tools.append({
+        "type": "function",
+        "function": {
+            "name": "wait_ms",
+            "description": "短暂等待页面加载或动画完成（100~10000 毫秒）",
+            "parameters": {
+                "type": "object",
+                "properties": {"ms": {"type": "integer"}},
+                "required": ["ms"],
+            },
+        },
+    })
+
+    if allow_pool:
+        tools.extend([
+            {
+                "type": "function",
+                "function": {
+                    "name": "pool_find",
+                    "description": "在多维表格中查询某字段是否已存在记录（常用于私信前判重）",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "table_name": {"type": "string", "description": "多维表名称"},
+                            "field_key": {"type": "string", "description": "字段键名"},
+                            "value": {"type": "string", "description": "匹配值"},
+                        },
+                        "required": ["table_name", "field_key", "value"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "pool_push",
+                    "description": "向多维表格追加一条结构化记录（如已触达用户台账）",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "table_name": {"type": "string", "description": "多维表名称"},
+                            "row": {"type": "object", "description": "行字段对象"},
+                        },
+                        "required": ["table_name", "row"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "set_var",
+                    "description": "将提取到的结果写入当前工作流变量供后续步骤使用",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "key": {"type": "string"},
+                            "value": {"type": "string"},
+                        },
+                        "required": ["key", "value"],
+                    },
+                },
+            },
+        ])
+
+    if allow_human:
+        tools.append({
+            "type": "function",
+            "function": {
+                "name": "ask_human",
+                "description": "遇到登录扫码、验证码、人机校验或需人工判断时，暂停并通知手机/桌面人工接管处理",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "title": {"type": "string", "description": "简短标题"},
+                        "prompt": {"type": "string", "description": "给操作者的说明"},
+                    },
+                    "required": ["title", "prompt"],
+                },
+            },
+        })
+
+    tools.append({
+        "type": "function",
+        "function": {
+            "name": "finish",
+            "description": "当目标已达成（或确定无法达成）时立即调用此工具结束本节点",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "success": {"type": "boolean", "description": "是否成功达成目标"},
+                    "summary": {"type": "string", "description": "结果简述"},
+                    "data": {"type": "object", "description": "可选：提取到的结构化数据"},
+                },
+                "required": ["success", "summary"],
+            },
+        },
+    })
+    return tools
+
+
+class RejectedAction(ValueError):
+    """The proposal was refused before dispatch, so re-observation is safe."""
+
+
+_JSON_TYPES = {"string": str, "integer": int, "boolean": bool, "object": dict}
+
+
+class AgentActions:
+    def __init__(self, ctx: Any, *, is_web: bool, allow_human: bool, allow_pool: bool,
+                 reserve_web_action: Callable[[], None] | None, log: Callable[[str, str], None]):
+        self.ctx = ctx
+        self.is_web = is_web
+        self.reserve = reserve_web_action
+        self.log = log
+        self.tools = build_agent_tools(is_web=is_web, allow_human=allow_human, allow_pool=allow_pool)
+        self.schemas = {t["function"]["name"]: t["function"]["parameters"] for t in self.tools}
+        self._last_input: tuple | None = None
+        self._written: list[dict] = []
+
+    @property
+    def has_effects(self) -> bool:
+        return bool(self._last_input or self._written)
+
+    def validate(self, name: str, args: dict[str, Any]) -> None:
+        schema = self.schemas.get(name)
+        if not schema or not isinstance(args, dict):
+            raise RejectedAction("动作不在当前节点的授权范围内，或参数格式无效")
+        if not all(k in args for k in schema.get("required", [])):
+            raise RejectedAction("工具缺少必填参数")
+        for k, v in args.items():
+            spec = schema["properties"].get(k)
+            if not spec or type(v) is not _JSON_TYPES[spec["type"]] or ("enum" in spec and v not in spec["enum"]):
+                raise RejectedAction(f"无效工具参数 {k}")
+        if name == "web_goto":
+            try:
+                url = urlsplit(args["url"].strip())
+                if url.scheme not in ("https", "http") or not url.hostname or url.username is not None:
+                    raise ValueError
+            except ValueError:
+                raise RejectedAction("仅支持不带登录信息的 HTTP/HTTPS 地址") from None
+
+    def dispatch(self, name: str, args: dict[str, Any], frame: dict[str, Any]) -> dict[str, Any]:
+        self.validate(name, args)
+        ctx = self.ctx
+        ctx._stop_checker()
+        if name == "pool_push" and args in self._written:
+            raise RejectedAction("当前节点已经写入过相同行，请核对结果")
+        effect = None
+        if name in ("web_click", "web_input", "web_press_key", "desktop_click", "desktop_type", "desktop_hotkey"):
+            effect = (frame["signature"], name, {k: v for k, v in args.items() if k != "reason"})
+            if effect == self._last_input:
+                raise RejectedAction("界面未变化，不重复提交相同操作，请核对结果")
+        if name.startswith("web_") and name != "web_list_tabs":
+            if self.reserve:
+                self.reserve()
+            page = ctx.web._ensure_page()
+            if page is not frame["page"] or page.url != frame["url"]:
+                raise RejectedAction("网页已切换，请重新观察")
+            if name in ("web_input", "web_click"):
+                eid = args["element_id"]
+                el = next((e for e in frame["elements"] if e["id"] == eid), None)
+                if not el or el.get("disabled") or el.get("type") == "password":
+                    raise RejectedAction("目标不存在、不可操作或为密码框")
+                if page.evaluate(_SAME_ELEMENT, el) is not True:
+                    raise RejectedAction("页面控件已变化，请重新观察")
+            if name == "web_press_key":
+                focused = next((el for el in frame["elements"] if el.get("focused")), None)
+                if focused and (focused.get("type") == "password" or page.evaluate(_SAME_ELEMENT, focused) is not True):
+                    raise RejectedAction("按键目标已变化或为密码框")
+            ctx._stop_checker()
+        elif name == "desktop_click":
+            if not (0 <= args["x"] < int(frame["orig_width"] * frame["scale"])
+                    and 0 <= args["y"] < int(frame["orig_height"] * frame["scale"])
+                    and 1 <= args.get("clicks", 1) <= 3):
+                raise RejectedAction("点击超出当前截图或点击次数无效")
+
+        if effect:
+            self._last_input = effect
+
+        if name == "finish":
+            return {
+                "_finish": True,
+                "success": bool(args.get("success", False)),
+                "summary": str(args.get("summary") or ""),
+                "data": args.get("data") if isinstance(args.get("data"), dict) else {},
+            }
+
+        if name == "wait_ms":
+            ms = max(100, min(10000, int(args.get("ms") or 1000)))
+            ctx.sleep(ms / 1000.0)
+            return {"ok": True, "waited_ms": ms}
+
+        if name == "ask_human":
+            title = str(args.get("title") or "AI 需要人工协助")
+            prompt = str(args.get("prompt") or "请处理当前页面阻塞（如登录/验证码）后继续")
+            self.log(f"🙋 AI 请求人工协助：{title}", "warn")
+            res = ctx.approval.request(
+                title=title,
+                prompt=prompt,
+                approval_type="remote_takeover",
+                capture_mode="full_screen",
+                timeout_sec=300,
+            )
+            if not res.get("approved"):
+                raise StopRequestedError("人工协助已拒绝或取消")
+            return {"ok": True, "human_result": res}
+
+        if name == "pool_find":
+            tname = str(args.get("table_name") or "").strip()
+            fkey = str(args.get("field_key") or "").strip()
+            val = args.get("value", "")
+            matches = db.find_pool_rows(tname, field_ident=fkey, value=val, limit=1)
+            return {"ok": True, "found": bool(matches), "row": matches[0] if matches else None}
+
+        if name == "pool_push":
+            tname = str(args.get("table_name") or "").strip()
+            row = args.get("row")
+            if not tname or not isinstance(row, dict):
+                return {"ok": False, "error": "table_name 与 row(对象) 必填"}
+            res = db.push_pool_items(tname, [row], summary=True)
+            self._written.append(args)
+            return {"ok": True, "added": res["added"], "table": res["pool"]["name"]}
+
+        if name == "set_var":
+            k = str(args.get("key") or "").strip()
+            if not k:
+                return {"ok": False, "error": "key 不能为空"}
+            if hasattr(ctx, "vars") and isinstance(ctx.vars, dict):
+                ctx.vars[k] = args.get("value", "")
+            return {"ok": True, "key": k}
+
+        if self.is_web:
+            if name == "web_click":
+                eid = int(args.get("element_id"))
+                ctx.web.click(f'[data-af-som="{eid}"]', timeout_ms=6000)
+                return {"ok": True, "clicked_element": eid}
+            if name == "web_input":
+                eid = int(args.get("element_id"))
+                txt = str(args.get("text") or "")
+                ctx.web.input_text(
+                    f'[data-af-som="{eid}"]',
+                    txt,
+                    input_mode="type",
+                    clear_before=bool(args.get("clear_before", True)),
+                    press_enter=bool(args.get("press_enter", False)),
+                    timeout_ms=6000,
+                )
+                return {"ok": True, "input_element": eid, "length": len(txt)}
+            if name == "web_scroll":
+                direction = str(args.get("direction") or "down")
+                amt = max(100, min(2000, int(args.get("amount") or 550)))
+                delta = amt if direction == "down" else -amt
+                ctx.web.scroll(delta_y=delta)
+                return {"ok": True, "scrolled": delta}
+            if name == "web_press_key":
+                key = str(args.get("key") or "Enter")
+                page = ctx.web._ensure_page()
+                page.keyboard.press(key)
+                return {"ok": True, "pressed": key}
+            if name == "web_goto":
+                url = str(args.get("url") or "").strip()
+                ctx.web.goto(url)
+                return {"ok": True, "url": url}
+            if name == "web_back":
+                page = ctx.web._ensure_page()
+                page.go_back(wait_until="domcontentloaded", timeout=8000)
+                return {"ok": True, "url": page.url}
+            if name == "web_list_tabs":
+                return {"ok": True, "tabs": ctx.web.list_tabs()}
+            if name == "web_switch_tab":
+                idx = args.get("index")
+                match = str(args.get("match") or "")
+                switched = ctx.web.switch_tab(
+                    match=match,
+                    index=int(idx) if idx is not None else None,
+                )
+                return {"ok": True, **switched}
+        else:
+            if name == "desktop_click":
+                scale = float(frame.get("scale") or 1.0)
+                off_x = int(frame.get("offset_x") or 0)
+                off_y = int(frame.get("offset_y") or 0)
+                abs_x = int(round(float(args.get("x", 0)) / scale)) + off_x
+                abs_y = int(round(float(args.get("y", 0)) / scale)) + off_y
+                if "click_reference" in frame and not click_patch_unchanged(frame, abs_x, abs_y):
+                    raise RejectedAction("目标区域已变化，已取消点击，请重新观察")
+                ctx._stop_checker()
+                ctx.mouse.click(
+                    abs_x,
+                    abs_y,
+                    button=str(args.get("button") or "left"),
+                    clicks=int(args.get("clicks") or 1),
+                )
+                return {"ok": True, "x": abs_x, "y": abs_y}
+            if name == "desktop_type":
+                txt = str(args.get("text") or "")
+                ctx.input.type(txt, press_enter=bool(args.get("press_enter", False)))
+                return {"ok": True, "length": len(txt)}
+            if name == "desktop_hotkey":
+                keys = str(args.get("keys") or "")
+                ctx.keyboard.hotkey(keys)
+                return {"ok": True, "keys": keys}
+
+        return {"ok": False, "error": f"不支持的动作: {name}"}
+
+
+# A tool id belongs to one observation. Check the marked node again after
+# inference and after waiting for the workflow's web action slot.
+_SAME_ELEMENT = r"""
+expected => {
+    const nodes = document.querySelectorAll('[data-af-som="' + expected.id + '"]');
+    if (nodes.length !== 1) return false;
+    const el = nodes[0];
+    const editable = el.matches('input,textarea') || el.isContentEditable;
+    const text = editable ? '' : (el.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    return el.tagName.toLowerCase() === expected.tag && !el.matches(':disabled,[aria-disabled="true"]')
+        && (el.getAttribute('role') || '') === (expected.role || '')
+        && (!expected.focused || document.activeElement === el)
+        && (el.getAttribute('type') || '').toLowerCase() === (expected.type || '')
+        && (el.getAttribute('placeholder') || '') === (expected.placeholder || '')
+        && (text || el.getAttribute('aria-label') || '') === (expected.text || '');
+}
+"""

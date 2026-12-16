@@ -18,6 +18,38 @@ from app.models import WorkflowSettings, WorkflowStep
 
 
 class AIArchitectureTests(unittest.TestCase):
+    @patch("app.core.ai_bridge.httpx.Client")
+    def test_usage_is_counted_once_across_model_calls_and_missing_usage_is_unknown(self, client):
+        response = client.return_value.__enter__.return_value.post.return_value
+        response.status_code = 200
+        bridge = AIBridge(base_url="http://localhost/v1")
+        self.assertEqual(bridge.reported_tokens, 0)
+        for usage, total in (({"total_tokens": 42, "prompt_tokens": 20, "completion_tokens": 22}, 42),
+                             ({"prompt_tokens": 5, "completion_tokens": 0}, 47),
+                             ({}, None), ({"total_tokens": 17}, None)):
+            response.json.return_value = {"choices": [{"message": {"content": "ok"}}], "usage": usage}
+            self.assertEqual(bridge.ask("test"), "ok")
+            self.assertEqual(bridge.reported_tokens, total)
+        bridge = AIBridge(base_url="http://localhost/anthropic")
+        response.json.return_value = {"content": [{"type": "text", "text": "ok"}],
+                                      "usage": {"input_tokens": 3, "output_tokens": 7, "cache_read_input_tokens": 5}}
+        self.assertEqual(bridge.ask("test"), "ok")
+        self.assertEqual(bridge.reported_tokens, 15)
+        response.status_code = 503
+        with self.assertRaises(RuntimeError):
+            bridge.ask("test")
+        self.assertIsNone(bridge.reported_tokens)
+
+    def test_untrusted_result_fields_are_not_agent_telemetry(self):
+        from app.engine.telemetry import record_step_telemetry
+
+        with patch("app.engine.telemetry.db") as db:
+            record_step_telemetry(SimpleNamespace(run_id="test"), "wf", WorkflowStep(type="http_request"),
+                                  status="completed", duration_ms=10,
+                                  result={"tokens_used": "xyz", "cache_hit": True, "steps_used": 1000})
+            metric = db.record_step_metric.call_args.kwargs
+            self.assertEqual((metric["ai_tokens"], metric["cache_hit"], metric["ai_steps"]), (0, False, 0))
+
     def test_aibridge_run_tool_loop_multi_round_and_limit(self):
         bridge = AIBridge(base_url="http://127.0.0.1:11434/v1", api_key="", model="test-model")
         responses = [
@@ -165,6 +197,8 @@ class AIArchitectureTests(unittest.TestCase):
             {"url": "https://www.douyin.com/login", "title": "登录", "elements": [], "signature": "s2", "data_url": "data:image/jpeg;base64,BB=="},
             {"url": "https://www.douyin.com/user/1", "title": "主页", "elements": [{"id": 2, "tag": "button", "text": "私信"}], "signature": "s3", "data_url": "data:image/jpeg;base64,CC=="},
         ]
+        fake_page.url = observations[0]["url"]
+        fake_page.evaluate.return_value = True
         with patch("app.core.ai_agent.observe_web_som", side_effect=observations):
             res = run_bounded_agent(
                 ctx,

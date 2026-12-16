@@ -1,11 +1,10 @@
 import { useState } from 'react'
 import { Copy, Database, Eye, KeyRound, Link2, Pencil, Plus, Sigma, Trash2 } from 'lucide-react'
 import { t } from '../../locale'
-import type { DataField, DataPool, DataPoolItem, DataView, SelectOption } from '../../types'
+import type { DataField, DataPool, DataPoolItem, DataView, PoolReviewDecision, SelectOption } from '../../types'
+import { isPoolRowLocked, poolStates, reviewActions } from '../../utils/poolRows'
 import { OpsDialog } from '../Operations'
 import { FIELD_TYPE_META, LinkCellPicker, SecretPicker, optionToneClass } from './TableModals'
-
-const states = { available: t('可用', 'Available'), consumed: t('已使用', 'Consumed') }
 
 function keysOf(value: unknown) {
   return value && typeof value === 'object' && !Array.isArray(value) ? Object.keys(value) : []
@@ -124,7 +123,7 @@ export function PoolRecords({
     ? schemaFields.map(f => ({ key: f.field_key, name: f.name, field: f }))
     : fallbackKeys.map(k => ({ key: k, name: k }))
 
-  const used = rows.some(i => i.status === 'consumed')
+  const used = rows.some(i => i.status === 'consumed' || isPoolRowLocked(i))
   const all = rows.length > 0 && rows.every(i => selected.includes(i.id))
   const label = t('复制', 'Copy')
   const columns = { gridTemplateColumns: `repeat(${Math.max(1, colDefs.length)}, minmax(0,1fr))` }
@@ -188,6 +187,8 @@ export function PoolRecords({
         </tr></thead>
         <tbody>{rows.map(item => {
           const isObj = item.value && typeof item.value === 'object' && !Array.isArray(item.value)
+          const locked = isPoolRowLocked(item)
+          const runId = item.claim_run_id || item.consumed_by_run_id
           return (
             <tr key={item.id} data-checked={selected.includes(item.id)}>
               <td><input type="checkbox" aria-label={t('选择记录 ', 'Select record ') + item.seq} checked={selected.includes(item.id)}
@@ -208,20 +209,27 @@ export function PoolRecords({
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => onPatchRow(item.id, { status: item.status === 'available' ? 'consumed' : 'available' })}
+                  onClick={() => locked ? inspect(item) : onPatchRow(item.id, { status: item.status === 'available' ? 'consumed' : 'available' })}
                   className="ghost !p-0 !min-h-0"
-                  title={t('点击切换可用/已使用状态', 'Click to toggle status')}
+                  title={locked ? t('查看处理详情', 'View processing details') : t('点击切换可用/已使用状态', 'Click to toggle status')}
                 >
-                  <span className={'badge ' + (item.status === 'available' ? 'ok' : '')}>{states[item.status]}</span>
+                  <span className={'badge ' + ({ available: 'ok', consumed: '', claimed: 'info', review: 'warn' })[item.status]}>
+                    {poolStates[item.status]}
+                  </span>
                 </button>
               </td>
               {used && <td className="used-cell"><small>{item.consumed_at || '—'}</small>
-                <small className="truncate block" title={item.consumed_by_run_id || ''}>{item.consumed_by_run_id}</small>
+                <small className="truncate block" title={runId || ''}>{runId}</small>
               </td>}
               <td>
                 <button className="ghost icon-btn" title={label} aria-label={label + ' ' + item.seq} onClick={() => copy([item])}><Copy /></button>
-                <button disabled={busy} className="ghost icon-btn danger" aria-label={t('删除记录 ', 'Delete record ') + item.seq}
-                  title={t('删除记录', 'Delete record')} onClick={() => remove([item])}><Trash2 /></button>
+                {item.status === 'review' ? (
+                  <button disabled={busy} className="ghost icon-btn" aria-label={t('核对记录 ', 'Review record ') + item.seq}
+                    title={t('核对记录', 'Review record')} onClick={() => inspect(item)}><Eye /></button>
+                ) : (
+                  <button disabled={busy || locked} className="ghost icon-btn danger" aria-label={t('删除记录 ', 'Delete record ') + item.seq}
+                    title={t('删除记录', 'Delete record')} onClick={() => remove([item])}><Trash2 /></button>
+                )}
               </td>
             </tr>
           )
@@ -238,7 +246,7 @@ export function PoolRecords({
   )
 }
 
-export function RecordDialog({ pool, record, busy, close, copy, save, patchRow }: {
+export function RecordDialog({ pool, record, busy, close, copy, save, patchRow, resolveReview }: {
   pool?: DataPool
   record: DataPoolItem
   busy: boolean
@@ -246,6 +254,7 @@ export function RecordDialog({ pool, record, busy, close, copy, save, patchRow }
   copy: () => void
   save: (value: unknown) => void
   patchRow?: (cells: Record<string, any>, status?: 'available' | 'consumed') => void
+  resolveReview: (decision: PoolReviewDecision) => void
 }) {
   const [editing, edit] = useState(record.id === '__new__')
   const [error, report] = useState('')
@@ -309,8 +318,18 @@ export function RecordDialog({ pool, record, busy, close, copy, save, patchRow }
   return (
     <OpsDialog title={isNew ? t('新增记录', 'New record') : t('数据详情', 'Record') + ' #' + record.seq} icon={Database} busy={busy} close={close}>
       <div className="ops-body stack scroll">
-        {!isNew && <small>{states[record.status]} · {record.created_at}</small>}
+        {!isNew && <small>{poolStates[record.status]} · {record.created_at}</small>}
         {record.consumed_at && <p>{record.consumed_at} · {record.consumed_by_run_id}</p>}
+        {isPoolRowLocked(record) && (
+          <div className={'note break-all ' + (record.status === 'review' ? 'warn' : 'info')}>
+            <strong>{record.status === 'review'
+              ? t('本轮未确认完成，请先检查实际操作结果。', 'Completion was not confirmed. Check the actual result first.')
+              : t('流程正在处理这条记录，暂时只读。', 'A workflow is processing this row. It is read-only for now.')}</strong>
+            {record.claim_run_id && <div>{t('运行 ID', 'Run ID')} · {record.claim_run_id}</div>}
+            {record.claim_step_id && <div>{t('步骤 ID', 'Step ID')} · {record.claim_step_id}</div>}
+            {record.last_error && <div>{record.last_error}</div>}
+          </div>
+        )}
 
         {useSchemaForm ? (
           schemaFields.map(f => {
@@ -425,7 +444,11 @@ export function RecordDialog({ pool, record, busy, close, copy, save, patchRow }
           <button className="primary" disabled={busy} onClick={submit}>{t('保存修改', 'Save changes')}</button>
         </> : <>
           {!isNew && <button onClick={copy}><Copy />{t('复制', 'Copy')}</button>}
-          {(record.status === 'available' || useSchemaForm) && (
+          {record.status === 'review' && <>
+            <button disabled={busy || !record.review_id} onClick={() => resolveReview('release')}>{reviewActions.release.label}</button>
+            <button className="primary" disabled={busy || !record.review_id} onClick={() => resolveReview('complete')}>{reviewActions.complete.label}</button>
+          </>}
+          {(record.status === 'available' || (record.status === 'consumed' && useSchemaForm)) && (
             <button className="primary" disabled={busy} onClick={() => edit(true)}>
               <Pencil />{t('编辑记录', 'Edit record')}
             </button>

@@ -7,6 +7,7 @@ from PIL import Image
 from app.config import TEMPLATES_DIR
 from app.core.ai_bridge import AIBridge
 from app.core.hotkey_manager import hotkey_manager
+from app.core.relay_client import normalize_relay_url, relay_endpoint
 from app.database import NETWORK_SECRETS, db
 from app.models import GlobalConfig, VariableItem
 
@@ -76,6 +77,8 @@ _MASK = "••••••••"
 
 def _config_response(cfg: GlobalConfig) -> dict:
     d = cfg.model_dump()
+    if d.pop("mobile_pin_auto"):
+        d["mobile_pin"] = ""
     if d.get("ai_api_key"):
         d["ai_api_key"] = "••••" + d["ai_api_key"][-4:] if len(d["ai_api_key"]) > 6 else "••••••"
     for name in NETWORK_SECRETS:
@@ -92,10 +95,32 @@ def get_config():
 @router.put("/config")
 def save_config(cfg: GlobalConfig):
     prior = db.get_global_config()
-    # An explicit empty string clears the key. Missing or masked values retain it.
+    # Only explicit edits replace stored values. Never save the UI's placeholders.
+    updates = cfg.model_dump(exclude_unset=True, exclude={"mobile_pin_auto"})
+    if updates.get("ai_api_key", "").startswith("••••"):
+        updates.pop("ai_api_key")
+    if "mobile_pin" in updates:
+        updates["mobile_pin"] = updates["mobile_pin"].strip()
+        if prior.mobile_pin_auto and not updates["mobile_pin"]:
+            updates.pop("mobile_pin")
+        else:
+            updates["mobile_pin_auto"] = False
     for name in NETWORK_SECRETS:
-        if name not in cfg.model_fields_set or getattr(cfg, name) == _MASK:
-            setattr(cfg, name, getattr(prior, name))
+        if updates.get(name) == _MASK:
+            updates.pop(name)
+    try:
+        if "cloud_relay_url" in updates:
+            url = normalize_relay_url(updates["cloud_relay_url"])
+            updates["cloud_relay_url"] = url
+            if url != prior.cloud_relay_url:
+                # A saved or masked key belongs to its original endpoint only.
+                updates.setdefault("cloud_relay_secret", "")
+        if "cloud_relay_secret" in updates:
+            updates["cloud_relay_secret"] = updates["cloud_relay_secret"].strip()
+        cfg = prior.model_copy(update=updates)
+        relay_url, _ = relay_endpoint(cfg)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     if prior.mobile_pin != cfg.mobile_pin:
         from app.core.remote import access
         try:
@@ -110,12 +135,10 @@ def save_config(cfg: GlobalConfig):
         from app.core.tunnel_engine import tunnel_manager
         from app.config import SERVER_PORT
 
-        from app.core.commercial_defaults import official_relay_config
-        official_url, _ = official_relay_config()
         pin_rotated = prior.mobile_pin != saved.mobile_pin and relay_client.status()["running"]
         if pin_rotated or not saved.mobile_pin or (prior.cloud_relay_url, prior.cloud_relay_secret, prior.device_id, prior.device_name) != (
                 saved.cloud_relay_url, saved.cloud_relay_secret, saved.device_id, saved.device_name):
-            if saved.cloud_relay_url.strip() or official_url:
+            if relay_url:
                 relay_client.start()
             else:
                 relay_client.stop()

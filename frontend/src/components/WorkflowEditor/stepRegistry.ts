@@ -629,6 +629,7 @@ export function buildStepVisualSummary(
         outputVar = out
         chips.push({ kind: 'target', prefix: '数据池', label: p.pool_name || '未选' })
         chips.push({ kind: 'var_out', name: out })
+        if (p.reliable_consume === true) chips.push({ kind: 'flag', label: '可靠消费', tone: 'violet' })
         if (p.max_items) chips.push({ kind: 'flag', label: `限${p.max_items}轮` })
       } else if (lm === 'text_lines') {
         const out = String(p.item_var || 'kw')

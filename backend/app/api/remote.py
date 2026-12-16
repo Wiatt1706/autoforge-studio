@@ -99,6 +99,7 @@ def grant(req: Grant):
         if req.action != "invite":
             raise HTTPException(400, "请先在设置中配置手机访问口令")
         cfg.mobile_pin = str(secrets.randbelow(900000) + 100000)
+        cfg.mobile_pin_auto = True
         db.save_global_config(cfg)
     try:
         from app.core import remote_media  # noqa: F401
@@ -208,6 +209,7 @@ def pair_request(req: PairRequest):
     if not expected_pin:
         expected_pin = f"{secrets.randbelow(900000) + 100000}"
         cfg.mobile_pin = expected_pin
+        cfg.mobile_pin_auto = True
         db.save_global_config(cfg)
     try:
         res = access.request_pair(req.client, req.label, req.pin, expected_pin)
@@ -294,7 +296,9 @@ def claim(req: DesktopRequest, key: str, pin: str, servers: list):
     session.task = asyncio.create_task(session.supervise())
     if not already_leased:
         try:
-            runner.claim_remote(req.run_id, req.ticket, access.disconnect, direct=access.direct)
+            session.on_control_ready = runner.claim_remote(
+                req.run_id, req.ticket, access.disconnect, direct=access.direct,
+            )
         except RuntimeError as exc:
             session.end()
             raise HTTPException(409, str(exc))

@@ -6,7 +6,8 @@ import {
 } from 'lucide-react'
 import { t } from '../../locale'
 import { api } from '../../api/client'
-import type { DataField, DataFieldType, DataPool, DataPoolItem, DataView } from '../../types'
+import type { DataField, DataFieldType, DataPool, DataPoolItem, DataView, PoolReviewDecision } from '../../types'
+import { hasLockedPoolRows, isPoolRowLocked, poolStates, reviewActions } from '../../utils/poolRows'
 import { Back, Empty, Operations, OpsDialog, Refresh, SearchBox, downloadText, useConfirmation } from '../Operations'
 import type { Props } from './ApprovalsPoolsView'
 import { ImportRecords } from './ImportRecords'
@@ -19,11 +20,10 @@ const modes = {
   random: t('随机抽取', 'Random'),
 }
 const descriptions = {
-  consume_once: t('按顺序取用，取出后标为已使用。', 'Take records in order and mark them consumed.'),
+  consume_once: t('按顺序取用，默认取出即标为已使用。可在循环步骤中开启可靠消费。', 'Rows are consumed on pickup by default. Enable reliable consumption in a loop to defer confirmation.'),
   cycle: t('按顺序取用，取到最后一条后从头开始。', 'Loop through available records in order.'),
   random: t('每次随机取一条，同一条数据可重复取用。', 'Pick a random available record with replacement.'),
 }
-const states = { available: t('可用', 'Available'), consumed: t('已使用', 'Consumed') }
 const createLabel = t('新建数据池', 'New pool')
 const importLabel = t('导入数据', 'Import data')
 export type Act = (fn: () => Promise<unknown>) => Promise<void>
@@ -133,10 +133,12 @@ export function Pools({ pools, onRefresh, onNotify }: Props) {
                   <small className="ml-auto">{p.available_count} / {p.total_count}</small>
                 </span>
                 <span className="meter"><i style={{ width: (100 * p.available_count) / (p.total_count || 1) + '%' }} /></span>
-                <small>
+                <small className="flex-wrap">
                   {modes[p.mode]}
                   {colCount > 0 && <span className="text-slate-400"> · {colCount}{t('列', ' cols')}</span>}
-                  {!p.available_count && <span className="text-amber-700 ml-auto">
+                  {!!p.review_count && <span className="badge warn ml-auto">{poolStates.review} {p.review_count}</span>}
+                  {!!p.claimed_count && <span className="badge info">{poolStates.claimed} {p.claimed_count}</span>}
+                  {!p.available_count && !hasLockedPoolRows(p) && <span className="text-amber-700 ml-auto">
                     {p.total_count ? t('已用完', 'Depleted') : t('暂无数据', 'Empty')}
                   </span>}
                 </small>
@@ -242,9 +244,13 @@ function PoolForm({ value, busy, save, close }: {
         <div className="field">{t('取用方式', 'Selection mode')}
           <div className="segments">
             {(Object.keys(modes) as Array<keyof typeof modes>).map(k => <button key={k} type="button"
+              disabled={!!value && hasLockedPoolRows(value)}
               aria-pressed={mode === k} onClick={() => setMode(k)}>{modes[k]}</button>)}
           </div>
           <p>{descriptions[mode]}</p>
+          {value && hasLockedPoolRows(value) && <p className="note warn">
+            {t('请等待运行结束并核对所有待核对记录，再更改取用方式。', 'Finish all runs and review outstanding rows before changing the selection mode.')}
+          </p>}
         </div>
       </div>
       <div className="ops-bottom tools justify-end">
@@ -281,7 +287,9 @@ function PoolDetail({ pool, allPools, revision, busy, act, edit, notify, back }:
   const [result, setResult] = useState('')
   const [menu, setMenu] = useState(false)
   const { ask, dialog } = useConfirmation()
-  const { id, updated_at, total_count, available_count, consumed_count } = pool
+  const { id, updated_at, total_count, available_count, consumed_count, claimed_count, review_count } = pool
+  const currentPool = data || pool
+  const locked = hasLockedPoolRows(currentPool)
   const views = data?.views || pool.views || []
   const activeView = views.find(v => v.id === viewId)
 
@@ -300,7 +308,7 @@ function PoolDetail({ pool, allPools, revision, busy, act, edit, notify, back }:
       }
     }, query ? 180 : 0)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [id, updated_at, total_count, available_count, revision, page, status, query, viewId])
+  }, [id, updated_at, total_count, available_count, claimed_count, review_count, revision, page, status, query, viewId])
 
   function changePage(next: number, value = query, state = status, nextView = viewId) {
     if (next === page && value === query && state === status && nextView === viewId) return
@@ -328,6 +336,22 @@ function PoolDetail({ pool, allPools, revision, busy, act, edit, notify, back }:
         inspect(undefined)
       }))
   }
+  function resolveReview(decision: PoolReviewDecision) {
+    const reviewId = record?.review_id
+    if (record?.status !== 'review' || !reviewId) return
+    const action = reviewActions[decision]
+    ask(action.label, `${pool.name} #${record.seq} · ${action.warning}`, () => act(async () => {
+      try {
+        await api.resolvePoolRow(id, record.id, reviewId, decision)
+        notify(action.success, 'success')
+      } catch (e) {
+        // Refresh even if someone else resolved this review or the reply was lost.
+        notify(String(e), 'error')
+      }
+      inspect(undefined)
+      select([])
+    }), decision === 'release')
+  }
   const actions = [
     {
       label: t('实际取用一条', 'Take one record'), icon: DatabaseZap, disabled: !available_count,
@@ -338,7 +362,7 @@ function PoolDetail({ pool, allPools, revision, busy, act, edit, notify, back }:
       },
     },
     {
-      label: t('重置', 'Reset'), icon: ListRestart, disabled: !total_count,
+      label: t('重置', 'Reset'), icon: ListRestart, disabled: !total_count || locked,
       warning: t('将所有记录恢复为可用，并重置游标？', 'Make all records available again and reset the cursor?'),
       run: () => api.resetPool(id, { summary: true }),
     },
@@ -348,7 +372,7 @@ function PoolDetail({ pool, allPools, revision, busy, act, edit, notify, back }:
       run: () => api.clearPoolConsumed(id),
     },
     {
-      label: t('删除数据池', 'Delete pool'), icon: Trash2, disabled: false, danger: true,
+      label: t('删除数据池', 'Delete pool'), icon: Trash2, disabled: locked, danger: true,
       warning: t('永久删除该数据池和全部记录？', 'Permanently delete this pool and all records?'),
       run: () => api.deletePool(id),
     },
@@ -356,7 +380,6 @@ function PoolDetail({ pool, allPools, revision, busy, act, edit, notify, back }:
   const copyLabel = t('复制', 'Copy')
   const clearLabel = t('清除筛选', 'Clear filters')
   const more = t('取用与维护', 'Use and maintain')
-  const currentPool = data || pool
 
   return <div className="ops-detail">
     <Back label={t('返回数据池', 'Back to pools')} onClick={back} />
@@ -419,8 +442,14 @@ function PoolDetail({ pool, allPools, revision, busy, act, edit, notify, back }:
       </div>
 
       <div className="bar">
-        <div className="segments">
-          {[['', t('全部', 'All'), total_count], ['available', states.available, available_count], ['consumed', states.consumed, consumed_count]].map(([key, label, n]) =>
+        <div className="segments flex-wrap">
+          {[
+            ['', t('全部', 'All'), currentPool.total_count],
+            ['available', poolStates.available, currentPool.available_count],
+            ['review', poolStates.review, currentPool.review_count ?? 0],
+            ['claimed', poolStates.claimed, currentPool.claimed_count ?? 0],
+            ['consumed', poolStates.consumed, currentPool.consumed_count],
+          ].filter(([key, , n]) => n || key === status || (key !== 'claimed' && key !== 'review')).map(([key, label, n]) =>
             <button key={key} aria-pressed={key === status} onClick={() => changePage(1, query, String(key), viewId)}>
               {label} <span>{n}</span>
             </button>)}
@@ -435,7 +464,7 @@ function PoolDetail({ pool, allPools, revision, busy, act, edit, notify, back }:
         <button onClick={() => downloadText(JSON.stringify(checked.map(i => i.value), null, 2), pool.name + '.json')}>
           <Download />{t('导出', 'Export')}
         </button>
-        <button className="danger" disabled={busy} onClick={() => remove(checked)}><Trash2 />{t('删除', 'Delete')}</button>
+        <button className="danger" disabled={busy || checked.some(isPoolRowLocked)} onClick={() => remove(checked)}><Trash2 />{t('删除', 'Delete')}</button>
       </div>
     </div>}
     <div className="scroll" key={page + status + query + viewId}>
@@ -495,6 +524,7 @@ function PoolDetail({ pool, allPools, revision, busy, act, edit, notify, back }:
         busy={busy}
         close={() => inspect(undefined)}
         copy={() => copy([record])}
+        resolveReview={resolveReview}
         save={value => act(async () => {
           await api.editPoolItem(id, record.id, record.raw_text, value)
           inspect(undefined)

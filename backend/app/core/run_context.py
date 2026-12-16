@@ -18,6 +18,14 @@ class TakeoverRecordError(Exception):
     """Raised cleanly when user chooses mid-run/mid-debug Takeover & Continue Recording."""
 
 
+class AgentStepError(RuntimeError):
+    """Keep the measured outcome available to the runner, including uncertain writes."""
+
+    def __init__(self, result: dict[str, Any]) -> None:
+        self.result = result
+        super().__init__(f"AI 自主代理未达成目标：{result.get('summary') or '超出尝试限制'}")
+
+
 class SkipRemainingError(Exception):
     """Raised cleanly when a step chooses skip_remaining (e.g., empty data pool or rejected approval)."""
 

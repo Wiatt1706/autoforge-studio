@@ -5,7 +5,7 @@ import math
 import queue
 import threading
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from pynput import keyboard, mouse
 
@@ -433,6 +433,8 @@ class ActionRecorder:
         self._text_gap_ms = 0
         self._lock = threading.RLock()
         self._recording = False
+        self.claim_desktop: Optional[Callable[[str], Callable[[], None]]] = None
+        self._release_desktop: Optional[Callable[[], None]] = None
         self._paused = False
         self._steps: list[dict[str, Any]] = []
         self._mouse_listener: Optional[mouse.Listener] = None
@@ -683,6 +685,8 @@ class ActionRecorder:
         ignore_studio: bool = True,
         target_workflow_id: Optional[str] = None,
         insert_after_step_id: Optional[str] = None,
+        *,
+        owner_run_id: str = "",
     ) -> dict[str, Any]:
         with self._lock:
             if self._recording:
@@ -725,10 +729,9 @@ class ActionRecorder:
             self._ignore_studio = bool(ignore_studio)
             self._target_workflow_id = target_workflow_id
             self._insert_after_step_id = insert_after_step_id
+            if self.claim_desktop:
+                self._release_desktop = self.claim_desktop(owner_run_id)
             self._recording = True
-
-            self._worker_thread = threading.Thread(target=self._process_loop, daemon=True, name="AutoForgeRecorderWorker")
-            self._worker_thread.start()
 
             try:
                 from app.core.hotkey_manager import hotkey_manager
@@ -741,6 +744,10 @@ class ActionRecorder:
                 self._key_listener = keyboard.Listener(on_press=self._hook_key_press, on_release=self._hook_key_release)
                 self._mouse_listener.start()
                 self._key_listener.start()
+                # No hook events are accepted yet. On hook failure stop() must
+                # not join a worker waiting for the lock held by start().
+                self._worker_thread = threading.Thread(target=self._process_loop, daemon=True, name="AutoForgeRecorderWorker")
+                self._worker_thread.start()
             except Exception:
                 # No event can enter the queue before both listeners have started.
                 self.stop(discard=True)
@@ -980,7 +987,12 @@ class ActionRecorder:
             hotkey_manager.reload()
         except Exception:
             pass
-        return self._finish(payload)
+        release, self._release_desktop = self._release_desktop, None
+        try:
+            return self._finish(payload)
+        finally:
+            if release:
+                release()
 
     def _enqueue(self, kind, *args):
         with self._gate:

@@ -174,7 +174,11 @@ def check():
     assert (DIST / "index.html").is_file(), "Build frontend before running this test"
     errors = []
     config = dict(emergency_stop_hotkey="F12", default_cdp_url="http://127.0.0.1:9222",
-                  ai_base_url="", ai_model="", ai_vision_model="", ai_api_key="")
+                  ai_base_url="", ai_model="", ai_vision_model="", ai_api_key="••••1234",
+                  device_id="pc_example", cloud_relay_url="wss://relay.invalid/ws/device",
+                  cloud_relay_secret="••••••••")
+    relay = dict(running=True, connected=False, official_available=True, device_id="pc_example",
+                 relay_url="wss://relay.invalid/ws/device", device_token_mismatch=True, error="设备令牌不匹配")
     run = dict(id="test", workflow_name="示例运行", status="completed", logs=[], variables={})
     workflows = []
     active_runs = []
@@ -227,6 +231,7 @@ def check():
                 "/api/workflows": workflows,
                 "/api/workflows/render-code": {"code": ""},
                 "/api/tools/mobile-info": network,
+                "/api/tools/relay/status": relay,
                 "/api/workflows/plan": {"reply": "Welcome to Runfold"},
                 "/api/workflows/architect": {"reply":"Welcome to Runfold","workflow":None,
                     "artifacts":{"created_tables":[],"created_workflows":[],"created_schedules":[],"planned_schedules":[]}},
@@ -297,6 +302,7 @@ def check():
         assert page.get_by_role("link",name="下载 Runfold 安卓版").get_attribute("href")=="https://runfold.top/#download"
         network.update(relay=dict(connected=False, running=True, error="暂时不可用"))
         page.locator(".rp-diagnostic").wait_for()
+        page.get_by_text("云中继未连接", exact=True).wait_for()
         preview("desktop-limited")
         network.update(relay=dict(connected=True, running=True), access_mode="relay",
                        mobile_url="https://relay.invalid/mobile?pin=123456#desktop=sample")
@@ -338,9 +344,21 @@ def check():
         click("继续编辑")
         click("常规与执行")
         assert hotkey.input_value() == "F11"
+        click("远程与通知")
+        page.get_by_text("设备令牌不匹配", exact=True).wait_for()
+        click("按新设备注册")
+        page.get_by_text("保存后将按新设备注册", exact=True).wait_for()
+        click("保留原设备码")
+        click("清空中继配置")
+        assert page.get_by_label("中继地址", exact=True).input_value() == ""
+        assert page.get_by_label("中继密钥", exact=True).input_value() == ""
+        click("AI 模型")
+        page.get_by_placeholder("sk-...").fill("")
         click("保存更改")
         click("关闭设置")
         assert config["emergency_stop_hotkey"] == "F11"
+        assert config["device_id"] == "pc_example"
+        assert config["cloud_relay_url"] == config["cloud_relay_secret"] == config["ai_api_key"] == ""
 
         page.set_viewport_size({"width": 830, "height": 640})
         click("展开导航")
@@ -362,6 +380,11 @@ def check():
         for section in ("general", "ai", "network", "vault", "updates"):
             picker.select_option(section)
             assert page.locator(".settings-pane").evaluate("el => el.scrollWidth <= el.clientWidth + 1"), section
+            if section == "network":
+                assert page.get_by_label("中继地址", exact=True).input_value() == ""
+                assert page.get_by_label("中继密钥", exact=True).input_value() == ""
+            if section == "ai":
+                assert page.get_by_placeholder("sk-...").input_value() == ""
         page.keyboard.press("Escape")
         page.get_by_role("dialog").wait_for(state="hidden")
         page.set_viewport_size({"width": 1280, "height": 800})
@@ -548,12 +571,13 @@ def check():
         click("Home")
         page.get_by_text("Welcome to Runfold").wait_for()
         click("Pair phone")
-        page.get_by_text("Pair your phone").wait_for()
+        page.get_by_role("dialog", name="Connect mobile").wait_for()
         click("Network details")
-        click("Connect workspace only")
-        assert "tunnel.invalid" in page.locator("input[readonly]").last.input_value()
-        click("Wi-Fi")
-        assert "pc.invalid" in page.locator("input[readonly]").last.input_value()
+        click("Cloud relay")
+        link = page.get_by_label("Connection URL", exact=True)
+        assert urlsplit(link.input_value()).hostname == "relay.invalid"
+        click("Same Wi-Fi")
+        assert urlsplit(link.input_value()).hostname == "pc.invalid"
         assert not errors, errors
         browser.close()
 

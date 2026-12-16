@@ -12,6 +12,7 @@ from app.core.ai_architect import generate_tables_with_ai
 from app.core.ai_bridge import MissingModelConfig
 from app.core.runner import broadcaster
 from app.database import db
+from app.storage.pool_claims import ClaimConflict
 from app.models import (
     DataFieldCreate,
     DataFieldUpdate,
@@ -99,7 +100,7 @@ def list_pools():
 
 @router.get("/{pool_id}")
 def get_pool(pool_id: str, page: int | None = None, query: str = "",
-             status: Literal["", "available", "consumed"] = "", view_id: str = ""):
+             status: Literal["", "available", "consumed", "claimed", "review"] = "", view_id: str = ""):
     p = db.get_pool(pool_id, page=page, query=query, status=status, view_id=view_id)
     if not p:
         raise HTTPException(status_code=404, detail="配置数据池不存在")
@@ -114,13 +115,18 @@ def create_pool(data: DataPoolCreate):
         pool = db.create_pool(data)
         broadcaster.emit("pool_updated", {"pool_id": pool["id"], "name": pool["name"]})
         return pool
+    except ClaimConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"创建失败（可能名称已存在）: {e}")
 
 
 @router.put("/{pool_id}")
 def update_pool(pool_id: str, data: DataPoolUpdate, summary: bool = False):
-    pool = db.update_pool(pool_id, data, summary=summary)
+    try:
+        pool = db.update_pool(pool_id, data, summary=summary)
+    except ClaimConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
     if not pool:
         raise HTTPException(status_code=404, detail="配置数据池不存在")
     broadcaster.emit("pool_updated", {"pool_id": pool["id"], "name": pool["name"]})
@@ -129,7 +135,11 @@ def update_pool(pool_id: str, data: DataPoolUpdate, summary: bool = False):
 
 @router.delete("/{pool_id}")
 def delete_pool(pool_id: str):
-    if not db.delete_pool(pool_id):
+    try:
+        deleted = db.delete_pool(pool_id)
+    except ClaimConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if not deleted:
         raise HTTPException(status_code=404, detail="配置数据池不存在")
     broadcaster.emit("pool_updated", {"pool_id": pool_id})
     return {"ok": True}
@@ -144,6 +154,8 @@ def push_items(pool_id: str, req: DataPoolPushRequest, summary: bool = False):
         res = db.push_pool_items(pool_id, items, summary=summary)
         broadcaster.emit("pool_updated", {"pool_id": res["pool"]["id"], "name": res["pool"]["name"]})
         return res
+    except ClaimConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
     except KeyError as e:
         raise HTTPException(status_code=404, detail=str(e))
 
@@ -160,7 +172,10 @@ def pop_item(pool_id: str):
 
 @router.post("/{pool_id}/reset")
 def reset_pool(pool_id: str, summary: bool = False):
-    pool = db.reset_pool_items(pool_id, summary=summary)
+    try:
+        pool = db.reset_pool_items(pool_id, summary=summary)
+    except ClaimConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
     broadcaster.emit("pool_updated", {"pool_id": pool_id})
     return pool
 
@@ -178,6 +193,8 @@ def edit_item(pool_id: str, item_id: str, previous: str = Body(), value: Any = B
         raise HTTPException(422, "记录不能为空")
     try:
         changed = db.edit_pool_item(pool_id, item_id, previous, value)
+    except ClaimConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(422, "数据格式无效") from exc
     if not changed:
@@ -198,7 +215,11 @@ def delete_items(pool_id: str, item_ids: list[str] = Body(embed=True, min_length
 
 @router.delete("/items/{item_id}")
 def delete_item(item_id: str):
-    if not db.delete_pool_item(item_id):
+    try:
+        deleted = db.delete_pool_item(item_id)
+    except ClaimConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if not deleted:
         raise HTTPException(status_code=404, detail="条目不存在")
     broadcaster.emit("pool_updated", {})
     return {"ok": True}
@@ -290,16 +311,33 @@ def create_row(pool_id: str, data: DataRowCreate):
         row = db.create_pool_row(pool_id, data.cells, status=data.status)
         broadcaster.emit("pool_updated", {"pool_id": pool_id})
         return row
+    except ClaimConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+@router.post("/{pool_id}/rows/{item_id}/resolve")
+def resolve_row(pool_id: str, item_id: str, review_id: str = Body(min_length=1, max_length=128),
+                decision: Literal["complete", "release"] = Body()):
+    try:
+        db.resolve_pool_claim(pool_id, item_id, review_id, decision)
+    except KeyError as exc:
+        raise HTTPException(404, "记录不存在") from exc
+    except ClaimConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    broadcaster.emit("pool_updated", {"pool_id": pool_id})
+    return {"ok": True}
+
+
 @router.patch("/{pool_id}/rows/{item_id}")
 def patch_row(pool_id: str, item_id: str, data: DataRowPatch):
     try:
         row = db.patch_pool_row(pool_id, item_id, cells=data.cells, status=data.status, last_error=data.last_error)
+    except ClaimConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:

@@ -9,18 +9,20 @@ export type DevicePage = {
   tab: DeviceTab
   focus?: string
   workflowId?: string
+  workflowVersionId?: string
   poolId?: string
   poolPage?: number
 }
 type View = DeviceTab | 'summary'
 type Query = { view: View; poolId?: string; poolPage?: number; suspended?: boolean }
 export type DeviceAlert = (host: SavedPCHost, type: string, data: { title?: string; prompt?: string; message?: string }) => void
-export type Task = Pick<Schedule, 'id' | 'name' | 'workflow_id' | 'workflow_name' | 'trigger_type'
+export type Task = Pick<Schedule, 'id' | 'name' | 'workflow_id' | 'workflow_name' | 'trigger_type' | 'version_id' | 'version_number'
   | 'cron_expr' | 'interval_seconds' | 'run_at' | 'enabled' | 'next_run_at' | 'last_run_at'>
 export type Launcher = Pick<Workflow,'id'|'name'|'description'> & {step_count:number}
 export type PoolPreview = Omit<DataPool,'items'> & {
   page?:number; pages?:number
-  items?:Pick<NonNullable<DataPool['items']>[number],'id'|'seq'|'raw_text'|'status'|'summary_fields'>[]
+  items?:Pick<NonNullable<DataPool['items']>[number],'id'|'seq'|'raw_text'|'status'|'summary_fields'
+    |'claim_run_id'|'claim_step_id'|'review_id'|'last_error'>[]
 }
 
 export type Notice = Pick<ApprovalItem, 'id' | 'title' | 'status' | 'workflow_name' | 'created_at'>
@@ -29,7 +31,7 @@ type Snapshot = {
   approvals?: ApprovalItem[]
   workflows?: Launcher[]
   schedules?: Task[]
-  recent_runs?: Pick<RunRecord, 'id' | 'workflow_name' | 'status' | 'started_at' | 'duration_ms'>[]
+  recent_runs?: Pick<RunRecord, 'id' | 'workflow_name' | 'status' | 'started_at' | 'duration_ms' | 'version_number'>[]
   pools?: DataPool[]
   pool?: PoolPreview | null
 }

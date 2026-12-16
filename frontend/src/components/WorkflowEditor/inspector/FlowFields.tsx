@@ -1,6 +1,7 @@
 import { t as tr } from '../../../locale'
 import { useState } from 'react'
 import { Zap, Clock } from 'lucide-react'
+import { SimpleSelect } from '../../ui/select'
 import { Switch } from '../../ui/switch'
 import { cn } from '../../../lib/utils'
 import type { StepFields } from './useStepFields'
@@ -136,33 +137,55 @@ export function FlowFields({
 
       {step.type === 'loop' && (
         <div className="space-y-3">
-          {form.select('loop_mode', '循环方式', 'times', [
-            { value: 'data_pool', label: '遍历动态数据池（批量搜索/填表推荐）' },
-            { value: 'text_lines', label: '遍历多行文本清单（每行一条关键词）' },
-            { value: 'for_each', label: '遍历流程列表变量 (for_each)' },
-            { value: 'times', label: '固定重复次数' },
-            { value: 'while', label: '满足条件持续循环 (While)' },
-          ])}
+          <div>
+            <label className="af-label">循环方式</label>
+            <SimpleSelect className="text-xs" value={p.loop_mode || 'times'}
+              onValueChange={loop_mode => updateParams({ loop_mode, reliable_consume: false })}
+              options={[
+                { value: 'data_pool', label: '遍历动态数据池（批量搜索/填表推荐）' },
+                { value: 'text_lines', label: '遍历多行文本清单（每行一条关键词）' },
+                { value: 'for_each', label: '遍历流程列表变量 (for_each)' },
+                { value: 'times', label: '固定重复次数' },
+                { value: 'while', label: '满足条件持续循环 (While)' },
+              ]} />
+          </div>
 
           {p.loop_mode === 'data_pool' ? (() => {
             const chosenPool = pools.find(pl => pl.name === p.pool_name || pl.id === p.pool_name)
             const poolViews = chosenPool?.views || []
             return (
               <div className="space-y-2.5 p-3 rounded-xl bg-[#fafafa] border border-[#eceef2]">
-                {form.select('pool_name', '选择动态数据池', '', [
-                  { value: '', label: '-- 请选择数据池 --' },
-                  ...pools.map((pl) => ({
-                    value: pl.name,
-                    label: `${pl.name} (余 ${pl.available_count} 条)`,
-                  })),
-                ])}
+                <div>
+                  <label className="af-label">选择动态数据池</label>
+                  <SimpleSelect className="text-xs" value={chosenPool?.name || p.pool_name || ''}
+                    onValueChange={pool_name => updateParams({ pool_name, view_id: '', reliable_consume: false })}
+                    options={[
+                      { value: '', label: '-- 请选择数据池 --' },
+                      ...pools.map(pl => ({ value: pl.name, label: `${pl.name} (余 ${pl.available_count} 条)` })),
+                    ]} />
+                </div>
+                {(chosenPool?.mode === 'consume_once' || p.reliable_consume === true) && (
+                  <div className="space-y-1 rounded-lg border border-[#eceef2] bg-white p-2.5">
+                    <label className="flex items-center justify-between gap-2 text-xs font-medium">
+                      {tr('可靠消费', 'Reliable consumption')}
+                      <Switch checked={p.reliable_consume === true} onCheckedChange={v => updateParam('reliable_consume', v)} />
+                    </label>
+                    <p className="text-[11px] leading-relaxed text-slate-600">
+                      {tr('每轮正常完成才标为已使用。处理期间暂停步骤自动重试。失败或中断后，请在数据池核实结果，再选择「确认已完成」或「重新开放」。',
+                        'Rows are consumed after completion. Automatic step retries are paused while processing a row. If interrupted, check the result in Data pools before confirming or reopening it.')}
+                    </p>
+                    {chosenPool && chosenPool.mode !== 'consume_once' && <p role="alert" className="text-xs text-amber-700">
+                      {tr('请选择一次性使用的数据池，或关闭可靠消费。', 'Choose a single-use pool or turn off reliable consumption.')}
+                    </p>}
+                  </div>
+                )}
                 {poolViews.length > 0 && form.select('view_id', '限定视图（仅遍历满足条件的行）', '', [
                   { value: '', label: '全部可用记录' },
                   ...poolViews.map(v => ({ value: v.id, label: `视图 · ${v.name}` })),
                 ])}
                 <div className="grid grid-cols-2 gap-2">
                   {form.text('item_var', '当前行变量名', 'row')}
-                  {form.number('max_items', '最大循环次数 (0=不限)', 50, { min: 0, max: 500 })}
+                  {form.number('max_items', tr('最大循环次数（0 表示 500）', 'Maximum iterations (0 means 500)'), 50, { min: 0, max: 500 })}
                 </div>
                 <div className="text-[11px] text-[#52525b] bg-white p-2 rounded-lg border border-[#eceef2]">
                   本轮数据 <code className="text-blue-700">{'{{' + (p.item_var || 'row') + '}}'}</code>

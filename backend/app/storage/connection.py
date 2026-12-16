@@ -13,6 +13,9 @@ from cryptography.fernet import Fernet
 
 from app.core.data_tables import ensure_table_schema
 from app.models import WorkflowCreate, WorkflowSettings, WorkflowStep, new_id
+from app.storage.pool_claims import init_claim_schema
+from app.storage.schedule_schema import init_schedule_schema
+from app.storage.workflow_versions import init_workflow_version_schema
 
 NETWORK_SECRETS = ("cloudflare_tunnel_token", "cloud_relay_secret")
 _ORIGINAL_SQLITE_CONNECT = sqlite3.connect
@@ -221,8 +224,9 @@ class StorageBackend:
                     FOREIGN KEY (run_id) REFERENCES runs(id) ON DELETE CASCADE
                 );
 
-                CREATE INDEX IF NOT EXISTS idx_step_metrics_wf
-                    ON step_metrics(workflow_id, created_at);
+                -- SQLite implicitly orders equal workflow keys by the integer rowid (step id).
+                CREATE INDEX IF NOT EXISTS idx_step_metrics_recent ON step_metrics(workflow_id);
+                DROP INDEX IF EXISTS idx_step_metrics_wf;
                 CREATE INDEX IF NOT EXISTS idx_step_metrics_run
                     ON step_metrics(run_id);
 
@@ -312,6 +316,8 @@ class StorageBackend:
 
                 CREATE INDEX IF NOT EXISTS idx_pool_items_status_seq
                     ON data_pool_items(pool_id, status, seq);
+                CREATE INDEX IF NOT EXISTS idx_pool_items_seq
+                    ON data_pool_items(pool_id, seq);
 
                 CREATE TABLE IF NOT EXISTS param_presets (
                     id TEXT PRIMARY KEY,
@@ -335,6 +341,19 @@ class StorageBackend:
             self._seed_defaults_if_empty(conn)
             self._seed_default_pool_if_empty(conn)
             ensure_table_schema(conn, ensure_columns, utc_now_iso())
+            init_claim_schema(conn)
+            # Legacy rows have no reliable evidence of dispatch or remote participation.
+            ensure_columns(conn, "runs", {
+                "version_id": "TEXT NOT NULL DEFAULT ''", "version_number": "INTEGER",
+                "dispatched": "INTEGER", "takeover_count": "INTEGER", "run_ai_tokens": "INTEGER",
+            })
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_runs_version_finished
+                ON runs(workflow_id, version_id, started_at)
+                WHERE status IN ('completed', 'failed', 'stopped')
+            """)
+            init_workflow_version_schema(conn)
+            init_schedule_schema(conn)
             row = conn.execute("SELECT value_text FROM global_config WHERE key = 'settings'").fetchone()
             if row:
                 data = json.loads(row["value_text"])

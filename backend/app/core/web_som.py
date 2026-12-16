@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import base64
+import hashlib
+import json
 from typing import Any
 
 _EXTRACT_SOM_JS = r"""
-(maxCount) => {
+([maxCount, annotate]) => {
   const prevOverlay = document.getElementById('__af_som_overlay__');
   if (prevOverlay) prevOverlay.remove();
   document.querySelectorAll('[data-af-som]').forEach((el) => el.removeAttribute('data-af-som'));
@@ -48,7 +50,7 @@ _EXTRACT_SOM_JS = r"""
     if (!isVisible(el)) continue;
     seen.add(el);
     candidates.push(el);
-    if (candidates.length >= (maxCount || 60)) break;
+    if (candidates.length > maxCount) break;
   }
 
   const overlay = document.createElement('div');
@@ -56,35 +58,37 @@ _EXTRACT_SOM_JS = r"""
   overlay.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
 
   const items = [];
-  candidates.forEach((el, i) => {
+  candidates.slice(0, maxCount).forEach((el, i) => {
     const id = i + 1;
     el.setAttribute('data-af-som', String(id));
     const r = el.getBoundingClientRect();
 
-    const badge = document.createElement('div');
-    badge.textContent = String(id);
-    const top = Math.max(0, Math.min(vh - 18, r.top));
-    const left = Math.max(0, Math.min(vw - 24, r.left));
-    badge.style.cssText = [
-      'position:fixed',
-      `top:${top}px`,
-      `left:${left}px`,
-      'background:#dc2626',
-      'color:#ffffff',
-      'font:bold 11px/14px monospace',
-      'padding:1px 4px',
-      'border-radius:4px',
-      'border:1px solid #ffffff',
-      'box-shadow:0 1px 2px rgba(0,0,0,0.45)',
-    ].join(';');
-    overlay.appendChild(badge);
+    if (annotate) {
+      const badge = document.createElement('div');
+      badge.textContent = String(id);
+      const top = Math.max(0, Math.min(vh - 18, r.top));
+      const left = Math.max(0, Math.min(vw - 24, r.left));
+      badge.style.cssText = [
+        'position:fixed',
+        `top:${top}px`,
+        `left:${left}px`,
+        'background:#dc2626',
+        'color:#ffffff',
+        'font:bold 11px/14px monospace',
+        'padding:1px 4px',
+        'border-radius:4px',
+        'border:1px solid #ffffff',
+        'box-shadow:0 1px 2px rgba(0,0,0,0.45)',
+      ].join(';');
+      overlay.appendChild(badge);
+    }
 
     const tag = (el.tagName || '').toLowerCase();
     const role = el.getAttribute('role') || '';
     const aria = el.getAttribute('aria-label') || '';
     const placeholder = el.getAttribute('placeholder') || '';
-    const txt = (el.innerText || el.value || '').replace(/\s+/g, ' ').trim().slice(0, 60);
     const editable = tag === 'input' || tag === 'textarea' || el.isContentEditable;
+    const txt = editable ? '' : (el.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 60);
     const escAttr = (v) => String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
     let selectorHint = '';
     const elId = el.getAttribute('id') || '';
@@ -106,8 +110,15 @@ _EXTRACT_SOM_JS = r"""
     items.push({
       id,
       tag,
+      disabled: el.matches(':disabled,[aria-disabled="true"]') || undefined,
+      focused: el === document.activeElement || undefined,
+      checked: el.getAttribute('aria-checked') ?? (el.checked ? 'true' : undefined),
+      selected: el.getAttribute('aria-selected') ?? undefined,
+      pressed: el.getAttribute('aria-pressed') ?? undefined,
+      expanded: el.getAttribute('aria-expanded') ?? undefined,
+      dialog: !!el.closest('dialog,[role="dialog"],[role="alertdialog"]') || undefined,
       role: role || undefined,
-      type: el.getAttribute('type') || undefined,
+      type: el.getAttribute('type')?.toLowerCase() || undefined,
       text: txt || aria || undefined,
       placeholder: placeholder || undefined,
       editable: editable || undefined,
@@ -117,7 +128,7 @@ _EXTRACT_SOM_JS = r"""
     });
   });
 
-  if (document.body) {
+  if (annotate && document.body) {
     document.body.appendChild(overlay);
   }
 
@@ -127,6 +138,7 @@ _EXTRACT_SOM_JS = r"""
     viewport: { width: vw, height: vh },
     scrollY: Math.round(window.scrollY || 0),
     elements: items,
+    truncated: candidates.length > maxCount,
   };
 }
 """
@@ -141,26 +153,27 @@ _CLEAR_SOM_OVERLAY_JS = r"""
 
 def observe_web_som(page: Any, *, max_elements: int = 60, include_screenshot: bool = True) -> dict[str, Any]:
     """Annotate visible interactive elements with `[data-af-som="N"]` and capture a clean viewport snapshot."""
-    meta = page.evaluate(_EXTRACT_SOM_JS, max_elements)
+    meta = page.evaluate(_EXTRACT_SOM_JS, [max_elements, include_screenshot])
     data_url = ""
-    try:
-        if include_screenshot:
+    if include_screenshot:
+        try:
             raw = page.screenshot(type="jpeg", quality=75)
             data_url = "data:image/jpeg;base64," + base64.b64encode(raw).decode("ascii")
-    finally:
-        try:
-            page.evaluate(_CLEAR_SOM_OVERLAY_JS)
-        except Exception:
-            pass
+        finally:
+            try:
+                page.evaluate(_CLEAR_SOM_OVERLAY_JS)
+            except Exception:
+                pass
 
     elements = meta.get("elements") or []
-    signature = f"{meta.get('url', '')}|{meta.get('title', '')}|{meta.get('scrollY', 0)}|{len(elements)}"
+    signature = hashlib.blake2s(json.dumps(meta, sort_keys=True, ensure_ascii=False).encode(), digest_size=16).hexdigest()
     return {
         "url": meta.get("url", ""),
         "title": meta.get("title", ""),
         "viewport": meta.get("viewport") or {},
         "scrollY": meta.get("scrollY", 0),
         "elements": elements,
+        "truncated": bool(meta.get("truncated")),
         "signature": signature,
         "data_url": data_url,
     }

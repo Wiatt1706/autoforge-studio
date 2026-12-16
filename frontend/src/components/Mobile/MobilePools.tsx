@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { ChevronRight, Database, Plus, RotateCcw } from 'lucide-react'
 import { api } from '../../api/client'
 import { t } from '../../locale'
+import { hasLockedPoolRows, poolStates, reviewActions } from '../../utils/poolRows'
 import { PageSkeleton } from './MobileShell'
 import type { DevicePage, DeviceState } from './useMobileSync'
 import type { DeviceActions } from './useDeviceActions'
@@ -33,6 +34,7 @@ export function MobilePools({page, device, navigate, actions}: Props) {
             {' · '}{t('可用 ', 'Available ')}{item.available_count} / {item.total_count}</small>
           <progress value={item.available_count} max={item.total_count || 1}/>
         </span>
+        {!!item.review_count && <span className="mc-label is-amber">{poolStates.review} {item.review_count}</span>}
         <ChevronRight className="mc-next"/>
       </button>)}
       {!pools?.length && <div className="mc-empty"><Database/>
@@ -50,7 +52,7 @@ export function MobilePools({page, device, navigate, actions}: Props) {
   return <section>
     <div className="mc-heading mc-detail">
       <h2>{pool.name}</h2>
-      <button className="mc-link" disabled={!enabled || busy || !pool.consumed_count} onClick={() => {
+      <button className="mc-link" disabled={!enabled || busy || !pool.consumed_count || hasLockedPoolRows(pool)} onClick={() => {
         if (!window.confirm(t('将已用条目全部恢复为可用？','Restore all used items?'))) return
         void submit('pool',async signal => {
           await api.resetPool(pool.id, {summary:true, signal})
@@ -103,7 +105,9 @@ export function MobilePools({page, device, navigate, actions}: Props) {
       )}
     </div>
     <div className="mc-heading">
-      <span>{t('可用 ', 'Available ')}{pool.available_count} / {pool.total_count}</span>
+      <span>{t('可用 ', 'Available ')}{pool.available_count} / {pool.total_count}
+        {!!pool.review_count && <span className="mc-label is-amber ml-1">{poolStates.review} {pool.review_count}</span>}
+      </span>
       {pages > 1 && <div className="flex items-center gap-2">
         <button className="mc-link" disabled={!enabled || current <= 1} onClick={() => change(current-1)}>{t('上一页','Previous')}</button>
         <span>{current} / {pages}</span>
@@ -111,7 +115,37 @@ export function MobilePools({page, device, navigate, actions}: Props) {
       </div>}
     </div>
     <div className="mc-card mc-list">
-      {pool.items?.map(item => <div className="mc-row mc-item" key={item.id}>
+      {pool.items?.map(item => item.status === 'review' ? (
+        <div className="mc-item px-3 space-y-1.5" key={item.review_id || item.id}>
+          <span className="mc-label is-amber">{poolStates.review} #{item.seq}</span>
+          {item.summary_fields?.length ? (
+            <div className="break-all select-text">
+              {item.summary_fields.map(field => <div key={field.key}>{field.name} · {field.text || '—'}</div>)}
+            </div>
+          ) : <code className="block break-all select-text whitespace-pre-wrap">{item.raw_text}</code>}
+          <div className="text-slate-500 break-all">
+            {item.claim_run_id && <div>{t('运行 ID', 'Run ID')} · {item.claim_run_id}</div>}
+            {item.claim_step_id && <div>{t('步骤 ID', 'Step ID')} · {item.claim_step_id}</div>}
+            {item.last_error && <div>{item.last_error}</div>}
+          </div>
+          <div>{t('本轮未确认完成，请先检查实际操作结果。', 'Completion was not confirmed. Check the actual result first.')}</div>
+          <div className="flex flex-wrap items-center gap-x-4 justify-end">
+            {(['release', 'complete'] as const).map(decision => {
+              const action = reviewActions[decision]
+              return <button type="button" key={decision} disabled={!enabled || busy || !item.review_id}
+                className={decision === 'complete' ? 'af-btn-primary min-h-11' : 'mc-link'}
+                onClick={() => {
+                  const reviewId = item.review_id
+                  if (!reviewId || !window.confirm(`${action.label} · ${pool.name} #${item.seq}\n${action.warning}`)) return
+                  void submit('pool', async signal => {
+                    await api.resolvePoolRow(pool.id, item.id, reviewId, decision, signal)
+                    toast(action.success)
+                  })
+                }}>{action.label}</button>
+            })}
+          </div>
+        </div>
+      ) : <div className="mc-row mc-item" key={item.id}>
         {item.summary_fields?.length ? (
           <div className="min-w-0 flex-1 space-y-1">
             <strong className="block text-sm truncate">{item.summary_fields[0].text || `#${item.seq}`}</strong>
@@ -124,13 +158,13 @@ export function MobilePools({page, device, navigate, actions}: Props) {
         ) : (
           <code className="min-w-0 flex-1 select-text">{item.raw_text}</code>
         )}
-        <button type="button" disabled={!enabled || busy}
+        {item.status === 'claimed' ? <span className="mc-label">{poolStates.claimed}</span> : <button type="button" disabled={!enabled || busy}
           onClick={() => submit('pool', async () => {
             await api.patchPoolRow(pool.id, item.id, { status: item.status === 'available' ? 'consumed' : 'available' })
           })}
           className={'mc-label' + (item.status === 'available' ? ' is-green' : '')}>
           {item.status === 'available' ? t('待用','Ready') : t('已用','Used')}
-        </button>
+        </button>}
       </div>)}
       {!pool.items?.length && <div className="mc-empty">{t('暂无条目','No items')}</div>}
     </div>

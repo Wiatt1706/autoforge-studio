@@ -20,17 +20,11 @@ def _flatten_steps(steps: list[WorkflowStep]) -> list[WorkflowStep]:
     return flat
 
 
-def build_quantitative_diagnosis(workflow_id: str, steps: list[WorkflowStep]) -> dict[str, Any]:
-    """Compute a deterministic bottleneck & fragility report from `step_metrics`, `SkillCache`, and steps."""
-    metrics_summary = db.get_workflow_metrics_summary(workflow_id, limit_rows=500)
+def build_quantitative_diagnosis(workflow_id: str, steps: list[WorkflowStep], *,
+                                 version_id: str | None = None) -> dict[str, Any]:
+    """Diagnose the current workflow from its own step samples and static structure."""
+    metrics_summary = db.get_workflow_metrics_summary(workflow_id, limit_rows=500, version_id=version_id)
     by_step_id = {s["step_id"]: s for s in (metrics_summary.get("steps") or [])}
-    skills = db.list_skill_cache(limit=120)
-    stale_skills = sum(
-        1
-        for sk in skills
-        if int(sk.get("fail_count") or 0) >= 2
-        and int(sk.get("fail_count") or 0) >= int(sk.get("hit_count") or 0)
-    )
 
     bottlenecks: list[dict[str, Any]] = []
     penalty = 0
@@ -38,7 +32,7 @@ def build_quantitative_diagnosis(workflow_id: str, steps: list[WorkflowStep]) ->
     for st in _flatten_steps(steps):
         m = by_step_id.get(st.id)
         if m:
-            sr = float(m.get("success_rate") or 100.0)
+            sr = float(m["success_rate"])
             p95 = int(m.get("p95_ms") or 0)
             retries = int(m.get("retries") or 0)
             tokens = int(m.get("ai_tokens") or 0)
@@ -113,29 +107,29 @@ def build_quantitative_diagnosis(workflow_id: str, steps: list[WorkflowStep]) ->
                 "suggestion": "建议转为相对窗口定位、UIA 控件点击或视觉文字定位。",
             })
 
-    if stale_skills > 0:
-        penalty += min(10, stale_skills * 3)
-
-    overall_sr = float(metrics_summary.get("overall_success_rate") or 100.0)
+    overall_sr = float(metrics_summary["overall_success_rate"])
     sample_count = int(metrics_summary.get("sample_count") or 0)
     if sample_count > 0 and overall_sr < 95.0:
         penalty += int(round((95.0 - overall_sr) * 0.6))
 
     health_score = max(10, min(100, 100 - penalty))
-    if not bottlenecks:
-        summary = (
-            f"当前健康度 {health_score}/100"
-            + (f"（基于 {sample_count} 次执行样本，整体成功率 {overall_sr:.1f}%），暂未发现明显瓶颈。" if sample_count else "，步骤结构紧凑。")
-        )
-    else:
-        summary = f"当前健康度 {health_score}/100，检测到 {len(bottlenecks)} 项可量化优化点。"
+    evidence = (
+        f"最近 {sample_count} 次步骤执行的成功率为 {overall_sr:.1f}%"
+        if sample_count else "暂无运行样本，仅评估步骤结构"
+    )
+    findings = f"发现 {len(bottlenecks)} 项可优化点" if bottlenecks else "暂未发现明显瓶颈"
+    summary = f"当前健康度 {health_score}/100。{evidence}，{findings}。"
+    if version_id is not None:
+        summary += ("仅统计与当前内容匹配的发布版本。" if version_id else "仅统计草稿运行，可能包含较早的草稿。")
 
     return {
         "workflow_id": workflow_id,
         "health_score": health_score,
         "summary": summary,
         "bottlenecks": bottlenecks[:12],
-        "stale_skills": stale_skills,
+        # Keep the legacy numeric field. Shared cache entries have no workflow attribution.
+        "stale_skills": 0,
+        "stale_skills_available": False,
         "metrics": metrics_summary,
     }
 

@@ -5,6 +5,7 @@ import random
 import stat
 from contextlib import contextmanager
 from copy import deepcopy
+from dataclasses import dataclass
 import os
 import subprocess
 import time
@@ -173,6 +174,9 @@ class _OCRFacade:
 
 
 class _HTTPFacade:
+    def __init__(self, ctx: "ExecutionContext") -> None:
+        self._ctx = ctx
+
     def request(
         self,
         method: str,
@@ -188,6 +192,8 @@ class _HTTPFacade:
                 body: Any = resp.json()
             except Exception:
                 body = resp.text
+            if not resp.is_success:
+                self._ctx.pool.require_review()
             return {"status": resp.status_code, "ok": resp.is_success, "data": body, "headers": dict(resp.headers)}
 
     def get(self, url: str, **kwargs: Any) -> dict[str, Any]:
@@ -195,6 +201,13 @@ class _HTTPFacade:
 
     def post(self, url: str, json_body: Any = None, **kwargs: Any) -> dict[str, Any]:
         return self.request("POST", url, json_body=json_body, **kwargs)
+
+
+@dataclass(eq=False, repr=False)
+class _RowClaim:
+    row_id: str
+    token: str
+    review: bool = False
 
 
 class _PoolFacade:
@@ -205,6 +218,68 @@ class _PoolFacade:
 
         # Each entry is scoped to one iteration, never to the process or the whole run.
         self._rows: list[dict[str, dict]] = []
+        self._closed = False
+        self._claims: list[_RowClaim] = []
+        self.claim_count = 0
+        self.review_count = 0
+
+    @property
+    def has_claim(self) -> bool:
+        return bool(self._claims)
+
+    def require_review(self) -> None:
+        # An ignored failure inside a nested loop also affects the outer row.
+        for claim in self._claims:
+            claim.review = True
+
+    @contextmanager
+    def acquire(self, name: str, *, reliable: bool, view_id: str, step_id: str = "",
+                check_stop: Optional[Callable[[], None]] = None):
+        """Share the dispatch boundary between visual loops and Python generators."""
+        if self._closed:
+            raise RuntimeError("运行已结束，不能继续领取数据")
+        if not isinstance(reliable, bool):
+            raise ValueError("reliable_consume 只能为布尔值")
+        if not reliable:
+            yield db.pop_pool_item(name, run_id=self._run_id, view_id=view_id)
+            return
+        item = db.claim_pool_item(name, self._run_id, view_id=view_id, step_id=step_id)
+        if item is None:
+            yield None
+            return
+        # The capability must never enter row snapshots, step results or variables.
+        claim = _RowClaim(item["id"], item.pop("claim_token"))
+        self._claims.append(claim)
+        self.claim_count += 1
+        outcome = "available"
+        try:
+            if check_stop:
+                check_stop()
+            db.start_pool_claim(claim.token)
+            outcome = "review"
+            yield item
+            if check_stop:
+                check_stop()
+            if not claim.review:
+                outcome = "consumed"
+        finally:
+            # A script can hold a suspended iterator past the end of its run.
+            if claim in self._claims:
+                db.finish_pool_claim(claim.token, outcome)
+                self._claims.remove(claim)
+                if outcome == "review":
+                    self.review_count += 1
+                    self.require_review()
+
+    def close_claims(self) -> None:
+        self._closed = True
+        # Suspended generators may still own their stack frames and pop them on close.
+        for rows in self._rows:
+            rows.clear()
+        if self._claims:
+            recovered = db.recover_pool_claims(run_id=self._run_id)
+            self.review_count += recovered["review"]
+            self._claims.clear()
 
     def _remember(self, name: str, item: dict) -> None:
         if self._rows:
@@ -241,6 +316,8 @@ class _PoolFacade:
         view_id: str = "",
         row_id: str = "",
     ) -> Optional[dict]:
+        if self._closed:
+            raise RuntimeError("运行已结束，不能继续取用数据")
         if not fresh and not row_id:
             for rows in reversed(self._rows):
                 if pool_name in rows:
@@ -280,12 +357,17 @@ class _PoolFacade:
         target_row_id = row_id or self.current_row_id(pool_name)
         if not target_row_id:
             raise ValueError(f"未找到数据表「{pool_name or '当前循环'}」对应的记录行 ID")
+        if not pool_name:
+            pool_name = next((item["pool_id"] for rows in reversed(self._rows)
+                              for item in rows.values() if item.get("id") == target_row_id), "")
+        claim = next((c for c in reversed(self._claims) if c.row_id == target_row_id), None)
         return db.patch_pool_row(
             pool_name,
             target_row_id,
             cells=cells,
             status=status or None,
             last_error=last_error,
+            **({"claim_token": claim.token} if claim else {}),
         )
 
     def find(
@@ -310,7 +392,9 @@ class _PoolFacade:
 class _ApprovalFacade:
     """Human-in-the-loop Mobile/Desktop approval & captcha helper (`ctx.approval.request(...)`)."""
 
-    def __init__(self, run_id: str, workflow_id: str, workflow_name: str, web_session: WebSession, stop_checker: Callable[[], None]) -> None:
+    def __init__(self, run_id: str, workflow_id: str, workflow_name: str, web_session: WebSession, stop_checker: Callable[[], None],
+                 ctx: Optional["ExecutionContext"] = None) -> None:
+        self._ctx = ctx
         self._run_id = run_id
         self._workflow_id = workflow_id
         self._workflow_name = workflow_name
@@ -328,23 +412,77 @@ class _ApprovalFacade:
         region: Optional[dict[str, int]] = None,
         options: Optional[list[str]] = None,
         timeout_sec: int = 300,
+        *,
+        allow_takeover: bool = False,
+        notify_webhook: str = "",
+        step_id: str = "",
+        step_name: str = "",
     ) -> dict[str, Any]:
-        return approval_manager.request_approval(
-            run_id=self._run_id,
-            workflow_id=self._workflow_id,
-            workflow_name=self._workflow_name,
-            title=title,
-            prompt=prompt,
-            approval_type=approval_type,
-            options=options,
-            capture_mode=capture_mode,
-            window_title=window_title,
-            region=region,
-            web_selector=web_selector,
-            web_session=self._web,
-            timeout_sec=timeout_sec,
-            stop_checker=self._stop_checker,
-        )
+        from app.core.runner import runner
+
+        handle = runner._get(self._run_id) if self._run_id else None
+        takeover = bool(handle and (approval_type == "remote_takeover" or allow_takeover))
+        if handle:
+            self._stop_checker()
+            step_id = step_id or handle.current_step_id
+            step_name = step_name or handle.current_step_name
+            previous_state = handle.step_states.get(step_id)
+            previous_reason = handle.paused_reason
+
+        def bind_ticket(record: dict[str, Any]) -> None:
+            if not handle or handle.stop_event.is_set():
+                return
+            handle.approval_takeover = {
+                "id": record["id"], "title": record.get("title", ""),
+                "prompt": record.get("prompt", ""), "approval_type": approval_type,
+            }
+            handle.refresh_hud(detail=f"等待手机处理 · {record.get('title') or step_name}")
+
+        try:
+            if handle:
+                handle.paused_reason = "approval"
+                if step_id:
+                    handle.step_states[step_id] = {"status": "waiting_approval"}
+                handle.refresh_hud(detail=title or step_name)
+            result = approval_manager.request_approval(
+                run_id=self._run_id,
+                workflow_id=self._workflow_id,
+                workflow_name=self._workflow_name,
+                title=title,
+                prompt=prompt,
+                approval_type=approval_type,
+                options=options,
+                capture_mode=capture_mode,
+                window_title=window_title,
+                region=region,
+                web_selector=web_selector,
+                web_session=self._web,
+                step_id=step_id,
+                step_name=step_name,
+                timeout_sec=timeout_sec,
+                notify_webhook=notify_webhook,
+                stop_checker=self._stop_checker,
+                on_created=bind_ticket if takeover else None,
+                takeover_active=(lambda: runner.is_remote_connected_for(self._run_id)) if takeover else None,
+            )
+            if self._ctx and result.get("approved") is False:
+                self._ctx.pool.require_review()
+            return result
+        finally:
+            if handle:
+                if takeover:
+                    handle.approval_takeover = None
+                    runner.disconnect_remote_for(self._run_id)
+                if handle.human_guard:
+                    handle.human_guard.arm_grace(0.75)
+                if handle.paused_reason == "approval":
+                    handle.paused_reason = previous_reason
+                if step_id:
+                    if previous_state is None:
+                        handle.step_states.pop(step_id, None)
+                    else:
+                        handle.step_states[step_id] = previous_state
+                handle.refresh_hud()
 
 
 class _AIFacade:
@@ -375,23 +513,41 @@ class _AIFacade:
         max_steps: int = 12,
         stagnation_limit: int = 3,
         allow_human_fallback: bool = True,
+        allow_pool_access: bool = True,
+        use_skill_cache: bool = True,
+        fail_if_unsuccessful: bool = False,
         model: str = "",
         window_title: str = "",
     ) -> dict[str, Any]:
         from app.core.ai_agent import run_bounded_agent
+        from app.core.run_context import AgentStepError
+        from app.core.runner import runner
 
-        return run_bounded_agent(
+        handle = runner._get(self._ctx.run_id) if self._ctx.run_id else None
+        namespace = self._ctx._workflow_id or self._ctx.run_id
+        if getattr(handle, "version_id", ""):
+            namespace = f"{handle.version_id}:{namespace}"
+        result = run_bounded_agent(
             self._ctx,
             goal=goal,
+            cache_namespace=f"sdk:{namespace}:{handle.current_step_id if handle else ''}",
             success_criteria=success_criteria,
             scope=scope,
             max_steps=max_steps,
             stagnation_limit=stagnation_limit,
             allow_human_fallback=allow_human_fallback,
+            allow_pool_access=allow_pool_access,
+            use_skill_cache=use_skill_cache,
             model=model,
             window_title=window_title,
             log_fn=self._ctx._log_fn,
+            reserve_web_action=self._ctx._reserve_web_action,
         )
+        if result.get("needs_review") or not result.get("success"):
+            self._ctx.pool.require_review()
+        if fail_if_unsuccessful and not result.get("success"):
+            raise AgentStepError(result)
+        return result
 
 
 class ExecutionContext:
@@ -416,8 +572,11 @@ class ExecutionContext:
         last_window_title: str = "",
         call_stack: Optional[list[str]] = None,
         global_vars: Optional[dict[str, Any]] = None,
+        reserve_web_action: Callable[[], None] | None = None,
     ) -> None:
         self.run_id = run_id
+        self._workflow_id = workflow_id
+        self._reserve_web_action = reserve_web_action
         self.vars = variables
         self.secrets = secrets_map
         self.env = dict(os.environ)
@@ -437,9 +596,9 @@ class ExecutionContext:
         self.ocr = _OCRFacade(vision_engine)
         self.web = web_session
         self.ai = _AIFacade(ai_bridge, self)
-        self.http = _HTTPFacade()
+        self.http = _HTTPFacade(self)
         self.pool = _PoolFacade(run_id)
-        self.approval = _ApprovalFacade(run_id, workflow_id, workflow_name, web_session, stop_checker)
+        self.approval = _ApprovalFacade(run_id, workflow_id, workflow_name, web_session, stop_checker, self)
 
         self._log_fn = log_fn
         self._stop_checker = stop_checker
@@ -707,25 +866,26 @@ class ExecutionContext:
         except Exception:
             return match_mode == "not_exists"
 
-    def iter_pool(self, pool_name: str, max_items: int = 50, *, view_id: str = ""):
+    def iter_pool(self, pool_name: str, max_items: int = 50, *, view_id: str = "", reliable_consume: bool = False):
         """Yield parsed items from a Data Pool / Table up to `max_items` (0 = up to 500)."""
         cap = 500 if int(max_items or 0) <= 0 else max(1, min(500, int(max_items)))
         for idx in range(cap):
             self._stop_checker()
-            item = db.pop_pool_item(pool_name, run_id=self.run_id, view_id=view_id)
-            if item is None:
-                break
-            val = item["value"]
-            if isinstance(val, str):
-                s = val.strip()
-                if (s.startswith("{") and s.endswith("}")) or (s.startswith("[") and s.endswith("]")):
-                    try:
-                        val = json.loads(s)
-                    except Exception:
-                        pass
-            self.vars["loop_index"] = idx
-            with self.pool.iteration(pool_name, item):
-                yield val
+            with self.pool.acquire(pool_name, reliable=reliable_consume, view_id=view_id,
+                                   check_stop=self._stop_checker) as item:
+                if item is None:
+                    break
+                val = item["value"]
+                if isinstance(val, str):
+                    s = val.strip()
+                    if (s.startswith("{") and s.endswith("}")) or (s.startswith("[") and s.endswith("]")):
+                        try:
+                            val = json.loads(s)
+                        except ValueError:
+                            pass
+                self.vars["loop_index"] = idx
+                with self.pool.iteration(pool_name, item):
+                    yield val
 
     def iter_lines(self, items: Any, max_items: int = 50):
         """Yield non-empty items from a list or newline/comma-separated text up to `max_items`."""

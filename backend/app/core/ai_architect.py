@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any, Callable, Optional
 
 from app.core.ai_bridge import AIBridge
-from app.core.ai_tools import ARCHITECT_TOOLS, TABLE_TOOLS, ArchitectToolkit, serialize_artifacts
+from app.core.ai_tools import TABLE_TOOLS, ArchitectToolkit, serialize_artifacts
 
 ARCHITECT_SYSTEM_PROMPT = """你是 Runfold（自动化数字员工工作站）内置的统一「IDE 式 AI 助手」。
 用户只有一个对话输入框，无需切换模式。你需要**结合当前绑定流程与全局语境，自己判断用户意图**并调用工具完成操作：
@@ -13,13 +13,14 @@ ARCHITECT_SYSTEM_PROMPT = """你是 Runfold（自动化数字员工工作站）�
 2. **查看已有流程或创建子流程**：`list_workflows`, `get_workflow_detail`, `create_subworkflow`
 3. **编排/修改/追加工作流**：`compile_workflow_script`（自动校验并返回可视化步骤）
 4. **规划或创建定时任务**：`plan_schedule`
-5. **设备录制演练与量化优化**：`start_recording`, `stop_recording`, `run_workflow_dry_run`, `get_run_report`, `analyze_workflow_metrics`
+5. **设备录制、静态预演与量化优化**：`start_recording`, `stop_recording`, `run_workflow_dry_run`, `get_run_report`, `analyze_workflow_metrics`
 
 ### Runfold Python SDK (`ctx.*`) 编写规范（供 `compile_workflow_script` / `create_subworkflow` 使用）：
 - 连接浏览器（保留本机登录态）：`ctx.web.connect(mode='cdp', cdp_url='http://127.0.0.1:9222', channel='chrome', headless=False)`
 - 打开网页：`ctx.web.goto('https://www.douyin.com', wait_until='domcontentloaded')`
 - 遍历多维表格：`for row in ctx.iter_pool('目标车型与话术', max_items=50):`（内部可用 `{{row.字段key}}`）
 - 遍历网页列表卡片：`for card in ctx.iter_list(source_mode='web_cards', selector='...', max_items=20, auto_scroll=True):`
+- 用户要求可靠消费时，仅在一次消费表使用 ctx.iter_pool('任务', max_items=50, reliable_consume=True)。在循环内检查实际完成结果，失败时抛错。待核对行由用户确认，请勿自动释放、重置或重做。
 - 查询多维表判重：`ctx.vars['seen'] = ctx.pool.find('已触达线索', 'user_id', '{{card_text}}', op='eq')`
 - 写入多维表行：`ctx.pool.push('已触达线索', {'user_id': '{{card_text}}', 'car_model': '{{row.car_model}}', 'status': '已私信'})`
 - 条件判断：`if ctx.check_var('seen_found', op='equals', target='False'):`
@@ -39,7 +40,9 @@ ARCHITECT_SYSTEM_PROMPT = """你是 Runfold（自动化数字员工工作站）�
 4. **混合架构优先**：外层用确定性步骤管理多维表与去重；面对易变网页页面用 `ctx.ai.agent(...)` 并开启 `allow_human_fallback=True` 应对登录和验证码（严禁尝试绕过验证码）。
 5. 编写脚本后必须调用工具校验通过；若编译报错，根据报错立即修正重试。
 6. 若用户提到定时执行（如每天几点、每隔多久），调用 `plan_schedule`。
-7. 最终用清晰简洁的中文向用户汇报你判断的意图以及实际创建的表/子流程/步骤变更/定时规则。"""
+7. 用户要求试跑或预演时，只查询已有流程并用 run_workflow_dry_run 静态检查。禁止同时录制、建表、写入或创建定时任务。预演不运行流程，不产生 run_id，不能说明运行成功，也不能用历史记录代替本次结果。真实运行需用户在工作台或手机端启动。
+8. 只有用户明确要求开始或停止录制时才调用对应工具。只使用本次提供的工具。
+9. 最终用清晰简洁的中文向用户汇报你判断的意图以及实际创建的表/子流程/步骤变更/定时规则。"""
 
 
 def run_architect(
@@ -69,6 +72,7 @@ def run_architect(
             messages.append({"role": "assistant", "content": a[:800]})
 
     has_bound = bool(existing_workflow_id.strip() or existing_workflow_name.strip() or existing_script_code.strip())
+    truncated = len(existing_script_code.strip()) > 6000
     context_lines: list[str] = []
     if has_bound:
         context_lines.append(
@@ -77,6 +81,8 @@ def run_architect(
         )
         if selected_step_hint.strip():
             context_lines.append(f"【当前选中步骤】{selected_step_hint.strip()}")
+        if truncated:
+            context_lines.append("当前脚本超过上下文限制，只可追加步骤或创建独立草稿，禁止替换现有流程。")
         if existing_script_code.strip():
             context_lines.append(f"【当前流程脚本】\n```python\n{existing_script_code.strip()[:6000]}\n```")
         else:
@@ -84,14 +90,14 @@ def run_architect(
     context_prefix = ("\n".join(context_lines) + "\n\n【用户指令】\n") if context_lines else ""
     messages.append({"role": "user", "content": context_prefix + user_prompt})
 
-    kit = ArchitectToolkit(allow_mutations=allow_mutations, has_bound_workflow=has_bound)
+    kit = ArchitectToolkit(allow_mutations=allow_mutations, has_bound_workflow=has_bound, allow_replace=not truncated)
     if tool_loop_fn is not None:
-        loop_res = tool_loop_fn(messages, ARCHITECT_TOOLS, kit.execute, max_rounds=8)
+        loop_res = tool_loop_fn(messages, kit.tools, kit.execute, max_rounds=8)
     else:
         bridge = ask_bridge or AIBridge()
         loop_res = bridge.run_tool_loop(
             messages,
-            ARCHITECT_TOOLS,
+            kit.tools,
             kit.execute,
             max_rounds=8,
             temperature=0.15,
@@ -119,8 +125,13 @@ def run_architect(
         for item in (loop_res.get("tool_trace") or [])
     ]
 
+    # A static inspection cannot substantiate a model's claims of execution.
+    reply = str(loop_res.get("content") or "").strip() or "已完成方案规划。"
+    if kit.preview:
+        reply = kit.preview["summary"] + kit.preview.get("error", "")
     return {
-        "reply": str(loop_res.get("content") or "").strip() or "已完成方案规划。",
+        "reply": reply,
+        "preview": kit.preview,
         "workflow": workflow_payload,
         "artifacts": serialize_artifacts(kit),
         "tool_trace": compact_trace,
@@ -148,14 +159,14 @@ def generate_tables_with_ai(
         {"role": "system", "content": TABLE_ARCHITECT_SYSTEM},
         {"role": "user", "content": user_prompt},
     ]
-    kit = ArchitectToolkit(allow_mutations=True)
+    kit = ArchitectToolkit(tools=TABLE_TOOLS)
     if tool_loop_fn is not None:
-        loop_res = tool_loop_fn(messages, TABLE_TOOLS, kit.execute, max_rounds=6)
+        loop_res = tool_loop_fn(messages, kit.tools, kit.execute, max_rounds=6)
     else:
         bridge = ask_bridge or AIBridge()
         loop_res = bridge.run_tool_loop(
             messages,
-            TABLE_TOOLS,
+            kit.tools,
             kit.execute,
             max_rounds=6,
             temperature=0.15,

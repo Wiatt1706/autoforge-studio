@@ -4,8 +4,20 @@ from __future__ import annotations
 import json
 from typing import Any, Optional
 
+from app.core.metrics import step_summary, version_summary
 from app.models import new_id
 from app.storage.connection import utc_now_iso
+from app.storage.workflow_versions import version_number_for
+
+
+_FINISHED_VERSION = "r.workflow_id = ? AND r.version_id = ? AND r.status IN ('completed', 'failed', 'stopped')"
+_VERSION_SAMPLE = f"""
+    SELECT r.status, r.dispatched, r.completed_steps, r.duration_ms, r.run_ai_tokens, r.takeover_count,
+           o.auto_confirmed, o.pending, o.manual_confirmed, o.reopened
+    FROM runs r LEFT JOIN run_row_outcomes o ON o.run_id = r.id
+    WHERE {_FINISHED_VERSION}
+    ORDER BY r.started_at DESC, r.rowid DESC LIMIT ?
+"""
 
 
 class MetricsRepositoryMixin:
@@ -87,86 +99,45 @@ class MetricsRepositoryMixin:
                 out.append(d)
             return out
 
-    def get_workflow_metrics_summary(self, workflow_id: str, limit_rows: int = 500) -> dict[str, Any]:
-        """Compute quantitative per-step performance, reliability, and AI cost metrics."""
-        with self._tx() as conn:  # type: ignore[attr-defined]
+    def get_workflow_metrics_summary(self, workflow_id: str, limit_rows: int = 500, *,
+                                     version_id: str | None = None) -> dict[str, Any]:
+        """None keeps the workflow-wide dashboard. Empty means runs of the unpinned root only."""
+        scope = ""
+        args = [workflow_id]
+        if version_id is not None:
+            scope = f"AND run_id IN (SELECT r.id FROM runs r WHERE {_FINISHED_VERSION})"
+            args.extend((workflow_id, version_id))
+        with self._tx() as conn:
             rows = conn.execute(
-                """
+                f"""
                 SELECT step_id, step_name, step_type, status, duration_ms, retry_count, ai_tokens, ai_steps, cache_hit
                 FROM step_metrics
-                WHERE workflow_id = ?
-                ORDER BY id DESC
-                LIMIT ?
+                WHERE workflow_id = ? {scope}
+                ORDER BY id DESC LIMIT ?
                 """,
-                (workflow_id, max(1, min(5000, int(limit_rows)))),
+                (*args, max(1, min(5000, int(limit_rows)))),
             ).fetchall()
+        return step_summary(workflow_id, rows)
 
-        by_step: dict[str, dict[str, Any]] = {}
-        total_execs = 0
-        total_ok = 0
-        total_ms = 0
-        total_ai_steps = 0
-        total_cache_hits = 0
-
-        for r in rows:
-            total_execs += 1
-            if r["status"] == "completed":
-                total_ok += 1
-            dur = int(r["duration_ms"] or 0)
-            total_ms += dur
-            ai_s = int(r["ai_steps"] or 0)
-            total_ai_steps += ai_s
-            c_hit = bool(r["cache_hit"])
-            if c_hit:
-                total_cache_hits += 1
-
-            sid = r["step_id"]
-            bucket = by_step.setdefault(sid, {
-                "step_id": sid,
-                "step_name": r["step_name"] or sid,
-                "step_type": r["step_type"],
-                "executions": 0,
-                "success_count": 0,
-                "durations": [],
-                "retries": 0,
-                "ai_tokens": 0,
-                "ai_steps": 0,
-                "cache_hits": 0,
-            })
-            bucket["executions"] += 1
-            if r["status"] == "completed":
-                bucket["success_count"] += 1
-            bucket["durations"].append(dur)
-            bucket["retries"] += int(r["retry_count"] or 0)
-            bucket["ai_tokens"] += int(r["ai_tokens"] or 0)
-            bucket["ai_steps"] += ai_s
-            if c_hit:
-                bucket["cache_hits"] += 1
-
-        step_summaries: list[dict[str, Any]] = []
-        for b in by_step.values():
-            durs = sorted(b.pop("durations"))
-            n = b["executions"]
-            p95_idx = min(len(durs) - 1, int(round(0.95 * (len(durs) - 1)))) if durs else 0
-            step_summaries.append({
-                **b,
-                "success_rate": round(b["success_count"] / n * 100, 1) if n else 100.0,
-                "avg_ms": int(round(sum(durs) / n)) if n else 0,
-                "p95_ms": durs[p95_idx] if durs else 0,
-            })
-        step_summaries.sort(key=lambda s: (-s["avg_ms"], s["success_rate"]))
-
+    def version_performance(self, workflow_id: str, version_id: str, baseline_id: str = "", limit: int = 50) -> dict:
+        """Read both versions in one snapshot without decoding any run payloads or encrypted releases."""
+        if baseline_id == version_id:
+            raise ValueError("请选择另一个发布版本进行比较")
+        limit = max(1, min(200, int(limit)))
+        samples = {}
+        versions = (version_id, baseline_id) if baseline_id else (version_id,)
+        with self._tx() as conn:
+            conn.execute("BEGIN")
+            for key in versions:
+                number = version_number_for(conn, workflow_id, key)
+                rows = conn.execute(_VERSION_SAMPLE, (workflow_id, key, limit)).fetchall()
+                samples[key] = number, rows
         return {
-            "workflow_id": workflow_id,
-            "sample_count": total_execs,
-            "overall_success_rate": round(total_ok / total_execs * 100, 1) if total_execs else 100.0,
-            "avg_step_ms": int(round(total_ms / total_execs)) if total_execs else 0,
-            "total_ai_steps": total_ai_steps,
-            "total_cache_hits": total_cache_hits,
-            "steps": step_summaries,
+            "limit": limit,
+            "selected": version_summary(version_id, *samples[version_id]),
+            "baseline": version_summary(baseline_id, *samples[baseline_id]) if baseline_id else None,
         }
 
-    # ---------- AI Skill / Selector Cache ----------
     def lookup_skill_cache(self, scope_key: str, goal_key: str) -> Optional[dict[str, Any]]:
         with self._tx() as conn:  # type: ignore[attr-defined]
             row = conn.execute(

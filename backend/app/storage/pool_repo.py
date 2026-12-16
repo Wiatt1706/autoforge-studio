@@ -4,7 +4,8 @@ from __future__ import annotations
 import json
 import random
 import sqlite3
-from typing import Any, Optional
+from itertools import islice
+from typing import Any, Iterable, Iterator, Optional
 
 from app.core.data_tables import (
     PoolRowDict,
@@ -38,27 +39,50 @@ from app.models import (
     new_id,
 )
 from app.storage.connection import utc_now_iso
+from app.storage.pool_claims import (
+    ClaimConflict,
+    annotate_claims,
+    begin_write,
+    create_claim,
+    guard_pool,
+    settle_claim,
+)
+
+
+_FIND_BATCH_SIZE = 128
+_COUNTS_SQL = """
+    COUNT(*) AS total_count,
+    COUNT(CASE WHEN status = 'available' THEN 1 END) AS available_count,
+    COUNT(CASE WHEN status = 'consumed' THEN 1 END) AS consumed_count,
+    COUNT(CASE WHEN status = 'claimed' THEN 1 END) AS claimed_count,
+    COUNT(CASE WHEN status = 'review' THEN 1 END) AS review_count
+"""
+_CLAIM_SQL = """
+    SELECT c.*, i.pool_id FROM data_pool_claims c
+    JOIN data_pool_items i ON i.id = c.item_id
+"""
+
+
+def _resolve_batches(
+    conn: sqlite3.Connection,
+    pool: dict[str, Any],
+    items: Iterable[dict[str, Any]],
+    fields: list[dict[str, Any]],
+) -> Iterator[dict[str, Any]]:
+    """Keep source row IDs in each relation query bounded, even for a full scan."""
+    source = iter(items)
+    while batch := list(islice(source, _FIND_BATCH_SIZE)):
+        yield from resolve_pool_rows(conn, pool, batch, fields)
 
 
 class PoolRepositoryMixin:
     def _pool_summary(self, conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
         pid = row["id"]
-        counts = conn.execute(
-            """
-            SELECT COUNT(*) AS total_count,
-                   COALESCE(SUM(CASE WHEN status = 'available' THEN 1 ELSE 0 END), 0) AS avail_count
-            FROM data_pool_items WHERE pool_id = ?
-            """,
-            (pid,),
-        ).fetchone()
-        total = int(counts["total_count"] or 0)
-        avail = int(counts["avail_count"] or 0)
+        counts = conn.execute(f"SELECT {_COUNTS_SQL} FROM data_pool_items WHERE pool_id = ?", (pid,)).fetchone()
         d = dict(row)
         d.setdefault("primary_field_id", "")
         d.setdefault("default_view_id", "")
-        d["total_count"] = total
-        d["available_count"] = avail
-        d["consumed_count"] = total - avail
+        d.update(counts)
         d["fields"] = dt_list_fields(conn, pid)
         d["views"] = dt_list_views(conn, pid)
         return d
@@ -89,16 +113,10 @@ class PoolRepositoryMixin:
             rows = conn.execute("SELECT * FROM data_pools ORDER BY updated_at DESC").fetchall()
             if not rows:
                 return []
-            counts_by_pool: dict[str, tuple[int, int]] = {}
-            for cr in conn.execute(
-                """
-                SELECT pool_id,
-                       COUNT(*) AS total_count,
-                       COALESCE(SUM(CASE WHEN status = 'available' THEN 1 ELSE 0 END), 0) AS avail_count
-                FROM data_pool_items GROUP BY pool_id
-                """
-            ).fetchall():
-                counts_by_pool[cr["pool_id"]] = (int(cr["total_count"] or 0), int(cr["avail_count"] or 0))
+            counts_by_pool = {
+                row["pool_id"]: {key: row[key] for key in row.keys() if key != "pool_id"}
+                for row in conn.execute(f"SELECT pool_id, {_COUNTS_SQL} FROM data_pool_items GROUP BY pool_id")
+            }
 
             fields_by_pool: dict[str, list[dict[str, Any]]] = {}
             for fr in conn.execute("SELECT * FROM data_fields ORDER BY order_index ASC, created_at ASC").fetchall():
@@ -111,13 +129,13 @@ class PoolRepositoryMixin:
             out: list[dict[str, Any]] = []
             for row in rows:
                 pid = row["id"]
-                total, avail = counts_by_pool.get(pid, (0, 0))
                 d = dict(row)
                 d.setdefault("primary_field_id", "")
                 d.setdefault("default_view_id", "")
-                d["total_count"] = total
-                d["available_count"] = avail
-                d["consumed_count"] = total - avail
+                d.update(counts_by_pool.get(pid, {
+                    "total_count": 0, "available_count": 0, "consumed_count": 0,
+                    "claimed_count": 0, "review_count": 0,
+                }))
                 d["fields"] = fields_by_pool.get(pid, [])
                 d["views"] = views_by_pool.get(pid, [])
                 out.append(d)
@@ -127,6 +145,9 @@ class PoolRepositoryMixin:
                  mobile_page: int | None = None, page: int | None = None,
                  query: str = "", status: str = "", view_id: str = "") -> Optional[dict[str, Any]]:
         with self._tx() as conn:  # type: ignore[attr-defined]
+            # Keep counts, page rows and their claim metadata on one WAL snapshot.
+            if not conn.in_transaction:
+                conn.execute("BEGIN")
             row = conn.execute(
                 "SELECT * FROM data_pools WHERE id = ? OR name = ?",
                 (pool_id_or_name, pool_id_or_name),
@@ -139,11 +160,14 @@ class PoolRepositoryMixin:
                 size = 40
                 pages = max(1, (d["total_count"] + size - 1) // size)
                 page = max(1, min(pages, mobile_page))
+                # The mobile list has no status filter. Keep the indexed order for
+                # ordinary tables and put pending decisions first when present.
+                priority = "(status = 'review') DESC," if d["review_count"] else ""
                 items_rows = conn.execute(
-                    """
+                    f"""
                     SELECT id, seq, status, substr(raw_text, 1, 200) AS raw_text, value_json
                     FROM data_pool_items WHERE pool_id = ?
-                    ORDER BY status, seq
+                    ORDER BY {priority} status, seq
                     LIMIT ? OFFSET ?
                     """,
                     (row["id"], size, (page - 1) * size),
@@ -184,6 +208,7 @@ class PoolRepositoryMixin:
                                 summary_pairs.append({"name": f["name"], "key": fkey, "type": f["field_type"], "text": disp[:80]})
                             entry["summary_fields"] = summary_pairs
                     mobile_items.append(entry)
+                annotate_claims(conn, mobile_items)
                 return {**d, "items": mobile_items, "page": page, "pages": pages}
             if include_items:
                 active_view = next((v for v in d["views"] if v["id"] == view_id or v["name"] == view_id), None) if view_id else None
@@ -194,8 +219,16 @@ class PoolRepositoryMixin:
                     args.append(status)
                 if query.strip():
                     conn.create_function("casefold", 1, str.casefold)
-                    where += " AND instr(casefold(raw_text || ' ' || coalesce(consumed_by_run_id, '')), ?) > 0"
-                    args.append(query.strip().casefold())
+                    needle = query.strip().casefold()
+                    where += " AND (instr(casefold(raw_text || ' ' || coalesce(consumed_by_run_id, '')), ?) > 0"
+                    args.append(needle)
+                    if d["claimed_count"] or d["review_count"]:
+                        where += """ OR (status IN ('claimed', 'review') AND EXISTS (
+                            SELECT 1 FROM data_pool_claims c
+                            WHERE c.item_id = data_pool_items.id AND instr(casefold(c.run_id), ?) > 0
+                        ))"""
+                        args.append(needle)
+                    where += ")"
 
                 has_view_logic = bool(active_view and (active_view.get("filters") or active_view.get("sorts")))
                 if page is not None and not has_view_logic:
@@ -231,6 +264,7 @@ class PoolRepositoryMixin:
                         start = (page - 1) * size
                         resolved_items = resolved_items[start:start + size]
                     d["items"] = resolved_items
+                annotate_claims(conn, d["items"])
             return d
 
     def create_pool(self, data: DataPoolCreate) -> dict[str, Any]:
@@ -266,15 +300,20 @@ class PoolRepositoryMixin:
         return self.get_pool(pid)  # type: ignore
 
     def update_pool(self, pool_id: str, data: DataPoolUpdate, *, summary: bool = False) -> Optional[dict[str, Any]]:
-        existing = self.get_pool(pool_id, include_items=False)
-        if not existing:
-            return None
-        name = data.name.strip() if data.name is not None else existing["name"]
-        desc = data.description if data.description is not None else existing["description"]
-        mode = data.mode if data.mode is not None else existing["mode"]
-        primary_fid = data.primary_field_id if data.primary_field_id is not None else existing.get("primary_field_id", "")
-        default_vid = data.default_view_id if data.default_view_id is not None else existing.get("default_view_id", "")
         with self._tx() as conn:  # type: ignore[attr-defined]
+            begin_write(conn)
+            existing = conn.execute(
+                "SELECT * FROM data_pools WHERE id = ? OR name = ?", (pool_id, pool_id)
+            ).fetchone()
+            if not existing:
+                return None
+            name = data.name.strip() if data.name is not None else existing["name"]
+            desc = data.description if data.description is not None else existing["description"]
+            mode = data.mode if data.mode is not None else existing["mode"]
+            primary_fid = data.primary_field_id if data.primary_field_id is not None else existing["primary_field_id"]
+            default_vid = data.default_view_id if data.default_view_id is not None else existing["default_view_id"]
+            if mode != existing["mode"]:
+                guard_pool(conn, existing["id"])
             conn.execute(
                 """
                 UPDATE data_pools
@@ -287,7 +326,12 @@ class PoolRepositoryMixin:
 
     def delete_pool(self, pool_id: str) -> bool:
         with self._tx() as conn:  # type: ignore[attr-defined]
-            cur = conn.execute("DELETE FROM data_pools WHERE id = ? OR name = ?", (pool_id, pool_id))
+            begin_write(conn)
+            pool = conn.execute("SELECT id FROM data_pools WHERE id = ? OR name = ?", (pool_id, pool_id)).fetchone()
+            if not pool:
+                return False
+            guard_pool(conn, pool["id"])
+            cur = conn.execute("DELETE FROM data_pools WHERE id = ?", (pool["id"],))
             return cur.rowcount > 0
 
     def push_pool_items(self, pool_id_or_name: str, items: list[Any], *, summary: bool = False) -> dict[str, Any]:
@@ -339,8 +383,35 @@ class PoolRepositoryMixin:
         view_id: str = "",
         row_id: str = "",
     ) -> Optional[dict[str, Any]]:
-        now = utc_now_iso()
+        return self._take_pool_item(pool_id_or_name, run_id, view_id, row_id, claim_step_id=None)
+
+    def claim_pool_item(
+        self,
+        pool_id_or_name: str,
+        run_id: str,
+        *,
+        step_id: str = "",
+        view_id: str = "",
+        row_id: str = "",
+    ) -> Optional[dict[str, Any]]:
+        """Reserve an available row. Only the worker gets the token needed to start and finish."""
+        if not run_id or not run_id.strip():
+            raise ValueError("领取记录需要运行 ID")
+        return self._take_pool_item(pool_id_or_name, run_id, view_id, row_id, claim_step_id=step_id or "")
+
+    def _take_pool_item(
+        self,
+        pool_id_or_name: str,
+        run_id: str,
+        view_id: str,
+        row_id: str,
+        *,
+        claim_step_id: str | None,
+    ) -> Optional[dict[str, Any]]:
+        reliable = claim_step_id is not None
         with self._tx() as conn:  # type: ignore[attr-defined]
+            begin_write(conn)
+            now = utc_now_iso()
             pool = conn.execute(
                 "SELECT * FROM data_pools WHERE id = ? OR name = ?",
                 (pool_id_or_name, pool_id_or_name),
@@ -349,6 +420,8 @@ class PoolRepositoryMixin:
                 raise KeyError(f"配置数据池不存在: {pool_id_or_name}")
             pid = pool["id"]
             mode = pool["mode"]
+            if reliable and mode != "consume_once":
+                raise ValueError("仅一次性消费的数据表支持确认后消费")
 
             def _apply_view(rows_list: list[sqlite3.Row]) -> list[sqlite3.Row]:
                 if not view_id:
@@ -356,6 +429,8 @@ class PoolRepositoryMixin:
                 views = dt_list_views(conn, pid)
                 active_view = next((v for v in views if v["id"] == view_id or v["name"] == view_id), None)
                 if not active_view:
+                    if reliable:
+                        raise ValueError("指定的数据表视图不存在")
                     return rows_list
                 fields = dt_list_fields(conn, pid)
                 resolved = resolve_pool_rows(conn, dict(pool), [self._row_to_item_dict(r) for r in rows_list], fields)
@@ -366,89 +441,131 @@ class PoolRepositoryMixin:
                 by_id = {r["id"]: r for r in rows_list}
                 return [by_id[it["id"]] for it in resolved if it["id"] in by_id]
 
+            remaining = None
             if row_id:
                 item = conn.execute(
                     "SELECT * FROM data_pool_items WHERE pool_id = ? AND id = ?",
                     (pid, row_id),
                 ).fetchone()
+                # Legacy direct reads can revisit consumed rows, but never a live claim.
+                if not item or item["status"] in ("claimed", "review"):
+                    return None
+                if reliable and (item["status"] != "available" or not _apply_view([item])):
+                    return None
+            elif mode == "consume_once" and not view_id:
+                item = conn.execute(
+                    "SELECT * FROM data_pool_items WHERE pool_id = ? AND status = 'available' ORDER BY seq ASC LIMIT 1",
+                    (pid,),
+                ).fetchone()
                 if not item:
                     return None
-                if mode == "consume_once" and item["status"] == "available":
-                    conn.execute(
-                        "UPDATE data_pool_items SET status = 'consumed', consumed_at = ?, consumed_by_run_id = ?, updated_at = ? WHERE id = ?",
-                        (now, run_id, now, item["id"]),
-                    )
-                    conn.execute("UPDATE data_pools SET updated_at = ? WHERE id = ?", (now, pid))
-                remaining = conn.execute("SELECT COUNT(*) FROM data_pool_items WHERE pool_id = ? AND status = 'available'", (pid,)).fetchone()[0]
-                return {
-                    "id": item["id"],
-                    "pool_id": pid,
-                    "pool_name": pool["name"],
-                    "value": self._wrap_runtime_value(pid, item["id"], json.loads(item["value_json"])),
-                    "raw_text": item["raw_text"],
-                    "remaining": remaining,
-                    "mode": mode,
-                }
-
-            if mode == "consume_once":
-                if not view_id:
-                    item = conn.execute(
-                        "SELECT * FROM data_pool_items WHERE pool_id = ? AND status = 'available' ORDER BY seq ASC LIMIT 1",
-                        (pid,),
-                    ).fetchone()
-                else:
-                    avail = conn.execute(
-                        "SELECT * FROM data_pool_items WHERE pool_id = ? AND status = 'available' ORDER BY seq ASC",
-                        (pid,),
-                    ).fetchall()
-                    filtered = _apply_view(avail)
-                    item = filtered[0] if filtered else None
-                if not item:
-                    return None
-                conn.execute(
-                    "UPDATE data_pool_items SET status = 'consumed', consumed_at = ?, consumed_by_run_id = ?, updated_at = ? WHERE id = ?",
-                    (now, run_id, now, item["id"]),
-                )
-                conn.execute("UPDATE data_pools SET updated_at = ? WHERE id = ?", (now, pid))
-                remaining = conn.execute("SELECT COUNT(*) FROM data_pool_items WHERE pool_id = ? AND status = 'available'", (pid,)).fetchone()[0]
-                return {
-                    "id": item["id"],
-                    "pool_id": pid,
-                    "pool_name": pool["name"],
-                    "value": self._wrap_runtime_value(pid, item["id"], json.loads(item["value_json"])),
-                    "raw_text": item["raw_text"],
-                    "remaining": remaining,
-                    "mode": mode,
-                }
             else:
-                all_avail = conn.execute(
+                available = _apply_view(conn.execute(
                     "SELECT * FROM data_pool_items WHERE pool_id = ? AND status = 'available' ORDER BY seq ASC",
                     (pid,),
-                ).fetchall()
-                all_avail = _apply_view(all_avail)
-                if not all_avail:
+                ).fetchall())
+                if not available:
                     return None
-                if mode == "random":
-                    chosen = random.choice(all_avail)
+                if mode == "consume_once":
+                    item = available[0]
+                elif mode == "random":
+                    remaining = len(available)
+                    item = random.choice(available)
                 else:
-                    cursor = int(pool["cycle_cursor"] or 0) % len(all_avail)
-                    chosen = all_avail[cursor]
+                    remaining = len(available)
+                    cursor = int(pool["cycle_cursor"] or 0) % remaining
+                    item = available[cursor]
                     conn.execute(
                         "UPDATE data_pools SET cycle_cursor = ?, updated_at = ? WHERE id = ?",
-                        ((cursor + 1) % len(all_avail), now, pid),
+                        ((cursor + 1) % remaining, now, pid),
                     )
-                return {
-                    "id": chosen["id"],
-                    "pool_id": pid,
-                    "pool_name": pool["name"],
-                    "value": self._wrap_runtime_value(pid, chosen["id"], json.loads(chosen["value_json"])),
-                    "raw_text": chosen["raw_text"],
-                    "remaining": len(all_avail),
-                    "mode": mode,
-                }
+
+            result = {
+                "id": item["id"],
+                "pool_id": pid,
+                "pool_name": pool["name"],
+                "value": self._wrap_runtime_value(pid, item["id"], json.loads(item["value_json"])),
+                "raw_text": item["raw_text"],
+                "mode": mode,
+            }
+            if mode == "consume_once" and item["status"] == "available":
+                if claim_step_id is not None:
+                    result["claim_token"] = create_claim(conn, item["id"], run_id, claim_step_id, now)
+                else:
+                    conn.execute(
+                        """UPDATE data_pool_items SET status = 'consumed', consumed_at = ?, consumed_by_run_id = ?,
+                           updated_at = ? WHERE id = ? AND status = 'available'""",
+                        (now, run_id, now, item["id"]),
+                    )
+                conn.execute("UPDATE data_pools SET updated_at = ? WHERE id = ?", (now, pid))
+            if remaining is None:
+                remaining = conn.execute(
+                    "SELECT COUNT(*) FROM data_pool_items WHERE pool_id = ? AND status = 'available'", (pid,),
+                ).fetchone()[0]
+            result["remaining"] = remaining
+            return result
+
+    def start_pool_claim(self, claim_token: str) -> None:
+        """Persist the point after which an interrupted operation needs a human decision."""
+        with self._tx() as conn:  # type: ignore[attr-defined]
+            cur = conn.execute(
+                "UPDATE data_pool_claims SET started = 1 WHERE token = ? AND started = 0", (claim_token,)
+            )
+            if not cur.rowcount:
+                raise ClaimConflict("领取已失效或已开始")
+
+    def finish_pool_claim(self, claim_token: str, outcome: str) -> None:
+        with self._tx() as conn:  # type: ignore[attr-defined]
+            begin_write(conn)
+            claim = conn.execute(_CLAIM_SQL + " WHERE c.token = ?", (claim_token,)).fetchone()
+            if not claim:
+                raise ClaimConflict("领取已失效")
+            settle_claim(conn, claim, outcome, utc_now_iso())
+
+    def recover_pool_claims(self, *, run_id: str = "") -> dict[str, int]:
+        """Recover a stopped run, or all abandoned claims on exclusive startup."""
+        with self._tx() as conn:  # type: ignore[attr-defined]
+            begin_write(conn)
+            sql = _CLAIM_SQL + " WHERE c.token IS NOT NULL"
+            if run_id:
+                sql += " AND c.run_id = ?"
+            claims = conn.execute(sql, (run_id,) if run_id else ()).fetchall()
+            now = utc_now_iso()
+            counts = {"released": 0, "review": 0}
+            for claim in claims:
+                settle_claim(conn, claim, "review" if claim["started"] else "available", now)
+                counts["review" if claim["started"] else "released"] += 1
+            return counts
+
+    def resolve_pool_claim(
+        self, pool_id_or_name: str, row_id: str, review_id: str, decision: str
+    ) -> dict[str, Any]:
+        if decision not in ("complete", "release"):
+            raise ValueError("核对结果只能为 complete 或 release")
+        with self._tx() as conn:  # type: ignore[attr-defined]
+            begin_write(conn)
+            pool = conn.execute(
+                "SELECT * FROM data_pools WHERE id = ? OR name = ?", (pool_id_or_name, pool_id_or_name),
+            ).fetchone()
+            if not pool:
+                raise KeyError(f"数据表不存在: {pool_id_or_name}")
+            pid = pool["id"]
+            if not conn.execute("SELECT 1 FROM data_pool_items WHERE id = ? AND pool_id = ?", (row_id, pid)).fetchone():
+                raise KeyError("记录不存在")
+            claim = conn.execute(
+                _CLAIM_SQL + " WHERE c.item_id = ? AND c.review_id = ? AND i.pool_id = ?",
+                (row_id, review_id, pid),
+            ).fetchone()
+            if not claim:
+                raise ClaimConflict("核对请求已过期，请刷新后重试")
+            settle_claim(conn, claim, "consumed" if decision == "complete" else "available", utc_now_iso())
+            row = conn.execute("SELECT * FROM data_pool_items WHERE id = ?", (row_id,)).fetchone()
+            return resolve_pool_rows(conn, dict(pool), [self._row_to_item_dict(row)], dt_list_fields(conn, pid))[0]
 
     def reset_pool_items(self, pool_id: str, *, summary: bool = False) -> dict[str, Any]:
         with self._tx() as conn:  # type: ignore[attr-defined]
+            begin_write(conn)
+            guard_pool(conn, pool_id)
             conn.execute(
                 "UPDATE data_pool_items SET status = 'available', consumed_at = NULL, consumed_by_run_id = NULL, updated_at = ? WHERE pool_id = ?",
                 (utc_now_iso(), pool_id),
@@ -475,6 +592,11 @@ class PoolRepositoryMixin:
                 (encoded, raw, now, pool_id, item_id, previous),
             )
             if not cur.rowcount:
+                if conn.execute(
+                    "SELECT 1 FROM data_pool_items WHERE pool_id = ? AND id = ? AND status IN ('claimed', 'review')",
+                    (pool_id, item_id),
+                ).fetchone():
+                    raise ClaimConflict("执行中或待核对的记录无法修改")
                 return False
             if isinstance(value, dict):
                 infer_fields_from_dicts(conn, pool_id, [value], now)
@@ -524,9 +646,11 @@ class PoolRepositoryMixin:
         cells: Optional[dict[str, Any]] = None,
         status: Optional[str] = None,
         last_error: Optional[str] = None,
+        claim_token: str = "",
     ) -> Optional[dict[str, Any]]:
         now = utc_now_iso()
         with self._tx() as conn:  # type: ignore[attr-defined]
+            begin_write(conn)
             pool = conn.execute(
                 "SELECT * FROM data_pools WHERE id = ? OR name = ?",
                 (pool_id_or_name, pool_id_or_name),
@@ -540,6 +664,17 @@ class PoolRepositoryMixin:
             ).fetchone()
             if not item:
                 return None
+            if item["status"] == "review":
+                raise ClaimConflict("待核对记录无法修改")
+            if claim_token or item["status"] == "claimed":
+                owner = conn.execute(
+                    "SELECT 1 FROM data_pool_claims WHERE item_id = ? AND token = ?",
+                    (item_id, claim_token),
+                ).fetchone()
+                if not owner or item["status"] != "claimed":
+                    raise ClaimConflict("只有领取记录的任务可以修改该记录")
+                if status is not None or last_error is not None:
+                    raise ClaimConflict("执行中的任务只能修改单元格")
 
             fields = dt_list_fields(conn, pid)
             cur_val = json.loads(item["value_json"])
@@ -608,21 +743,26 @@ class PoolRepositoryMixin:
             pid = pool["id"]
             where = " WHERE pool_id = ?"
             args: list[Any] = [pid]
-            if status in ("available", "consumed"):
+            if status in ("available", "consumed", "claimed", "review"):
                 where += " AND status = ?"
                 args.append(status)
-            rows = conn.execute("SELECT * FROM data_pool_items" + where + " ORDER BY seq ASC", args).fetchall()
             fields = dt_list_fields(conn, pid)
-            resolved = resolve_pool_rows(conn, dict(pool), [self._row_to_item_dict(r) for r in rows], fields)
+            field = _field_by_identifier(fields, str(field_ident or "").strip())
+            needs_resolution = field is not None and field["field_type"] in ("link", "lookup", "rollup", "secret_ref")
             filters = [{"field": field_ident, "op": op, "value": value}] if field_ident else []
-            matched: list[dict[str, Any]] = []
-            for it in resolved:
-                if filters and not match_row_filters(it, filters, fields):
-                    continue
+            rows = conn.execute("SELECT * FROM data_pool_items" + where + " ORDER BY seq ASC", args)
+            items: Iterator[dict[str, Any]] = (self._row_to_item_dict(row) for row in rows)
+            # Compare computed fields on their displayed values. For ordinary keys (including
+            # AI deduplication), stop at the requested hit and only expand links on results.
+            if needs_resolution:
+                items = _resolve_batches(conn, dict(pool), items, fields)
+            matches = (it for it in items if not filters or match_row_filters(it, filters, fields))
+            hits: Iterator[dict[str, Any]] = islice(matches, max(1, limit))
+            if not needs_resolution:
+                hits = _resolve_batches(conn, dict(pool), hits, fields)
+            matched = list(hits)
+            for it in matched:
                 it["runtime_value"] = self._wrap_runtime_value(pid, it["id"], it["value"])
-                matched.append(it)
-                if len(matched) >= limit:
-                    break
             return matched
 
     def resolve_row_member(
@@ -824,14 +964,18 @@ class PoolRepositoryMixin:
         with self._tx() as conn:  # type: ignore[attr-defined]
             marks = ",".join("?" for _ in item_ids)
             cur = conn.execute(
-                f"DELETE FROM data_pool_items WHERE pool_id = ? AND id IN ({marks})",
+                f"DELETE FROM data_pool_items WHERE pool_id = ? AND id IN ({marks}) AND status IN ('available', 'consumed')",
                 [pool_id, *item_ids],
             )
             if cur.rowcount != len(item_ids):
-                raise ValueError("记录已变更，请刷新后重试")
+                raise ClaimConflict("记录已变更、正在执行或待核对，请刷新后重试")
             conn.execute("UPDATE data_pools SET updated_at = ? WHERE id = ?", (utc_now_iso(), pool_id))
 
     def delete_pool_item(self, item_id: str) -> bool:
         with self._tx() as conn:  # type: ignore[attr-defined]
-            cur = conn.execute("DELETE FROM data_pool_items WHERE id = ?", (item_id,))
+            cur = conn.execute(
+                "DELETE FROM data_pool_items WHERE id = ? AND status IN ('available', 'consumed')", (item_id,)
+            )
+            if not cur.rowcount and conn.execute("SELECT 1 FROM data_pool_items WHERE id = ?", (item_id,)).fetchone():
+                raise ClaimConflict("执行中或待核对的记录无法删除")
             return cur.rowcount > 0

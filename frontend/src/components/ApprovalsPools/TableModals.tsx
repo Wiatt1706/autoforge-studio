@@ -5,6 +5,7 @@ import {
 } from 'lucide-react'
 import { api } from '../../api/client'
 import { t } from '../../locale'
+import { isPoolRowLocked, poolStates } from '../../utils/poolRows'
 import type { DataField, DataFieldType, DataPool, DataPoolItem, DataView, SelectOption, VariableItem, ViewFilterRule } from '../../types'
 import { OpsDialog } from '../Operations'
 
@@ -420,7 +421,7 @@ export function ViewDialog({
             <label className="field">
               {t('看板分组字段', 'Group by')}
               <select value={groupBy} onChange={e => setGroupBy(e.target.value)}>
-                <option value="status">{t('队列状态 (可用 / 已使用)', 'Queue status')}</option>
+                <option value="status">{t('队列状态', 'Queue status')}</option>
                 {selectFields.map(f => (
                   <option key={f.id} value={f.id}>{f.name}</option>
                 ))}
@@ -507,7 +508,7 @@ export function KanbanBoard({
   const groupField = fields.find(f => f.id === view.group_by_field_id)
   const isQueueGroup = !groupField || view.group_by_field_id === 'status'
 
-  const columns: Array<{ key: string; label: string; color?: string }> = isQueueGroup
+  const choices: Array<{ key: string; label: string; color?: string }> = isQueueGroup
     ? [
         { key: 'available', label: t('待取用', 'Available'), color: 'emerald' },
         { key: 'consumed', label: t('已使用', 'Consumed'), color: 'slate' },
@@ -517,6 +518,11 @@ export function KanbanBoard({
         { key: '', label: t('未分类', 'Uncategorized'), color: 'slate' },
       ]
 
+  const columns = isQueueGroup ? [
+    ...(rows.some(row => row.status === 'review') ? [{ key: 'review', label: poolStates.review, color: 'amber' }] : []),
+    ...(rows.some(row => row.status === 'claimed') ? [{ key: 'claimed', label: poolStates.claimed, color: 'blue' }] : []),
+    ...choices,
+  ] : choices
   const primaryField = fields.find(f => f.id === pool.primary_field_id) || fields[0]
 
   return (
@@ -562,7 +568,12 @@ export function KanbanBoard({
                       )
                     })}
                     <div className="flex items-center justify-end gap-1 pt-1" onClick={e => e.stopPropagation()}>
-                      <select
+                      {isPoolRowLocked(item) ? (
+                        <button type="button" className={'badge ' + (item.status === 'review' ? 'warn' : 'info')}
+                          disabled={busy} onClick={() => onInspect(item)}>
+                          <Eye />{poolStates[item.status]}
+                        </button>
+                      ) : <select
                         disabled={busy}
                         value={col.key}
                         onChange={e => {
@@ -574,10 +585,10 @@ export function KanbanBoard({
                         }}
                         className="!min-h-6 !py-0.5 !px-1.5 !text-[11px]"
                       >
-                        {columns.map(c => (
+                        {choices.map(c => (
                           <option key={c.key || '_empty'} value={c.key}>{c.label}</option>
                         ))}
-                      </select>
+                      </select>}
                     </div>
                   </div>
                 )

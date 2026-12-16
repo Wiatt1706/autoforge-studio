@@ -87,7 +87,7 @@ export function WorkflowSidebar({
   }
 
   const handleDelete = async (id: string) => {
-    if (!confirm('确定要永久删除此工作流及其关联的定时计划吗？')) return
+    if (!confirm('确定要永久删除此工作流、全部已发布版本及其关联的定时计划吗？')) return
     try {
       await api.deleteWorkflow(id)
       // Drop any stale grouping entry for the deleted workflow

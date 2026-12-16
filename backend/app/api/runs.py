@@ -41,7 +41,7 @@ def mobile_snapshot(response: Response, view: Literal["approvals", "workers", "p
     stats = db.get_stats()
     fields = ("run_id", "workflow_id", "workflow_name", "lane", "paused", "paused_reason",
               "current_step_name", "current_step_id", "assistance", "step_index", "step_total",
-              "waiting", "elapsed_sec")
+              "waiting", "elapsed_sec", "version_id", "version_number")
     stats["active_runs"] = [{k: run[k] for k in fields if k in run} for run in runner.active_runs_info()]
     result = {"stats": stats}
     if view == "approvals" and summary:
@@ -66,7 +66,7 @@ def mobile_snapshot(response: Response, view: Literal["approvals", "workers", "p
         result["recent_runs"] = db.mobile_recent_runs()
     elif view == "schedules":
         fields = {"id", "name", "workflow_id", "workflow_name", "trigger_type", "cron_expr",
-                  "interval_seconds", "run_at", "enabled", "last_run_at"}
+                  "interval_seconds", "run_at", "enabled", "last_run_at", "version_id", "version_number"}
         result["schedules"] = [
             {**schedule.model_dump(include=fields), "next_run_at": schedule_manager.get_next_run_time(schedule.id)}
             for schedule in db.list_schedules()
@@ -111,7 +111,11 @@ def get_run_metrics(run_id: str):
 
 @router.delete("/{run_id}")
 def delete_run(run_id: str):
-    if not db.delete_run(run_id):
+    try:
+        deleted = db.delete_run(run_id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if not deleted:
         raise HTTPException(status_code=404, detail="运行记录不存在")
     return {"ok": True}
 

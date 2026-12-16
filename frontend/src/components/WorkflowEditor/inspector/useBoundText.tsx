@@ -7,6 +7,7 @@ import { Button } from '../../ui/button'
 import { SimpleSelect } from '../../ui/select'
 import { findStepLocation, insertStepAtLocation, poolBinding, updateStepInTree } from '../stepTree'
 import { cn } from '../../../lib/utils'
+import { hasLockedPoolRows } from '../../../utils/poolRows'
 import type { InspectorProps } from '../StepInspector'
 import type { StepFields } from './useStepFields'
 
@@ -63,6 +64,7 @@ export function useBoundText(
 
   if (!fields || !['text_input', 'web_input'].includes(fields.step.type)) return null
   const { step, workflow, p, updateParam, onNotify, loadAuxData, ctxData } = fields
+  const poolLocked = fields.pools.some(pl => pl.id === poolDialogId && hasLockedPoolRows(pl))
   const desktop = step.type === 'text_input'
 
   /** Insert a token at the caret of the bound field; fall back to appending when unfocused */
@@ -504,9 +506,9 @@ export function useBoundText(
                 <button
                   type="button"
                   onClick={handlePoolReset}
-                  disabled={!poolDialogId || !!poolBusy}
+                  disabled={!poolDialogId || !!poolBusy || poolLocked}
                   className="inline-flex items-center gap-1 px-2 h-8 rounded-lg border border-[#e4e6ed] bg-white text-[11px] text-[#64748b] hover:text-[#b45309] hover:border-[#fde68a] transition disabled:opacity-40"
-                  title="把所有条目恢复为可用"
+                  title={poolLocked ? '数据池有处理中或待核对记录，暂时无法重置' : '把所有条目恢复为可用'}
                 >
                   {poolBusy === 'reset' ? <Loader2 className="w-3 h-3 animate-spin" /> : <RotateCcw className="w-3 h-3" />}
                   重置

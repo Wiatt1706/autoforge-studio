@@ -1,6 +1,7 @@
 """Workflow and parameter preset repository mixin."""
 from __future__ import annotations
 
+from hashlib import sha256
 import json
 import secrets
 import sqlite3
@@ -20,6 +21,8 @@ from app.models import (
     new_id,
 )
 from app.storage.connection import utc_now_iso
+from app.storage.schedule_schema import workflow_revision
+from app.storage.workflow_versions import VersionConflict
 
 
 class WorkflowRepositoryMixin:
@@ -36,15 +39,33 @@ class WorkflowRepositoryMixin:
         except Exception:
             return default
 
+    @staticmethod
+    def _workflow_steps(row: sqlite3.Row) -> list[WorkflowStep]:
+        steps = json.loads(row["steps_json"] or "[]")
+
+        def fill_missing(nodes, path):
+            for index, step in enumerate(nodes):
+                # Older nested updates omitted generated defaults. Read those rows consistently
+                # without migrating business data until the next explicit workflow save.
+                if not step.get("id"):
+                    key = f"{row['id']}:{path}:{index}"
+                    step["id"] = "step_" + sha256(key.encode()).hexdigest()[:20]
+                for branch in ("children", "else_children"):
+                    if step.get(branch):
+                        fill_missing(step[branch], f"{path}:{index}:{branch}")
+
+        fill_missing(steps, "")
+        return [WorkflowStep(**s) for s in steps]
+
     def _row_to_workflow(self, row: sqlite3.Row) -> Workflow:
-        return Workflow(
+        workflow = Workflow(
             id=row["id"],
             name=row["name"],
             description=row["description"] or "",
             category=row["category"] or "自定义",
             tags=json.loads(row["tags_json"] or "[]"),
             mode=row["mode"] or "steps",
-            steps=[WorkflowStep(**s) for s in json.loads(row["steps_json"] or "[]")],
+            steps=self._workflow_steps(row),
             script_code=row["script_code"] or "",
             variables=json.loads(row["variables_json"] or "{}"),
             inputs=[WorkflowInput(**i) for i in self._load_json(row, "inputs_json", [])],
@@ -57,6 +78,8 @@ class WorkflowRepositoryMixin:
             last_run_at=row["last_run_at"],
             last_run_status=row["last_run_status"],
         )
+        workflow.edit_revision = workflow_revision(workflow)
+        return workflow
 
     def list_workflows(self) -> list[Workflow]:
         with self._tx() as conn:  # type: ignore[attr-defined]
@@ -74,6 +97,10 @@ class WorkflowRepositoryMixin:
                 """
             )
             return [dict(row) for row in rows]
+
+    def workflow_exists(self, workflow_id: str) -> bool:
+        with self._tx() as conn:
+            return conn.execute("SELECT 1 FROM workflows WHERE id = ?", (workflow_id,)).fetchone() is not None
 
     def get_workflow(self, workflow_id: str) -> Optional[Workflow]:
         with self._tx() as conn:  # type: ignore[attr-defined]
@@ -115,41 +142,48 @@ class WorkflowRepositoryMixin:
         return self.get_workflow(wf_id)  # type: ignore
 
     def update_workflow(self, workflow_id: str, data: WorkflowUpdate) -> Optional[Workflow]:
-        existing = self.get_workflow(workflow_id)
-        if not existing:
-            return None
-        merged = existing.model_dump()
-        patch = data.model_dump(exclude_unset=True)
-        merged.update(patch)
-        now = utc_now_iso()
         with self._tx() as conn:  # type: ignore[attr-defined]
-            conn.execute(
-                """
-                UPDATE workflows SET
-                    name = ?, description = ?, category = ?, tags_json = ?,
-                    mode = ?, steps_json = ?, script_code = ?, variables_json = ?,
-                    inputs_json = ?, outputs_json = ?,
-                    settings_json = ?, hotkey = ?, updated_at = ?
-                WHERE id = ?
-                """,
-                (
-                    merged["name"],
-                    merged["description"],
-                    merged["category"],
-                    json.dumps(merged["tags"], ensure_ascii=False),
-                    merged["mode"],
-                    json.dumps(merged["steps"], ensure_ascii=False),
-                    merged["script_code"],
-                    json.dumps(merged["variables"], ensure_ascii=False),
-                    json.dumps(merged.get("inputs") or [], ensure_ascii=False),
-                    json.dumps(merged.get("outputs") or [], ensure_ascii=False),
-                    json.dumps(merged["settings"], ensure_ascii=False),
-                    merged["hotkey"],
-                    now,
-                    workflow_id,
-                ),
-            )
-        return self.get_workflow(workflow_id)
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM workflows WHERE id = ?", (workflow_id,)).fetchone()
+            if not row:
+                return None
+            current = self._row_to_workflow(row)
+            if data.expected_edit_revision is not None and current.edit_revision != data.expected_edit_revision:
+                raise VersionConflict("草稿已在其他窗口修改，保留了本地编辑，请先核对最新草稿")
+            merged = current.model_dump()
+            merged.update(data.model_dump(include=data.model_fields_set - {"expected_edit_revision"}))
+            return self._write_workflow(conn, workflow_id, merged)
+
+    def _write_workflow(self, conn: sqlite3.Connection, workflow_id: str, merged: dict) -> Workflow:
+        now = utc_now_iso()
+        conn.execute(
+            """
+            UPDATE workflows SET
+                name = ?, description = ?, category = ?, tags_json = ?,
+                mode = ?, steps_json = ?, script_code = ?, variables_json = ?,
+                inputs_json = ?, outputs_json = ?,
+                settings_json = ?, hotkey = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                merged["name"],
+                merged["description"],
+                merged["category"],
+                json.dumps(merged["tags"], ensure_ascii=False),
+                merged["mode"],
+                json.dumps(merged["steps"], ensure_ascii=False),
+                merged["script_code"],
+                json.dumps(merged["variables"], ensure_ascii=False),
+                json.dumps(merged.get("inputs") or [], ensure_ascii=False),
+                json.dumps(merged.get("outputs") or [], ensure_ascii=False),
+                json.dumps(merged["settings"], ensure_ascii=False),
+                merged["hotkey"],
+                now,
+                workflow_id,
+            ),
+        )
+        row = conn.execute("SELECT * FROM workflows WHERE id = ?", (workflow_id,)).fetchone()
+        return self._row_to_workflow(row)
 
     def delete_workflow(self, workflow_id: str) -> bool:
         with self._tx() as conn:  # type: ignore[attr-defined]

@@ -12,6 +12,7 @@ from app.storage.run_repo import RunRepositoryMixin
 from app.storage.schedule_repo import ScheduleRepositoryMixin
 from app.storage.vault_repo import VaultRepositoryMixin
 from app.storage.workflow_repo import WorkflowRepositoryMixin
+from app.storage.workflow_versions import WorkflowVersionRepositoryMixin
 
 
 class VaultCipher(_BaseVaultCipher):
@@ -21,6 +22,7 @@ class VaultCipher(_BaseVaultCipher):
 
 class Database(
     WorkflowRepositoryMixin,
+    WorkflowVersionRepositoryMixin,
     ScheduleRepositoryMixin,
     RunRepositoryMixin,
     MetricsRepositoryMixin,

@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import asyncio
-import json
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+import logging
 import secrets
 import threading
 import time
@@ -13,25 +16,29 @@ from app.config import SERVER_PORT
 from app.core.ai_bridge import AIBridge
 from app.core.approval_engine import approval_manager
 from app.core.assistance import observe
+from app.core.execution_policy import classify_workflow_concurrency
 from app.core.run_context import (
-    SkipRemainingError, StopRequestedError, TakeoverRecordError, _LoopBreakSignal,
+    AgentStepError, SkipRemainingError, StopRequestedError, TakeoverRecordError, _LoopBreakSignal,
     _LoopContinueSignal, _wait_hint, render_template,
 )
 from app.core.input_engine import HumanInterventionGuard, InputEngine, get_cursor_pos
 from app.core.overlay_tools import RuntimeHUDProcess
 from app.core.runtime_display import display_text
+from app.core.runtime_owner import lock_runtime
 from app.core.recorder import recorder
 from app.core.code_sync import python_to_steps
 from app.core.script_sdk import ExecutionContext
 from app.core.step_executor import StepExecutor
 from app.core.vision_engine import VisionEngine, capture_to_file
 from app.core.web_engine import WebAccessRestricted, WebSession
+from app.core.versioning import MAX_WORKFLOW_DEPTH
 from app.core.workflow_contract import collect_outputs, resolve_inputs
 from app.core.window_engine import UIAEngine, minimize_studio_windows, restore_studio_windows
 from app.database import db, utc_now_iso
 from app.engine.event_bus import EventBroadcaster, EventBus
 from app.engine.telemetry import record_step_telemetry
 from app.models import ScreenCondition, Workflow, WorkflowSettings, WorkflowStep
+from app.storage.schedule_schema import MISFIRE_GRACE_SECONDS, schedule_revision, workflow_revision
 
 
 broadcaster = EventBus()
@@ -66,6 +73,9 @@ class ActiveRunHandle:
         self.run_id = run_id
         self.workflow_id = workflow_id
         self.workflow_name = workflow_name
+        self.version_id = ""
+        self.version_number: int | None = None
+        self.frozen_workflows: dict[str, Workflow] | None = None
         self.failsafe_corner = failsafe_corner
         self.debug_mode = debug_mode
         self.pause_on_error = pause_on_error
@@ -82,6 +92,7 @@ class ActiveRunHandle:
         self.approval_takeover: Optional[dict[str, Any]] = None
         self.assist_check = threading.Event()
         self.manual_assist = False
+        self.last_takeover_ticket = ""
         self.current_step_id: str = ""
         self.current_step_name: str = ""
         self.step_index: int = 0
@@ -273,102 +284,6 @@ class ActiveRunHandle:
         broadcaster.emit("run_status", {"run_id": self.run_id, "status": "stopping"})
 
 
-_DESKTOP_STEP_TYPES = {
-    "mouse_click",
-    "mouse_move",
-    "mouse_drag",
-    "mouse_scroll",
-    "key_press",
-    "hotkey",
-    "text_input",
-    "clipboard_set",
-    "clipboard_get",
-    "app_launch",
-    "window_activate",
-    "window_wait",
-    "uia_click",
-    "uia_set_text",
-    "uia_get_text",
-    "image_click",
-    "image_wait",
-    "ocr_click",
-    "ocr_read",
-    "screenshot",
-    "ai_vision",
-}
-
-_DESKTOP_SCRIPT_MARKERS = (
-    "ctx.mouse",
-    "ctx.keyboard",
-    "ctx.input",
-    "ctx.window",
-    "ctx.uia",
-    "ctx.vision",
-    "ctx.ocr",
-    "ctx.wait_ready",
-    "ctx.find_file",
-    "ctx.ai.see",
-    "headless=False",
-    'mode="cdp"',
-    "mode='cdp'",
-)
-
-
-def classify_workflow_concurrency(workflow: Workflow) -> str:
-    """
-    Classify whether a workflow requires exclusive physical desktop mouse/keyboard access
-    ('exclusive_desktop') or can safely execute concurrently in the background ('parallel_background').
-    """
-    if workflow.settings.interruption_rules or workflow.settings.assist_on_error:
-        return "exclusive_desktop"
-    mode = getattr(workflow.settings, "concurrency_mode", "auto") or "auto"
-    if mode in ("exclusive_desktop", "parallel_background"):
-        return mode
-
-    if workflow.mode == "script":
-        code = workflow.script_code or ""
-        if any(marker in code for marker in _DESKTOP_SCRIPT_MARKERS):
-            return "exclusive_desktop"
-        if "ctx.web." in code and not workflow.settings.headless and "headless=True" not in code:
-            return "exclusive_desktop"
-        return "parallel_background"
-
-    def _scan(steps: list[WorkflowStep]) -> bool:
-        for s in steps:
-            if not s.enabled:
-                continue
-            if s.type in _DESKTOP_STEP_TYPES or s.params.get("completion_check"):
-                return True
-            if s.type == "file_search" and s.params.get("open_result"):
-                return True
-            if s.type == "wait" and s.params.get("smart_wait") and s.params.get("ready_text"):
-                return True
-            if s.type.startswith("web_") and not workflow.settings.headless:
-                if s.type == "web_connect" and s.params.get("headless"):
-                    pass
-                else:
-                    return True
-            if s.type == "loop_list":
-                lp = s.params or {}
-                if lp.get("source_mode") != "web_cards" or not workflow.settings.headless:
-                    return True
-            if s.type == "human_approval":
-                p = s.params or {}
-                if (
-                    p.get("auto_type_desktop")
-                    or p.get("auto_click_point")
-                    or p.get("capture_mode", "full_screen") in ("full_screen", "region", "window")
-                ):
-                    return True
-            if s.children and _scan(s.children):
-                return True
-            if s.else_children and _scan(s.else_children):
-                return True
-        return False
-
-    return "exclusive_desktop" if _scan(workflow.steps or []) else "parallel_background"
-
-
 class QueuedJob:
     def __init__(
         self,
@@ -386,7 +301,15 @@ class QueuedJob:
         stop_after_step_id: Optional[str],
         then_record: bool,
         record_options: dict[str, Any],
+        version_id: str = "",
+        version_number: int | None = None,
+        frozen_workflows: dict[str, Workflow] | None = None,
+        scheduled: bool = False,
     ) -> None:
+        self.scheduled = scheduled
+        self.version_id = version_id
+        self.version_number = version_number
+        self.frozen_workflows = frozen_workflows
         self.run_id = run_id
         self.workflow = workflow
         self.lane = lane
@@ -402,6 +325,7 @@ class QueuedJob:
         self.then_record = then_record
         self.record_options = record_options
         self.enqueued_at = time.time()
+        self.recovered = False
 
 
 class WorkflowRunner(StepExecutor):
@@ -419,11 +343,134 @@ class WorkflowRunner(StepExecutor):
         self._remote_end: Optional[Callable[[], None]] = None
         self._remote_run = ""
         self._testing = 0
+        self._recording = False
+        self._owner = None
+        self._session_ended = False
+        self._closing = False
 
-    def claim_remote(self, run_id: str, ticket: str, end: Callable[[], None], *, direct: bool = True) -> None:
-        """Reserve the desktop before negotiating media. Only a parked worker can lend it."""
+    @contextmanager
+    def runtime_session(self, database_path: Path):
+        """Start recovery before hotkeys, schedulers and HTTP admission become live."""
         with self._lock:
-            if self._remote_end or self._testing or recorder.is_recording:
+            if self._owner or self._active_runs or self._desktop_queue or self._background_queue or self._testing:
+                raise RuntimeError("运行服务已启动，不能并行恢复任务")
+            self._owner = lock_runtime(database_path)
+            self._session_ended = False
+            self._closing = False
+        try:
+            with self._lock:
+                self._recover_locked()
+            yield
+        finally:
+            self.begin_shutdown()
+            with self._lock:
+                self._session_ended = True
+                self._close_if_idle_locked()
+
+    def begin_shutdown(self) -> None:
+        """Stop admission before releasing desktop controls or stopping background services."""
+        with self._lock:
+            if self._closing:
+                return
+            self._closing = True
+            # Keep undispatched schedule requests in SQLite for the next session.
+            self._desktop_queue.clear()
+            self._background_queue.clear()
+            for handle in self._active_runs.values():
+                handle.stop()
+
+    def _close_if_idle_locked(self) -> None:
+        if self._owner and self._session_ended and not self._active_runs and not self._desktop_busy_locked():
+            db.close_pooled_connections()
+            self._owner.close()
+            self._owner = None
+
+    def _recover_locked(self) -> None:
+        counts = db.recover_pool_claims()
+        interrupted = db.close_interrupted_runs()
+        restored = 0
+        for candidate in db.list_recoverable_scheduled_runs():
+            run_id = candidate["run_id"]
+            reason = candidate["recovery_error"]
+            if not reason:
+                try:
+                    job = self._restore_job(candidate)
+                except (ValueError, TypeError, KeyError, OverflowError):
+                    reason = "恢复时无法核验计划、工作流或执行时间，请手动核对"
+            if reason:
+                db.fail_schedule_recovery(run_id, reason)
+                db.add_run_log(run_id, "warn", reason)
+                interrupted += 1
+                continue
+            db.add_run_log(run_id, "info", "服务重启，已校验并恢复尚未派发的定时任务")
+            job.recovered = True
+            queue = self._desktop_queue if job.lane == "exclusive_desktop" else self._background_queue
+            queue.append(job)
+            restored += 1
+        if interrupted or restored or any(counts.values()):
+            logging.info("启动恢复：%d 个运行中断，%d 个排队计划恢复，%d 行释放，%d 行待核对",
+                         interrupted, restored, counts["released"], counts["review"])
+        if restored:
+            self._dispatch_next_locked()
+
+    def _restore_job(self, candidate: dict[str, Any]) -> QueuedJob:
+        version_id = candidate.get("version_id") or ""
+        wid = candidate["workflow_id"]
+        bundle = db.get_workflow_bundle(wid, version_id) if version_id else None
+        workflow = bundle[wid] if bundle is not None else db.get_workflow(wid)
+        schedule = db.get_schedule(candidate["schedule_id"])
+        run = db.get_run(candidate["run_id"], include_logs=False)
+        age = (datetime.now(timezone.utc) - datetime.fromisoformat(candidate["scheduled_for"])).total_seconds()
+        if (not workflow or workflow_revision(workflow) != candidate["workflow_revision"]
+                or not schedule or not schedule.enabled or schedule_revision(schedule) != candidate["schedule_revision"]
+                or not run or run["status"] != "queued" or not 0 <= age <= MISFIRE_GRACE_SECONDS):
+            raise ValueError("计划恢复条件已改变")
+        # The repository verified the original plain variables against the current configuration.
+        # Secrets are resolved by the worker as usual and never copied into the occurrence.
+        self._enqueue_seq += 1
+        return QueuedJob(
+            run_id=run["id"], workflow=workflow, version_id=version_id,
+            version_number=candidate.get("version_number"), frozen_workflows=bundle,
+            lane=classify_workflow_concurrency(workflow, resolved_steps=self._resolve_unified_steps(workflow)),
+            priority=workflow.settings.priority, seq=self._enqueue_seq, trigger_type=run["trigger_type"],
+            merged_vars=run["variables"], step_ids=None, debug_mode=False, pause_on_error=False,
+            start_from_step_id=None, stop_after_step_id=None, then_record=False, record_options={},
+        )
+
+    def _desktop_busy_locked(self) -> bool:
+        return bool(self._desktop_run_id or self._remote_end or self._testing or self._recording)
+
+    def claim_recording(self, owner_run_id: str = "") -> Callable[[], None]:
+        """Acquire before installing hooks, including a handoff from the current worker."""
+        with self._lock:
+            if self._closing:
+                raise RuntimeError("服务正在关闭")
+            if self._remote_end or self._testing or self._recording:
+                raise RuntimeError("电脑正在被控制、试跑或录制")
+            if self._desktop_run_id and self._desktop_run_id != owner_run_id:
+                raise RuntimeError("电脑正在执行桌面任务，请等待任务结束后录制")
+            self._recording = True
+
+        released = False
+
+        def release() -> None:
+            nonlocal released
+            with self._lock:
+                if released:
+                    return
+                released = True
+                self._recording = False
+                self._dispatch_next_locked()
+
+        return release
+
+    def claim_remote(self, run_id: str, ticket: str, end: Callable[[], None], *,
+                     direct: bool = True) -> Callable[[], None] | None:
+        """Reserve the desktop. The callback counts a linked handoff only once control is usable."""
+        with self._lock:
+            if self._closing:
+                raise RuntimeError("服务正在关闭")
+            if self._remote_end or self._testing or self._recording or recorder.is_recording:
                 raise RuntimeError("电脑正在被控制、试跑或录制")
             if run_id:
                 h = self._active_runs.get(run_id)
@@ -435,10 +482,22 @@ class WorkflowRunner(StepExecutor):
                     raise RuntimeError("电脑未授权主动控制")
             if self._desktop_run_id and self._desktop_run_id != run_id:
                 raise RuntimeError("电脑正在执行任务，请等待任务结束或发出协助请求")
-            if run_id:
-                if h.assistance and h.assistance["id"] == ticket:
-                    h.assistance["expires_at"] = None
             self._remote_run, self._remote_end = run_id, end
+            if not run_id:
+                return None
+            if has_assist:
+                h.assistance["expires_at"] = None
+            if h.last_takeover_ticket == ticket:
+                return None  # A resumed session for the same parked request.
+
+        def record_takeover() -> None:
+            with self._lock:
+                if self._remote_run != run_id or h.last_takeover_ticket == ticket:
+                    return
+                h.last_takeover_ticket = ticket
+            db.record_run_takeover(run_id)
+
+        return record_takeover
 
     def is_remote_connected_for(self, run_id: str) -> bool:
         with self._lock:
@@ -495,7 +554,7 @@ class WorkflowRunner(StepExecutor):
                 key=lambda j: (0 if j.lane == "exclusive_desktop" else 1, j.priority, j.seq),
             )
             return {
-                "desktop_busy": self._desktop_run_id is not None or bool(self._remote_end),
+                "desktop_busy": self._desktop_busy_locked(),
                 "desktop_run_id": self._desktop_run_id,
                 "desktop_workflow_name": desktop_run.workflow_name if desktop_run else "",
                 "background_running": len(self._background_run_ids),
@@ -506,6 +565,7 @@ class WorkflowRunner(StepExecutor):
                         "run_id": j.run_id,
                         "workflow_id": j.workflow.id,
                         "workflow_name": j.workflow.name,
+                        "version_id": j.version_id, "version_number": j.version_number,
                         "lane": j.lane,
                         "priority": j.priority,
                         "trigger_type": j.trigger_type,
@@ -522,6 +582,7 @@ class WorkflowRunner(StepExecutor):
                     "run_id": h.run_id,
                     "workflow_id": h.workflow_id,
                     "workflow_name": display_text(h.workflow_name),
+                    "version_id": h.version_id, "version_number": h.version_number,
                     "lane": self._run_lanes.get(h.run_id, "exclusive_desktop"),
                     **h.step_progress(),
                     "debug_mode": h.debug_mode,
@@ -544,7 +605,7 @@ class WorkflowRunner(StepExecutor):
 
     def is_desktop_busy(self) -> bool:
         with self._lock:
-            return self._desktop_run_id is not None or bool(self._remote_end)
+            return self._desktop_busy_locked()
 
     def _get(self, run_id: str) -> Optional[ActiveRunHandle]:
         with self._lock:
@@ -624,7 +685,7 @@ class WorkflowRunner(StepExecutor):
 
     def takeover_record_run(self, run_id: str) -> bool:
         h = self._get(run_id)
-        if h and not h.assistance:
+        if h and not h.assistance and not h.version_id:
             return h.request_takeover_record()
         return False
 
@@ -664,6 +725,18 @@ class WorkflowRunner(StepExecutor):
             debug_mode=job.debug_mode,
             pause_on_error=job.pause_on_error or job.debug_mode,
         )
+        if job.recovered or (job.scheduled and job.version_id):
+            if not db.dispatch_queued_schedule(job.run_id, recovered=job.recovered):
+                run = db.get_run_status(job.run_id)
+                if run and run["status"] in ("failed", "stopped"):
+                    broadcaster.emit("run_finished", {"run_id": job.run_id, "workflow_id": job.workflow.id,
+                                                      "status": run["status"], "error_message": run["error_message"]})
+                return
+        elif not db.dispatch_queued_run(job.run_id):
+            return
+        handle.version_id = job.version_id
+        handle.version_number = job.version_number
+        handle.frozen_workflows = job.frozen_workflows
         handle.live_vars = dict(job.merged_vars)
         self._active_runs[job.run_id] = handle
         self._run_lanes[job.run_id] = job.lane
@@ -671,35 +744,56 @@ class WorkflowRunner(StepExecutor):
             self._desktop_run_id = job.run_id
         else:
             self._background_run_ids.add(job.run_id)
-        db.update_run(job.run_id, status="running", current_step="启动中...")
-        t = threading.Thread(
-            target=self._run_worker,
-            args=(
-                handle,
-                job.workflow,
-                job.merged_vars,
-                job.step_ids,
-                job.start_from_step_id,
-                job.stop_after_step_id,
-                job.then_record,
-                job.record_options,
-            ),
-            daemon=True,
-            name=f"AutoForgeRun-{job.run_id}",
-        )
-        t.start()
+        try:
+            threading.Thread(
+                target=self._worker_entry, args=(handle, job), daemon=True,
+                name=f"AutoForgeRun-{job.run_id}",
+            ).start()
+        except Exception:
+            self._release_job_locked(job.run_id)
+            self._fail_worker(job, "无法启动执行线程，任务已中止")
+
+    def _release_job_locked(self, run_id: str) -> None:
+        self._active_runs.pop(run_id, None)
+        self._run_lanes.pop(run_id, None)
+        if self._desktop_run_id == run_id:
+            self._desktop_run_id = None
+        self._background_run_ids.discard(run_id)
+
+    @staticmethod
+    def _fail_worker(job: QueuedJob, reason: str) -> None:
+        logging.exception("Worker %s failed", job.run_id)
+        db.update_run(job.run_id, status="failed", finished_at=utc_now_iso(), error_message=reason)
+        broadcaster.emit("run_finished", {"run_id": job.run_id, "workflow_id": job.workflow.id,
+                                          "status": "failed", "error_message": reason})
+
+    def _worker_entry(self, handle: ActiveRunHandle, job: QueuedJob) -> None:
+        try:
+            self._run_worker(handle, job.workflow, job.merged_vars, job.step_ids, job.start_from_step_id,
+                             job.stop_after_step_id, job.then_record, job.record_options)
+        except Exception:
+            # Initialization or teardown failed outside the normal step error handler.
+            self._fail_worker(job, "执行进程异常，请核对已执行的操作")
+            db.recover_pool_claims(run_id=job.run_id)
+        finally:
+            with self._lock:
+                self._release_job_locked(job.run_id)
+                self._dispatch_next_locked()
 
     def _dispatch_next_locked(self) -> None:
-        if not self._remote_end and self._desktop_run_id is None and self._desktop_queue:
+        if self._closing:
+            self._close_if_idle_locked()
+            return
+        while self._desktop_queue and not self._desktop_busy_locked():
             self._desktop_queue.sort(key=lambda j: (j.priority, j.seq))
             nxt = self._desktop_queue.pop(0)
-            db.add_run_log(nxt.run_id, "info", "桌面执行资源已释放，排队任务开始接力运行")
+            db.add_run_log(nxt.run_id, "info", "桌面执行资源已释放，准备派发排队任务")
             self._launch_job_locked(nxt)
         max_bg = self._max_bg_workers()
         while len(self._background_run_ids) < max_bg and self._background_queue:
             self._background_queue.sort(key=lambda j: (j.priority, j.seq))
             nxt = self._background_queue.pop(0)
-            db.add_run_log(nxt.run_id, "info", "后台并发槽位已释放，排队任务开始运行")
+            db.add_run_log(nxt.run_id, "info", "后台并发槽位已释放，准备派发排队任务")
             self._launch_job_locked(nxt)
         broadcaster.emit("queue_updated", self.queue_snapshot())
 
@@ -717,29 +811,58 @@ class WorkflowRunner(StepExecutor):
         record_options: Optional[dict[str, Any]] = None,
         priority: Optional[int] = None,
         on_conflict: Optional[str] = None,
+        schedule_occurrence: tuple[str, str, str, str] | None = None,
+        version_id: str = "",
+        frozen_workflows: dict[str, Workflow] | None = None,
     ) -> str:
+        version_number = None
+        if version_id:
+            if then_record or debug_mode or step_ids or start_from_step_id or stop_after_step_id:
+                raise ValueError("发布版本仅支持完整运行，请在草稿中调试或续录")
+            if frozen_workflows is None:
+                frozen_workflows = db.get_workflow_bundle(workflow.id, version_id)
+            if workflow.id not in frozen_workflows:
+                raise ValueError("发布版本缺少主流程")
+            workflow = frozen_workflows[workflow.id]
+            version_number = db.get_workflow_version_number(workflow.id, version_id)
+        elif frozen_workflows is not None:
+            raise ValueError("冻结的流程缺少发布版本 ID")
         global_vars, _ = db.get_all_vars_and_secrets()
         merged_vars = {**global_vars, **(workflow.variables or {}), **(override_vars or {})}
         unified_steps = self._resolve_unified_steps(workflow)
         total = len(unified_steps) if unified_steps else (1 if (workflow.script_code or "").strip() else 0)
-        lane = classify_workflow_concurrency(workflow)
+        lane = "exclusive_desktop" if then_record else classify_workflow_concurrency(workflow, resolved_steps=unified_steps)
         prio = int(priority if priority is not None else getattr(workflow.settings, "priority", 5))
         conflict_policy = on_conflict or getattr(workflow.settings, "on_conflict", "queue")
 
         with self._lock:
-            desktop_busy = lane == "exclusive_desktop" and (self._desktop_run_id is not None or bool(self._remote_end))
+            if self._closing:
+                raise RuntimeError("服务正在关闭，已暂停接收运行请求")
+            desktop_busy = lane == "exclusive_desktop" and self._desktop_busy_locked()
             bg_busy = lane == "parallel_background" and len(self._background_run_ids) >= self._max_bg_workers()
 
+            reason = ""
             if (desktop_busy or bg_busy) and conflict_policy == "skip":
-                run_id = db.create_run(workflow.id, workflow.name, trigger_type, total, merged_vars)
                 holder = self._active_runs.get(self._desktop_run_id) if self._desktop_run_id else None
-                reason = f"跳过执行：桌面键鼠正被「{holder.workflow_name if holder else '其他任务'}」独占"
-                db.add_run_log(run_id, "warn", reason)
-                db.update_run(run_id, status="stopped", finished_at=utc_now_iso(), error_message=reason)
-                broadcaster.emit("toast", {"level": "warn", "message": f"「{workflow.name}」{reason}"})
-                return run_id
+                reason = (f"跳过执行：桌面键鼠正被「{holder.workflow_name if holder else '其他任务'}」独占"
+                          if desktop_busy else "跳过执行：后台并发槽位已满")
+            if schedule_occurrence:
+                run_id = db.create_scheduled_run(
+                    *schedule_occurrence, workflow.id, workflow.name, trigger_type, total, merged_vars,
+                    overlapping=self.is_workflow_running(workflow.id), conflict_reason=reason,
+                    expected_version_id=version_id, expected_version_number=version_number,
+                )
+                if not run_id:
+                    return ""
+            else:
+                run_id = db.create_run(workflow.id, workflow.name, trigger_type, total, merged_vars, queued=True,
+                                       version_id=version_id, version_number=version_number)
+                if reason:
+                    db.add_run_log(run_id, "warn", reason)
+                    db.update_run(run_id, status="stopped", finished_at=utc_now_iso(), error_message=reason)
+                    broadcaster.emit("toast", {"level": "warn", "message": f"「{workflow.name}」{reason}"})
+                    return run_id
 
-            run_id = db.create_run(workflow.id, workflow.name, trigger_type, total, merged_vars)
             self._enqueue_seq += 1
             job = QueuedJob(
                 run_id=run_id,
@@ -756,6 +879,8 @@ class WorkflowRunner(StepExecutor):
                 stop_after_step_id=stop_after_step_id,
                 then_record=then_record,
                 record_options=record_options or {},
+                version_id=version_id, version_number=version_number, frozen_workflows=frozen_workflows,
+                scheduled=schedule_occurrence is not None,
             )
 
             if not desktop_busy and not bg_busy:
@@ -772,7 +897,7 @@ class WorkflowRunner(StepExecutor):
                     if lane == "exclusive_desktop"
                     else f"后台并发槽位已满，已进入后台队列第 {pos} 位（优先级 P{job.priority}）"
                 )
-                db.update_run(run_id, status="queued", current_step=f"排队中（第 {pos} 位）")
+                db.update_run(run_id, current_step=f"排队中（第 {pos} 位）")
                 db.add_run_log(run_id, "warn", wait_msg)
                 broadcaster.emit("queue_updated", self.queue_snapshot())
                 broadcaster.emit("toast", {"level": "info", "message": f"⏳ 「{workflow.name}」已加入排队（第 {pos} 位），前序完成后自动接力"})
@@ -780,14 +905,19 @@ class WorkflowRunner(StepExecutor):
 
     def test_single_step(self, step: WorkflowStep, variables: dict[str, Any], settings: WorkflowSettings) -> dict[str, Any]:
         with self._lock:
+            if self._closing:
+                return {"ok": False, "error": "服务正在关闭"}
             if self._remote_end:
                 return {"ok": False, "error": "请先结束远程控制"}
+            if self._desktop_busy_locked():
+                return {"ok": False, "error": "电脑正在执行桌面任务、试跑或录制，请稍后重试"}
             self._testing += 1
         try:
             return self._test_single_step(step, variables, settings)
         finally:
             with self._lock:
                 self._testing -= 1
+                self._dispatch_next_locked()
 
     def _test_single_step(self, step: WorkflowStep, variables: dict[str, Any], settings: WorkflowSettings) -> dict[str, Any]:
         global_vars, secrets_map = db.get_all_vars_and_secrets()
@@ -813,13 +943,19 @@ class WorkflowRunner(StepExecutor):
             mouse_speed=settings.mouse_speed,
         )
         ai = AIBridge()
-        ctx = ExecutionContext("debug_step", merged, secrets_map, inp, vis, uia, web, ai, _log, dummy_stop)
+        ctx = ExecutionContext(
+            "debug_step", merged, secrets_map, inp, vis, uia, web, ai, _log, dummy_stop,
+            reserve_web_action=lambda: self._reserve_web_action(ctx, settings),
+        )
         t0 = time.perf_counter()
         try:
             self._check_screen(step, ctx, settings, None, before=True)
             res = self._execute_step_core(step, ctx, settings, handle=None, depth=0)
             web.check_access(flush=True, stop_text=settings.web_stop_text)
             self._check_screen(step, ctx, settings, None)
+            ctx.pool.close_claims()
+            if ctx.pool.review_count:
+                raise RuntimeError(f"试跑有 {ctx.pool.review_count} 行待核对，请到数据中心确认")
             return {
                 "ok": True,
                 "duration_ms": int((time.perf_counter() - t0) * 1000),
@@ -837,7 +973,12 @@ class WorkflowRunner(StepExecutor):
                 "logs": logs,
             }
         finally:
-            web.close()
+            try:
+                ctx.pool.close_claims()
+            finally:
+                web.close()
+                if ctx.pool.claim_count:
+                    broadcaster.emit("pool_updated", {})
 
     def _run_worker(
         self,
@@ -865,13 +1006,15 @@ class WorkflowRunner(StepExecutor):
                 "run_id": run_id,
                 "workflow_id": workflow.id,
                 "workflow_name": workflow.name,
+                "version_id": handle.version_id, "version_number": handle.version_number,
                 "mode": workflow.mode,
                 "debug_mode": handle.debug_mode,
                 "then_record": then_record,
             },
         )
         mode_desc = "断点调试" if handle.debug_mode else ("衔接录制前置回放" if then_record else "正常执行")
-        emit_log(f"开始{mode_desc}「{workflow.name}」")
+        version_label = f" · 已发布 v{handle.version_number}" if handle.version_id else ""
+        emit_log(f"开始{mode_desc}「{workflow.name}」{version_label}")
 
         is_desktop_lane = self._run_lanes.get(run_id, "exclusive_desktop") == "exclusive_desktop"
         # Check if first step intentionally targets a browser tab inside the Runfold window
@@ -912,13 +1055,15 @@ class WorkflowRunner(StepExecutor):
         )
         ai = AIBridge()
 
-        MAX_SUB_WORKFLOW_DEPTH = 12
+        # A published run must never resolve a missing child against a mutable draft.
+        resolve_workflow = (handle.frozen_workflows.get if handle.frozen_workflows is not None
+                            else db.get_workflow)
 
         def _make_sub_caller(parent_ctx_holder: list[ExecutionContext], base_depth: int,
                              parent_settings: WorkflowSettings) -> Callable[..., dict[str, Any]]:
             def call_sub_workflow(sub_id: str, sub_vars: dict[str, Any], save_to: str = "") -> dict[str, Any]:
                 parent_ctx = parent_ctx_holder[0]
-                sub_wf = db.get_workflow(sub_id)
+                sub_wf = resolve_workflow(sub_id)
                 if not sub_wf:
                     raise ValueError(f"找不到子流程: {sub_id}")
 
@@ -926,11 +1071,11 @@ class WorkflowRunner(StepExecutor):
                 if sub_wf.id in cur_stack:
                     chain_names = []
                     for wid in cur_stack + [sub_wf.id]:
-                        w_obj = db.get_workflow(wid)
+                        w_obj = resolve_workflow(wid)
                         chain_names.append(w_obj.name if w_obj else wid)
                     raise ValueError(f"检测到子流程循环调用：{' → '.join(chain_names)}")
-                if len(cur_stack) >= MAX_SUB_WORKFLOW_DEPTH:
-                    raise ValueError(f"子流程嵌套深度超过上限 ({MAX_SUB_WORKFLOW_DEPTH} 层)，已中止防死循环")
+                if len(cur_stack) >= MAX_WORKFLOW_DEPTH:
+                    raise ValueError(f"子流程嵌套深度超过上限 ({MAX_WORKFLOW_DEPTH} 层)，已中止防死循环")
 
                 emit_log(f"↳ 进入子流程「{sub_wf.name}」")
                 # Snapshot outer loop counters so an inner loop inside the sub-workflow never clobbers outer counters!
@@ -986,6 +1131,7 @@ class WorkflowRunner(StepExecutor):
                     last_window_title=getattr(parent_ctx, "_last_window_title", ""),
                     call_stack=cur_stack + [sub_wf.id],
                     global_vars=getattr(parent_ctx, "globals", None),
+                    reserve_web_action=lambda: self._reserve_web_action(sub_ctx, child_settings),
                 )
                 sub_ctx.pool = parent_ctx.pool
                 sub_ctx._previous_entries = parent_ctx._previous_entries
@@ -1007,6 +1153,7 @@ class WorkflowRunner(StepExecutor):
                     elif (sub_wf.script_code or "").strip():
                         self._exec_python_code(sub_wf.script_code, sub_ctx)
                 except SkipRemainingError as sub_skip:
+                    sub_ctx.pool.require_review()
                     # Isolate skip_remaining to the sub-workflow itself so enclosing loops continue cleanly!
                     emit_log(f"↳ 子流程「{sub_wf.name}」提前结束剩余步骤: {sub_skip}", "info")
                 finally:
@@ -1061,6 +1208,7 @@ class WorkflowRunner(StepExecutor):
             workflow_name=workflow.name,
             call_stack=[workflow.id],
             global_vars=global_vars,
+            reserve_web_action=lambda: self._reserve_web_action(ctx, settings),
         )
         root_ctx_holder.append(ctx)
 
@@ -1098,6 +1246,9 @@ class WorkflowRunner(StepExecutor):
 
                 completed_count = self._run_steps_list(target_steps, ctx, settings, handle, emit_log, workflow_id=workflow.id)
 
+            ctx.pool.close_claims()
+            if ctx.pool.review_count:
+                raise RuntimeError(f"本次执行有 {ctx.pool.review_count} 行待核对，请到数据中心确认")
             emit_log(f"前置/任务执行完成，总耗时 {int((time.perf_counter() - t0) * 1000)} ms", "success")
 
             # ★ Replay-Then-Record handoff!
@@ -1123,6 +1274,7 @@ class WorkflowRunner(StepExecutor):
                     handle.hud = None
                 time.sleep(0.35)
                 recorder.start(
+                    owner_run_id=run_id,
                     record_delays=bool(record_options.get("record_delays", True)),
                     min_delay_ms=int(record_options.get("min_delay_ms", 400)),
                     delay_mode=str(record_options.get("delay_mode", "wait_step")),
@@ -1161,6 +1313,7 @@ class WorkflowRunner(StepExecutor):
             )
             time.sleep(0.25)
             recorder.start(
+                owner_run_id=run_id,
                 record_delays=bool(record_options.get("record_delays", True)),
                 min_delay_ms=int(record_options.get("min_delay_ms", 400)),
                 delay_mode=str(record_options.get("delay_mode", "wait_step")),
@@ -1193,6 +1346,12 @@ class WorkflowRunner(StepExecutor):
                 except Exception:
                     pass
         finally:
+            ctx.pool.close_claims()
+            if ctx.pool.claim_count:
+                broadcaster.emit("pool_updated", {})
+            if ctx.pool.review_count and status == "completed":
+                status = "failed"
+                err_msg = f"本次执行有 {ctx.pool.review_count} 行待核对，请到数据中心确认"
             if handle.human_guard:
                 handle.human_guard.stop()
                 handle.human_guard = None
@@ -1203,24 +1362,19 @@ class WorkflowRunner(StepExecutor):
                 restore_studio_windows(handle.minimized_studio_hwnds)
                 handle.minimized_studio_hwnds = []
             dur_ms = int((time.perf_counter() - t0) * 1000)
+            reported_tokens = getattr(ai, "reported_tokens", None)
             db.update_run(
                 run_id,
                 status=status,
                 finished_at=utc_now_iso(),
                 duration_ms=dur_ms,
+                run_ai_tokens=reported_tokens if type(reported_tokens) is int else None,
                 completed_steps=completed_count,
                 error_message=err_msg,
                 screenshot_path=shot_file,
                 variables=ctx.vars,
             )
             db.update_workflow_last_run(workflow.id, status)
-            with self._lock:
-                self._active_runs.pop(run_id, None)
-                self._run_lanes.pop(run_id, None)
-                if self._desktop_run_id == run_id:
-                    self._desktop_run_id = None
-                self._background_run_ids.discard(run_id)
-                self._dispatch_next_locked()
             broadcaster.emit(
                 "run_finished",
                 {
@@ -1369,6 +1523,7 @@ class WorkflowRunner(StepExecutor):
     ) -> int:
         completed = 0
         total = len(steps)
+        pool = getattr(ctx, "pool", None)
         for idx, step in enumerate(steps, 1):
             if handle:
                 handle.check_stop()
@@ -1398,6 +1553,8 @@ class WorkflowRunner(StepExecutor):
                 emit_log(f"⏸ 调试暂停于步骤「{step.name}」({reason}) — 可查看变量或修改步骤后继续/单步", "warn", step.id, step.name)
                 action = handle.pause_and_wait_debug(reason, step.id, step.name, vars_snapshot=ctx.vars)
                 if action == "skip":
+                    if pool and pool.has_claim:
+                        pool.require_review()
                     handle.step_states[step.id] = {"status": "skipped"}
                     emit_log(f"调试跳过步骤「{step.name}」", "warn", step.id, step.name)
                     continue
@@ -1432,7 +1589,10 @@ class WorkflowRunner(StepExecutor):
                     ctx.sleep(live_step.delay_before_ms / 1000.0)
 
                 checked = bool(live_step.params.get("completion_check"))
-                attempts = 1 if checked or settings.assist_on_error else max(1, int(live_step.retry_count) + 1)
+                # Never implicitly repeat a child action or a wrapper that already claimed rows.
+                prior_claims = getattr(pool, "claim_count", 0)
+                guarded = getattr(pool, "has_claim", False) is True
+                attempts = 1 if checked or settings.assist_on_error or guarded else max(1, int(live_step.retry_count) + 1)
                 last_err: Optional[Exception] = None
                 interrupted = False
                 step_t0 = time.perf_counter()
@@ -1469,6 +1629,12 @@ class WorkflowRunner(StepExecutor):
                             stop_text=settings.web_stop_text,
                         )
                         self._check_screen(live_step, ctx, settings, handle)
+                        if guarded and isinstance(res, dict):
+                            if ((live_step.type == "ai_agent" and (res.get("needs_review") or not res.get("success")))
+                                    or (live_step.type == "http_request" and res.get("ok") is False)
+                                    or (live_step.type == "human_approval" and res.get("approved") is False)
+                                    or (live_step.type in ("loop", "loop_list") and res.get("failed_items"))):
+                                pool.require_review()
                         last_err = None
                         step_ms = int((time.perf_counter() - step_t0) * 1000)
                         emit_log(f"✓ 完成「{live_step.name}」({step_ms}ms)", "success", live_step.id, live_step.name)
@@ -1507,6 +1673,8 @@ class WorkflowRunner(StepExecutor):
                             last_err = restricted
                         if isinstance(last_err, WebAccessRestricted):
                             break
+                        if isinstance(e, AgentStepError) and e.result.get("needs_review"):
+                            break
                         if handle and settings.interruption_rules and not checked and not settings.assist_on_error:
                             try:
                                 interrupted = observe(ctx, settings.interruption_rules, None) != "ready"
@@ -1516,6 +1684,8 @@ class WorkflowRunner(StepExecutor):
                                 interrupted = True
                             if interrupted:
                                 break
+                        if getattr(pool, "claim_count", 0) != prior_claims:
+                            break
                         if attempt < attempts:
                             emit_log(f"步骤「{live_step.name}」失败，{live_step.retry_interval_ms}ms 后重试: {e}", "warn", live_step.id, live_step.name)
                             ctx.sleep(max(0.1, live_step.retry_interval_ms / 1000.0))
@@ -1543,7 +1713,8 @@ class WorkflowRunner(StepExecutor):
                     live_step,
                     status="failed",
                     duration_ms=fail_ms,
-                    retry_count=max(0, attempts - 1),
+                    retry_count=attempt - 1,
+                    result=last_err.result if isinstance(last_err, AgentStepError) else None,
                     error_message=str(last_err),
                 )
                 if handle:
@@ -1569,7 +1740,7 @@ class WorkflowRunner(StepExecutor):
                     action = handle.pause_and_wait_debug("error", live_step.id, live_step.name, error_msg=str(last_err), vars_snapshot=ctx.vars)
                     if action == "retry":
                         # Hot-reload latest saved step from SQLite so user's fix applies immediately!
-                        if workflow_id:
+                        if workflow_id and not getattr(handle, "version_id", ""):
                             fresh_wf = db.get_workflow(workflow_id)
                             if fresh_wf:
                                 fresh_step = _find_step_by_id(fresh_wf.steps, live_step.id)
@@ -1578,6 +1749,8 @@ class WorkflowRunner(StepExecutor):
                                     emit_log(f"已热加载最新保存的步骤配置「{live_step.name}」，重新尝试执行...", "info", live_step.id, live_step.name)
                         continue
                     elif action == "skip":
+                        if guarded:
+                            pool.require_review()
                         handle.step_states[live_step.id] = {"status": "skipped", "error": str(last_err)}
                         emit_log(f"已跳过出错步骤「{live_step.name}」继续后续步骤", "warn", live_step.id, live_step.name)
                         break
@@ -1585,6 +1758,8 @@ class WorkflowRunner(StepExecutor):
                         raise last_err
 
                 if live_step.on_error == "continue":
+                    if guarded:
+                        pool.require_review()
                     emit_log(f"步骤「{live_step.name}」出错（已忽略并继续）: {last_err}", "warn", live_step.id, live_step.name)
                     break
                 elif live_step.on_error == "skip_remaining":
@@ -1602,3 +1777,4 @@ class WorkflowRunner(StepExecutor):
 
 
 runner = WorkflowRunner()
+recorder.claim_desktop = runner.claim_recording

@@ -78,7 +78,7 @@ export function RunsView({ runs, queue, activeRuns, selectedRunId, onSelectRun, 
     (r) =>
       (state === 'all' || r.status === state) &&
       (!date || r.started_at?.startsWith(date)) &&
-      [r.workflow_name, r.id, r.trigger_type, r.error_message]
+      [r.workflow_name, r.id, r.trigger_type, r.error_message, r.version_id, r.version_number && 'v' + r.version_number]
         .join(' ')
         .toLowerCase()
         .includes(search.trim().toLowerCase()),
@@ -181,7 +181,7 @@ export function RunsView({ runs, queue, activeRuns, selectedRunId, onSelectRun, 
       </summary>
       {!queue.queued_count && <p className="pt-2">{t('暂无排队任务','No queued workflows')}</p>}
       {queue.queued?.map((job, i) => <div className="bar" key={job.run_id}>
-        <span>{i + 1}. {job.workflow_name} · {job.wait_sec}s · {job.lane === 'exclusive_desktop' ? t('桌面','Desktop') : t('后台','Background')}</span>
+        <span>{i + 1}. {job.workflow_name}{!!job.version_number && ' · v' + job.version_number} · {job.wait_sec}s · {job.lane === 'exclusive_desktop' ? t('桌面','Desktop') : t('后台','Background')}</span>
         <div className="tools">
           <button disabled={busy} onClick={() => act(() => api.boostQueuedRun(job.run_id))}>
             <ArrowUpToLine/>{t('优先执行','Prioritize')}
@@ -206,7 +206,8 @@ export function RunsView({ runs, queue, activeRuns, selectedRunId, onSelectRun, 
             onClick={() => { select(r.id); onSelectRun(r.id); show(true) }}>
             <span className="row-text">
               <span className="flex gap-2 items-center justify-between">
-                <strong className="truncate" title={r.workflow_name}>{r.workflow_name}</strong>
+                <strong className="truncate mr-auto" title={r.workflow_name}>{r.workflow_name}</strong>
+                {!!r.version_number && <span className="badge info" title={r.version_id}>v{r.version_number}</span>}
                 {badge(r.status)}
               </span>
               <small>{r.started_at} <span className="ml-auto">{duration(r.duration_ms)}</span></small>
@@ -226,7 +227,10 @@ export function RunsView({ runs, queue, activeRuns, selectedRunId, onSelectRun, 
           <>
             <div className="ops-section stack">
               <div className="bar">
-                <div className="tools grow"><h3>{run.workflow_name}</h3>{badge(run.status)}</div>
+                <div className="tools grow"><h3>{run.workflow_name}</h3>
+                  {!!run.version_number && <span className="badge info" title={run.version_id}>v{run.version_number}</span>}
+                  {badge(run.status)}
+                </div>
                 <div className="tools">
                   {run.screenshot_path && <button onClick={() => setShot(true)}><Maximize2/>{screenshotLabel}</button>}
                   {run.status === 'running' && <>
@@ -236,7 +240,9 @@ export function RunsView({ runs, queue, activeRuns, selectedRunId, onSelectRun, 
                     </button>}
                     <button className="danger" disabled={busy} onClick={() => act(() => api.stopRun(run.id))}><Square/>{t('急停','Stop')}</button>
                   </>}
-                  <button className="primary" onClick={() => onEdit(run.workflow_id)}><Workflow/>{t('打开流程','Open workflow')}</button>
+                  <button className="primary" onClick={() => onEdit(run.workflow_id)}><Workflow/>
+                    {run.version_id ? t('打开当前草稿','Open current draft') : t('打开流程','Open workflow')}
+                  </button>
                   {!running && <button className="icon-btn ghost danger" disabled={busy} title={t('删除','Delete')} aria-label={t('删除','Delete')}
                     onClick={() => ask(t('删除','Delete'), t('永久删除这条记录和日志？','Permanently delete this run and its logs?') + ' ' + run.workflow_name,
                       () => act(async () => {

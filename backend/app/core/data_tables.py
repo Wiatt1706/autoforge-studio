@@ -15,6 +15,7 @@ from app.models import (
     ViewFilterRule,
     new_id,
 )
+from app.storage.pool_claims import ClaimConflict
 
 SELECT_COLORS = ("blue", "emerald", "amber", "rose", "violet", "cyan", "slate")
 
@@ -543,9 +544,11 @@ def _mutate_target_json_link(
     allow_multiple: bool,
     now_iso: str,
 ) -> None:
-    row = conn.execute("SELECT value_json FROM data_pool_items WHERE id = ?", (dst_item_id,)).fetchone()
+    row = conn.execute("SELECT value_json, status FROM data_pool_items WHERE id = ?", (dst_item_id,)).fetchone()
     if not row:
         return
+    if row["status"] in ("claimed", "review"):
+        raise ClaimConflict("反向关联的记录正在执行或待核对，暂时无法修改")
     try:
         val = json.loads(row["value_json"])
     except Exception:

@@ -10,7 +10,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import urlencode, urlparse
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 
@@ -18,30 +18,84 @@ from app.config import DATA_DIR, SERVER_PORT
 from app.core.commercial_defaults import official_relay_config
 from app.core.mobile_events import MobileOutbox
 from app.database import VaultCipher, db
+from app.models import GlobalConfig
 
 
 def ensure_device_identity() -> tuple[str, str]:
     """Ensure this PC has a persistent unique device_id & friendly device_name."""
     cfg = db.get_global_config()
-    changed = False
     if not (cfg.device_id or "").strip():
         cfg.device_id = f"pc_{secrets.token_hex(4)}"
-        changed = True
-    if not (cfg.device_name or "").strip():
-        try:
-            cfg.device_name = socket.gethostname()
-        except Exception:
-            cfg.device_name = cfg.device_id
-        changed = True
-    if changed:
         db.save_global_config(cfg)
-    return cfg.device_id, cfg.device_name
+    name = cfg.device_name.strip()
+    if not name:
+        try:
+            name = socket.gethostname()
+        except OSError:
+            pass
+    return cfg.device_id, name or cfg.device_id
+
+
+def normalize_relay_url(value: str) -> str:
+    value = value.strip().rstrip("/")
+    if not value:
+        return ""
+    try:
+        parsed = urlsplit(value if "://" in value else "wss://" + value)
+        scheme = {"http": "ws", "https": "wss", "ws": "ws", "wss": "wss"}[parsed.scheme]
+        if (not parsed.hostname or parsed.username is not None or parsed.query or parsed.fragment
+                or "\\" in value or any(c.isspace() for c in value) or parsed.port == 0):
+            raise ValueError
+    except (KeyError, ValueError) as exc:
+        raise ValueError("中继地址无效，请填写域名或 wss://域名/ws/device，密钥请单独填写") from exc
+    path = parsed.path.removesuffix("/ws/device")
+    return f"{scheme}://{parsed.netloc.lower()}{path}/ws/device"
+
+
+def relay_endpoint(cfg: GlobalConfig) -> tuple[str, str]:
+    """Resolve defaults at use time. Never send the bundled key to a private relay."""
+    official_url, official_secret = official_relay_config()
+    url = normalize_relay_url(cfg.cloud_relay_url or official_url)
+    secret = cfg.cloud_relay_secret.strip()
+    if not secret and url and url == normalize_relay_url(official_url):
+        secret = official_secret
+    if secret and (not secret.isascii() or not secret.isprintable()):
+        raise ValueError("中继密钥包含无效字符，请检查粘贴内容")
+    return url, secret
 
 
 def _ws_to_http_base(ws_url: str) -> str:
-    parsed = urlparse(ws_url.strip())
-    scheme = "https" if parsed.scheme == "wss" else "http"
-    return f"{scheme}://{parsed.netloc}"
+    return "http" + ws_url[2:].removesuffix("/ws/device")
+
+
+class DeviceTokenError(RuntimeError):
+    pass
+
+
+def _relay_error(exc: Exception) -> str:
+    # Only expose known diagnostics. Raw handshake details may contain credentials.
+    if isinstance(exc, DeviceTokenError):
+        return str(exc)
+    frame = getattr(exc, "rcvd", None)
+    if getattr(frame, "code", None) == 4403:
+        reason = frame.reason
+        if reason == "Invalid relay secret":
+            return "中继密钥校验失败，请核对该节点的客户端中继密钥"
+        if "凭证不匹配" in reason:
+            return "设备令牌与中继记录不匹配，请恢复原设备凭证或联系中继管理员"
+        if "封禁" in reason or reason == "Device banned by admin":
+            return "设备已被中继封禁，请联系中继管理员"
+        if "注册" in reason and "上限" in reason:
+            return "当前网络今日新增设备已达上限，请明日再试或联系中继管理员"
+        return "中继拒绝了设备认证，请核对中继密钥和设备授权"
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if status in (401, 403):
+        return f"中继拒绝连接（HTTP {status}），请核对中继密钥和设备授权"
+    if status:
+        return f"中继握手失败（HTTP {status}），请检查中继地址和服务状态"
+    if isinstance(exc, ValueError):
+        return "设备注册未通过，请检查中继版本和设备标识"
+    return "中继连接中断，请检查地址、网络或代理，正在重连"
 
 
 class CloudRelayClient:
@@ -63,6 +117,7 @@ class CloudRelayClient:
         self._device_id = ""
         self._device_name = ""
         self._last_error = ""
+        self._token_mismatch = False
         self._connected_at = 0.0
         self._stun: list[str] = []
         self._turn: dict = {}
@@ -78,23 +133,20 @@ class CloudRelayClient:
             cached = self._device_tokens.get(dev_id, "")
             if len(cached) >= 16:
                 return cached
-            saved_map: dict[str, str] = {}
             if self._token_path and self._token_path.exists():
                 try:
                     raw = VaultCipher().decrypt(self._token_path.read_text("ascii"))
-                    parsed = json.loads(raw) if raw else {}
-                    if isinstance(parsed, dict):
-                        saved_map = {str(k): str(v) for k, v in parsed.items() if isinstance(v, str) and len(v) >= 16}
-                        self._device_tokens.update(saved_map)
-                except Exception:
-                    saved_map = {}
+                    parsed = json.loads(raw)
+                    if not isinstance(parsed, dict) or not all(isinstance(v, str) and len(v) >= 16 for v in parsed.values()):
+                        raise ValueError
+                    self._device_tokens.update(parsed)
+                except (OSError, ValueError) as exc:
+                    raise DeviceTokenError("无法读取设备凭证，请检查数据目录或恢复原设备凭证和加密密钥") from exc
             tok = self._device_tokens.get(dev_id, "")
             if len(tok) >= 16:
                 return tok
             tok = secrets.token_hex(24)
-            self._device_tokens[dev_id] = tok
-            saved_map[dev_id] = tok
-            self._persist_device_tokens_locked(saved_map)
+            self._save_device_token(dev_id, tok)
             return tok
 
     def _save_device_token(self, dev_id: str, token: str) -> None:
@@ -104,8 +156,9 @@ class CloudRelayClient:
         with self._lock:
             if self._device_tokens.get(dev_id) == tok:
                 return
+            # Never register a new device with a token we failed to persist.
+            self._persist_device_tokens_locked({**self._device_tokens, dev_id: tok})
             self._device_tokens[dev_id] = tok
-            self._persist_device_tokens_locked(dict(self._device_tokens))
 
     def _persist_device_tokens_locked(self, mapping: dict[str, str]) -> None:
         if not self._token_path:
@@ -116,8 +169,8 @@ class CloudRelayClient:
             tmp = self._token_path.with_suffix(".tmp")
             tmp.write_text(enc, encoding="ascii")
             tmp.replace(self._token_path)
-        except Exception:
-            pass
+        except (OSError, ValueError) as exc:
+            raise DeviceTokenError("无法保存设备凭证，请检查数据目录写入权限") from exc
 
     def report_turn_bytes(self, delta: int) -> None:
         if type(delta) is not int or delta <= 0:
@@ -192,13 +245,13 @@ class CloudRelayClient:
             raise ValueError("请输入有效的激活卡密")
         dev_id, dev_name = ensure_device_identity()
         cfg = db.get_global_config()
-        with self._lock:
-            http_base = self._relay_http_base or (_ws_to_http_base(cfg.cloud_relay_url) if cfg.cloud_relay_url else "")
-        if not http_base:
+        url, secret = relay_endpoint(cfg)
+        if not url:
             raise RuntimeError("请先在「网络与通知」连接云端中继服务")
+        http_base = _ws_to_http_base(url)
         headers: dict[str, str] = {"X-Runfold-Device-Token": self._ensure_device_token(dev_id)}
-        if cfg.cloud_relay_secret:
-            headers["X-Runfold-Relay-Key"] = cfg.cloud_relay_secret
+        if secret:
+            headers["X-Runfold-Relay-Key"] = secret
         resp = httpx.post(
             f"{http_base}/api/licenses/redeem",
             json={"code": clean, "device_id": dev_id, "device_name": dev_name},
@@ -228,6 +281,7 @@ class CloudRelayClient:
     def status(self) -> dict[str, Any]:
         dev_id, dev_name = ensure_device_identity()
         cfg = db.get_global_config()
+        official_url, _ = official_relay_config()
         with self._lock:
             public_base = f"{self._relay_http_base}/d/{dev_id}" if (self._connected and self._relay_http_base) else ""
             pin = (cfg.mobile_pin or "").strip()
@@ -237,10 +291,12 @@ class CloudRelayClient:
                 "connected": self._connected,
                 "device_id": dev_id,
                 "device_name": dev_name,
-                "relay_url": self._relay_ws_url or cfg.cloud_relay_url or "",
+                "relay_url": self._relay_ws_url or cfg.cloud_relay_url or official_url,
+                "official_available": bool(official_url),
                 "public_device_base": public_base,
                 "mobile_url": mobile_url,
                 "error": self._last_error,
+                "device_token_mismatch": self._token_mismatch,
                 "uptime_sec": int(time.time() - self._connected_at) if self._connected and self._connected_at else 0,
                 "stream_proxy": bool(self._connected and self._stream_proxy),
                 "relay_floor": bool(self._connected and self._quota.get("floor")),
@@ -255,36 +311,20 @@ class CloudRelayClient:
     def start(self, relay_url: Optional[str] = None, secret: Optional[str] = None) -> dict[str, Any]:
         dev_id, dev_name = ensure_device_identity()
         cfg = db.get_global_config()
-        official_url, official_secret = official_relay_config()
-        target_url = (relay_url if relay_url is not None else (cfg.cloud_relay_url or official_url)).strip().rstrip("/")
+        prior = cfg.model_copy()
+        if relay_url is not None:
+            cfg.cloud_relay_url = normalize_relay_url(relay_url)
+            if cfg.cloud_relay_url != prior.cloud_relay_url:
+                cfg.cloud_relay_secret = ""
+        if secret is not None:
+            cfg.cloud_relay_secret = secret.strip()
+        target_url, effective_secret = relay_endpoint(cfg)
         if not target_url:
             raise RuntimeError("请先填写云端中继服务地址（如 wss://relay.yourdomain.com/ws/device）")
-        if not target_url.startswith(("ws://", "wss://")):
-            if target_url.startswith("https://"):
-                target_url = "wss://" + target_url[8:]
-            elif target_url.startswith("http://"):
-                target_url = "ws://" + target_url[7:]
-            else:
-                target_url = "wss://" + target_url
-        if not target_url.endswith("/ws/device"):
-            target_url = target_url + "/ws/device"
-
-        # Auto-generate 6-digit PIN when exposing to cloud relay for security!
-        effective_secret = secret if secret is not None else (cfg.cloud_relay_secret or official_secret)
-        changed = False
-        if cfg.cloud_relay_url != target_url:
-            cfg.cloud_relay_url = target_url
-            changed = True
-        if secret is not None and cfg.cloud_relay_secret != secret:
-            cfg.cloud_relay_secret = secret
-            changed = True
-        elif not (cfg.cloud_relay_secret or "").strip() and official_secret and target_url == official_url.rstrip("/"):
-            cfg.cloud_relay_secret = official_secret
-            changed = True
         if not (cfg.mobile_pin or "").strip():
             cfg.mobile_pin = f"{secrets.randbelow(900000) + 100000}"
-            changed = True
-        if changed:
+            cfg.mobile_pin_auto = True
+        if cfg != prior:
             db.save_global_config(cfg)
 
         with self._lock:
@@ -320,6 +360,7 @@ class CloudRelayClient:
             except Exception:
                 pass
         self._connected = False
+        self._relay_ws_url = self._relay_http_base = ""
         self._ws = self._loop = None
         self._events = None
         self._stun = []
@@ -328,6 +369,7 @@ class CloudRelayClient:
         self._license = {}
         self._stream_proxy = False
         self._last_error = ""
+        self._token_mismatch = False
 
     def forward_event(self, event_type: str, payload: dict[str, Any]) -> None:
         events = self._events
@@ -343,7 +385,7 @@ class CloudRelayClient:
 
         qs = urlencode({"name": dev_name})
         full_ws = f"{base_ws_url}/{dev_id}?{qs}"
-        headers: dict[str, str] = {"X-Runfold-Device-Token": self._ensure_device_token(dev_id)}
+        headers: dict[str, str] = {}
         if secret:
             headers["X-Runfold-Relay-Key"] = secret
 
@@ -353,6 +395,7 @@ class CloudRelayClient:
                 events = None
                 stream_tasks: set[asyncio.Task] = set()
                 try:
+                    headers["X-Runfold-Device-Token"] = self._ensure_device_token(dev_id)
                     async with websockets.connect(full_ws, additional_headers=headers, open_timeout=10,
                                                   ping_interval=20, ping_timeout=15, proxy=None,
                                                   max_size=16 * 1024 * 1024) as ws:
@@ -379,6 +422,7 @@ class CloudRelayClient:
                             self._connected = True
                             self._connected_at = time.time()
                             self._last_error = ""
+                            self._token_mismatch = False
                         delay = 1
                         now_m = time.monotonic()
                         refresh = now_m + 300
@@ -438,12 +482,9 @@ class CloudRelayClient:
                     with self._lock:
                         if stop.is_set():
                             return
-                        if isinstance(e, ValueError):
-                            self._last_error = "设备注册未通过，请检查中继版本和设备标识"
-                        elif "403" in str(e) or "4403" in str(e):
-                            self._last_error = "中继认证未通过（密钥不匹配、设备令牌冲突或已被封禁）"
-                        else:
-                            self._last_error = "中继连接中断，请检查地址、网络或代理，正在重连"
+                        self._last_error = _relay_error(e)
+                        frame = getattr(e, "rcvd", None)
+                        self._token_mismatch = bool(frame and frame.code == 4403 and "凭证不匹配" in frame.reason)
                 finally:
                     for task in list(stream_tasks):
                         task.cancel()

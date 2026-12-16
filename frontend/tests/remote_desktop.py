@@ -119,13 +119,31 @@ def check():
             return await call_next(request)
 
         app.include_router(remote.router)
-        from app.api import runs
-        pool = {"id":"sample", "name":"测试池", "mode":"cycle",
+        from app.api import pools, runs, workflows
+        from app.models import ScheduleCreate, WorkflowCreate, WorkflowStep, WorkflowUpdate
+        app.include_router(pools.router)
+        app.get("/api/workflows/{workflow_id}/mobile-steps")(workflows.mobile_steps)
+        template = runs.db.create_workflow(WorkflowCreate(name="版本演示", steps=[
+            WorkflowStep(type="log_message", name="发布前的步骤", params={"message":"before"})]))
+        published = runs.db.publish_workflow(template.id, runs.db.list_workflow_versions(template.id)["draft_revision"])
+        runs.db.update_workflow(template.id, WorkflowUpdate(steps=[
+            WorkflowStep(type="log_message", name="草稿中的新步骤", params={"message":"after"})]))
+        for label, version in (("固定版本计划", published["id"]), ("跟随编辑计划", "")):
+            runs.db.create_schedule(ScheduleCreate(name=label, workflow_id=template.id, version_id=version, enabled=False))
+        pool = {"id":"sample", "name":"测试池", "mode":"consume_once", "review_count":1,
                 "total_count":42, "available_count":42, "consumed_count":0}
         def preview_pool(pid, *, mobile_page):
             assert pid=="sample"
-            return {**pool,"pages":2,"page":mobile_page,"items":[
-                {"id":"item","status":"available","raw_text":"批次 "+str(mobile_page)}]}
+            items = [{"id":"item","status":"available","raw_text":"批次 "+str(mobile_page)}]
+            if mobile_page == 1 and pool["review_count"]:
+                items.append({"id":"row1", "seq":2, "status":"review", "review_id":"r1",
+                              "raw_text":"unmasked-secret", "claim_run_id":"paused-123",
+                              "summary_fields":[{"key":"pin", "name":"PIN", "text":"••••"}]})
+            return {**pool,"pages":2,"page":mobile_page,"items":items}
+        def confirm_row(pid, row_id, review_id, decision):
+            assert (pid, row_id, review_id, decision) == ("sample", "row1", "r1", "complete")
+            pool["review_count"] = 0
+        resolve = stack.enter_context(patch.object(pools.db, "resolve_pool_claim", side_effect=confirm_row))
         stack.enter_context(patch.object(runs.db,"list_pools",return_value=[pool]))
         stack.enter_context(patch.object(runs.db,"get_pool",side_effect=preview_pool))
         stack.enter_context(patch.object(runs.db,"mobile_workflows",return_value=[
@@ -246,7 +264,7 @@ def check():
                 workflows:[]
               }))}) : fetch0(url,init)
         }""")
-        click("工作流")
+        click("自动化")
         page.wait_for_function("!!window.releaseOld")
         with page.expect_response("**/runs/mobile?view=approvals"):
             click("协助")
@@ -254,12 +272,48 @@ def check():
         page.wait_for_timeout(250)
         assert page.get_by_text("申请接管",exact=True).count()==0
         assert not heavy
-        page.locator("nav").get_by_text("数据池",exact=True).click()
+        click("自动化")
+        click("数据池")
         page.get_by_text("测试池",exact=True).click()
         page.get_by_text("批次 1",exact=True).wait_for()
+        page.get_by_text("运行 ID · paused-123", exact=True).wait_for()
+        assert page.get_by_text("unmasked-secret").count() == 0
+        page.once("dialog", lambda dialog: dialog.dismiss())
+        click("重新开放")
+        resolve.assert_not_called()
+        page.once("dialog", lambda dialog: dialog.accept())
+        with page.expect_response("**/api/pools/sample/rows/row1/resolve") as ack:
+            click("确认已完成")
+        assert ack.value.ok
+        resolve.assert_called_once()
+        page.get_by_text("运行 ID · paused-123", exact=True).wait_for(state="hidden")
         click("下一页")
         page.get_by_text("批次 2",exact=True).wait_for()
         assert "pool_page=2" in snapshots[-1]
+        click("返回列表")
+        click("定时任务")
+        page.get_by_text("v1 · 版本演示",exact=True).wait_for()
+        page.get_by_text("跟随草稿 · 版本演示",exact=True).wait_for()
+        assert not heavy
+        # Load both outlines of the same workflow. A draft cached on this phone
+        # must never replace the selected release, even if an older PC ignores version_id.
+        outline = base + "/api/workflows/" + template.id + "/mobile-steps"
+        pinned = outline + "?version_id=" + published["id"]
+        with page.expect_response(outline) as draft_response:
+            page.get_by_text("跟随编辑计划",exact=True).click()
+        page.get_by_text("草稿中的新步骤",exact=True).wait_for()
+        draft_outline = draft_response.value.json()
+        click("返回列表")
+        with page.expect_response(pinned) as pinned_response:
+            page.get_by_text("固定版本计划",exact=True).click()
+        assert pinned_response.value.json()["version_id"] == published["id"]
+        page.get_by_text("发布前的步骤",exact=True).wait_for()
+        assert not page.get_by_text("草稿中的新步骤",exact=True).count()
+        assert not page.get_by_role("button",name="启动",exact=True).count()
+        page.route(pinned, lambda route: route.fulfill(json=draft_outline), times=1)
+        click("刷新")
+        page.get_by_role("alert").filter(has_text="无法读取步骤").wait_for()
+        assert heavy == [outline, pinned, pinned], heavy
         click("返回列表")
         click("工作流")
         # Delay only the write acknowledgment. The desktop must receive

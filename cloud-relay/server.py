@@ -919,6 +919,9 @@ def _check_relay_secret(websocket: WebSocket) -> bool:
 
 @app.websocket("/ws/device/{device_id}")
 async def ws_device_tunnel(websocket: WebSocket, device_id: str):
+    # As in the Go hub, send a 4403 close frame so the desktop can distinguish
+    # key rejection from a device token mismatch. Register only after both checks.
+    await websocket.accept()
     if not _check_relay_secret(websocket):
         await websocket.close(code=4403, reason="Invalid relay secret")
         return
@@ -931,8 +934,6 @@ async def ws_device_tunnel(websocket: WebSocket, device_id: str):
     if not allowed:
         await websocket.close(code=4403, reason=reason[:120])
         return
-
-    await websocket.accept()
 
     old = DEVICES.get(device_id)
     if old:

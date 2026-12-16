@@ -110,9 +110,9 @@ def handle_pool_update(
             cells = None
     status_val = str(p.get("status") or "").strip() or None
     err_val = p.get("last_error")
-    updated = db_ref.patch_pool_row(
+    updated = ctx.pool.update(
         pool_name,
-        row_id,
+        row_id=row_id,
         cells=cells if isinstance(cells, dict) else None,
         status=status_val,
         last_error=str(err_val) if err_val is not None else None,

@@ -182,6 +182,11 @@ def diagnose_workflow(wf: Workflow | WorkflowCreate, workflow_id: str = "") -> d
                         if t == "pool_pop":
                             has_pool_pop = True
                         pl = pools_by_name[pname]
+                        if t == "loop" and p.get("reliable_consume") is True:
+                            if pl["mode"] != "consume_once":
+                                add("error", "RELIABLE_POOL_MODE", "可靠消费仅支持一次消费表", "选择一次消费表或关闭可靠消费", s.id, s.name)
+                            if not any(child.enabled for child in s.children):
+                                add("error", "EMPTY_RELIABLE_LOOP", "可靠消费循环缺少启用的子步骤", "请添加处理当前行的步骤", s.id, s.name)
                         if pl["mode"] == "consume_once" and pl["available_count"] == 0:
                             add(
                                 "warning",

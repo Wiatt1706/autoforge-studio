@@ -3,7 +3,7 @@ import { CalendarClock, ChevronDown, ChevronRight, GitFork, Play, Search, Workfl
 import { api, req, type SavedPCHost } from '../../api/client'
 import { ACTION_MAP } from '../../constants/actions'
 import { t } from '../../locale'
-import type { Workflow, WorkflowStep } from '../../types'
+import type { Workflow, WorkflowStep, WorkflowVersionRef } from '../../types'
 import { buildStepVisualSummary } from '../WorkflowEditor/stepRegistry'
 import { PageSkeleton } from './MobileShell'
 import type { PageCache } from './pageCache'
@@ -16,8 +16,8 @@ const WorkflowAssistant = lazy(() => import('../WorkflowEditor/WorkflowAssistant
     {t('流程助手暂时不可用，请检查网络或重新打开应用','Assistant unavailable. Check your network or reopen the app.')}
   </p>})))
 
-export type Outline = Pick<Workflow, 'id' | 'name' | 'description' | 'mode' | 'steps'>
-type OpenWorkflow = (id: string) => void
+export type Outline = Pick<Workflow, 'id' | 'name' | 'description' | 'mode' | 'steps'> & WorkflowVersionRef
+type OpenWorkflow = (id: string, versionId?: string) => void
 
 function trigger(task: Task) {
   if (task.trigger_type === 'once') return t('单次 ', 'Once ') + (task.run_at?.replace('T', ' ') || '—')
@@ -43,7 +43,7 @@ export function MobileSchedules({tasks, open}: {tasks: Task[]; open: OpenWorkflo
       <span>{t('启用 ', 'Enabled ')}{tasks.filter(row => row.enabled).length} / {tasks.length}</span>
     </div>
     <div className="mc-card mc-list">
-      {ordered.map(task => <button key={task.id} className="mc-row mc-task" onClick={() => open(task.workflow_id)}>
+      {ordered.map(task => <button key={task.id} className="mc-row mc-task" onClick={() => open(task.workflow_id, task.version_id)}>
         <span className="mc-tile"><CalendarClock/></span>
         <span className="mc-copy">
           <span className="flex items-center gap-2">
@@ -52,7 +52,9 @@ export function MobileSchedules({tasks, open}: {tasks: Task[]; open: OpenWorkflo
               {!task.enabled ? t('已暂停','Paused') : task.next_run_at ? t('已启用','Enabled') : t('无下次运行','No next run')}
             </span>
           </span>
-          <small>{task.workflow_name || t('关联流程已移除', 'Missing workflow')}</small>
+          <small>{task.version_number ? 'v' + task.version_number
+            : task.version_id ? t('已绑定版本', 'Pinned version') : t('跟随草稿', 'Follow draft')}
+            {' · '}{task.workflow_name || t('关联流程已移除', 'Missing workflow')}</small>
           <span className="mc-rule">{trigger(task)}</span>
           {task.next_run_at && <small>{t('下次 ', 'Next ')}{task.next_run_at.replace('T',' ')}</small>}
           {!task.next_run_at && task.last_run_at && <small>{t('上次 ', 'Last ')}{task.last_run_at.replace('T',' ')}</small>}
@@ -138,18 +140,20 @@ function stepDescription(step: WorkflowStep, fallback: string) {
   }
 }
 
-function Steps({steps, depth = 0}: {steps: WorkflowStep[]; depth?: number}) {
+function Steps({steps, masked, depth = 0}: {steps: WorkflowStep[]; masked: boolean; depth?: number}) {
   return <ol className="mc-steps" data-nested={depth > 0 && depth < 5}>
     {steps.map((step, index) => {
       const summary = buildStepVisualSummary(step)
       const label = ACTION_MAP[step.type]?.label ?? step.type
+      // Published outlines hide parameters. Defaults such as “Repeat 3 times” would be misleading.
+      const detail = masked && !step.params?.line_count ? '' : stepDescription(step, summary.plainText)
       const nested = !!(step.children?.length || step.else_children?.length)
       const info = <>
         <span className="mc-number" style={{color:summary.accent.railHex}}>{index+1}</span>
         <span className="mc-step-copy">
           <strong>{step.name || label}</strong>
           {step.enabled === false && <span className="mc-label">{t('已禁用','Disabled')}</span>}
-          <small>{[step.name !== label && label, stepDescription(step, summary.plainText)].filter(Boolean).join(' · ')}</small>
+          <small>{[step.name !== label && label, detail].filter(Boolean).join(' · ')}</small>
           {step.comment && <p>{step.comment}</p>}
         </span>
         {nested && <ChevronDown size={16}/>}
@@ -159,11 +163,11 @@ function Steps({steps, depth = 0}: {steps: WorkflowStep[]; depth?: number}) {
           <summary>{info}</summary>
           {!!step.children?.length && <>
             {(step.type === 'condition_if' || !!step.else_children?.length) && <div className="mc-branch"><GitFork size={13}/>{t('条件成立','Then')}</div>}
-            <Steps steps={step.children} depth={depth+1}/>
+            <Steps steps={step.children} masked={masked} depth={depth+1}/>
           </>}
           {!!step.else_children?.length && <>
             <div className="mc-branch"><GitFork size={13}/>{t('否则','Else')}</div>
-            <Steps steps={step.else_children} depth={depth+1}/>
+            <Steps steps={step.else_children} masked={masked} depth={depth+1}/>
           </>}
         </details> : <div>{info}</div>}
       </li>
@@ -173,17 +177,18 @@ function Steps({steps, depth = 0}: {steps: WorkflowStep[]; depth?: number}) {
 
 const OutlineSteps = memo(Steps)
 
-export function WorkflowDetail({id, host, cache, actions, version}: {
-  id: string; host: SavedPCHost; cache: PageCache<Outline>; actions?: DeviceActions; version: number
+export function WorkflowDetail({id, host, cache, actions, version, versionId}: {
+  id: string; host: SavedPCHost; cache: PageCache<Outline>; actions?: DeviceActions; version: number; versionId?: string
 }) {
-  const [workflow, setWorkflow] = useState(() => cache.read(id)?.data)
+  const cacheKey = JSON.stringify([id, versionId || ''])
+  const [workflow, setWorkflow] = useState(() => cache.read(cacheKey)?.data)
   const previousVersion = useRef(version)
   const [failed, setFailed] = useState(false)
   const [retry, setRetry] = useState(0)
   useEffect(() => {
     const manual = previousVersion.current !== version || retry > 0
     previousVersion.current = version
-    if (!manual && (cache.read(id)?.age ?? Infinity) < 30_000) return
+    if (!manual && (cache.read(cacheKey)?.age ?? Infinity) < 30_000) return
     const controller = new AbortController()
     const timeout = window.setTimeout(() => controller.abort(), 12000)
     let active = true
@@ -191,15 +196,15 @@ export function WorkflowDetail({id, host, cache, actions, version}: {
     const read = (url: string) => req<Outline>(url, {signal:controller.signal, cache:'no-store', redirect:'error'}, host)
     let legacy = false
     setFailed(false)
-    read(path + '/mobile-steps').catch(error => {
-      if (error.status !== 404 || !active) throw error
+    read(path + '/mobile-steps' + (versionId ? '?version_id=' + encodeURIComponent(versionId) : '')).catch(error => {
+      if (versionId || error.status !== 404 || !active) throw error
       legacy = true
       return read(path)
     }).then(data => {
       if (!active) return
-      if (data.id !== id || !Array.isArray(data.steps)) throw new Error()
+      if (data.id !== id || (data.version_id || '') !== (versionId || '') || !Array.isArray(data.steps)) throw new Error()
       // Older PCs return the complete workflow, including private parameters.
-      if (!legacy) cache.put(id, data)
+      if (!legacy) cache.put(cacheKey, data)
       setWorkflow(data)
     }).catch(() => {
       if (active) {
@@ -212,7 +217,7 @@ export function WorkflowDetail({id, host, cache, actions, version}: {
       clearTimeout(timeout)
       controller.abort()
     }
-  }, [id, host, cache, retry, version])
+  }, [id, host, cache, cacheKey, retry, version, versionId])
   if (failed) return <div className="mc-card mc-empty" role="alert">
     {t('无法读取步骤，请检查电脑连接和流程是否存在','Could not load steps. Check the connection and workflow.')}
     <button className="mc-link" onClick={() => setRetry(retry+1)}>{t('重试','Retry')}</button>
@@ -221,11 +226,12 @@ export function WorkflowDetail({id, host, cache, actions, version}: {
   return <section>
     <div className="mc-heading mc-detail">
       <h2>{workflow.name}</h2>
-      {actions && <RunButton workflow={workflow} actions={actions}/>}
+      {!!workflow.version_number && <span className="mc-label">v{workflow.version_number}</span>}
+      {actions && !versionId && <RunButton workflow={workflow} actions={actions}/>}
     </div>
     {workflow.description && <p className="mc-description">{workflow.description}</p>}
     <div className="mc-card">
-      {workflow.steps.length ? <OutlineSteps steps={workflow.steps}/> :
+      {workflow.steps.length ? <OutlineSteps steps={workflow.steps} masked={!!versionId}/> :
         <div className="mc-empty">{workflow.mode === 'script' ? t('这是脚本流程，没有可展示的步骤','Script workflow without a step list') : t('此流程暂无步骤','No steps yet')}</div>}
     </div>
   </section>

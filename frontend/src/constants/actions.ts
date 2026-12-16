@@ -426,6 +426,7 @@ export const ACTION_DEFS: ActionDef[] = [
     defaultParams: {
       loop_mode: 'data_pool',
       pool_name: '',
+      reliable_consume: false,
       items_text: '',
       items: '',
       item_var: 'row',
@@ -493,6 +494,8 @@ export const ACTION_DEFS: ActionDef[] = [
       max_steps: 12,
       stagnation_limit: 3,
       allow_human_fallback: true,
+      allow_pool_access: true,
+      use_skill_cache: true,
       fail_if_unsuccessful: true,
       window_title: '',
       model: '',

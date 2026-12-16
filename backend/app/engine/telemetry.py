@@ -25,7 +25,8 @@ def record_step_telemetry(
     ai_steps = 0
     ai_tokens = 0
     cache_hit = False
-    if isinstance(result, dict):
+    # Ordinary result dictionaries may contain business fields with these same names.
+    if step.type == "ai_agent" and isinstance(result, dict):
         ai_steps = int(result.get("steps_used", 0) or 0)
         ai_tokens = int(result.get("tokens_used", 0) or 0)
         cache_hit = bool(result.get("cache_hit", False))

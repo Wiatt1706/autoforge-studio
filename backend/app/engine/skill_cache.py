@@ -1,248 +1,215 @@
-"""AI Skill & Selector Cache: turns repeated AI explorations into fast deterministic replays with AI self-healing."""
+"""Conservative replay of verified search/filter interactions. Never cache business results."""
 from __future__ import annotations
 
 import hashlib
+import json
 import re
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from app.core.run_context import _TEMPLATE_RE, _lookup_path, render_template
+from app.core.run_context import _TEMPLATE_RE, _lookup_path, StopRequestedError, TakeoverRecordError
+from app.core.web_engine import WebAccessRestricted
 from app.database import db
+from app.engine.agent_actions import AgentActions, RejectedAction
 
 
-def _normalize_goal_key(raw_goal: str) -> str:
-    cleaned = re.sub(r"\s+", " ", str(raw_goal or "").strip())
-    if len(cleaned) <= 120:
-        return cleaned
-    digest = hashlib.sha1(cleaned.encode("utf-8")).hexdigest()[:12]
-    return f"{cleaned[:80]}#{digest}"
+def _digest(value: Any) -> str:
+    raw = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode()).hexdigest()
 
 
-def _extract_domain(url: str) -> str:
-    try:
-        return (urlsplit(str(url or "")).hostname or "").lower()
-    except Exception:
-        return ""
+def _domain(url: str) -> str:
+    parts = urlsplit(url)
+    return parts.hostname or "" if parts.scheme in ("https", "http") else ""
 
 
-def _parameterize_text(raw_txt: str, raw_goal: str, vars_map: dict[str, Any]) -> tuple[Optional[str], Optional[str]]:
-    """
-    Detect whether `raw_txt` equals or embeds one or more `{{var}}` values from `raw_goal` / `vars_map`.
-    Returns `(exact_var_ref, text_template)`.
-    """
-    txt = str(raw_txt or "")
-    if not txt or not vars_map:
-        return None, None
-
-    # 1. Exact match against expressions present in raw_goal
-    candidates: list[tuple[str, str]] = []
-    for m in _TEMPLATE_RE.finditer(raw_goal or ""):
-        expr = m.group(1).strip()
-        if expr.startswith(("secret.", "env.")):
-            continue
-        val = _lookup_path(expr, vars_map, {})
-        if val is None:
-            continue
-        sval = str(val)
-        if not sval:
-            continue
-        if sval == txt:
-            return expr, None
-        if len(sval) >= 2 and sval in txt:
-            candidates.append((expr, sval))
-
-    # 2. Substring replacement (longest value first) for composed strings like "2026 {{row.car_model}}"
-    if candidates:
-        candidates.sort(key=lambda pair: len(pair[1]), reverse=True)
-        templated = txt
-        changed = False
-        for expr, sval in candidates:
-            if sval in templated:
-                templated = templated.replace(sval, "{{" + expr + "}}")
-                changed = True
-        if changed:
-            return None, templated
-
-    return None, None
+def _target(el: dict) -> str:
+    return _digest([el.get(k) for k in ("tag", "role", "type", "text", "placeholder", "selector_hint")])
 
 
-def try_replay_cached_skill(
-    ctx: Any,
-    *,
-    raw_goal: str,
-    scope: str,
-    reserve_web_action: Optional[Callable[[], None]] = None,
-    log_fn: Optional[Callable[[str, str], None]] = None,
-) -> Optional[dict[str, Any]]:
-    """Attempt fast deterministic replay of a previously AI-verified web action sequence."""
-    if scope == "desktop":
-        return None
-    page = getattr(getattr(ctx, "web", None), "_page", None)
-    if page is None:
-        return None
+def _state(frame: dict) -> str:
+    # Focus, pixel offsets and transient SoM numbers alone cannot prove completion.
+    items = [{k: v for k, v in e.items() if k not in ("id", "cx", "cy", "focused")} for e in frame["elements"]]
+    return _digest([frame["url"], frame["title"], frame.get("scrollY", 0), items])
 
-    try:
-        domain = _extract_domain(page.url)
-    except Exception:
-        domain = ""
-    if not domain:
-        return None
 
-    goal_key = _normalize_goal_key(raw_goal)
-    scope_key = f"web:{domain}"
-    try:
-        entry = db.lookup_skill_cache(scope_key, goal_key)
-    except Exception:
-        return None
-    if not entry:
-        return None
+def _unique_target(frame: dict, target: str, kind: str) -> dict:
+    matches = [el for el in frame["elements"] if _target(el) == target]
+    if len(matches) != 1 or frame.get("truncated"):
+        raise RejectedAction("当前页面无法唯一定位目标")
+    el = matches[0]
+    if not el.get("selector_hint") or el.get("dialog") or el.get("disabled"):
+        raise RejectedAction("当前目标不适合自动回放")
+    label = el.get("text") or el.get("placeholder") or ""
+    if kind == "web_click":
+        if not re.fullmatch(r"搜索|查询|筛选|排序|展开|收起|下一页|上一页|search|filter|sort|next|previous", label, re.I):
+            raise RejectedAction("只复用搜索、筛选和翻页控件")
+    elif el.get("tag") != "input" or not (
+        el.get("type") == "search" or (
+            el.get("type") in (None, "", "text") and re.search(r"搜索|检索|查询|search", label, re.I)
+        )
+    ):
+        raise RejectedAction("只复用搜索框输入")
+    return el
 
-    # Skip degraded cache entries whose recent failure rate exceeds hits
-    hits = int(entry.get("hit_count") or 0)
-    fails = int(entry.get("fail_count") or 0)
-    if fails >= 3 and fails > hits:
-        return None
 
-    actions = (entry.get("meta") or {}).get("actions") or []
-    if not actions or not isinstance(actions, list):
-        return None
+class WebSkill:
+    """One invocation. Only complete, bounded, parameterized traces are eligible."""
 
-    vars_map = getattr(ctx, "vars", {}) or {}
-    executed: list[dict[str, Any]] = []
-    try:
-        for idx, act in enumerate(actions, 1):
-            if hasattr(ctx, "_stop_checker") and ctx._stop_checker:
-                ctx._stop_checker()
-            kind = act.get("action")
-            sel = str(act.get("selector") or "").strip()
-            if kind == "web_click":
-                if not sel:
-                    raise RuntimeError("cached selector empty")
-                if reserve_web_action:
-                    reserve_web_action()
-                ctx.web.click(sel, timeout_ms=4500)
-                executed.append({"step": idx, "tool": "cache_click", "selector": sel})
-            elif kind == "web_input":
-                if not sel:
-                    raise RuntimeError("cached selector empty")
-                var_ref = act.get("var_ref")
-                text_tpl = act.get("text_template")
-                if var_ref:
-                    val = _lookup_path(str(var_ref), vars_map, {})
-                    if val is None:
-                        raise RuntimeError(f"missing template var {var_ref}")
-                    txt = str(val)
-                elif text_tpl:
-                    txt = str(render_template(str(text_tpl), vars_map, {}))
-                else:
-                    txt = str(act.get("text") or "")
-                if reserve_web_action:
-                    reserve_web_action()
-                ctx.web.input_text(
-                    sel,
-                    txt,
-                    input_mode="type",
-                    clear_before=bool(act.get("clear_before", True)),
-                    press_enter=bool(act.get("press_enter", False)),
-                    timeout_ms=4500,
-                )
-                executed.append({"step": idx, "tool": "cache_input", "selector": sel})
-            elif kind == "web_scroll":
-                if reserve_web_action:
-                    reserve_web_action()
-                delta_y = int(act.get("delta_y") or 550)
-                ctx.web.scroll(delta_y=delta_y)
-                executed.append({"step": idx, "tool": "cache_scroll", "delta_y": delta_y})
-            elif kind == "web_press_key":
-                key = str(act.get("key") or "Enter")
-                ensured = ctx.web._ensure_page()
-                ensured.keyboard.press(key)
-                executed.append({"step": idx, "tool": "cache_key", "key": key})
-            elif kind == "wait_ms":
-                ms = max(100, min(5000, int(act.get("ms") or 500)))
-                ctx.sleep(ms / 1000.0)
-            else:
-                raise RuntimeError(f"unsupported cached action {kind}")
+    def __init__(self, raw_goal: str, variables: dict, namespace: str):
+        self.key = _digest([namespace, raw_goal])
+        self.raw_goal = raw_goal
+        self.variables = variables
+        self.refs = {m[1].strip() for m in _TEMPLATE_RE.finditer(raw_goal)}
+        self.eligible = not any(k.startswith(("secret.", "env.")) for k in self.refs)
+        self.actions: list[dict] = []
+        self.domain = ""
 
-        db.record_skill_cache_outcome(entry["id"], True)
-        if log_fn:
-            log_fn(f"⚡ 命中 AI 经验缓存 ({domain})，免推理快速完成 {len(executed)} 个动作", "success")
-        return {
-            "success": True,
-            "summary": "命中 AI 经验缓存并高速完成",
-            "steps_used": 0,
-            "tokens_used": 0,
-            "cache_hit": True,
-            "data": (entry.get("meta") or {}).get("sample_data") or {},
-            "history": executed,
-        }
-    except Exception as exc:
+    def _value(self, key: str) -> str:
+        if key not in self.refs or key.startswith(("secret.", "env.")):
+            raise RejectedAction("目标没有引用该变量")
+        value = _lookup_path(key, self.variables, {})
+        if not isinstance(value, (str, int, float)) or not str(value).strip() or not str(value).isprintable():
+            raise RejectedAction("缓存变量不可用")
+        return str(value)
+
+    def _input(self, text: str) -> dict:
+        # A single unambiguous slot with optional literal context supplied by the user.
+        matches = []
+        for ref in self.refs:
+            value = self._value(ref)
+            if text.count(value) == 1:
+                before, _, after = text.partition(value)
+                if before.strip() in self.raw_goal and after.strip() in self.raw_goal:
+                    matches.append({"ref": ref, "before": before, "after": after})
+        if len(matches) != 1:
+            raise RejectedAction("搜索词无法唯一参数化")
+        return matches[0]
+
+    def acknowledge(self, frame: dict, name: str, args: dict) -> None:
+        if not self.eligible:
+            return
+        if not self.actions:
+            self.domain = _domain(frame["url"])
+        if (not self.domain or _domain(frame["url"]) != self.domain or frame.get("truncated")
+                or len(self.actions) >= 10 or name not in ("web_input", "web_click", "web_press_key", "web_scroll")):
+            self.eligible = False
+            return
+        item = {"action": name, "state": _state(frame)}
         try:
-            db.record_skill_cache_outcome(entry["id"], False)
+            if name in ("web_click", "web_input"):
+                el = next(e for e in frame["elements"] if e["id"] == args["element_id"])
+                item["target"] = _target(el)
+                _unique_target(frame, item["target"], name)
+                if name == "web_input":
+                    if not args.get("clear_before", True):
+                        raise RejectedAction("不回放追加输入")
+                    item.update(self._input(args["text"]), press_enter=args.get("press_enter", False))
+            elif name == "web_press_key":
+                prev = self.actions[-1] if self.actions else {}
+                if args["key"] != "Enter" or prev.get("action") != "web_input" or prev.get("press_enter"):
+                    raise RejectedAction("不回放独立按键")
+                item["target"] = prev["target"]
+                if not _unique_target(frame, item["target"], name).get("focused"):
+                    raise RejectedAction("搜索框已失焦")
+            else:
+                item.update(direction=args["direction"], amount=args.get("amount", 550))
+        except (RejectedAction, StopIteration):
+            self.eligible = False
+            return
+        self.actions.append(item)
+
+    def save(self, frame: dict) -> None:
+        if (not self.eligible or not self.actions or frame.get("truncated")
+                or _domain(frame["url"]) != self.domain):
+            return
+        terminal = _state(frame)
+        if terminal in (self.actions[0]["state"], self.actions[-1]["state"]):
+            return
+        if self.refs != {s["ref"] for s in self.actions if "ref" in s}:
+            return
+        try:
+            db.save_skill_cache(
+                scope_key=f"web:v2:{self.domain}", goal_key=self.key, domain=self.domain,
+                action_kind=self.actions[0]["action"],
+                meta={"version": 2, "actions": self.actions, "terminal": terminal},
+            )
+        except Exception:
+            return  # Persistence cannot turn a completed action into a retry.
+
+    def _resolve(self, item: dict, frame: dict, previous: dict) -> dict:
+        if frame.get("truncated") or _state(frame) != item["state"]:
+            raise RejectedAction("页面状态与经验不一致")
+        kind = item["action"]
+        if kind == "web_scroll":
+            return {"direction": item["direction"], "amount": item["amount"]}
+        el = _unique_target(frame, item["target"], kind)
+        if kind == "web_press_key":
+            if (previous.get("action") != "web_input" or previous.get("press_enter")
+                    or previous.get("target") != item["target"] or not el.get("focused")):
+                raise RejectedAction("回车目标已变化")
+            return {"key": "Enter"}
+        args = {"element_id": el["id"]}
+        if kind == "web_input":
+            text = item["before"] + self._value(item["ref"]) + item["after"]
+            if self._input(text) != {k: item[k] for k in ("before", "ref", "after")}:
+                raise RejectedAction("输入模板已变化")
+            args.update(text=text, press_enter=item["press_enter"])
+        elif kind != "web_click":
+            raise RejectedAction("缓存动作类型不支持")
+        return args
+
+    def replay(self, page: Any, actions: AgentActions, observe: Callable[[], dict], cap: int) -> dict | None:
+        if not self.eligible or not isinstance(page.url, str):
+            return None
+        domain = _domain(page.url)
+        if not domain:
+            return None
+        try:
+            entry = db.lookup_skill_cache(f"web:v2:{domain}", self.key)
+            if not entry or entry["fail_count"] >= 3 and entry["fail_count"] > entry["hit_count"]:
+                return None
+            meta = entry["meta"]
+            steps = meta["actions"]
+            if meta["version"] != 2 or not isinstance(steps, list) or not 1 <= len(steps) <= min(cap, 10):
+                return None
+            if self.refs != {s["ref"] for s in steps if "ref" in s}:
+                return None
+            for key in self.refs:
+                self._value(key)
+        except Exception:
+            return None
+
+        history = []
+        dispatched = False
+        try:
+            for idx, step in enumerate(steps):
+                frame = observe()
+                args = self._resolve(step, frame, steps[idx - 1] if idx else {})
+                try:
+                    result = actions.dispatch(step["action"], args, frame)
+                except RejectedAction:
+                    raise
+                except Exception:
+                    dispatched = True  # The browser may have received the input before timing out.
+                    raise
+                dispatched = True
+                history.append({"step": idx + 1, "tool": step["action"], "result": result})
+            final = observe()
+            verified = not final.get("truncated") and _state(final) == meta["terminal"]
+        except (StopRequestedError, TakeoverRecordError, WebAccessRestricted):
+            raise
+        except Exception:
+            verified = False
+
+        try:
+            db.record_skill_cache_outcome(entry["id"], verified)
         except Exception:
             pass
-        if log_fn:
-            log_fn(f"⚡ 经验缓存未命中 ({exc})，自动切回 AI 自主探索自愈...", "info")
-        return None
-
-
-def save_verified_skill(
-    *,
-    domain: str,
-    raw_goal: str,
-    rendered_goal: str,
-    vars_map: dict[str, Any],
-    actions: list[dict[str, Any]],
-    sample_data: Optional[dict[str, Any]] = None,
-) -> None:
-    """Persist a clean sequence of selector-backed web actions for zero-token future replays."""
-    if not domain or not raw_goal or not actions:
-        return
-    cache_actions: list[dict[str, Any]] = []
-    for act in actions:
-        kind = act.get("tool")
-        if kind not in ("web_click", "web_input", "web_scroll", "web_press_key", "wait_ms"):
-            return
-        if kind in ("web_click", "web_input"):
-            sel = str(act.get("selector_hint") or "").strip()
-            if not sel:
-                return
-            item: dict[str, Any] = {"action": kind, "selector": sel}
-            if kind == "web_input":
-                raw_txt = str(act.get("text") or "")
-                exact_ref, text_tpl = _parameterize_text(raw_txt, raw_goal, vars_map) if raw_goal != rendered_goal else (None, None)
-                if exact_ref:
-                    item["var_ref"] = exact_ref
-                elif text_tpl:
-                    item["text_template"] = text_tpl
-                else:
-                    item["text"] = raw_txt
-                item["clear_before"] = bool(act.get("clear_before", True))
-                item["press_enter"] = bool(act.get("press_enter", False))
-            cache_actions.append(item)
-        elif kind == "web_scroll":
-            direction = str(act.get("direction") or "down")
-            amt = max(100, min(2000, int(act.get("amount") or 550)))
-            delta_y = amt if direction == "down" else -amt
-            cache_actions.append({"action": "web_scroll", "delta_y": delta_y})
-        elif kind == "web_press_key":
-            cache_actions.append({"action": "web_press_key", "key": str(act.get("key") or "Enter")})
-        elif kind == "wait_ms":
-            cache_actions.append({"action": "wait_ms", "ms": int(act.get("ms") or 500)})
-
-    if not cache_actions or len(cache_actions) > 10:
-        return
-
-    goal_key = _normalize_goal_key(raw_goal)
-    scope_key = f"web:{domain}"
-    try:
-        db.save_skill_cache(
-            scope_key=scope_key,
-            goal_key=goal_key,
-            domain=domain,
-            selector=cache_actions[0].get("selector", ""),
-            action_kind=cache_actions[0]["action"],
-            meta={"actions": cache_actions, "sample_data": sample_data or {}},
-        )
-    except Exception:
-        pass
+        if not dispatched:
+            return None
+        return {
+            "success": verified, "cache_hit": verified, "needs_review": not verified,
+            "summary": "经验回放完成，已核对当前网页状态" if verified else "经验回放结果待核对，已停止自动重试",
+            "steps_used": 0, "tokens_used": 0, "history": history, "data": {},
+        }

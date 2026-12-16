@@ -955,7 +955,7 @@ export default function DesktopStudioApp() {
         {toasts.map((t) => (
           <div
             key={t.id}
-            className={`px-4 py-2.5 rounded-2xl border text-xs shadow-[0_8px_24px_rgba(32,33,36,0.14)] bg-white pointer-events-auto flex items-center gap-2.5 ${
+            className={`px-4 py-2.5 rounded-2xl border text-xs shadow-[0_8px_24px_rgba(32,33,36,0.14)] bg-white flex items-center gap-2.5 ${
               t.level === 'success'
                 ? 'border-[#a8dab5] text-[#137333]'
                 : t.level === 'error'

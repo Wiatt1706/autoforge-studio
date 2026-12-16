@@ -1,4 +1,5 @@
 import { getStoredPin, resolveApiBase } from './connection'
+import type { VersionDiff, VersionList, VersionPerformanceReport, VersionRun, VersionSummary } from '../types/workflowVersions'
 export * from './connection'
 
 export interface WorkflowPlan {
@@ -66,6 +67,8 @@ export interface WorkflowMetricsResult {
   sample_count: number
   overall_success_rate: number
   avg_step_ms: number
+  p95_step_ms?: number
+  total_ai_tokens?: number
   total_ai_steps: number
   total_cache_hits: number
   steps: StepMetricAggregate[]
@@ -87,6 +90,18 @@ export interface RunStepMetric {
 export interface RunMetricsResult {
   run_id: string
   steps: RunStepMetric[]
+}
+
+export interface ScheduleOccurrence {
+  schedule_id: string
+  version_id?: string
+  version_number?: number | null
+  scheduled_for: string
+  created_at: string
+  status: 'admitted' | 'skipped' | 'missed' | 'failed'
+  reason: string
+  run_id: string | null
+  run_status: string | null
 }
 
 export interface AudioInputDeviceInfo {
@@ -129,6 +144,13 @@ export interface WorkflowOptimizeResult {
   artifacts?: ArchitectResult['artifacts']
 }
 
+export type ProposalKind = 'abstract' | 'optimize'
+export interface WorkflowProposal {
+  reply: string
+  report?: WorkflowOptimizeResult
+  proposal: { steps: WorkflowStep[]; diff: VersionDiff; token: string } | null
+}
+
 import type {
   ApprovalItem,
   BlueprintCase,
@@ -146,6 +168,7 @@ import type {
   MobileInfo,
   ParamPreset,
   PickPointResult,
+  PoolReviewDecision,
   RunRecord,
   Schedule,
   TemplateAsset,
@@ -220,6 +243,11 @@ export interface RecorderStartOptions {
   insert_after_step_id?: string | null
 }
 
+function versionPath(id: string, versionId?: string) {
+  const base = `/api/workflows/${encodeURIComponent(id)}/versions`
+  return versionId ? `${base}/${encodeURIComponent(versionId)}` : base
+}
+
 export const api = {
   // Workflows
   planEditorChange: (prompt: string, editor: { types: string[]; selected: number }, signal: AbortSignal) =>
@@ -265,13 +293,41 @@ export const api = {
       signal,
     }, target),
   listWorkflows: () => req<Workflow[]>('/api/workflows'),
-  getWorkflow: (id: string) => req<Workflow>(`/api/workflows/${id}`),
+  getWorkflow: (id: string, signal?: AbortSignal) => req<Workflow>(`/api/workflows/${id}`, { signal }),
   createWorkflow: (data: Partial<Workflow>, target?: Connection) =>
     req<Workflow>('/api/workflows', { method: 'POST', body: JSON.stringify(data) }, target),
-  updateWorkflow: (id: string, data: Partial<Workflow>) =>
+  updateWorkflow: (id: string, data: Partial<Workflow> & { expected_edit_revision?: string }) =>
     req<Workflow>(`/api/workflows/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteWorkflow: (id: string) => req<{ ok: boolean }>(`/api/workflows/${id}`, { method: 'DELETE' }),
   duplicateWorkflow: (id: string) => req<Workflow>(`/api/workflows/${id}/duplicate`, { method: 'POST' }),
+  listWorkflowVersions: (id: string, signal?: AbortSignal) =>
+    req<VersionList>(versionPath(id), { signal }),
+  publishWorkflowVersion: (id: string, expected_revision: string, note: string) =>
+    req<VersionSummary>(versionPath(id), {
+      method: 'POST', body: JSON.stringify({ expected_revision, note }),
+    }),
+  diffWorkflowVersion: (id: string, versionId: string, signal?: AbortSignal) =>
+    req<VersionDiff>(`${versionPath(id, versionId)}/diff`, { signal }),
+  versionPerformance: (id: string, versionId: string, baselineId: string, signal: AbortSignal) => {
+    const query = baselineId ? '?baseline_id=' + encodeURIComponent(baselineId) : ''
+    return req<VersionPerformanceReport>(`${versionPath(id, versionId)}/performance${query}`, { signal })
+  },
+  restoreWorkflowVersion: (id: string, versionId: string, expected_revision: string) =>
+    req<Workflow>(`${versionPath(id, versionId)}/restore`, {
+      method: 'POST', body: JSON.stringify({ expected_revision }),
+    }),
+  runWorkflowVersion: (id: string, versionId: string, variables?: Record<string, unknown>) =>
+    req<VersionRun>(`${versionPath(id, versionId)}/run`, {
+      method: 'POST', body: JSON.stringify({ variables }),
+    }),
+  proposeWorkflow: (id: string, kind: ProposalKind, expected_revision: string, signal: AbortSignal) =>
+    req<WorkflowProposal>(`/api/workflows/${encodeURIComponent(id)}/proposals`, {
+      method: 'POST', body: JSON.stringify({ kind, expected_revision }), signal,
+    }),
+  applyWorkflowProposal: (id: string, expected_revision: string, token: string) =>
+    req<Workflow>(`/api/workflows/${encodeURIComponent(id)}/proposals/apply`, {
+      method: 'POST', body: JSON.stringify({ expected_revision, token }),
+    }),
   // 子流程传参预设（跨主流程复用同一份传参）
   listParamPresets: (targetWorkflowId = '') =>
     req<ParamPreset[]>(`/api/param-presets?target_workflow_id=${encodeURIComponent(targetWorkflowId)}`),
@@ -410,6 +466,10 @@ export const api = {
     req<DataPoolItem>(`/api/pools/${encodeURIComponent(poolId)}/rows`, { method: 'POST', body: JSON.stringify({ cells, status }) }),
   patchPoolRow: (poolId: string, itemId: string, data: { cells?: Record<string, any>; status?: 'available' | 'consumed'; last_error?: string }) =>
     req<DataPoolItem>(`/api/pools/${encodeURIComponent(poolId)}/rows/${encodeURIComponent(itemId)}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  resolvePoolRow: (poolId: string, itemId: string, review_id: string, decision: PoolReviewDecision, signal?: AbortSignal) =>
+    req<{ ok: boolean }>(`/api/pools/${encodeURIComponent(poolId)}/rows/${encodeURIComponent(itemId)}/resolve`, {
+      method: 'POST', body: JSON.stringify({ review_id, decision }), signal,
+    }),
   getLinkOptions: (poolId: string, query = '') =>
     req<Array<{ id: string; seq: number; label: string; status: string }>>(
       `/api/pools/${encodeURIComponent(poolId)}/link-options?` + new URLSearchParams({ query })
@@ -417,6 +477,8 @@ export const api = {
 
   // Schedules
   listSchedules: () => req<Schedule[]>('/api/schedules'),
+  listScheduleOccurrences: (id: string, signal: AbortSignal) =>
+    req<ScheduleOccurrence[]>(`/api/schedules/${encodeURIComponent(id)}/occurrences?limit=20`, { signal }),
   createSchedule: (data: Partial<Schedule>) =>
     req<Schedule>('/api/schedules', { method: 'POST', body: JSON.stringify(data) }),
   updateSchedule: (id: string, data: Partial<Schedule>) =>
@@ -472,8 +534,12 @@ export const api = {
   tunnelCheck: () => req<{mobile_info:MobileInfo}>('/api/tools/tunnel/check',{method:'POST'}),
   tunnelStart: () => req<{ running: boolean; public_url: string; mobile_info: MobileInfo }>('/api/tools/tunnel/start', { method: 'POST' }),
   tunnelStop: () => req<{ running: boolean; public_url: string; mobile_info: MobileInfo }>('/api/tools/tunnel/stop', { method: 'POST' }),
+  relayStatus: (signal?: AbortSignal) =>
+    req<NonNullable<MobileInfo['relay']>>('/api/tools/relay/status', { cache: 'no-store', signal }),
   relayConnect: (relay_url?: string, secret?: string) =>
-    req<any>('/api/tools/relay/connect', { method: 'POST', body: JSON.stringify({ relay_url, secret }) }),
+    req<NonNullable<MobileInfo['relay']> & { mobile_info: MobileInfo }>('/api/tools/relay/connect', {
+      method: 'POST', body: JSON.stringify({ relay_url, secret }),
+    }),
   relayDisconnect: () => req<any>('/api/tools/relay/disconnect', { method: 'POST' }),
 
   listWindows: () => req<WindowInfo[]>('/api/tools/windows'),

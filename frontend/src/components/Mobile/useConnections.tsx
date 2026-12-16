@@ -111,7 +111,7 @@ export function useConnections({hosts, activeHostId, save, select, remove, showT
       setHostTestMsg({ ok: false, text: '未能识别配对内容，请扫描电脑端二维码或粘贴完整配对链接。' })
       return
     }
-    const finalPin = overridePin.trim() || parsed.pin
+    let finalPin = overridePin.trim() || parsed.pin
     setHostTestMsg(null)
 
     if (verifyFirst) {
@@ -122,78 +122,53 @@ export function useConnections({hosts, activeHostId, save, select, remove, showT
       try {
         // Fixed QR Code flow (no PIN and no RFD1 grant in URL): request approval from PC or verify via PIN
         if (!parsed.grant && !finalPin) {
-          const reqRes = await requestPair(parsed.baseUrl, detectPhoneLabel(), '', ctrl.signal)
-          if (ctrl.signal.aborted) return
-          if (reqRes.status === 'approved' && reqRes.binding && reqRes.key) {
-            await saveApprovedDevice(reqRes.binding, reqRes.key)
-            const approvedPin = reqRes.pin || ''
-            const item: SavedPCHost = {
-              id: hosts.find(h => h.baseUrl === parsed.baseUrl)?.id ?? `pc_${Date.now().toString(36)}`,
-              name: overrideName.trim() || parsed.name,
-              baseUrl: parsed.baseUrl,
-              pin: approvedPin,
-            }
-            const next = hosts.some(h => h.id === item.id) ? hosts.map(h => h.id === item.id ? item : h) : [...hosts, item]
-            save(next)
-            select(item.id)
-            setShowHostDrawer(false)
-            showToast(`已授权并连接至「${item.name}」`, true)
-            return
-          }
-          if (reqRes.status === 'pending' && reqRes.pending_id && reqRes.verify_code) {
-            setPendingApproval({
-              baseUrl: parsed.baseUrl,
-              name: overrideName.trim() || parsed.name,
-              pendingId: reqRes.pending_id,
-              verifyCode: reqRes.verify_code,
-            })
-            setHostTestMsg({ ok: true, text: `请在电脑上点击「同意连接」（核对码 ${reqRes.verify_code}），或在下方输入电脑 6 位口令。` })
-            // Poll PC approval for up to 3 minutes
-            const deadline = Date.now() + 180_000
-            while (!ctrl.signal.aborted && Date.now() < deadline) {
-              await new Promise(r => setTimeout(r, 900))
-              if (ctrl.signal.aborted) return
-              const st = await pollPair(parsed.baseUrl, reqRes.pending_id, ctrl.signal)
-              if (st.status === 'approved' && st.binding && st.key) {
-                await saveApprovedDevice(st.binding, st.key)
-                const approvedPin = st.pin || ''
-                const item: SavedPCHost = {
-                  id: hosts.find(h => h.baseUrl === parsed.baseUrl)?.id ?? `pc_${Date.now().toString(36)}`,
-                  name: overrideName.trim() || parsed.name,
-                  baseUrl: parsed.baseUrl,
-                  pin: approvedPin,
-                }
-                const next = hosts.some(h => h.id === item.id) ? hosts.map(h => h.id === item.id ? item : h) : [...hosts, item]
-                save(next)
-                select(item.id)
-                setPendingApproval(null)
-                setVerifyPinInput('')
-                setShowHostDrawer(false)
-                showToast(`电脑已同意！已永久授权「${item.name}」`, true)
-                return
-              }
-              if (st.status === 'rejected' || st.status === 'expired') {
-                setPendingApproval(null)
-                throw new Error(st.status === 'rejected' ? '电脑端已拒绝本次连接' : '连接请求已超时，请重新扫码')
+          const timeout = window.setTimeout(() => ctrl.abort('timeout'), 180_000)
+          try {
+            const request = await requestPair(parsed.baseUrl, detectPhoneLabel(), '', ctrl.signal)
+            if (ctrl.signal.aborted) return
+            let result: Awaited<ReturnType<typeof pollPair>> = request
+            if (request.status === 'pending') {
+              const {pending_id, verify_code} = request
+              if (!pending_id || !verify_code) throw new Error('电脑未返回有效的配对请求，请重试')
+              setPendingApproval({
+                baseUrl: parsed.baseUrl,
+                name: overrideName.trim() || parsed.name,
+                pendingId: pending_id,
+                verifyCode: verify_code,
+              })
+              setHostTestMsg({ ok: true, text: `请在电脑上点击「同意连接」（核对码 ${verify_code}），或在下方输入电脑 6 位口令。` })
+              while (result.status === 'pending') {
+                await new Promise(r => setTimeout(r, 900))
+                if (ctrl.signal.aborted) return
+                result = await pollPair(parsed.baseUrl, pending_id, ctrl.signal)
+                if (ctrl.signal.aborted) return
               }
             }
-            setPendingApproval(null)
-            return
+            if (result.status === 'rejected') throw new Error('电脑端已拒绝本次连接')
+            if (result.status === 'expired') throw new Error('连接请求已超时，请重新扫码')
+            if (result.status !== 'approved' || !result.binding || !result.key || !result.pin)
+              throw new Error('电脑返回的授权信息不完整，请重新扫码')
+            await saveApprovedDevice(result.binding, result.key)
+            if (ctrl.signal.aborted) return
+            finalPin = result.pin
+          } finally {
+            clearTimeout(timeout)
           }
-        }
-        const h=await probeMobileHost(parsed.baseUrl,finalPin,ctrl.signal)
-        if(ctrl.signal.aborted)return
-        if(parsed.grant){
-          setHostTestMsg({ok:true,text:'已连接，正在保存设备授权…'})
-          const timeout=window.setTimeout(()=>ctrl.abort('timeout'),16000)
-          try{
-            await pairDevice(parsed.grant,ctrl.signal,{baseUrl:parsed.baseUrl,pin:finalPin})
-          }finally{clearTimeout(timeout)}
+        } else {
+          const h=await probeMobileHost(parsed.baseUrl,finalPin,ctrl.signal)
           if(ctrl.signal.aborted)return
+          if(parsed.grant){
+            setHostTestMsg({ok:true,text:'已连接，正在保存设备授权…'})
+            const timeout=window.setTimeout(()=>ctrl.abort('timeout'),16000)
+            try{
+              await pairDevice(parsed.grant,ctrl.signal,{baseUrl:parsed.baseUrl,pin:finalPin})
+            }finally{clearTimeout(timeout)}
+            if(ctrl.signal.aborted)return
+          }
+          setHostTestMsg({ ok: true, text: `连接成功！已识别 ${h.engine} v${h.version || ''}` })
         }
-        setHostTestMsg({ ok: true, text: `连接成功！已识别 ${h.engine} v${h.version || ''}` })
       } catch(e) {
-        if(ctrl.signal.aborted&&ctrl.signal.reason!=='timeout')return
+        if(ctrl.signal.aborted)return
         setHostTestMsg({
           ok: false,
           text: e instanceof Error && e.name==='Error'?e.message:'暂未连上电脑，请检查网络。使用临时公网地址时，请重新扫描电脑上的最新二维码。',
@@ -201,6 +176,9 @@ export function useConnections({hosts, activeHostId, save, select, remove, showT
         return
       } finally {
         if(probing.current===ctrl){
+          if(ctrl.signal.reason==='timeout')setHostTestMsg({ok:false,text:'连接请求已超时，请重新扫码'})
+          setPendingApproval(null)
+          setVerifyPinInput('')
           probing.current=undefined
           setTestingHost(false)
         }

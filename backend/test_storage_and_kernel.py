@@ -80,6 +80,7 @@ class StorageAndKernelTests(unittest.TestCase):
     def test_skill_cache_learns_parameterized_actions_and_replays_zero_tokens(self):
         fake_page = MagicMock()
         fake_page.url = "https://www.douyin.com/search"
+        fake_page.evaluate.return_value = True
         fake_web = MagicMock()
         fake_web._page = fake_page
         fake_web._ensure_page.return_value = fake_page
@@ -118,17 +119,14 @@ class StorageAndKernelTests(unittest.TestCase):
             "url": "https://www.douyin.com/search",
             "title": "抖音搜索",
             "elements": [
-                {"id": 1, "tag": "input", "selector_hint": "input[placeholder=\"搜索\"]"},
-                {"id": 2, "tag": "button", "selector_hint": "button:has-text(\"筛选\")"},
+                {"id": 1, "tag": "input", "type": "search", "selector_hint": "input[placeholder=\"搜索\"]"},
+                {"id": 2, "tag": "button", "text": "筛选", "selector_hint": "button:has-text(\"筛选\")"},
             ],
             "signature": "s1",
             "data_url": "data:image/jpeg;base64,AA==",
         }
-        with patch("app.core.ai_agent.observe_web_som", side_effect=[
-            obs1,
-            {**obs1, "signature": "s2"},
-            {**obs1, "signature": "s3"},
-        ]):
+        frames = [obs1, {**obs1, "signature": "s2"}, {**obs1, "signature": "s3", "title": "筛选结果"}]
+        with patch("app.core.ai_agent.observe_web_som", side_effect=frames):
             r1 = run_bounded_agent(
                 ctx1,
                 goal="搜索 二手思域 并点筛选",
@@ -155,21 +153,23 @@ class StorageAndKernelTests(unittest.TestCase):
             sleep=lambda s: None,
             _stop_checker=lambda: None,
         )
-        r2 = run_bounded_agent(
-            ctx2,
-            goal="搜索 二手雅阁 并点筛选",
-            raw_goal=raw_goal,
-            scope="web",
-            max_steps=6,
-            use_skill_cache=True,
-        )
+        with patch("app.core.ai_agent.observe_web_som", side_effect=frames) as observe:
+            r2 = run_bounded_agent(
+                ctx2,
+                goal="搜索 二手雅阁 并点筛选",
+                raw_goal=raw_goal,
+                scope="web",
+                max_steps=6,
+                use_skill_cache=True,
+            )
+        self.assertTrue(all(not c.kwargs["include_screenshot"] for c in observe.call_args_list))
         self.assertTrue(r2["success"])
         self.assertTrue(r2["cache_hit"])
         self.assertEqual(r2["tokens_used"], 0)
         fake_ai.chat_with_tools.assert_not_called()
         fake_web.input_text.assert_called_once()
         self.assertEqual(fake_web.input_text.call_args.args[1], "二手雅阁")
-        fake_web.click.assert_called_once_with('button:has-text("筛选")', timeout_ms=4500)
+        fake_web.click.assert_called_once_with('[data-af-som="2"]', timeout_ms=6000)
 
 
 class RehearsalAndVoiceTests(unittest.TestCase):
@@ -273,22 +273,21 @@ class RehearsalAndVoiceTests(unittest.TestCase):
             duration_ms=120,
         )
 
-        captured_wf = []
-        fake_runner = SimpleNamespace(start_workflow_async=lambda w, trigger_type="": (captured_wf.append((w, trigger_type)), "r_dry_1")[1])
-
         kit_ro = ArchitectToolkit(allow_mutations=False)
         self.assertFalse(kit_ro.execute("start_recording", {})["ok"])
-        self.assertFalse(kit_ro.execute("run_workflow_dry_run", {"workflow_id": wf.id})["ok"])
 
         kit = ArchitectToolkit(allow_mutations=True)
-        with patch("app.core.runner.runner", fake_runner):
+        with patch("app.core.runner.runner.start_workflow_async") as start:
+            self.assertTrue(kit_ro.execute("run_workflow_dry_run", {"workflow_id": wf.id})["ok"])
             dry_res = kit.execute("run_workflow_dry_run", {"workflow_id": wf.id, "max_items": 99})
+            start.assert_not_called()
         self.assertTrue(dry_res["ok"])
         self.assertEqual(dry_res["clamped_max_items"], 3)
-        self.assertEqual(captured_wf[0][1], "ai_rehearsal")
-        dry_steps = captured_wf[0][0].steps
-        self.assertEqual(dry_steps[0].params["max_items"], 3)
-        self.assertEqual(dry_steps[0].children[0].params["times"], 3)
+        self.assertEqual(dry_res["mode"], "static_preview")
+        self.assertFalse(dry_res["executed"])
+        self.assertIsNone(dry_res["run_id"])
+        self.assertEqual([item["preview_limit"] for item in dry_res["loops"]], [3, 3])
+        self.assertEqual([item["runtime_limit"] for item in dry_res["loops"]], [500, 20])
         # Saved DB workflow must remain untouched at 500
         self.assertEqual(db.get_workflow(wf.id).steps[0].params["max_items"], 500)
 
@@ -314,6 +313,8 @@ class RehearsalAndVoiceTests(unittest.TestCase):
                 return {"steps": [{"id": "rs1", "name": "输入", "type": "type_text", "params": {"text": "hi"}}]}
 
         fake_rec = FakeRecorder()
+        # An explicit recording request receives a separate toolkit from a rehearsal.
+        kit = ArchitectToolkit(allow_mutations=True)
         fake_tb = SimpleNamespace(open_recorder_pill=lambda *a, **kw: None, close_recorder_pill=lambda: None)
         with (
             patch("app.core.recorder.recorder", fake_rec),
@@ -464,6 +465,7 @@ class Wave6OptimizationTests(unittest.TestCase):
 
         fake_page = MagicMock()
         fake_page.url = "https://www.douyin.com/search"
+        fake_page.evaluate.return_value = True
         fake_web = MagicMock()
         fake_web._page = fake_page
         fake_web._ensure_page.return_value = fake_page
@@ -474,11 +476,11 @@ class Wave6OptimizationTests(unittest.TestCase):
             {"content": "", "usage": {"total_tokens": 90}, "tool_calls": [{"id": "a3", "name": "web_scroll", "arguments": {"direction": "down", "amount": 600}}]},
             {"content": "", "usage": {"total_tokens": 60}, "tool_calls": [{"id": "a4", "name": "finish", "arguments": {"success": True, "summary": "done"}}]},
         ]
-        raw_goal = "检索 {{row.car_model}} 车源并翻页"
+        raw_goal = "检索 最新 {{row.car_model}} 车源并翻页"
         obs1 = {
             "url": "https://www.douyin.com/search",
             "title": "Douyin",
-            "elements": [{"id": 1, "tag": "input", "selector_hint": "input.search"}],
+            "elements": [{"id": 1, "tag": "input", "selector_hint": "input.search", "type": "search"}],
             "signature": "obs1",
             "data_url": "data:image/jpeg;base64,AA==",
         }
@@ -493,13 +495,14 @@ class Wave6OptimizationTests(unittest.TestCase):
             sleep=lambda s: None,
             _stop_checker=lambda: None,
         )
-        with patch("app.core.ai_agent.observe_web_som", side_effect=[
+        frames = [
             obs1,
-            {**obs1, "signature": "obs2"},
+            {**obs1, "signature": "obs2", "elements": [{**obs1["elements"][0], "focused": True}]},
             {**obs1, "signature": "obs3"},
-            {**obs1, "signature": "obs4"},
-        ]):
-            r1 = run_bounded_agent(ctx1, goal="检索 二手思域 车源并翻页", raw_goal=raw_goal, scope="web", max_steps=6, use_skill_cache=True)
+            {**obs1, "signature": "obs4", "scrollY": 600},
+        ]
+        with patch("app.core.ai_agent.observe_web_som", side_effect=frames):
+            r1 = run_bounded_agent(ctx1, goal="检索 最新 二手思域 车源并翻页", raw_goal=raw_goal, scope="web", max_steps=6, use_skill_cache=True)
         self.assertTrue(r1["success"])
 
         fake_web.reset_mock()
@@ -516,7 +519,8 @@ class Wave6OptimizationTests(unittest.TestCase):
             sleep=lambda s: None,
             _stop_checker=lambda: None,
         )
-        r2 = run_bounded_agent(ctx2, goal="检索 二手宝马 车源并翻页", raw_goal=raw_goal, scope="web", max_steps=6, use_skill_cache=True)
+        with patch("app.core.ai_agent.observe_web_som", side_effect=frames):
+            r2 = run_bounded_agent(ctx2, goal="检索 最新 二手宝马 车源并翻页", raw_goal=raw_goal, scope="web", max_steps=6, use_skill_cache=True)
         self.assertTrue(r2["cache_hit"])
         fake_ai.chat_with_tools.assert_not_called()
         self.assertEqual(fake_web.input_text.call_args.args[1], "最新 二手宝马")

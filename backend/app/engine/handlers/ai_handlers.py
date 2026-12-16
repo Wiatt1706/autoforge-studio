@@ -68,6 +68,7 @@ def handle_ai_agent(
     **_: Any,
 ) -> Any:
     from app.core.ai_agent import run_bounded_agent
+    from app.core.run_context import AgentStepError
 
     def _update_hud(text: str) -> None:
         if handle:
@@ -78,6 +79,7 @@ def handle_ai_agent(
         ctx,
         goal=str(p.get("goal", "")),
         raw_goal=str(raw_params.get("goal") or p.get("goal", "")),
+        cache_namespace=f"{getattr(handle, 'version_id', '') or getattr(handle, 'workflow_id', '')}:{step.id}",
         success_criteria=str(p.get("success_criteria", "")),
         scope=str(p.get("scope", "auto") or "auto"),
         max_steps=int(p.get("max_steps", 12) or 12),
@@ -94,5 +96,5 @@ def handle_ai_agent(
     save_var = str(p.get("save_to") or "agent_result").strip() or "agent_result"
     ctx.vars[save_var] = res
     if p.get("fail_if_unsuccessful", True) and not res.get("success"):
-        raise RuntimeError(f"AI 自主代理未达成目标：{res.get('summary') or '超出尝试限制'}")
+        raise AgentStepError(res)
     return res

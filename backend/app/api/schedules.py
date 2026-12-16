@@ -1,5 +1,7 @@
 from __future__ import annotations
-from fastapi import APIRouter, HTTPException
+from typing import Annotated
+
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 from app.core.scheduler import preview_cron_times, schedule_manager, validate_schedule
 from app.database import db
@@ -28,12 +30,22 @@ def list_schedules():
     return items
 
 
+@router.get("/{schedule_id}/occurrences")
+def list_schedule_occurrences(schedule_id: str, limit: Annotated[int, Query(ge=1, le=100)] = 20):
+    if not db.get_schedule(schedule_id):
+        raise HTTPException(status_code=404, detail="定时任务不存在")
+    return db.list_schedule_occurrences(schedule_id, limit)
+
+
 @router.post("", response_model=Schedule)
 def create_schedule(data: ScheduleCreate):
-    if not db.get_workflow(data.workflow_id):
+    if not db.workflow_exists(data.workflow_id):
         raise HTTPException(status_code=404, detail="关联的工作流不存在")
     check_schedule(data)
-    sch = db.create_schedule(data)
+    try:
+        sch = db.create_schedule(data)
+    except ValueError as exc:
+        raise HTTPException(422, "无法绑定该工作流版本，请刷新后重新选择") from exc
     schedule_manager.sync_schedule(sch)
     sch.next_run_at = schedule_manager.get_next_run_time(sch.id)
     return sch
@@ -50,7 +62,10 @@ def update_schedule(schedule_id: str, data: ScheduleUpdate):
             check_schedule(ScheduleCreate.model_validate({**existing.model_dump(), **changes}))
         except ValueError as exc:
             raise HTTPException(422, "Invalid schedule") from exc
-    sch = db.update_schedule(schedule_id, data)
+    try:
+        sch = db.update_schedule(schedule_id, data)
+    except ValueError as exc:
+        raise HTTPException(422, "无法绑定该工作流版本，请刷新后重新选择") from exc
     if not sch:
         raise HTTPException(status_code=404, detail="定时任务不存在")
     schedule_manager.sync_schedule(sch)

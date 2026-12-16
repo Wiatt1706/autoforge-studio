@@ -105,7 +105,8 @@ export function DesktopShare({ initial, close, settings, refresh, test }: Props)
   const paired = !!share?.paired
   const live = !!share?.busy
   const relayConnected = !!info.relay?.connected
-  const relayConnecting = !!info.relay?.running && !relayConnected
+  const diagnostic = !relayConnected && info.relay?.error
+  const relayConnecting = !!info.relay?.running && !relayConnected && !diagnostic
   const online = !!info.access_mode && info.access_mode !== 'lan'
   const localUrl = info.lan_url || (!online ? info.mobile_url : '')
   const useLan = !!localUrl && (route === 'lan' || (route === 'auto' && !online))
@@ -128,7 +129,6 @@ export function DesktopShare({ initial, close, settings, refresh, test }: Props)
       ? t(`已授权 ${deviceCount} 台`, `${deviceCount} paired`)
       : t('固定二维码就绪', 'Ready')
 
-  const diagnostic = !relayConnected && info.relay?.running ? info.relay.error : ''
   const relayLic = info.relay?.relay_license
   const relayQuota = info.relay?.relay_quota
   const tierLabel = relayLic?.active ? (relayLic.tier === 'ultra' ? 'Ultra 尊享版' : 'Pro 极速版') : t('免费版', 'Free')
@@ -257,8 +257,8 @@ export function DesktopShare({ initial, close, settings, refresh, test }: Props)
                   ) : (
                     <div className="rp-wait" role="status">
                       {relayConnecting ? <LoaderCircle className="rp-spin" /> : <QrCode />}
-                      <strong>{relayConnecting ? t('正在连接云中继…', 'Connecting relay…') : t('等待网络就绪…', 'Waiting for network…')}</strong>
-                      <small>{relayConnecting ? t('官方云中继自动接入中，请稍候', 'Connecting to Runfold Cloud Relay') : t('可切换同一 Wi-Fi', 'Or use same Wi-Fi')}</small>
+                      <strong>{diagnostic ? t('云中继连接失败', 'Relay connection failed') : relayConnecting ? t('正在连接云中继…', 'Connecting relay…') : t('等待网络就绪…', 'Waiting for network…')}</strong>
+                      <small>{relayConnecting ? t('正在连接，请稍候', 'Connecting to cloud relay') : t('可切换同一 Wi-Fi', 'Or use same Wi-Fi')}</small>
                     </div>
                   )}
                 </div>
@@ -413,13 +413,14 @@ export function DesktopShare({ initial, close, settings, refresh, test }: Props)
             <div className="rp-network" data-online={online && !useLan}>
               {relayConnecting ? <LoaderCircle className="rp-spin" size={18} /> : useLan ? <Wifi size={18} /> : <Globe2 size={18} />}
               <div>
-                <strong>{useLan ? t('同一 Wi-Fi 直连', 'Same Wi-Fi') : relayConnecting ? t('正在连接云中继…', 'Connecting relay…') : t('Runfold 云中继已就绪', 'Cloud relay ready')}</strong>
+                <strong>{useLan ? t('同一 Wi-Fi 直连', 'Same Wi-Fi') : relayConnected ? t('Runfold 云中继已就绪', 'Cloud relay ready')
+                  : online ? t('公网连接已就绪', 'Public connection ready') : relayConnecting ? t('正在连接云中继…', 'Connecting relay…') : t('云中继未连接', 'Cloud relay offline')}</strong>
                 <small>
                   {useLan
                     ? t('手机和电脑在同一局域网内零流量直连', 'Direct local network connection')
                     : online
-                      ? t('香港信令 + 广州低延迟媒体加速，支持 4G / 5G 与异地 Wi-Fi', 'Cellular & remote Wi-Fi ready out of the box')
-                      : t('正在建立云中继连接…', 'Connecting to cloud relay…')}
+                      ? t('支持 4G / 5G 与异地 Wi-Fi', 'Cellular & remote Wi-Fi ready')
+                      : relayConnecting ? t('正在建立云中继连接…', 'Connecting to cloud relay…') : t('请检查远程与通知设置', 'Check remote settings')}
                 </small>
               </div>
               <button aria-label={t('网络详情', 'Network details')} className="rp-icon" aria-expanded={manual} onClick={() => setManual(!manual)}>
@@ -434,7 +435,7 @@ export function DesktopShare({ initial, close, settings, refresh, test }: Props)
                 </div>
                 <div className="rp-more">
                   {endpoint && <input readOnly aria-label={t('配对链接', 'Connection URL')} onFocus={e => e.target.select()} value={endpoint} />}
-                  <p>{share?.turn ? t('已启用广州 TURN 极速专线中继（Pro）', 'Pro TURN relay active') : t('当前使用免费广州 STUN P2P 直连与云端中继，安装即用无需配置任何穿透或域名。', 'Zero-config Cloud Relay + STUN P2P active.')}</p>
+                  {relayConnected && <p>{share?.turn ? t('已启用广州 TURN 极速专线中继（Pro）', 'Pro TURN relay active') : t('已连接云中继，可跨网络扫码连接。', 'Cloud relay ready for remote connections.')}</p>}
                 </div>
               </>
             )}
@@ -444,7 +445,7 @@ export function DesktopShare({ initial, close, settings, refresh, test }: Props)
           </div>
           {manual && (
             <div className="rp-footer">
-              <button onClick={settings}><Settings2 size={15} />{t('网络与通知', 'Network settings')}</button>
+              <button onClick={settings}><Settings2 size={15} />{t('远程与通知', 'Network settings')}</button>
               <button disabled={!!working} onClick={() => void perform('test')}><BellRing size={15} />{t('测试协助', 'Test request')}</button>
               <a href="/mobile" target="_blank" rel="noreferrer"><ExternalLink size={15} />{t('预览手机端', 'Preview mobile')}</a>
             </div>

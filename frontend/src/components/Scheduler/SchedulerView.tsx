@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
 import { Empty, Operations, OpsDialog, Refresh, SearchBox, useConfirmation } from '../Operations'
-import { CalendarClock, CalendarDays, Clock3, Pause, Pencil, Play, Plus, Timer, Trash2 } from 'lucide-react'
-import { api } from '../../api/client'
+import { CalendarClock, CalendarDays, Clock3, History, Pause, Pencil, Play, Plus, Timer, Trash2 } from 'lucide-react'
+import { api, type ScheduleOccurrence } from '../../api/client'
 import { t } from '../../locale'
-import type { Schedule, Workflow } from '../../types'
+import type { Schedule, Workflow, WorkflowVersionRef } from '../../types'
+import type { VersionSummary } from '../../types/workflowVersions'
 
 interface Props {
   schedules: Schedule[]
@@ -32,6 +33,13 @@ const filters = {
 }
 const days = [t('一','Mo'), t('二','Tu'), t('三','We'), t('四','Th'), t('五','Fr'), t('六','Sa'), t('日','Su')]
 const modeIcons = { interval: Timer, cron: CalendarDays, once: Clock3 }
+const historyLabel = t('触发记录', 'Trigger history')
+const followDraft = t('跟随草稿', 'Follow draft')
+
+function versionLabel(item: WorkflowVersionRef) {
+  if (item.version_number) return 'v' + item.version_number
+  return item.version_id ? t('已绑定版本', 'Pinned version') : followDraft
+}
 
 function weekly(expr: string) {
   const match = /^(\d{1,2}) (\d{1,2}) \* \* (\*|1-5|[1-7](?:,[1-7])*)$/.exec(expr)
@@ -68,6 +76,7 @@ export function SchedulerView({ schedules, workflows, onRefresh, onNotify }: Pro
   const [filter, setFilter] = useState('all')
   const [query, setQuery] = useState('')
   const [editing, setEditing] = useState<Schedule | null | undefined>()
+  const [history, setHistory] = useState<Schedule>()
   const [busy, setBusy] = useState(false)
   const rows = [...schedules].sort((a, b) =>
     a.next_run_at && b.next_run_at
@@ -77,7 +86,7 @@ export function SchedulerView({ schedules, workflows, onRefresh, onNotify }: Pro
   const visible = rows.filter(
     (s) =>
       (filter === 'all' || status(s) === filter) && (!mode || s.trigger_type === mode) &&
-      [s.name, s.workflow_name, s.cron_expr].join(' ').toLowerCase().includes(query.trim().toLowerCase()),
+      [s.name, s.workflow_name, s.cron_expr, versionLabel(s)].join(' ').toLowerCase().includes(query.trim().toLowerCase()),
   )
   async function act(fn: () => Promise<unknown>, message: string) {
     if (busy) return
@@ -131,7 +140,10 @@ export function SchedulerView({ schedules, workflows, onRefresh, onNotify }: Pro
                 <span className="tile" data-icon={s.trigger_type}><Icon size={17}/></span>
                 <div className="min-w-0">
                   <strong title={s.name} className="block truncate">{s.name}</strong>
-                  <small className="block truncate" title={s.workflow_name}>{s.workflow_name}</small>
+                  <div className="flex items-center gap-1.5 mt-1">
+                    <span className={'badge ' + (s.version_id ? 'info' : '')}>{versionLabel(s)}</span>
+                    <small className="truncate" title={s.workflow_name}>{s.workflow_name}</small>
+                  </div>
                 </div>
               </div>
               <div>
@@ -142,6 +154,8 @@ export function SchedulerView({ schedules, workflows, onRefresh, onNotify }: Pro
                 {s.enabled && s.next_run_at ? <strong className="next-run" title={filters.active}><span className="next-label">{t('下次执行 ','Next run ')}</span>{s.next_run_at}</strong> :
                   <span className={'badge ' + (s.enabled ? 'warn' : '')}>{filters[status(s)]}</span>}
                 {s.last_run_at && <small className="block">{t('上次 ', 'Last ')}{s.last_run_at}</small>}
+                <button className="ghost !min-h-6 !px-0 !py-0.5 !text-blue-700" disabled={busy}
+                  onClick={() => setHistory(s)}><History/>{historyLabel}</button>
               </div>
               <div className="tools">
                 <button className="ghost" disabled={busy} onClick={() => setEditing(s)}><Pencil/>{t('编辑','Edit')}</button>
@@ -149,9 +163,11 @@ export function SchedulerView({ schedules, workflows, onRefresh, onNotify }: Pro
                   s.enabled ? t('计划已暂停','Paused') : t('计划已启用','Enabled'))}>
                   {s.enabled ? <Pause/> : <CalendarClock/>}{s.enabled ? t('暂停','Pause') : t('启用','Enable')}
                 </button>
-                <button title={run} aria-label={run} className="icon-btn" disabled={busy}
-                  onClick={() => ask(run, s.name + ' · ' + t('立即执行此流程？','Run this workflow now?'),
-                    () => act(() => api.runWorkflow(s.workflow_id, { variables: s.variables }), t('已提交执行','Run requested')), false)}>
+                <button title={run} aria-label={run} className="icon-btn" disabled={busy || (!!s.version_number && !s.version_id)}
+                  onClick={() => ask(run, s.name + ' · ' + versionLabel(s) + ' · ' + t('立即执行此流程？','Run this workflow now?'),
+                    () => act(() => s.version_id
+                      ? api.runWorkflowVersion(s.workflow_id, s.version_id, s.variables)
+                      : api.runWorkflow(s.workflow_id, { variables: s.variables }), t('已提交执行','Run requested')), false)}>
                   <Play/>
                 </button>
                 <button className="icon-btn ghost danger" title={remove} aria-label={remove} disabled={busy}
@@ -166,6 +182,7 @@ export function SchedulerView({ schedules, workflows, onRefresh, onNotify }: Pro
         {t('按工作台电脑的本地时间执行，请保持开机。','Schedules use the host PC’s local time. Keep it awake.')}
       </small><small>{t('共 ','Total ')}{visible.length}</small></div>
     </div>
+    {history && <ScheduleHistory schedule={history} close={() => setHistory(undefined)}/>}
     {editing !== undefined && <ScheduleForm value={editing} workflows={workflows} busy={busy} close={() => setEditing(undefined)}
       save={async data => {
         const ok = await act(() => editing ? api.updateSchedule(editing.id, data) : api.createSchedule(data),
@@ -174,6 +191,104 @@ export function SchedulerView({ schedules, workflows, onRefresh, onNotify }: Pro
       }}/>}
     {dialog}
   </Operations>
+}
+
+const outcomes = {
+  admitted: { label: t('已接纳', 'Admitted'), tone: 'info' },
+  skipped: { label: t('已跳过', 'Skipped'), tone: 'warn' },
+  missed: { label: t('已错过', 'Missed'), tone: 'warn' },
+  failed: { label: t('触发失败', 'Trigger failed'), tone: 'bad' },
+}
+const runLabels: Record<string, string> = {
+  queued: t('排队中', 'Queued'),
+  running: t('运行中', 'Running'),
+  completed: t('成功', 'Succeeded'),
+  failed: t('失败', 'Failed'),
+  stopped: t('已停止', 'Stopped'),
+}
+
+function ScheduleHistory({ schedule, close }: { schedule: Schedule; close: () => void }) {
+  const [rows, setRows] = useState<ScheduleOccurrence[]>()
+  const [error, setError] = useState('')
+  const [revision, refresh] = useState(0)
+  useEffect(() => {
+    const controller = new AbortController()
+    const timer = window.setTimeout(async () => {
+      try {
+        const data = await api.listScheduleOccurrences(schedule.id, controller.signal)
+        if (!controller.signal.aborted) setRows(data)
+      } catch (e) {
+        if (!controller.signal.aborted) setError(String(e))
+      }
+    }, 0)
+    return () => { window.clearTimeout(timer); controller.abort() }
+  }, [schedule.id, revision])
+  const loading = !rows && !error
+  return <OpsDialog title={historyLabel} icon={History} close={close}>
+    <div className="ops-section bar">
+      <div className="min-w-0 flex-1">
+        <strong className="block truncate" title={schedule.name}>{schedule.name}</strong>
+        <small>{t('最近 20 次触发 · 本地时间', 'Latest 20 triggers · Local time')}</small>
+      </div>
+      <Refresh busy={loading} onClick={() => { setRows(undefined); setError(''); refresh(n => n + 1) }}/>
+    </div>
+    <div className="ops-body scroll">
+      {loading && <p role="status">{t('加载中…', 'Loading…')}</p>}
+      {error && <p role="alert" className="note bad break-words">{error}</p>}
+      {rows?.length === 0 && <Empty icon={History} title={t('暂无触发记录', 'No triggers yet')}/>}
+      {rows?.map(row => {
+        const outcome = outcomes[row.status]
+        return <article key={row.scheduled_for} className="border-b border-slate-100 py-3 first:pt-0 last:border-0 last:pb-0 space-y-1">
+          <div className="bar">
+            <time dateTime={row.scheduled_for} title={row.scheduled_for}>
+              {t('计划时间', 'Scheduled')} · {new Date(row.scheduled_for).toLocaleString(t('zh-CN', 'en-US'))}
+            </time>
+            <div className="tools">
+              {!!(row.version_id || row.version_number) && <span className="badge info">{versionLabel(row)}</span>}
+              <span className={'badge ' + outcome.tone}>{outcome.label}</span>
+            </div>
+          </div>
+          {row.run_id && <div className="bar">
+            <small className="break-all select-text">{t('运行 ID', 'Run ID')} · {row.run_id}</small>
+            <span className={'badge ' + (row.run_status === 'completed' ? 'ok' : row.run_status === 'failed' ? 'bad' : '')}>
+              {row.run_status ? runLabels[row.run_status] || row.run_status : t('运行记录不可用', 'Run unavailable')}
+            </span>
+          </div>}
+          {row.reason && <p className="break-words">{row.reason}</p>}
+        </article>
+      })}
+    </div>
+  </OpsDialog>
+}
+
+function useVersionOptions(workflowId: string | undefined) {
+  const [result, setResult] = useState<{ workflowId: string; versions: VersionSummary[]; failed?: boolean }>()
+  const [revision, refresh] = useState(0)
+  useEffect(() => {
+    if (!workflowId) return
+    let active = true
+    const controller = new AbortController()
+    const timer = window.setTimeout(async () => {
+      const timeout = window.setTimeout(() => controller.abort(), 12000)
+      try {
+        const data = await api.listWorkflowVersions(workflowId, controller.signal)
+        if (active) setResult({ workflowId, versions: data.versions ?? [] })
+      } catch {
+        if (active) setResult({ workflowId, versions: [], failed: true })
+      } finally {
+        clearTimeout(timeout)
+      }
+    }, 0)
+    return () => {
+      active = false
+      clearTimeout(timer)
+      controller.abort()
+    }
+  }, [workflowId, revision])
+  return {
+    result: result?.workflowId === workflowId ? result : undefined,
+    retry: () => { setResult(undefined); refresh(n => n + 1) },
+  }
 }
 
 function ScheduleForm({
@@ -189,7 +304,8 @@ function ScheduleForm({
   busy: boolean
   close: () => void
 }) {
-  const [workflow, setWorkflow] = useState(value?.workflow_id || '')
+  const [workflow, setWorkflow] = useState(value?.workflow_id || workflows[0]?.id || '')
+  const [choice, setChoice] = useState(value ? value.version_id ?? '' : undefined)
   const [name, setName] = useState(value?.name || '')
   const [mode, setMode] = useState<Schedule['trigger_type']>(value?.trigger_type || 'cron')
   const [cron, setCron] = useState(value?.cron_expr || presets[0][0])
@@ -200,6 +316,12 @@ function ScheduleForm({
   const [error, setError] = useState('')
   const [preview, setPreview] = useState<{ expr: string; next_times: string[]; valid: boolean }>()
   const id = workflow || workflows[0]?.id
+  const { result, retry } = useVersionOptions(id)
+  // An explicit empty choice means draft, even if a newer version is available.
+  const versionId = choice ?? (result && !result.failed ? result.versions[0]?.id ?? '' : undefined)
+  const selected = result?.versions.find(item => item.id === versionId)
+  const changed = value && versionId !== (value.version_id ?? '')
+  const versionReady = !!result && versionId !== undefined
   useEffect(() => {
     if (mode !== 'cron') return
     let valid = true
@@ -225,7 +347,7 @@ function ScheduleForm({
     <form
       onSubmit={(e) => {
         e.preventDefault()
-        if (!id || busy || !ready) return
+        if (!id || busy || !ready || !versionReady) return
         let variables
         try {
           variables = JSON.parse(vars || '{}')
@@ -237,6 +359,7 @@ function ScheduleForm({
         setError('')
         void save({
           ...(value ? {} : { workflow_id: id }),
+          ...(!value || changed ? { version_id: versionId } : {}),
           name: name.trim() || workflows.find((w) => w.id === id)?.name || 'Schedule',
           enabled: value?.enabled ?? true,
           trigger_type: mode,
@@ -252,7 +375,10 @@ function ScheduleForm({
       <div className="two">
         <label className="field">
           {t('执行流程', 'Workflow')}
-          <select required disabled={!!value} value={id || ''} onChange={(e) => setWorkflow(e.target.value)}>
+          <select required disabled={!!value || busy} value={id || ''} onChange={(e) => {
+            setWorkflow(e.target.value)
+            setChoice(undefined)
+          }}>
             {!workflows.length && <option value="">{t('请先创建流程', 'Create a workflow first')}</option>}
             {workflows.map((w) => (
               <option key={w.id} value={w.id}>
@@ -270,6 +396,37 @@ function ScheduleForm({
           />
         </label>
       </div>
+      {id && <div className="space-y-1.5">
+        <label className="field">
+          {t('执行版本', 'Execution version')}
+          <select aria-label={t('执行版本', 'Execution version')} aria-describedby="schedule-version-help"
+            disabled={busy || !result} value={versionId ?? 'pending'} onChange={e => setChoice(e.target.value)}>
+            {versionId === undefined && <option disabled value="pending">{result?.failed
+              ? t('请选择执行版本', 'Choose a version') : t('加载版本中…', 'Loading versions…')}</option>}
+            {value?.version_id && !result?.versions.some(v => v.id === value.version_id) &&
+              <option value={value.version_id}>{versionLabel(value)} · {t('当前绑定', 'Current')}</option>}
+            {result?.versions.map((item, index) => <option key={item.id} value={item.id}>
+              {versionLabel(item)}{index === 0 && t('（最新）', ' (latest)')} · {item.created_at}
+              {item.note && ' · ' + item.note.slice(0, 72)}
+            </option>)}
+            <option value="">{followDraft}</option>
+          </select>
+        </label>
+        <div id="schedule-version-help" aria-live="polite">
+          {result?.failed && <div className="tools">
+            <small role="alert">{t('无法加载版本，请重试或使用当前选项。', 'Could not load versions. Retry or use the available option.')}</small>
+            <button type="button" className="ghost" onClick={retry} disabled={busy}>{t('重试', 'Retry')}</button>
+          </div>}
+          {versionReady && <small className="block break-words">
+            {changed && <b>{versionLabel(value)} → {selected ? versionLabel(selected) : followDraft} · </b>}
+            {versionId
+              ? choice === undefined
+                ? t('默认固定到最新发布的版本。后续发布不会自动切换。', 'The latest release is selected by default. Future releases will not change this schedule.')
+                : t('保存后，计划只运行所选版本。编辑草稿或发布新版本不会改变绑定。', 'This schedule will stay on the selected release across edits and new releases.')
+              : t('每次触发都会读取最新保存的草稿，后续编辑将影响计划。', 'Each run uses the latest saved draft. Future edits will affect this schedule.')}
+          </small>}
+        </div>
+      </div>}
       <div className="segments">
         {(Object.keys(modes) as Array<keyof typeof modes>).map((k) => (
           <button key={k} type="button" aria-pressed={k === mode} onClick={() => setMode(k)}>
@@ -348,7 +505,7 @@ function ScheduleForm({
         <button type="button" disabled={busy} onClick={close}>
           {t('取消', 'Cancel')}
         </button>
-        <button className="primary" disabled={!id || busy || !ready}>
+        <button className="primary" disabled={!id || busy || !ready || !versionReady}>
           {t('保存计划', 'Save schedule')}
         </button>
       </div>

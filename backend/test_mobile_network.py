@@ -19,7 +19,7 @@ from fastapi import HTTPException, Request, Response
 from fastapi.testclient import TestClient
 
 from app.core import tunnel_engine as tunnel
-from app.core.relay_client import CloudRelayClient
+from app.core.relay_client import CloudRelayClient, DeviceTokenError, relay_endpoint
 from app.core.mobile_events import MobileOutbox
 from app.models import DataPoolCreate, GlobalConfig
 from app.api import runs
@@ -72,6 +72,65 @@ class NetworkSettingsTests(unittest.TestCase):
         vault.save_config(GlobalConfig(cloudflare_tunnel_token="", cloud_relay_secret=""))
         self.assertEqual(store.get_global_config().cloudflare_tunnel_token, "")
         self.assertEqual(store.get_global_config().cloud_relay_secret, "")
+
+        for key in ("sk-example-key", "short"):
+            masked = vault.save_config(GlobalConfig(ai_api_key=key))
+            self.assertNotIn(key, raw_config())
+            self.assertTrue(masked["ai_api_key"].startswith("••••"))
+            vault.save_config(GlobalConfig(**masked))
+            vault.save_config(GlobalConfig(device_name="kitchen"))
+            self.assertEqual(store.get_global_config().ai_api_key, key)
+            self.assertEqual(vault.save_config(GlobalConfig(ai_api_key=""))["ai_api_key"], "")
+            self.assertNotIn("ai_api_key_enc", raw_config())
+
+    def test_clear_custom_relay_and_pin_keeps_runtime_defaults_out_of_settings(self):
+        from app.api import vault
+
+        cfg = GlobalConfig(device_name="office", device_id="pc_existing", mobile_pin="654321",
+                           cloud_relay_url="wss://old.example/ws/device", cloud_relay_secret="old-key")
+        store = self.enterContext(patch.object(vault, "db"))
+        store.get_global_config.side_effect = lambda: cfg.model_copy()
+
+        def save(values):
+            nonlocal cfg
+            cfg = values.model_copy()
+            return cfg
+
+        store.save_global_config.side_effect = save
+        self.enterContext(patch("app.core.relay_client.db", store))
+        self.enterContext(patch.object(vault.hotkey_manager, "reload"))
+        self.enterContext(patch("app.core.tunnel_engine.tunnel_manager"))
+        revoke = self.enterContext(patch("app.core.remote.access.revoke"))
+        self.enterContext(patch("app.core.relay_client.official_relay_config",
+                                return_value=("wss://default.example/ws/device", "bundled-key")))
+        client = CloudRelayClient()
+        self.enterContext(patch("app.core.relay_client.relay_client", client))
+        worker = self.enterContext(patch("app.core.relay_client.threading.Thread"))
+        saved = vault.save_config(GlobalConfig(device_name="", mobile_pin="", cloud_relay_url="", cloud_relay_secret=""))
+        self.assertEqual(worker.call_args.kwargs["args"][3], "bundled-key")
+        self.assertEqual(client.status()["relay_url"], "wss://default.example/ws/device")
+        self.assertEqual(saved, vault.get_config())
+        for field in ("device_name", "mobile_pin", "cloud_relay_url", "cloud_relay_secret"):
+            self.assertEqual(saved[field], "")
+        self.assertEqual(cfg.device_id, "pc_existing")
+        self.assertRegex(cfg.mobile_pin, r"^\d{6}$")
+        auto_pin = cfg.mobile_pin
+        vault.save_config(GlobalConfig(**saved))
+        self.assertEqual(cfg.mobile_pin, auto_pin)
+        revoke.assert_called_once()
+
+        edited = vault.save_config(GlobalConfig(cloud_relay_url=" https://Private.example/ ",
+                                               cloud_relay_secret="  new-key  "))
+        self.assertEqual(edited["cloud_relay_secret"], "••••••••")
+        self.assertEqual(relay_endpoint(cfg), ("wss://private.example/ws/device", "new-key"))
+        self.assertEqual(worker.call_args.kwargs["args"][3], "new-key")
+        edited["cloud_relay_url"] = "other.example"
+        vault.save_config(GlobalConfig(**edited))
+        self.assertEqual(relay_endpoint(cfg), ("wss://other.example/ws/device", ""))
+        self.assertEqual(worker.call_args.kwargs["args"][3], "")
+        with self.assertRaises(HTTPException):
+            vault.save_config(GlobalConfig(cloud_relay_url="wss://private.example?secret=invalid"))
+        self.assertEqual(cfg.cloud_relay_url, "wss://other.example/ws/device")
 
 
 class PhoneSnapshotTests(unittest.TestCase):
@@ -393,6 +452,83 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RelayTests(unittest.TestCase):
+    def test_token_file_failure_does_not_replace_existing_identity(self):
+        relay = CloudRelayClient()
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        relay._token_path = root / "token"
+        relay._token_path.write_text("unreadable", encoding="ascii")
+        with self.assertRaises(DeviceTokenError):
+            relay._ensure_device_token("pc_existing")
+        self.assertEqual(relay._token_path.read_text("ascii"), "unreadable")
+        relay._token_path = root / "token" / "unwritable"
+        with self.assertRaises(DeviceTokenError):
+            relay._ensure_device_token("pc_new")
+        self.assertNotIn("pc_new", relay._device_tokens)
+
+    def test_relay_auth_errors_and_explicit_registration_as_new_device(self):
+        from app.api import vault
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {"AUTOFORGE_RELAY_SECRET": "test-key",
+                                                 "RUNFOLD_LICENSE_FILE": str(root / "licenses.json")}))
+        hub = runpy.run_path(str(Path(__file__).resolve().parent.parent / "cloud-relay" / "server.py"))
+        hub["verify_or_bind_device"]("pc_old", "Test", "original" * 6, "127.0.0.1")
+        sock = self.enterContext(socket.socket())
+        sock.bind(("127.0.0.1", 0))
+        server = uvicorn.Server(uvicorn.Config(hub["app"], log_level="error", lifespan="off"))
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(setattr, server, "should_exit", True)
+        relay = CloudRelayClient()
+        relay._token_path = root / "tokens"
+        self.enterContext(patch("app.core.relay_client.relay_client", relay))
+        self.enterContext(patch("app.core.tunnel_engine.tunnel_manager"))
+        self.enterContext(patch.object(vault.hotkey_manager, "reload"))
+        cfg = GlobalConfig(device_id="pc_old", mobile_pin="246810", cloud_relay_secret="wrong",
+                           cloud_relay_url=f"ws://127.0.0.1:{sock.getsockname()[1]}/ws/device")
+
+        def save(values):
+            nonlocal cfg
+            cfg = values.model_copy()
+            return cfg
+
+        self.enterContext(patch.object(vault.db, "get_global_config", side_effect=lambda: cfg.model_copy()))
+        self.enterContext(patch.object(vault.db, "save_global_config", side_effect=save))
+
+        def stop_relay():
+            relay.stop()
+            if relay._thread:
+                relay._thread.join(timeout=4)
+                self.assertFalse(relay._thread.is_alive())
+
+        self.addCleanup(stop_relay)
+
+        def wait_for(condition):
+            for _ in range(300):
+                if condition():
+                    return
+                time.sleep(.01)
+            self.fail("Expected relay state not reached: " + relay.status()["error"])
+
+        wait_for(lambda: server.started)
+        relay.start()
+        wait_for(lambda: "密钥校验失败" in relay.status()["error"])
+        self.assertFalse(relay.status()["device_token_mismatch"])
+        vault.save_config(GlobalConfig(cloud_relay_secret=" test-key "))
+        wait_for(lambda: relay.status()["device_token_mismatch"])
+        self.assertEqual(cfg.device_id, "pc_old")
+        previous = relay._ensure_device_token("pc_old")
+        saved = vault.save_config(GlobalConfig(device_id=""))
+        wait_for(lambda: relay.status()["connected"])
+        self.assertFalse(relay.status()["device_token_mismatch"])
+        self.assertNotEqual(saved["device_id"], "pc_old")
+        self.assertEqual(saved["device_id"], relay.status()["device_id"])
+        restored = CloudRelayClient()
+        restored._token_path = relay._token_path
+        self.assertEqual(restored._ensure_device_token("pc_old"), previous)
+        self.assertEqual(restored._ensure_device_token(cfg.device_id), relay._ensure_device_token(cfg.device_id))
+
     def test_direct_mobile_subscription_checks_pin_and_detaches_hook(self):
         from main import ws_events, broadcaster
         from fastapi import FastAPI, WebSocketDisconnect
@@ -880,6 +1016,62 @@ class RelayTests(unittest.TestCase):
         self.assertIs(reloaded.get_session("n2"), s2)
         self.assertFalse(reloaded.remove_session(s1))
         self.assertTrue(reloaded.remove_session(s2))
+
+    def test_fixed_qr_decision_survives_studio_refresh(self):
+        from app.api import remote
+        from app.core.remote import DesktopAccess
+
+        access = DesktopAccess()
+        self.enterContext(patch.object(remote, "access", access))
+        self.enterContext(patch.object(remote, "ice_servers", return_value=[]))
+        self.enterContext(patch.object(remote.db, "get_global_config", return_value=GlobalConfig(mobile_pin="654321")))
+        self.enterContext(patch.object(remote.broadcaster, "emit"))
+        phone = remote.PairRequest(client="a" * 64, label="Android 手机")
+        for action, expected in [("approve_pair", "approved"), ("reject_pair", "rejected")]:
+            with self.subTest(action=action):
+                request = remote.pair_request(phone)
+                self.assertEqual(remote.pair_request(phone), request)
+                pid = request["pending_id"]
+                decision = remote.Grant(action=action, pending_id=pid)
+                self.assertEqual(remote.grant(decision)["pending_pairs"], [])
+                self.assertEqual(remote.status()["pending_pairs"], [])
+                with self.assertRaises(HTTPException):
+                    remote.grant(decision)
+                result = remote.pair_status(pid)
+                self.assertEqual(result["status"], expected)
+                if expected == "approved":
+                    self.assertEqual(result["pin"], "654321")
+                    self.assertTrue(access.valid(result["key"]))
+                else:
+                    self.assertEqual(result, {"status": "rejected"})
+                self.assertEqual(remote.pair_status(pid), {"status": "expired"})
+
+    def test_fixed_qr_rescan_and_revocation_before_collection(self):
+        from app.core.remote import DesktopAccess
+
+        access = DesktopAccess()
+
+        def approve(client):
+            pid = access.request_pair(client, "Android 手机")["pending_id"]
+            access.approve_pair(pid)
+            return pid
+
+        old = approve("phone-a")
+        access.permissions(access.binding, direct=False, keyboard=False, shortcuts=False, clipboard=False)
+        current = approve("phone-a")
+        state = access.status()
+        self.assertEqual(state["device_count"], 1)
+        for permission in ("direct", "keyboard", "shortcuts", "clipboard"):
+            self.assertFalse(state[permission])
+        self.assertEqual(access.poll_pair(old), {"status": "expired"})
+        other = approve("phone-b")
+        self.assertEqual(access.status()["device_count"], 2)
+        access.revoke_device(access.binding)
+        self.assertEqual(access.poll_pair(other), {"status": "expired"})
+        self.assertTrue(access.valid(access.poll_pair(current)["key"]))
+        last = approve("phone-a")
+        access.revoke()
+        self.assertEqual(access.poll_pair(last), {"status": "expired"})
 
     def test_fixed_qr_pair_request_approval_and_single_device_revoke(self):
         from app.core.remote import DesktopAccess

@@ -174,8 +174,24 @@ export async function saveApprovedDevice(binding: string, rawKey: string) {
   saveLocalBinding(binding)
 }
 
+// The PC derives its binding from this value. Scope it to the full endpoint
+// (including the relay path) so different PCs never overwrite each other's keys.
+function pairingClient(baseUrl: string) {
+  const storageKey = 'runfold_pair_client:' + baseUrl
+  try {
+    const saved = localStorage.getItem(storageKey)
+    if (saved && /^[a-f0-9]{64}$/.test(saved)) return saved
+    const client = hex(crypto.getRandomValues(new Uint8Array(32)))
+    localStorage.setItem(storageKey, client)
+    return client
+  } catch {
+    throw new Error('无法保存手机配对标识，请开启本地存储后重试')
+  }
+}
+
 export async function requestPair(baseUrl: string, label: string, pin: string, signal: AbortSignal) {
-  const client = hex(crypto.getRandomValues(new Uint8Array(32)))
+  const target = {baseUrl: baseUrl.replace(/\/+$/, ''), pin: ''}
+  const client = pairingClient(target.baseUrl)
   return req<{
     status: 'approved' | 'pending'
     pending_id?: string
@@ -183,12 +199,13 @@ export async function requestPair(baseUrl: string, label: string, pin: string, s
     binding?: string
     key?: string
     pin?: string
-  }>(baseUrl.replace(/\/+$/, '') + '/api/remote/pair-request', {
+  }>('/api/remote/pair-request', {
     method: 'POST',
     signal,
+    redirect: 'error',
     cache: 'no-store',
     body: JSON.stringify({ client, label, pin }),
-  })
+  }, target)
 }
 
 export async function pollPair(baseUrl: string, pendingId: string, signal: AbortSignal) {
@@ -198,11 +215,12 @@ export async function pollPair(baseUrl: string, pendingId: string, signal: Abort
     binding?: string
     key?: string
     pin?: string
-  }>(baseUrl.replace(/\/+$/, '') + '/api/remote/pair-status/' + encodeURIComponent(pendingId), {
+  }>('/api/remote/pair-status/' + encodeURIComponent(pendingId), {
     method: 'GET',
     signal,
+    redirect: 'error',
     cache: 'no-store',
-  })
+  }, {baseUrl: baseUrl.replace(/\/+$/, ''), pin: ''})
 }
 
 export async function pairDevice(code:string, signal:AbortSignal, target?:Target) {

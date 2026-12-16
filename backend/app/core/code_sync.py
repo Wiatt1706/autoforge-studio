@@ -16,6 +16,7 @@ _STEP_HEADER_RE = re.compile(
     r"^\s*#\s*(?:\[\d+\]\s*)?(?P<flags>(?:\[(?:断点|已禁用)\]\s*)*)(?P<name>.*?)(?:\s+@af:(?P<sid>[A-Za-z0-9_-]+))?\s*$"
 )
 _DISABLED_CODE_RE = re.compile(r"^\s*#\s?(?P<code>.+)$")
+_AGENT_FLAGS = ("allow_human_fallback", "allow_pool_access", "use_skill_cache")
 
 
 def _index_steps(steps: list[WorkflowStep] | None) -> dict[str, WorkflowStep]:
@@ -245,6 +246,7 @@ def _render_step_body_lines(s: WorkflowStep) -> list[str]:
             f"prompt={p.get('prompt', '')!r}, "
             f"approval_type={p.get('approval_type', 'text_input')!r}, "
             f"capture_mode={p.get('capture_mode', 'region')!r}, "
+            f"allow_takeover={p.get('allow_takeover', True) is not False}, "
             f"web_selector={p.get('web_selector', '')!r}).get('text', '')"
         ]
 
@@ -349,10 +351,17 @@ def _render_step_body_lines(s: WorkflowStep) -> list[str]:
             extras.append(f"scope={p['scope']!r}")
         if int(p.get("max_steps", 12) or 12) != 12:
             extras.append(f"max_steps={int(p['max_steps'])}")
-        if p.get("allow_human_fallback", True) is False:
-            extras.append("allow_human_fallback=False")
-        extra_str = (", " + ", ".join(extras)) if extras else ""
-        return [f"ctx.vars[{var_name!r}] = ctx.ai.agent({p.get('goal', '')!r}{extra_str})"]
+        if int(p.get("stagnation_limit") or 3) != 3:
+            extras.append(f"stagnation_limit={int(p['stagnation_limit'])}")
+        for name in _AGENT_FLAGS:
+            if not p.get(name, True):
+                extras.append(f"{name}=False")
+        for name in ("model", "window_title"):
+            if p.get(name):
+                extras.append(f"{name}={p[name]!r}")
+        # Direct SDK calls traditionally return a result even on failure.
+        extras.append(f"fail_if_unsuccessful={bool(p.get('fail_if_unsuccessful', True))}")
+        return [f"ctx.vars[{var_name!r}] = ctx.ai.agent({p.get('goal', '')!r}, {', '.join(extras)})"]
 
     return [f"ctx.log('执行步骤 {s.name}: ' + {json.dumps(p, ensure_ascii=False)!r})"]
 
@@ -596,12 +605,13 @@ def steps_to_python(steps: list[WorkflowStep], indent: int = 0, *, _numbers: dic
 
         if t == "loop":
             lmode = p.get("loop_mode", "times")
-            max_items_v = int(p.get("max_items", p.get("max_iterations", 50)) or 50)
+            max_items_v = int(p.get("max_items", p.get("max_iterations", 50)) or 0)
             if lmode == "data_pool":
                 item_var = str(p.get("item_var") or "row").strip() or "row"
                 pool_name = str(p.get("pool_name") or "").strip()
                 view_arg = f", view_id={p['view_id']!r}" if p.get("view_id") else ""
-                lines.append(f"{pad}for {item_var} in ctx.iter_pool({pool_name!r}, max_items={max_items_v}{view_arg}):")
+                reliable_arg = ", reliable_consume=True" if p.get("reliable_consume") is True else ""
+                lines.append(f"{pad}for {item_var} in ctx.iter_pool({pool_name!r}, max_items={max_items_v}{view_arg}{reliable_arg}):")
                 lines.append(f"{pad}    ctx.vars[{item_var!r}] = {item_var}")
             elif lmode == "text_lines":
                 item_var = str(p.get("item_var") or "kw").strip() or "kw"
@@ -1009,6 +1019,8 @@ def _parse_ctx_call(call: ast.Call, save_to: Optional[str] = None) -> Optional[t
 
     # ---- ctx.approval / ctx.pool / ctx.http / ctx.ai / ctx.sleep / ctx.log / ctx.call_workflow ----
     if chain == ["ctx", "approval", "request"]:
+        if len(kw) != len(call.keywords):
+            return None
         title = str(_arg_val(pos, kw, 0, "title", "请人工处理") or "请人工处理")
         prompt = str(_arg_val(pos, kw, 1, "prompt", "") or "")
         atype = str(_arg_val(pos, kw, 2, "approval_type", "text_input") or "text_input")
@@ -1018,6 +1030,7 @@ def _parse_ctx_call(call: ast.Call, save_to: Optional[str] = None) -> Optional[t
         return "human_approval", f"远程协助「{title[:16]}」", {
             "title": title, "prompt": prompt, "approval_type": atype,
             "capture_mode": cmode, "web_selector": wsel, "save_to": var,
+            **({"allow_takeover": bool(kw["allow_takeover"][1])} if "allow_takeover" in kw else {}),
         }
 
     if chain == ["ctx", "pool", "pop"]:
@@ -1089,21 +1102,23 @@ def _parse_ctx_call(call: ast.Call, save_to: Optional[str] = None) -> Optional[t
         return "ai_vision", f"AI 视觉定位 → {var}", {"prompt": prompt, "window_title": win, "save_to": var}
 
     if chain == ["ctx", "ai", "agent"]:
+        # Preserve dynamic **options in Python instead of dropping permissions.
+        if len(kw) != len(call.keywords) or len(pos) > 1:
+            return None
+        options = {name: value for name, (_, value) in kw.items()}
         goal = str(_arg_val(pos, kw, 0, "goal", "") or "")
-        criteria = str(_arg_val(pos, kw, 1, "success_criteria", "") or "")
-        scope = str(_arg_val(pos, kw, 2, "scope", "auto") or "auto")
-        max_steps = int(_arg_val(pos, kw, 3, "max_steps", 12) or 12)
-        allow_human = bool(_arg_val(pos, kw, 4, "allow_human_fallback", True))
-        var = save_to or "agent_result"
+        max_steps = int(options.get("max_steps") or 12)
         return "ai_agent", f"AI 自主完成：{goal[:18]}", {
             "goal": goal,
-            "success_criteria": criteria,
-            "scope": scope,
+            "success_criteria": str(options.get("success_criteria") or ""),
+            "scope": str(options.get("scope") or "auto"),
             "max_steps": max(1, min(30, max_steps)),
-            "stagnation_limit": 3,
-            "allow_human_fallback": allow_human,
-            "fail_if_unsuccessful": True,
-            "save_to": var,
+            "stagnation_limit": int(options.get("stagnation_limit") or 3),
+            **{name: bool(options.get(name, True)) for name in _AGENT_FLAGS},
+            "model": str(options.get("model") or ""),
+            "window_title": str(options.get("window_title") or ""),
+            "fail_if_unsuccessful": bool(options.get("fail_if_unsuccessful", True)),
+            "save_to": save_to or "agent_result",
         }
 
     if chain == ["ctx", "wait_ready"]:
@@ -1153,6 +1168,31 @@ def _is_loop_boilerplate_stmt(stmt: ast.stmt, loop_var: str) -> bool:
     if not k:
         return False
     return isinstance(stmt.value, ast.Name) and stmt.value.id == loop_var and (k == "loop_index" or k == loop_var)
+
+
+def _static_pool_loop(stmt: ast.For, call: ast.Call, loop_var: str) -> bool:
+    """Keep the original Python when parsing would change selection, scope or acknowledgement."""
+    if len(call.args) > 2 or any(kw.arg is None for kw in call.keywords):
+        return False
+    names = ("pool_name", "max_items")
+    args = dict(zip(names, call.args))
+    for kw in call.keywords:
+        if kw.arg in args or kw.arg not in (*names, "view_id", "reliable_consume"):
+            return False
+        args[kw.arg] = kw.value
+    types = {"pool_name": str, "max_items": int, "view_id": str, "reliable_consume": bool}
+    if "pool_name" not in args or any(type(_lit(node)[1]) is not types[key] for key, node in args.items()):
+        return False
+    body = stmt.body[1:] if _is_loop_boilerplate_stmt(stmt.body[0], loop_var) else stmt.body
+
+    def reads_local(node: ast.AST) -> bool:
+        if isinstance(node, ast.For) and isinstance(node.target, ast.Name) and node.target.id == loop_var:
+            return reads_local(node.iter)
+        if isinstance(node, ast.Name) and node.id == loop_var and isinstance(node.ctx, ast.Load):
+            return True
+        return any(reads_local(child) for child in ast.iter_child_nodes(node))
+
+    return not any(reads_local(child) for child in body)
 
 
 def _extract_comment_meta(lines: list[str], start_lineno: int, prev_end_lineno: int) -> tuple[Optional[str], bool, Optional[str]]:
@@ -1226,8 +1266,15 @@ def _collect_disabled_steps_between(
                     if next_code:
                         try:
                             sub_mod = ast.parse(next_code)
-                            if sub_mod.body and isinstance(sub_mod.body[0], ast.Expr) and isinstance(sub_mod.body[0].value, ast.Call):
-                                parsed = _parse_ctx_call(sub_mod.body[0].value)
+                            stmt = sub_mod.body[0] if sub_mod.body else None
+                            if isinstance(stmt, (ast.Expr, ast.Assign)) and isinstance(stmt.value, ast.Call):
+                                parsed = None
+                                if isinstance(stmt, ast.Expr):
+                                    parsed = _parse_ctx_call(stmt.value)
+                                elif len(stmt.targets) == 1 and _attr_chain(stmt.value.func) == ["ctx", "ai", "agent"]:
+                                    save_to = _match_ctx_vars_target(stmt.targets[0])
+                                    if save_to is not None:
+                                        parsed = _parse_ctx_call(stmt.value, save_to=save_to)
                                 if parsed:
                                     stype, dname, params = parsed
                                     step_obj = WorkflowStep(
@@ -1272,6 +1319,9 @@ def _merge_with_existing(
     old = existing_by_id.get(sid) if sid else None
     if old and old.type == step_type:
         merged_params = dict(old.params or {})
+        if step_type == "loop":
+            merged_params.pop("reliable_consume", None)
+            merged_params.pop("view_id", None)
         merged_params.update(parsed_params)
 
         # Smart name refresh: if user edited key content in code (e.g., text_input text / web_goto url)
@@ -1601,14 +1651,18 @@ def _parse_block(
 
             if isinstance(stmt.iter, ast.Call):
                 iter_chain = _attr_chain(stmt.iter.func)
-                if iter_chain == ["ctx", "iter_pool"]:
+                if iter_chain == ["ctx", "iter_pool"] and _static_pool_loop(stmt, stmt.iter, loop_var):
                     pos_p, kw_p = _extract_call_args(stmt.iter)
                     pname = str(_arg_val(pos_p, kw_p, 0, "pool_name", "") or "")
-                    m_cap = int(_arg_val(pos_p, kw_p, 1, "max_items", 50) or 50)
+                    m_cap = int(_arg_val(pos_p, kw_p, 1, "max_items", 50) or 0)
                     vid = str(_arg_val(pos_p, kw_p, 2, "view_id", "") or "")
                     loop_params = {"loop_mode": "data_pool", "pool_name": pname, "item_var": loop_var, "max_items": m_cap}
                     if vid:
                         loop_params["view_id"] = vid
+                    if _arg_val(pos_p, kw_p, 3, "reliable_consume", False) is True:
+                        loop_params["reliable_consume"] = True
+                        if sid not in existing_by_id:
+                            loop_params["on_item_error"] = "fail"
                     loop_default_name = f"遍历数据池「{pname[:14]}」"
                 elif iter_chain == ["ctx", "iter_lines"]:
                     pos_l2, kw_l2 = _extract_call_args(stmt.iter)

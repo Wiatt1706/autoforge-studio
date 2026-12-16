@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowUpRight, Clock3, Database, Loader2, Play, Sparkles, Square, Workflow } from 'lucide-react'
+import { Activity, ArrowUpRight, Clock3, Database, Loader2, Play, Search, Sparkles, Square, Workflow } from 'lucide-react'
 import { api, type ArchitectResult, type SavedPCHost } from '../../api/client'
 import { t } from '../../locale'
 import { FoldGlyph } from '../ui/FoldGlyph'
@@ -109,40 +109,31 @@ export function MobileAI({ host, device, actions, openWorkflow, onTakeOver }: Pr
   }
 
   const examples = [
-    t('帮我建一个目标车型和话术的多维表，并生成每天9点自动在抖音搜今日用户发私信的工作流', 'Create table & daily Douyin DM workflow'),
-    t('查看当前工作流量化指标和最近一次失败原因', 'Check workflow metrics & last failure'),
-    t('打开电脑浏览器开始演练录制或试跑检查', 'Start rehearsal or dry-run check on PC'),
+    {icon:Activity, text:t('汇总今天的运行情况', 'Summarize today’s runs')},
+    {icon:Search, text:t('分析最近一次失败的原因', 'Explain the latest failure')},
+    {icon:Workflow, text:t('规划一个每天生成报表的流程', 'Plan a daily reporting workflow')},
   ]
 
   return (
     <section className="flex flex-col gap-3 pb-4">
       <div className="mc-heading">
-        <h2>{t('AI 远程总控', 'AI Remote Control')}</h2>
-        <button className="mc-link" type="button" onClick={onTakeOver} disabled={device.status === 'offline'}>
-          {t('切到远控屏', 'Screen')}
+        <h2><Sparkles size={18} className="text-blue-600"/>{t('AI 遥控', 'AI remote')}</h2>
+        <button className="mc-link" type="button" onClick={onTakeOver} disabled={device.status !== 'online'}>
+          {t('远程桌面', 'Remote desktop')}
           <ArrowUpRight size={14} />
         </button>
       </div>
 
       {!turns.length && !pending && (
-        <div className="mc-card p-3 flex flex-col gap-2">
-          <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-            <Sparkles size={14} className="text-blue-600" />
-            {t('语音或打字下达指令，直接遥控电脑规划、建表、试跑或诊断', 'Type or speak to build tables, workflows, dry-runs or diagnostics on PC')}
-          </div>
-          <div className="flex flex-col gap-1.5">
-            {examples.map((ex) => (
-              <button
-                key={ex}
-                type="button"
-                disabled={busy || !actions.enabled}
-                onClick={() => void send(ex)}
-                className="text-left text-xs px-3 py-2 rounded-xl bg-slate-50 hover:bg-blue-50 text-slate-700 transition border border-slate-200/80 disabled:opacity-50"
-              >
-                {ex}
-              </button>
-            ))}
-          </div>
+        <div className="mc-card mc-list">
+          {examples.map(({icon:Icon, text}) => (
+            <button key={text} type="button" disabled={busy || !actions.enabled}
+              onClick={() => void send(text)} className="mc-row">
+              <Icon size={18} className="text-blue-600 shrink-0"/>
+              {text}
+              <ArrowUpRight size={16} className="ml-auto text-slate-400 shrink-0"/>
+            </button>
+          ))}
         </div>
       )}
 
@@ -171,6 +162,9 @@ export function MobileAI({ host, device, actions, openWorkflow, onTakeOver }: Pr
 
               {!!art?.planned_schedules?.length && (
                 <div className="flex flex-wrap gap-1.5">
+                  <p className="w-full text-[11px] text-amber-800">
+                    {t('以下定时计划尚未启用，立即运行只执行一次。', 'Schedules are pending. Run starts a single execution.')}
+                  </p>
                   {art.planned_schedules.map((sch, i) => (
                     <span key={i} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 text-[11px]">
                       <Clock3 size={11} />
@@ -224,7 +218,7 @@ export function MobileAI({ host, device, actions, openWorkflow, onTakeOver }: Pr
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] bg-blue-600 text-white shrink-0 disabled:opacity-50"
                   >
                     {runningId === 'plan' ? <Loader2 size={11} className="animate-spin" /> : <Play size={11} />}
-                    {t('保存并试跑', 'Save & run')}
+                    {t('保存并立即运行', 'Save & run')}
                   </button>
                 </div>
               )}
@@ -251,7 +245,7 @@ export function MobileAI({ host, device, actions, openWorkflow, onTakeOver }: Pr
         </div>
       )}
 
-      <div className="mc-card p-2.5 flex flex-col gap-2">
+      <div className="mc-card p-3 flex flex-col gap-2 focus-within:border-blue-400">
         <textarea
           rows={2}
           maxLength={1600}
@@ -264,12 +258,13 @@ export function MobileAI({ host, device, actions, openWorkflow, onTakeOver }: Pr
               void send()
             }
           }}
-          placeholder={t('说出或输入你的自动化任务，随时操控电脑…', 'Speak or type a task to control your PC...')}
+          aria-label={t('任务指令', 'Task instructions')}
+          placeholder={t('想让电脑做什么？', 'What should your PC do?')}
           className="w-full resize-none bg-transparent text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none px-1"
         />
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] text-slate-400">
-            {device.workflows ? t(`已同步 ${device.workflows.length} 个流程`, `${device.workflows.length} flows synced`) : t('直连电脑 AI 底座', 'PC AI Engine')}
+          <span className="text-xs text-slate-500">
+            {device.workflows && t(`已同步 ${device.workflows.length} 个流程`, `${device.workflows.length} flows synced`)}
           </span>
           <div className="flex items-center gap-1.5">
             <VoiceMicButton
@@ -284,7 +279,7 @@ export function MobileAI({ host, device, actions, openWorkflow, onTakeOver }: Pr
                 type="button"
                 aria-label={t('取消', 'Cancel')}
                 onClick={() => abortRef.current?.abort()}
-                className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-slate-800 text-white"
+                className="inline-flex items-center justify-center w-11 h-11 rounded-full bg-slate-800 text-white"
               >
                 <Square size={12} fill="currentColor" />
               </button>
@@ -294,7 +289,7 @@ export function MobileAI({ host, device, actions, openWorkflow, onTakeOver }: Pr
                 aria-label={t('发送', 'Send')}
                 disabled={!actions.enabled || !input.trim()}
                 onClick={() => void send()}
-                className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-blue-600 text-white disabled:opacity-40"
+                className="inline-flex items-center justify-center w-11 h-11 rounded-full bg-blue-600 text-white disabled:opacity-40"
               >
                 <FoldGlyph />
               </button>

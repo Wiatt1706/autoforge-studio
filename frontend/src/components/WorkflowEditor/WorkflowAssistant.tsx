@@ -187,7 +187,7 @@ export function WorkflowAssistant({
         return
       }
 
-      setSource('ai')
+      setSource(res.source === 'local' ? 'local' : 'ai')
       setPending(undefined)
       setReply(res.reply)
       setArchitectRes(res)
@@ -260,6 +260,7 @@ export function WorkflowAssistant({
         {!request && editor && (
           <div className="flex gap-1.5 flex-wrap">
             {[
+              tr('预演当前流程', 'Preview current workflow'),
               tr('在后面追加等待2秒并记录日志', 'Wait 2 seconds and log the result'),
               tr('为当前流程拆出一个可复用的子流程并调用', 'Extract and call a reusable workflow'),
               tr('全部折叠', 'Collapse all'),

@@ -12,6 +12,7 @@ import secrets
 import threading
 import time
 from pathlib import Path
+from typing import Callable
 
 import cv2
 import mss
@@ -261,6 +262,8 @@ class Session:
         self.indicator = None
         self.closed = threading.Event()
         self.release = self.end  # stable callback identity for the runner's lease
+        self.on_control_ready: Callable[[], None] | None = None
+        self.takeover_write: asyncio.Future[None] | None = None
         self.command = None
         self.channels = set()
         self.created = time.monotonic()
@@ -549,9 +552,13 @@ class Session:
             if data.get("target") == self.text_ack["seq"]:
                 self.text_stop.set()
             return
-        allowed = (not self.unavailable and now - self.heartbeat < .8 and tick >= self.local_until
-                   and min(tick, self.heartbeat) >= self.input_after)
+        usable = not self.unavailable and tick >= self.local_until and tick >= self.input_after
+        allowed = usable and now - self.heartbeat < .8 and self.heartbeat >= self.input_after
         if op == "alive" and not motion:
+            # Both RTC and streaming reach this point after authentication and freshness checks.
+            if usable and self.on_control_ready:
+                self.takeover_write = self.loop.run_in_executor(None, self.on_control_ready)
+                self.on_control_ready = None
             self.heartbeat = now
             self.last_alive = now
             self.idle = data.get("idle") is True
@@ -675,6 +682,11 @@ class Session:
             try:
                 await self.pc.close()
                 await self.loop.run_in_executor(self.pool, self.screen.close)
+                if self.takeover_write:
+                    try:
+                        await self.takeover_write
+                    except Exception:
+                        log.warning("记录远程接管次数失败", exc_info=True)
             finally:
                 self.pool.shutdown(wait=False, cancel_futures=True)
                 no_more_sessions = access.remove_session(self)

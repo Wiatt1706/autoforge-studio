@@ -344,6 +344,27 @@ export function StepInspector(props: InspectorProps) {
               <label className="flex items-center gap-2">
                 <input
                   type="checkbox"
+                  checked={p.allow_pool_access !== false}
+                  onChange={(e) => updateParam('allow_pool_access', e.target.checked)}
+                />
+                允许 AI 查询多维表格和追加记录
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={p.use_skill_cache !== false}
+                  onChange={(e) => updateParam('use_skill_cache', e.target.checked)}
+                />
+                仅缓存并复用结果可验证的网页操作
+              </label>
+              {p.use_skill_cache !== false && (p.scope === 'desktop' || String(p.success_criteria ?? '').trim()) && (
+                <p className="pl-5 text-[#64748b]">
+                  {p.scope === 'desktop' ? '桌面操作不使用缓存。' : '已填写完成判定标准，每次运行均由 AI 复核，不使用缓存。'}
+                </p>
+              )}
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
                   checked={p.fail_if_unsuccessful !== false}
                   onChange={(e) => updateParam('fail_if_unsuccessful', e.target.checked)}
                 />

@@ -110,6 +110,7 @@ class WorkflowCreate(BaseModel):
 
 
 class WorkflowUpdate(BaseModel):
+    expected_edit_revision: Optional[str] = Field(default=None, min_length=64, max_length=64)
     name: Optional[str] = None
     description: Optional[str] = None
     category: Optional[str] = None
@@ -125,6 +126,7 @@ class WorkflowUpdate(BaseModel):
 
 
 class Workflow(WorkflowCreate):
+    edit_revision: str = ""
     id: str
     webhook_token: str
     created_at: str
@@ -156,6 +158,7 @@ class SingleStepTestRequest(BaseModel):
 
 class ScheduleCreate(BaseModel):
     workflow_id: str
+    version_id: str = Field(default="", max_length=128)
     name: str
     enabled: bool = True
     trigger_type: Literal["cron", "interval", "once"] = "cron"
@@ -168,6 +171,8 @@ class ScheduleCreate(BaseModel):
 
 
 class ScheduleUpdate(BaseModel):
+    # Omission preserves the current binding. Only an explicit empty string unpins it.
+    version_id: str = Field(default="", max_length=128)
     name: Optional[str] = None
     enabled: Optional[bool] = None
     trigger_type: Optional[Literal["cron", "interval", "once"]] = None
@@ -181,6 +186,7 @@ class ScheduleUpdate(BaseModel):
 
 class Schedule(ScheduleCreate):
     id: str
+    version_number: Optional[int] = None
     workflow_name: str = ""
     next_run_at: Optional[str] = None
     last_run_at: Optional[str] = None
@@ -207,6 +213,7 @@ class GlobalConfig(BaseModel):
     default_show_hud: bool = True
     # Runfold Mobile, Public Tunnel & Push Notifications
     mobile_pin: str = ""
+    mobile_pin_auto: bool = False  # Generated for public access, not a user override.
     public_base_url: str = ""  # Optional fixed public domain (FRP / Cloudflare named tunnel / Tailscale)
     auto_start_tunnel: bool = False  # Persist 4G/5G public tunnel across PC reboots & sleep/wake
     cloudflare_tunnel_token: str = ""  # Optional Cloudflare named tunnel token

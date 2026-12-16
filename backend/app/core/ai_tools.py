@@ -5,6 +5,7 @@ import json
 from typing import Any
 
 from app.core.code_sync import python_to_steps, steps_to_python
+from app.core.rehearsal import preview_workflow
 from app.core.scheduler import schedule_manager, validate_schedule
 from app.database import db
 from app.models import (
@@ -278,12 +279,12 @@ ARCHITECT_TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "run_workflow_dry_run",
-            "description": "安全试跑（演练）指定已有工作流：自动将内部循环上限钳制在最多 1~3 项，异步启动并返回 run_id 供排查验证。",
+            "description": "静态预演已保存工作流的步骤、循环上限和潜在影响。仅检查结构，不运行、排队或生成运行记录。不得将预演描述为执行或验证成功。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "workflow_id": {"type": "string", "description": "要试跑的工作流 ID"},
-                    "max_items": {"type": "integer", "description": "演练循环上限，默认 1（安全范围 1~3）"},
+                    "workflow_id": {"type": "string", "description": "要预览的工作流 ID"},
+                    "max_items": {"type": "integer", "minimum": 1, "maximum": 3, "description": "预览循环项数，默认 1。不会修改实际运行上限。"},
                 },
                 "required": ["workflow_id"],
             },
@@ -320,12 +321,30 @@ ARCHITECT_TOOLS: list[dict[str, Any]] = [
 ]
 
 
+_READ_ONLY_NAMES = {
+    "list_tables", "get_table_rows", "list_workflows", "get_workflow_detail", "list_schedules",
+    "compile_workflow_script", "run_workflow_dry_run", "get_run_report", "analyze_workflow_metrics",
+}
+_TABLE_NAMES = {"list_tables", "get_table_rows", "create_table", "add_table_rows", "link_tables"}
+_ABSTRACT_NAMES = _TABLE_NAMES | {"create_subworkflow", "compile_workflow_script", "list_workflows", "get_workflow_detail"}
+TABLE_TOOLS = [t for t in ARCHITECT_TOOLS if t["function"]["name"] in _TABLE_NAMES]
+ABSTRACT_TOOLS = [t for t in ARCHITECT_TOOLS if t["function"]["name"] in _ABSTRACT_NAMES]
+
+
 class ArchitectToolkit:
     """Stateful per-request tool executor that records created/planned platform artifacts."""
 
-    def __init__(self, *, allow_mutations: bool = True, has_bound_workflow: bool = False) -> None:
+    def __init__(
+        self, *, allow_mutations: bool = True, has_bound_workflow: bool = False,
+        tools: list[dict[str, Any]] | None = None, allow_replace: bool = True,
+    ) -> None:
+        self.allow_replace = allow_replace
         self.allow_mutations = allow_mutations
         self.has_bound_workflow = has_bound_workflow
+        available = ARCHITECT_TOOLS if tools is None else tools
+        self.tools = [t for t in available if allow_mutations or t["function"]["name"] in _READ_ONLY_NAMES]
+        self._allowed_names = frozenset(t["function"]["name"] for t in self.tools)
+        self.preview: dict[str, Any] | None = None
         self.created_tables: list[dict[str, Any]] = []
         self.updated_tables: list[dict[str, Any]] = []
         self.created_workflows: list[dict[str, Any]] = []
@@ -334,6 +353,11 @@ class ArchitectToolkit:
         self.compiled_workflow: dict[str, Any] | None = None
 
     def execute(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        # Providers can send undeclared tool calls. Enforce the same scope at dispatch.
+        if name not in self._allowed_names:
+            return {"ok": False, "error": f"当前模式不支持工具: {name}"}
+        if self.preview is not None and name not in _READ_ONLY_NAMES:
+            return {"ok": False, "error": "静态预演后不允许执行写入或录制操作"}
         handler = getattr(self, f"_tool_{name}", None)
         if not handler:
             return {"ok": False, "error": f"未知工具: {name}"}
@@ -611,6 +635,8 @@ class ArchitectToolkit:
         else:
             apply_mode = raw_mode
 
+        if apply_mode == "replace_current" and not self.allow_replace:
+            return {"ok": False, "error": "当前脚本上下文不完整，请改用 append_current 追加或创建独立草稿"}
         self.compiled_workflow = {
             "name": name,
             "description": description,
@@ -708,33 +734,22 @@ class ArchitectToolkit:
         }
 
     def _tool_run_workflow_dry_run(self, args: dict[str, Any]) -> dict[str, Any]:
-        if not self.allow_mutations:
-            return {"ok": False, "error": "当前只读模式不允许触发运行"}
-        from copy import deepcopy
-        from app.core.runner import runner
-
         wf_id = str(args.get("workflow_id") or "").strip()
-        wf = db.get_workflow(wf_id)
+        self.preview = {
+            "ok": False, "mode": "static_preview", "executed": False, "run_id": None,
+            "summary": "静态预演未完成，未运行流程。",
+        }
+        try:
+            cap = int(args.get("max_items") or 1)
+        except (TypeError, ValueError, OverflowError):
+            self.preview["error"] = "max_items 应为整数"
+            return self.preview
+        wf = db.get_workflow(wf_id) if wf_id else None
         if not wf:
-            return {"ok": False, "error": f"工作流不存在: {wf_id}"}
-        cap = max(1, min(3, int(args.get("max_items") or 1)))
-        dry_wf = deepcopy(wf)
-
-        def _clamp_loops(steps: list[WorkflowStep]) -> None:
-            for s in steps:
-                if s.type in ("loop", "loop_list"):
-                    cur_max = int(s.params.get("max_items") or cap)
-                    s.params["max_items"] = min(cur_max, cap) if cur_max > 0 else cap
-                    if s.type == "loop" and s.params.get("loop_mode") == "times":
-                        s.params["times"] = min(int(s.params.get("times") or cap), cap)
-                if s.children:
-                    _clamp_loops(s.children)
-                if s.else_children:
-                    _clamp_loops(s.else_children)
-
-        _clamp_loops(dry_wf.steps)
-        run_id = runner.start_workflow_async(dry_wf, trigger_type="ai_rehearsal")
-        return {"ok": True, "run_id": run_id, "workflow_id": wf.id, "clamped_max_items": cap}
+            self.preview["error"] = "请提供已保存的工作流 ID"
+            return self.preview
+        self.preview = preview_workflow(wf, cap)
+        return {**self.preview, "_terminate_loop": True}
 
     def _tool_get_run_report(self, args: dict[str, Any]) -> dict[str, Any]:
         run_id = str(args.get("run_id") or "").strip()
@@ -765,7 +780,7 @@ class ArchitectToolkit:
         wf_id = str(args.get("workflow_id") or "").strip()
         if not wf_id:
             return {"ok": False, "error": "workflow_id 不能为空"}
-        if not db.get_workflow(wf_id):
+        if not db.workflow_exists(wf_id):
             return {"ok": False, "error": f"工作流不存在: {wf_id}"}
         return {"ok": True, **db.get_workflow_metrics_summary(wf_id)}
 
@@ -779,9 +794,3 @@ def serialize_artifacts(kit: ArchitectToolkit) -> dict[str, Any]:
         "created_schedules": kit.created_schedules,
         "planned_schedules": kit.planned_schedules,
     }
-
-
-TABLE_TOOLS: list[dict[str, Any]] = [
-    t for t in ARCHITECT_TOOLS
-    if (t.get("function") or {}).get("name") in ("list_tables", "get_table_rows", "create_table", "add_table_rows", "link_tables")
-]

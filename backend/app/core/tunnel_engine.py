@@ -166,6 +166,7 @@ class TunnelManager:
             if not cfg.mobile_pin.strip() or (persist and not cfg.auto_start_tunnel):
                 if not cfg.mobile_pin.strip():
                     cfg.mobile_pin = f"{secrets.randbelow(900000) + 100000}"
+                    cfg.mobile_pin_auto = True
                 if persist:
                     cfg.auto_start_tunnel = True
                 db.save_global_config(cfg)
