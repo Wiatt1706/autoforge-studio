@@ -3,7 +3,7 @@ import os
 import socket
 import sys
 
-APP_VERSION = "2.17.2"
+APP_VERSION = "2.18.0"
 RELEASE_REPO = os.environ.get("AUTOFORGE_RELEASE_REPO", "Wiatt1706/runfold").strip()
 WEBSITE_UPDATE_API = os.environ.get(
     "AUTOFORGE_WEBSITE_UPDATE_URL",
