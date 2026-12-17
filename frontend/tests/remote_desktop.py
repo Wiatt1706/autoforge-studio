@@ -4,7 +4,6 @@ import asyncio
 import os
 import base64
 import re
-import sqlite3
 from pathlib import Path
 import socket
 import sys
@@ -28,19 +27,10 @@ def check():
     with ExitStack() as stack:
         data = stack.enter_context(tempfile.TemporaryDirectory())
         os.environ["AUTOFORGE_DATA_DIR"] = data
-        # Release SQLite handles after the server exits but before Windows
-        # removes the temporary directory. A transaction context only commits.
-        opened = []
-        connect_db = sqlite3.connect
-        def test_db(*args,**kwargs):
-            conn = connect_db(*args,**kwargs)
-            opened.append(conn)
-            return conn
-        stack.callback(lambda:[conn.close() for conn in opened])
-        stack.enter_context(patch.object(sqlite3,"connect",side_effect=test_db))
         for name in ("RUNFOLD_STUN_URL", "RUNFOLD_TURN_URLS", "RUNFOLD_TURN_SECRET"):
             os.environ.pop(name, None)
         from app.api import remote
+        stack.callback(remote.db.close_pooled_connections)
         from app.core import remote_media as media
         from app.core.runner import ActiveRunHandle, runner
         from app.frontend import mount_frontend
@@ -226,7 +216,7 @@ def check():
                     break
                 page.wait_for_timeout(100)
             assert not remote.access.busy and not runner._remote_end
-        page.route("**/runs/mobile?view=monitor",lambda route:route.abort(),times=1)
+        page.route("**/runs/mobile?view=monitor",lambda route:route.abort(),times=2)
         page.goto(base+"/mobile")
         page.get_by_text("在线",exact=True).wait_for()
         page.get_by_text("127.0.0.1",exact=True).click()
@@ -242,6 +232,8 @@ def check():
                 page.screenshot(path=str(Path(os.environ["RUNFOLD_TEST_PREVIEW"])/(name+".png")))
         page.get_by_text("远程桌面",exact=True).wait_for()
         page.locator(".rf-link-warning").get_by_text("正在恢复连接",exact=False).wait_for()
+        click("重试")
+        page.locator(".rf-link-warning").get_by_text("请检查服务和连接地址",exact=False).wait_for()
         click("重试")
         page.get_by_text("电脑在线",exact=False).first.wait_for()
         page.wait_for_timeout(250)

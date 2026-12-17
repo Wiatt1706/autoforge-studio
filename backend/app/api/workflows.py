@@ -3,6 +3,7 @@ import re
 
 from fastapi import APIRouter, File, HTTPException, Response, UploadFile
 from pydantic import BaseModel, Field, ValidationInfo, field_validator
+from app.api.chat import ChatPoll, chat_response, poll_chat
 from app.api.versions import router as versions_router, version_errors
 from app.core.ai_abstractor import abstract_workflow_with_ai
 from app.core.ai_architect import run_architect
@@ -162,6 +163,8 @@ def _is_saved_preview(prompt: str) -> bool:
 
 
 class ArchitectRequest(BaseModel):
+    stream: bool = False
+    relay_stream: bool = False
     prompt: str = Field(min_length=1, max_length=2000)
     history: list[HomeTurn] = Field(default_factory=list, max_length=6)
     home: bool = False
@@ -181,8 +184,17 @@ class ArchitectRequest(BaseModel):
 
 
 @router.post("/architect")
-def architect_workspace(req: ArchitectRequest):
+async def architect_workspace(req: ArchitectRequest):
     """Unified IDE-style AI Assistant: handles instant local commands, context-bound edits, sub-workflows, tables, and schedules."""
+    return await chat_response(lambda stream: _architect_workspace(req, stream), req.stream, req.relay_stream)
+
+
+@router.post("/architect/poll")
+async def poll_architect(req: ChatPoll):
+    return await poll_chat(req)
+
+
+def _architect_workspace(req: ArchitectRequest, stream):
     prompt = req.prompt.strip()
     if not prompt:
         raise HTTPException(422, "请描述需要执行或搭建的内容")
@@ -235,6 +247,7 @@ def architect_workspace(req: ArchitectRequest):
 
         return run_architect(
             prompt,
+            ask_bridge=AIBridge(stream=stream) if stream else None,
             history=[turn.model_dump() for turn in req.history],
             existing_workflow_id=req.existing_workflow_id,
             existing_workflow_name=req.existing_workflow_name,

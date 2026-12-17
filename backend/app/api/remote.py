@@ -151,7 +151,7 @@ def challenge(req: ChallengeReq | None = None):
             req_binding = req.binding if req else ""
             matched = req_binding if (req_binding and access.has_binding(req_binding)) else access.binding
             return {"nonce": access.challenge(), "binding": matched, "derive_binding": True,
-                    "stream": True, "ice": bool(ice_servers()), "resume": True}
+                    "stream": True, "stream_start": True, "ice": bool(ice_servers()), "resume": True}
     except PermissionError as exc:
         raise HTTPException(403, str(exc))
     except RuntimeError as exc:
@@ -213,6 +213,8 @@ def pair_request(req: PairRequest):
         db.save_global_config(cfg)
     try:
         res = access.request_pair(req.client, req.label, req.pin, expected_pin)
+    except ValueError as exc:
+        raise HTTPException(403, str(exc))
     except RuntimeError as exc:
         raise HTTPException(429, str(exc))
     except OSError:
@@ -226,6 +228,16 @@ def pair_request(req: PairRequest):
             "label": req.label,
         })
     return res
+
+
+class CancelPair(BaseModel):
+    client: str = Field(min_length=1, max_length=128)
+
+
+@router.post("/pair-status/{pending_id}/cancel")
+def cancel_pair(pending_id: str, req: CancelPair):
+    access.cancel_pair(pending_id, req.client)
+    return {"ok": True}
 
 
 @router.get("/pair-status/{pending_id}")
@@ -330,6 +342,8 @@ class StreamRequest(DesktopRequest):
     upgrade: bool = False
 
 
+# Older Go relays reserve the entire /stream path for WebSocket traffic.
+@router.post("/stream/start", include_in_schema=False)
 @router.post("/stream")
 async def start_stream(req: StreamRequest, pin: str = Depends(pin_required)):
     from app.core.remote_stream import DesktopStream

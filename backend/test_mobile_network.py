@@ -1046,6 +1046,73 @@ class RelayTests(unittest.TestCase):
                     self.assertEqual(result, {"status": "rejected"})
                 self.assertEqual(remote.pair_status(pid), {"status": "expired"})
 
+    def test_pin_pair_and_relay_stream_negotiation(self):
+        from fastapi import FastAPI
+        from app.api import remote
+        from app.core.remote import DesktopAccess, signature
+
+        app = FastAPI()
+        app.include_router(remote.router)
+        client = self.enterContext(TestClient(app))
+        access = DesktopAccess()
+        self.enterContext(patch.object(remote, "access", access))
+        self.enterContext(patch.object(remote, "ice_servers", return_value=[]))
+        self.enterContext(patch.object(remote.db, "get_global_config", return_value=GlobalConfig(mobile_pin="654321")))
+        self.enterContext(patch.object(remote.broadcaster, "emit"))
+        url = "/api/remote/pair-request"
+        phone = {"client": "phone-a"}
+        pending = client.post(url, json=phone).json()["pending_id"]
+        other = client.post(url, json={"client": "phone-b"}).json()["pending_id"]
+        for pin in ("123456", "错误"):
+            self.assertEqual(client.post(url, json={**phone, "pin": pin}).status_code, 403)
+            self.assertFalse(access.status()["paired"])
+        pair = client.post(url, json={**phone, "pin": "654321"}).json()
+        self.assertEqual(pair["status"], "approved")
+        self.assertEqual(access.poll_pair(pending), {"status": "expired"})
+        self.assertEqual([p["pending_id"] for p in access.pending_pairs()], [other])
+        with self.assertRaises(LookupError):
+            access.approve_pair(pending)
+
+        cancel_url = f"/api/remote/pair-status/{other}/cancel"
+        client.post(cancel_url, json=phone)
+        self.assertEqual(access.poll_pair(other)["status"], "pending")
+        for _ in range(2):
+            self.assertEqual(client.post(cancel_url, json={"client": "phone-b"}).status_code, 200)
+        self.assertFalse(access.pending_pairs())
+        self.assertTrue(access.has_binding(pair["binding"]))
+
+        headers = {"X-AutoForge-Pin": pair["pin"]}
+        challenge = client.post("/api/remote/challenge", json={}, headers=headers).json()
+        self.assertTrue(challenge["stream_start"])
+        nonce, key = challenge["nonce"], pair["key"]
+        body = {"nonce": nonce, "proof": signature(key, nonce, "stream", "", "")}
+        claim = self.enterContext(patch.object(remote, "claim", return_value=Mock(key=key, nonce=nonce)))
+        start = "/api/remote/stream/start"
+        self.assertEqual(client.post(start, json=body).status_code, 403)
+        self.assertEqual(client.post(start, json=body, headers=headers).json(),
+                         {"proof": signature(key, nonce, "stream-ready")})
+        # Both routes use the same signed claim; replay on the other path must fail.
+        self.assertEqual(client.post("/api/remote/stream", json=body, headers=headers).status_code, 403)
+        claim.assert_called_once()
+
+    def test_fixed_qr_first_approval_and_pin_honor_local_permissions(self):
+        from app.core.remote import DesktopAccess
+
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / ".remote-device"
+        DesktopAccess(path).permissions("", direct=False, keyboard=False, shortcuts=True, clipboard=False)
+        access = DesktopAccess(path)
+        self.assertFalse(access.status()["paired"])
+        self.assertFalse(any(access.status()["pair_defaults"].values()))
+        first = access.request_pair("first")
+        access.approve_pair(first["pending_id"])
+        second = access.request_pair("second", pin="123456", expected_pin="123456")
+        self.assertTrue(access.valid(second["key"]))
+        self.assertEqual(access.status()["device_count"], 2)
+        restored = DesktopAccess(path)
+        for permission in ("direct", "keyboard", "shortcuts", "clipboard"):
+            self.assertFalse(restored.status()[permission])
+        self.assertFalse(any(device["direct"] for device in restored.list_devices()))
+
     def test_fixed_qr_rescan_and_revocation_before_collection(self):
         from app.core.remote import DesktopAccess
 

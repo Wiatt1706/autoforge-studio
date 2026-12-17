@@ -1,5 +1,9 @@
 import { clientRoute } from '../runtime'
 
+export function isRelayEndpoint(baseUrl: string) {
+  return /\/d\/[^/?#]+\/?$/.test(baseUrl)
+}
+
 // The launch URL is scrubbed before mounting React. Hand its one-time
 // authorization to the lazy mobile bundle once, including under StrictMode.
 let invitation=''

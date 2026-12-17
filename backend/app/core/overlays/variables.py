@@ -79,7 +79,8 @@ def open_panel(panel: RecorderPanel, prefer_extracted: bool = False):
         "cat_btns": {},
     }
 
-    def inject_var_now(expr: str, live_val: str, label: str, extra_steps: Optional[list[dict]] = None):
+    def inject_var_now(expr: str, live_val: str, label: str, extra_steps: Optional[list[dict]] = None,
+                       secret_key: str = ""):
         steps = list(extra_steps or [])
         steps.append(
             {
@@ -100,6 +101,7 @@ def open_panel(panel: RecorderPanel, prefer_extracted: bool = False):
             {
                 "steps": steps,
                 "live_type_text": live_val,
+                "live_secret_key": secret_key,
                 "live_clear_before": clear_toggle.get(),
                 "live_press_enter": enter_toggle.get(),
             },
@@ -191,7 +193,8 @@ def open_panel(panel: RecorderPanel, prefer_extracted: bool = False):
             act_lbl.pack(side="right", padx=(8, 0))
 
             def _fire(_e: Any = None, item=it):
-                inject_var_now(item["expr"], item["live_val"], item["label"], item.get("extra_steps"))
+                inject_var_now(item["expr"], item["live_val"], item["label"], item.get("extra_steps"),
+                               item.get("secret_key", ""))
 
             def _enter(_e: Any = None, r=row, lc=left_col, tl=top_line, ttl=title_lbl, sl=sub_lbl):
                 for w in (r, lc, tl, ttl, sl):
@@ -324,7 +327,7 @@ def open_panel(panel: RecorderPanel, prefer_extracted: bool = False):
                 k = gv["key"]
                 is_sec = bool(gv.get("is_secret"))
                 expr = f"{{{{secret.{k}}}}}" if is_sec else f"{{{{{k}}}}}"
-                val = str(previews.get(f"secret.{k}" if is_sec else k, ""))
+                val = "" if is_sec else str(previews.get(k, ""))
                 short = "••••••（加密凭据，运行时自动解密）" if is_sec else (val.replace("\n", " ")[:40] or "（未设默认值）")
                 items.append({
                     "cat": "global",
@@ -335,6 +338,7 @@ def open_panel(panel: RecorderPanel, prefer_extracted: bool = False):
                     "preview": short,
                     "expr": expr,
                     "live_val": val,
+                    "secret_key": k if is_sec else "",
                     "label": k,
                     "extra_steps": None,
                 })

@@ -1,4 +1,5 @@
-import { getStoredPin, resolveApiBase } from './connection'
+import { readChat, type OnChatUpdate } from './chatStream'
+import { getStoredPin, isRelayEndpoint, resolveApiBase } from './connection'
 import type { VersionDiff, VersionList, VersionPerformanceReport, VersionRun, VersionSummary } from '../types/workflowVersions'
 export * from './connection'
 
@@ -187,7 +188,7 @@ import type {
 
 export type Connection = { baseUrl:string; pin:string }
 
-export async function req<T>(url: string, init?: RequestInit, target?: Connection): Promise<T> {
+async function request(url: string, init?: RequestInit, target?: Connection) {
   const pin = target ? target.pin : getStoredPin()
   const base = target ? target.baseUrl : resolveApiBase()
   const fullUrl = url.startsWith('http') ? url : `${base}${url}`
@@ -216,7 +217,17 @@ export async function req<T>(url: string, init?: RequestInit, target?: Connectio
     err.pinRequired = pinRequired
     throw err
   }
-  return res.json()
+  return res
+}
+
+export async function req<T>(url: string, init?: RequestInit, target?: Connection, onUpdate?: OnChatUpdate): Promise<T> {
+  const res = await request(url, init, target)
+  if (!onUpdate) return res.json()
+  return readChat<T>(res, onUpdate, init?.signal ?? undefined, (id, cancel) =>
+    request(url + '/poll', {
+      method: 'POST', body: JSON.stringify({ stream_id: id, cancel }),
+      signal: cancel ? AbortSignal.timeout(5000) : init?.signal,
+    }, target))
 }
 
 export interface RunOptions {
@@ -275,13 +286,16 @@ export const api = {
       existingScriptCode?: string
       selectedStepHint?: string
     },
-    target?: Connection
+    target?: Connection,
+    onUpdate?: OnChatUpdate,
   ) =>
     req<ArchitectResult>('/api/workflows/architect', {
       method: 'POST',
       body: JSON.stringify({
         prompt,
-        history,
+        stream: !!onUpdate,
+        relay_stream: !!onUpdate && isRelayEndpoint(target?.baseUrl ?? resolveApiBase()),
+        history: history.slice(-6).map(({ user, assistant }) => ({ user: user.slice(0, 500), assistant: assistant.slice(0, 500) })),
         allow_mutations: allowMutations,
         home: !!ctx?.home,
         editor: ctx?.editor ?? null,
@@ -291,7 +305,7 @@ export const api = {
         selected_step_hint: ctx?.selectedStepHint || '',
       }),
       signal,
-    }, target),
+    }, target, onUpdate),
   listWorkflows: () => req<Workflow[]>('/api/workflows'),
   getWorkflow: (id: string, signal?: AbortSignal) => req<Workflow>(`/api/workflows/${id}`, { signal }),
   createWorkflow: (data: Partial<Workflow>, target?: Connection) =>
@@ -415,11 +429,11 @@ export const api = {
   previewImport: (text: string, csv_file: boolean) =>
     req<unknown[]>('/api/pools/preview', {method: 'POST', body: JSON.stringify({text,csv_file})}),
   listPools: () => req<DataPool[]>('/api/pools'),
-  aiGenerateTables: (prompt: string) =>
+  aiGenerateTables: (prompt: string, signal?: AbortSignal, onUpdate?: OnChatUpdate) =>
     req<{ reply: string; primary_id: string; artifacts: ArchitectResult['artifacts'] }>('/api/pools/ai-generate', {
       method: 'POST',
-      body: JSON.stringify({ prompt }),
-    }),
+      body: JSON.stringify({ prompt, stream: !!onUpdate }), signal,
+    }, undefined, onUpdate),
   getPool: (id: string) => req<DataPool>(`/api/pools/${encodeURIComponent(id)}`),
   poolPage: (id: string, page: number, query: string, status: string, signal: AbortSignal, viewId = '') =>
     req<DataPool & { page: number; pages: number; matches: number }>(

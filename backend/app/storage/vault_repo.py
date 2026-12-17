@@ -40,6 +40,12 @@ class VaultRepositoryMixin:
                 plain[item["key"]] = item["value"]
         return plain, sec
 
+    def get_secret_value(self, key: str) -> str:
+        """Resolve one explicitly selected credential without decrypting the rest of the vault."""
+        with self._tx() as conn:
+            row = conn.execute("SELECT value_json FROM variables WHERE key = ? AND is_secret = 1", (key,)).fetchone()
+            return self._cipher.decrypt(row["value_json"]) if row else ""
+
     def upsert_variable(self, key: str, value: Any, description: str = "", is_secret: bool = False) -> dict[str, Any]:
         now = utc_now_iso()
         stored = self._cipher.encrypt(str(value)) if is_secret else json.dumps(value, ensure_ascii=False)  # type: ignore[attr-defined]

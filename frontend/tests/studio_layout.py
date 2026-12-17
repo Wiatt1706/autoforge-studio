@@ -185,7 +185,7 @@ def check():
     recorder = dict(recording=False)
     share = {"paired":False, "busy":False, "binding":"", "pairing":False, "turn":False, "hotkey":"f12"}
     network = {"mobile_url":"http://pc.invalid/mobile?pin=123456", "device_name":"Studio-PC",
-               "pin_enabled":True,"access_mode":"lan","lan_url":"http://pc.invalid/mobile?pin=123456"}
+               "pin_enabled":True,"mobile_pin":"123456","access_mode":"lan","lan_url":"http://pc.invalid/mobile?pin=123456"}
 
     def route(request_route):
         request = request_route.request
@@ -219,6 +219,8 @@ def check():
             if url.path == "/api/remote/local" and request.method == "POST":
                 data = request.post_data_json
                 share.update(data)
+                if data["action"] == "permissions":
+                    share["pair_defaults"] = {key: data[key] for key in ("direct", "keyboard", "shortcuts", "clipboard")}
                 if data["action"] == "approve_pair":
                     assert data["pending_id"] == "demo"
                     share.update(pending_pairs=[], paired=True, devices=[
@@ -240,6 +242,16 @@ def check():
                 "/api/runs": [run], "/api/runs/test": run,
                 "/api/runs/stats": {"active_runs": active_runs}, "/api/health": {},
             }
+            if url.path == "/api/workflows/architect" and request.post_data_json["prompt"] == "展示同步结果":
+                assert request.post_data_json["stream"]
+                reply = ("## 同步结果\n\n已写入 **12 条订单**。\n\n"
+                         "| 来源 | 记录数 |\n| --- | ---: |\n| 上海 | 12 |\n\n"
+                         "```python\nprint('已同步')\n```\n\n[不可信链接](javascript:alert)\n\n"
+                         "<img src='https://invalid.example' onerror='throw 1'>")
+                result = dict(fixtures[url.path], reply=reply)
+                events = [dict(type="delta", text=reply), dict(type="result", result=result)]
+                return request_route.fulfill(content_type="application/x-ndjson",
+                                             body="\n".join(json.dumps(event) for event in events))
             return request_route.fulfill(json=fixtures.get(url.path, []))
         file = (DIST / (url.path.lstrip("/") or "index.html")).resolve()
         if file.is_relative_to(DIST) and file.is_file():
@@ -274,6 +286,15 @@ def check():
             send.click()
         assert submitted.value.post_data_json["prompt"]=="每天上午九点，把昨天的订单汇总成表格"
         page.get_by_text("Welcome to Runfold").wait_for()
+        composer.fill("展示同步结果")
+        send.click()
+        rendered = page.locator(".rf-markdown").filter(has_text="同步结果")
+        rendered.locator("h3").wait_for()
+        assert rendered.locator("strong").inner_text() == "12 条订单"
+        assert rendered.locator("table tbody tr").count() == 1
+        assert rendered.locator("pre code").inner_text() == "print('已同步')"
+        assert not rendered.locator("a, img, script").count()
+        preview("chat-reply")
         click("新对话")
         assert send.is_disabled()
         click("收起导航")
@@ -284,12 +305,19 @@ def check():
         click("连接手机")
         page.locator(".rp-qr title").wait_for(state="attached")
         preview("desktop-pair")
+        assert "123456" not in page.get_by_role("dialog").inner_text()
+        click("查看口令")
+        page.get_by_text("123456", exact=True).wait_for()
+        click("隐藏口令")
         assert not page.get_by_role("switch").count()
         page.locator(".rp-rights summary").click()
         assert page.get_by_role("switch",name="主动控制").get_attribute("aria-checked")=="true"
         assert page.get_by_role("switch",name="键盘输入").get_attribute("aria-checked")=="true"
         clipboard=page.get_by_role("switch",name="剪贴板与文件互传")
         assert clipboard.get_attribute("aria-checked")=="true"
+        clipboard.click()
+        page.locator('.rp-permission[aria-checked="false"]').wait_for()
+        assert not share["pair_defaults"]["clipboard"]
         page.locator(".rp-rights summary").click()
         # Fixed QR links must remain usable after a network change and never carry credentials.
         click("网络详情")
@@ -328,7 +356,8 @@ def check():
         preview("desktop-code")
         click("同意连接")
         page.locator(".rp-device-row").wait_for()
-        assert share["direct"] and share["keyboard"] and share["shortcuts"] and share["clipboard"]
+        assert share["direct"] and share["keyboard"] and share["shortcuts"]
+        assert not share["clipboard"]
         assert not page.get_by_text("授权时长").count()
         page.locator(".rp-device-del").click()
         page.locator(".rp-device-row").wait_for(state="detached")
@@ -578,6 +607,14 @@ def check():
         assert urlsplit(link.input_value()).hostname == "relay.invalid"
         click("Same Wi-Fi")
         assert urlsplit(link.input_value()).hostname == "pc.invalid"
+        page.add_init_script("window.Capacitor = {platform: 'android'}")
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.goto("http://studio.invalid/?lang=zh")
+        page.get_by_role("button", name="扫码连接电脑").wait_for()
+        preview("phone-pair")
+        page.set_viewport_size({"width": 320, "height": 568})
+        click("更多连接选项")
+        assert page.locator(".pair-screen").evaluate("e=>e.scrollWidth<=e.clientWidth+1")
         assert not errors, errors
         browser.close()
 

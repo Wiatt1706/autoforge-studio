@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react'
+import { AssistantText } from '../ui/AssistantText'
+import { LiveReply, useReplyProgress } from '../ui/LiveReply'
+import { useEffect, useRef, useState } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import {
   ChevronLeft, ChevronRight, Columns3, Copy, Database, DatabaseZap, Download, Ellipsis, FileUp,
@@ -51,6 +53,14 @@ export function Pools({ pools, onRefresh, onNotify }: Props) {
   const [form, edit] = useState<DataPool | null>()
   const [aiOpen, setAiOpen] = useState(false)
   const [aiPrompt, setAiPrompt] = useState('')
+  const [aiReply, setAiReply] = useState('')
+  const aiRequest = useRef<AbortController>()
+  const stream = useReplyProgress()
+  useEffect(() => () => aiRequest.current?.abort(), [])
+  function closeAI() {
+    setAiReply('')
+    setAiOpen(false)
+  }
   const [busy, setBusy] = useState(false)
   const [revision, refresh] = useState(0)
   const list = pools.filter(p => (p.name + ' ' + p.description).toLowerCase().includes(search.trim().toLowerCase()))
@@ -81,15 +91,28 @@ export function Pools({ pools, onRefresh, onNotify }: Props) {
   const runAIGenerate = () => act(async () => {
     const text = aiPrompt.trim()
     if (!text) return
-    const res = await api.aiGenerateTables(text)
+    const ctrl = new AbortController()
+    aiRequest.current = ctrl
+    let res
+    try {
+      res = await api.aiGenerateTables(text, ctrl.signal, stream.update)
+    } catch (error) {
+      if (ctrl.signal.aborted) {
+        onNotify(t('已停止接收，请检查是否已建表。', 'Stopped. Check for created tables before retrying.'), 'info')
+        return
+      }
+      throw error
+    } finally {
+      aiRequest.current = undefined
+      stream.clear()
+    }
     if (res.primary_id) {
       choose(res.primary_id)
       find('')
       show(true)
     }
-    setAiOpen(false)
     setAiPrompt('')
-    onNotify(res.reply || t('AI 多维表已生成', 'Tables generated'), 'success')
+    setAiReply(res.reply || t('AI 多维表已生成', 'Tables generated'))
   })
 
   return <Operations title={t('数据池', 'Data pools')} icon={Database} actions={<>
@@ -158,14 +181,19 @@ export function Pools({ pools, onRefresh, onNotify }: Props) {
         edit(undefined)
         show(true)
       })} />}
-    {aiOpen && <OpsDialog icon={Sparkles} title={t('AI 智能建表', 'Generate Tables with AI')} busy={busy} close={() => setAiOpen(false)}>
+    {aiOpen && <OpsDialog icon={Sparkles} title={t('AI 智能建表', 'Generate Tables with AI')} busy={busy} close={closeAI}>
+      {aiReply ? <>
+        <div className="ops-body scroll"><AssistantText value={aiReply}/></div>
+        <div className="ops-bottom tools justify-end"><button className="primary" onClick={closeAI}>{t('完成', 'Done')}</button></div>
+      </> :
       <form onSubmit={e => { e.preventDefault(); void runAIGenerate() }}>
-        <div className="ops-body stack scroll">
+        <div className="ops-body stack scroll" data-transcript>
           <label className="field">
             {t('描述需要的业务表结构与示例数据（支持多表自动关联）', 'Describe the tables, columns, links, and sample rows')}
             <textarea
               rows={4}
               required
+              disabled={busy}
               value={aiPrompt}
               onChange={e => setAiPrompt(e.target.value)}
               placeholder={t(
@@ -174,14 +202,15 @@ export function Pools({ pools, onRefresh, onNotify }: Props) {
               )}
             />
           </label>
+          {busy && <LiveReply progress={stream.progress}/>}
         </div>
         <div className="ops-bottom tools justify-end">
-          <button type="button" disabled={busy} onClick={() => setAiOpen(false)}>{t('取消', 'Cancel')}</button>
+          <button type="button" onClick={() => busy ? aiRequest.current?.abort() : closeAI()}>{t('取消', 'Cancel')}</button>
           <button disabled={busy || !aiPrompt.trim()} className="primary">
             {busy ? t('生成中…', 'Generating…') : t('开始生成', 'Generate')}
           </button>
         </div>
-      </form>
+      </form>}
     </OpsDialog>}
   </Operations>
 }

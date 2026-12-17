@@ -1,3 +1,5 @@
+import { AssistantText } from '../ui/AssistantText'
+import { LiveReply, useReplyProgress } from '../ui/LiveReply'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowUpRight, Loader2, Plus, Square, Settings2, ListFilter, Globe, Timer, Sparkles, Database, Clock3 } from 'lucide-react'
 import { FoldGlyph } from '../ui/FoldGlyph'
@@ -38,6 +40,7 @@ function Preview({ steps }: { steps: WorkflowStep[] }) {
 
 export function HomeAssistant({ children, workflows, refresh, open, run, configure }: Props) {
   const [input, setInput] = useState('')
+  const stream = useReplyProgress()
   const [turns, setTurns] = useState<Turn[]>([])
   const [architectRes, setArchitectRes] = useState<ArchitectResult>()
   const [matches, setMatches] = useState<string[]>([])
@@ -83,8 +86,8 @@ export function HomeAssistant({ children, workflows, refresh, open, run, configu
     const controller = new AbortController()
     request.current = controller
     try {
-      const history = turns.slice(-4).map(({ user, assistant }) => ({ user: user.slice(0, 500), assistant: assistant.slice(0, 500) }))
-      const res = await api.architectWorkspace(text, history, controller.signal, true, { home: true })
+      const history = turns.slice(-4)
+      const res = await api.architectWorkspace(text, history, controller.signal, true, { home: true }, undefined, stream.update)
       if (controller.signal.aborted) { setInput(text); return }
       setMatches([])
       if (typeof res.run_name === 'string') {
@@ -108,6 +111,7 @@ export function HomeAssistant({ children, workflows, refresh, open, run, configu
       if (!controller.signal.aborted) setError(e.status === 409 ? t(e.message,'Connect an AI model for this request, or try a local example.') :
         e.status === 502 ? t(e.message,'The model did not respond. Check your settings and try again.') : e.message)
     } finally {
+      stream.clear()
       setPending('')
       setBusy(false)
       requestAnimationFrame(() => composer.current?.focus())
@@ -167,7 +171,7 @@ export function HomeAssistant({ children, workflows, refresh, open, run, configu
       </div>}
     {started && <div className="thread" ref={log} role="log">
       {turns.map(({user,assistant},i) => <div key={i}>
-        <p className="bubble">{user}</p><div className="reply"><img src="./icon.svg" alt="Runfold"/><p>{assistant}</p></div>
+        <p className="bubble">{user}</p><div className="reply"><img src="./icon.svg" alt="Runfold"/><AssistantText value={assistant}/></div>
       </div>)}
       {architectRes && (architectRes.workflow || architectRes.artifacts.created_tables.length > 0 || architectRes.artifacts.created_workflows.length > 0 || architectRes.artifacts.planned_schedules.length > 0) && (
         <div className="plan glass">
@@ -221,7 +225,8 @@ export function HomeAssistant({ children, workflows, refresh, open, run, configu
         <button className="primary" disabled={busy} onClick={() => launch(w)}>{t('确认运行','Confirm run')}</button>
       </div>)}
       {pending && <p className="bubble">{pending}</p>}
-      {busy && <div role="status" className="reply"><Loader2 className="animate-spin"/>{pending ? t('正在分析任务…','Working on your request…') : t('处理中…','Working…')}</div>}
+      {pending ? <div className="reply"><img src="./icon.svg" alt="Runfold"/><LiveReply progress={stream.progress}/></div> :
+        busy && <div role="status" className="reply"><Loader2 className="animate-spin"/>{t('处理中…','Working…')}</div>}
       {error && <div role="alert">{error} {needsModel && <button onClick={configure}>{t('配置 AI 模型','Configure AI')}</button>}</div>}
     </div>}
     {!started && error && (

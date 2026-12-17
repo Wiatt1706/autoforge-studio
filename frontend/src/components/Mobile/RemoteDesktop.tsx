@@ -15,7 +15,7 @@ import { useDesktopForeground } from './useDesktopForeground'
 import { useDesktopDisplay } from './useDesktopDisplay'
 import { useDesktopGestures } from './useDesktopGestures'
 import { QrScannerModal } from './QrScannerModal'
-import { DeviceArt } from './DeviceArt'
+import { isRelayEndpoint, resolveApiBase } from '../../api/connection'
 import { DesktopQuality, type VideoProfile } from './desktopQuality'
 import { readDesktopQr } from '../../utils/pairing'
 import { drawTiles, type DesktopSample } from '../../api/desktopStream'
@@ -27,7 +27,7 @@ import './remote.css'
 const center = {x:.5,y:.5}
 const retryDelays=[0,500,1200,2500,5000,8000,12000]
 const BG_GRACE_MS = 7000
-export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,initialCode,onPair}:{onPair:(raw:string)=>void;host:string; run?:ActiveRunInfo; approval?:ApprovalItem; logs?:RunLogEntry[]; exit:()=>void; paused:()=>void; onResolved?:(approved:boolean)=>void; initialCode?:string}) {
+export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,initialCode,onPair}:{onPair:(raw?:string)=>void;host:string; run?:ActiveRunInfo; approval?:ApprovalItem; logs?:RunLogEntry[]; exit:()=>void; paused:()=>void; onResolved?:(approved:boolean)=>void; initialCode?:string}) {
   const canvas=useRef<HTMLCanvasElement>(null)
   const [streaming,setStreaming]=useState(false)
   const quick=useRef((!run&&!initialCode)||(!!approval&&!initialCode))
@@ -415,7 +415,8 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
     setWindowSheet(false)
     setResting(false)
     setState(retry?'recovering':'idle')
-    setError(message)
+    setError(/failed to fetch|load failed|networkerror|network request failed/i.test(message)
+      ? '无法连接电脑，请检查网络和电脑端的连接地址。' : message)
   }
   function resize() {
     const box=stage.current
@@ -553,6 +554,9 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
           if(!data.unavailable&&frame.current<=offlineAt.current)return
           offlineAt.current=0
         }
+        // An attached link can still be awaiting the signed session POST.
+        // Resume only after the desktop has sent authenticated data.
+        if(link.current)resumeId.current=link.current.resumeId
         tick.current=data.tick
         tickAt.current=performance.now()
         if(data.unavailable){
@@ -655,7 +659,6 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
       await connectDesktop(secret,run,signal,current=>{
         if(signal.aborted)return
         link.current=current
-        resumeId.current=current.resumeId
         const el=video.current!
         if(current.kind==='stream'){
           setStageLabel('正在连接加密兼容通道…')
@@ -811,6 +814,7 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
   const onlyAssist=!!device && !device.direct && (device.pairing || !!binding) && !run?.assistance && !approval
   const unsupported=!globalThis.crypto?.subtle?'请用 HTTPS 连接码打开移动工作台，或使用手机应用进行授权。':
     !globalThis.indexedDB?'当前浏览器缺少视频连接或本地密钥存储能力，请更换浏览器。':''
+  const viaRelay = isRelayEndpoint(resolveApiBase())
   const ready=online && !unsupported && (!!binding || /^[A-HJ-NP-Z2-9]{20}$/.test(code.replace(/\s/g,'').toUpperCase()))
   return <div role="dialog" ref={viewport} aria-modal="true" aria-label="远程桌面" className="rf-remote"
     data-resting={resting} onPointerDownCapture={activity} onPointerUpCapture={activity}
@@ -820,7 +824,7 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
       <div className="flex-1 min-w-0">
         <h2 className="text-sm font-semibold truncate">{approval ? approval.title : host + ' · 主屏幕'}</h2>
         <p className="text-xs text-slate-500 truncate">
-          {live ? ((showMouse ? '鼠标模式 · ' : '直触滑屏 · ') + network) : approval?.workflow_name || run?.workflow_name || '远程桌面'}
+          {live ? ((showMouse ? '鼠标模式 · ' : '直触滑屏 · ') + network) : approval?.workflow_name || run?.workflow_name || (viaRelay ? t('云中继','Cloud relay') : t('远程桌面','Remote desktop'))}
         </p>
       </div>
       {visible && approval && (
@@ -850,33 +854,38 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
           <Crosshair size={16}/>回到指针</button>}
         {pausedView?<div className="rf-remote-wait" data-private={waiting||!foreground} role="status">
           {waiting?<LockKeyhole size={28}/>:<LoaderCircle className="animate-spin" size={28}/>}
-          <strong>{waiting?'电脑已锁屏或桌面暂不可用':!online?'等待网络恢复':'正在恢复连接…'}</strong>
-          <span>{waiting?'Windows 锁屏安全桌面受系统内核保护暂无法远程输密码，请在电脑解锁后自动恢复（日常外出直接关显示器电源、勿按 Win+L，Runfold 防休眠守护可保障 24 小时随时接管）':'已暂停输入，连接后将回到原视图'}</span>
+          <strong>{waiting?'电脑已锁屏或桌面暂不可用':!online?'等待网络恢复':
+            `正在恢复连接 · ${attempts.current+(state==='recovering'?1:0)}/${retryDelays.length}`}</strong>
+          <span>{waiting?'请在电脑端解锁，画面恢复后即可继续操作。':'已暂停输入，连接后将回到原视图'}</span>
           <button type="button" onClick={()=>void finish(false)}><PhoneOff size={16}/>断开连接</button>
         </div>:state==='stale' ? <div role="alert" className="rf-stale">画面已过期，暂停输入 · 可自由移动指针预瞄</div>:
           localBusy&&<div role="status" className="rf-stale">电脑端正在操作，稍后恢复手机控制</div>}
       </div>
       {!visible ? <form className="rf-remote-auth" onSubmit={e=>{e.preventDefault();if(ready&&state==='idle'&&!(onlyAssist&&binding))void join(onlyAssist)}}>
         <div className="rf-remote-intro">
-          <DeviceArt/>
+          <div className="rf-auth-icon"><MonitorSmartphone size={26}/></div>
           <h3>{approval?approval.title:assist?t('流程协助','Workflow assistance'):onlyAssist?t('绑定手机','Pair your phone'):t('主动控制电脑','Remote desktop')}</h3>
           <p>{approval?(approval.prompt||'连接后可直接在手机屏幕上拖动滑块或完成人工验证，完成后点右上角「完成并继续」。'):
             needsPause?'「'+run.workflow_name+'」正在运行。申请后将在步骤边界暂停，等待接管。':
-            run?.assistance?'处理「'+run.workflow_name+'」后，交还电脑并复查当前步骤。':t('授权后可查看和操作主屏幕，随时断开。','You can see and control the main display. Disconnect anytime.')}</p>
+            run?.assistance?'处理「'+run.workflow_name+'」后，交还电脑并复查当前步骤。':binding ? t('连接后可操作主屏幕，随时断开。','Control the main display and disconnect anytime.') :
+            t('首次连接需要电脑确认，授权后可直接重连。','Approve this phone on your PC once to reconnect anytime.')}</p>
         </div>
         <div className="rf-auth-body">
         {quick.current && !probeFailed && online ? <p role="status" className="rf-bound">正在验证设备…</p> :
          binding ? <p className="rf-bound"><ShieldCheck size={17}/>本机已绑定 · {binding.slice(-6)} · {device?.direct?'可主动控制':'仅流程协助'}</p> :
         <>
-          <div className="rf-auth-title"><strong>{t('首次授权','Pair this phone')}</strong>
-            <button type="button" onClick={()=>{setScanning(true);setError('')}} disabled={state!=='idle'}><ScanLine size={17}/>{t('扫码填入','Scan code')}</button>
-          </div>
-          {legacy?<><p>{scanned?t('已识别授权码，请确认目标电脑。','Code scanned. Check the target PC.'):
+          {!legacy && <button className="rf-connect-btn" type="button" disabled={state!=='idle'||!online||!!unsupported}
+            onClick={()=>onPair()}><ShieldCheck size={17}/>{t('请求电脑授权','Request access')}</button>}
+          {legacy && <><p>{scanned?t('已识别授权码，请确认目标电脑。','Code scanned. Check the target PC.'):
             t('仅用于旧版电脑提供的授权码。','For codes from older desktop apps.')}</p>
           <input className="rf-code-input" aria-label="一次性配对码" type="password" autoComplete="off" autoCapitalize="characters" spellCheck={false}
-            placeholder={t('输入 20 位配对码','20-character code')} value={code} onChange={e=>{setCode(e.target.value.replace(/\s/g,'').toUpperCase());setScanned(false)}} disabled={state!=='idle'}/></>:
-          <><p>在电脑「连接手机」生成二维码。扫码一次，即可保存授权。</p>
-            <button className="rf-legacy" type="button" onClick={()=>setLegacy(true)}>使用旧版配对码</button></>}
+            placeholder={t('输入 20 位配对码','20-character code')} value={code} onChange={e=>{setCode(e.target.value.replace(/\s/g,'').toUpperCase());setScanned(false)}} disabled={state!=='idle'}/></>}
+          <div className="rf-auth-options">
+            <button type="button" onClick={()=>{setScanning(true);setError('')}} disabled={state!=='idle'}><ScanLine size={16}/>{t('扫码填入','Scan code')}</button>
+            <button type="button" disabled={state!=='idle'} onClick={()=>{setLegacy(v=>!v);setError('')}}>
+              {legacy ? t('返回授权','Request access') : t('使用旧版配对码','Legacy code')}
+            </button>
+          </div>
         </>}
         {device?.turn && !needsPause && (error||relayOnly) && <label className="flex items-center gap-2 mb-3 text-xs text-slate-600">
           <input type="checkbox" checked={relayOnly} disabled={state!=='idle'} onChange={e=>setRelayOnly(e.target.checked)}/>仅用视频中继连接

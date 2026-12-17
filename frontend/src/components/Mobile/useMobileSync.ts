@@ -40,6 +40,7 @@ export type DeviceState = Partial<Snapshot> & {
   events: boolean
   syncing: boolean
   lastSync: number
+  unreachable?: boolean
   notices: Notice[]
   logs: RunLogEntry[]
 }
@@ -168,7 +169,7 @@ function watchDevice(host: SavedPCHost, publish: (state: DeviceState) => void, a
       if (needsSync) pages.invalidate(pageKey(query))
       update({
         ...fields, stats, notices,
-        status:'online', lastSync:Date.now(), syncing:false,
+        status:'online', lastSync:Date.now(), syncing:false, unreachable:false,
       })
       if(!socket && !reconnect)connect()
       return true
@@ -182,7 +183,7 @@ function watchDevice(host: SavedPCHost, publish: (state: DeviceState) => void, a
         closeSocket()
         state=initialDevice
         update({status:'locked'})
-      }else update({status:'offline',syncing:false})
+      }else update({status:'offline',syncing:false,unreachable:failures >= 2})
       return false
     }finally{
       clearTimeout(timeout)

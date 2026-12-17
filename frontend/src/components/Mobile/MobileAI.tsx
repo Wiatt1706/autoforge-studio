@@ -1,3 +1,5 @@
+import { AssistantText } from '../ui/AssistantText'
+import { LiveReply, useReplyProgress } from '../ui/LiveReply'
 import { useEffect, useRef, useState } from 'react'
 import { Activity, ArrowUpRight, Clock3, Database, Loader2, Play, Search, Sparkles, Square, Workflow } from 'lucide-react'
 import { api, type ArchitectResult, type SavedPCHost } from '../../api/client'
@@ -23,6 +25,7 @@ type Turn = {
 
 /** Mobile remote AI control & voice rehearsal composer for orchestrating the connected PC. */
 export function MobileAI({ host, device, actions, openWorkflow, onTakeOver }: Props) {
+  const stream = useReplyProgress()
   const [turns, setTurns] = useState<Turn[]>([])
   const [input, setInput] = useState('')
   const [pending, setPending] = useState('')
@@ -33,11 +36,14 @@ export function MobileAI({ host, device, actions, openWorkflow, onTakeOver }: Pr
 
   useEffect(() => {
     setTurns([])
+    setBusy(false)
+    stream.clear()
     setInput('')
     setPending('')
     setError('')
     return () => {
       abortRef.current?.abort()
+      abortRef.current = null
     }
   }, [host.id])
 
@@ -52,18 +58,20 @@ export function MobileAI({ host, device, actions, openWorkflow, onTakeOver }: Pr
     if (!preset) setInput('')
     setBusy(true)
     try {
-      const history = turns.slice(-5).map((item) => ({ user: item.user, assistant: item.assistant }))
-      const res = await api.architectWorkspace(text, history, ctrl.signal, true, { home: true }, host)
+      const history = turns.slice(-5)
+      const res = await api.architectWorkspace(text, history, ctrl.signal, true, { home: true }, host, stream.update)
+      if (ctrl.signal.aborted) return
       setTurns((prev) => [...prev, { user: text, assistant: res.reply, result: res }])
       void actions.refresh()
     } catch (err) {
+      if (!preset && abortRef.current === ctrl) setInput(text)
       if (!ctrl.signal.aborted) {
-        if (!preset) setInput(text)
         setError(err instanceof Error ? err.message : t('指令执行失败', 'Failed to run command'))
       }
     } finally {
       if (abortRef.current === ctrl) {
         abortRef.current = null
+        stream.clear()
         setPending('')
         setBusy(false)
       }
@@ -147,7 +155,7 @@ export function MobileAI({ host, device, actions, openWorkflow, onTakeOver }: Pr
               {turn.user}
             </div>
             <div className="mc-card p-3 flex flex-col gap-2 text-xs text-slate-700">
-              <div className="whitespace-pre-wrap leading-relaxed">{turn.assistant}</div>
+              <AssistantText value={turn.assistant}/>
 
               {!!art?.created_tables?.length && (
                 <div className="flex flex-wrap gap-1.5">
@@ -232,10 +240,7 @@ export function MobileAI({ host, device, actions, openWorkflow, onTakeOver }: Pr
           <div className="self-end max-w-[88%] rounded-2xl rounded-br-sm bg-blue-600 text-white px-3.5 py-2 text-xs leading-relaxed">
             {pending}
           </div>
-          <div role="status" className="mc-card p-3 flex items-center gap-2 text-xs text-slate-600">
-            <Loader2 size={14} className="animate-spin text-blue-600" />
-            {t('电脑端 AI 正在规划并调用工具…', 'PC AI is planning & invoking tools...')}
-          </div>
+          <div className="mc-card p-3"><LiveReply progress={stream.progress}/></div>
         </div>
       )}
 
@@ -245,7 +250,7 @@ export function MobileAI({ host, device, actions, openWorkflow, onTakeOver }: Pr
         </div>
       )}
 
-      <div className="mc-card p-3 flex flex-col gap-2 focus-within:border-blue-400">
+      <div className="mc-card p-3 flex flex-col gap-2 focus-within:border-blue-400 sticky bottom-0">
         <textarea
           rows={2}
           maxLength={1600}

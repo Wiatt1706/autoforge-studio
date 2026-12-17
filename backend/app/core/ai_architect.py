@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any, Callable, Optional
 
 from app.core.ai_bridge import AIBridge
+from app.core.operation_training import coach_prompt
 from app.core.ai_tools import TABLE_TOOLS, ArchitectToolkit, serialize_artifacts
 
 ARCHITECT_SYSTEM_PROMPT = """你是 Runfold（自动化数字员工工作站）内置的统一「IDE 式 AI 助手」。
@@ -62,7 +63,8 @@ def run_architect(
     if not user_prompt:
         raise ValueError("请描述需要搭建或修改的内容")
 
-    messages: list[dict[str, Any]] = [{"role": "system", "content": ARCHITECT_SYSTEM_PROMPT}]
+    system = ARCHITECT_SYSTEM_PROMPT + coach_prompt(user_prompt, "architect")
+    messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
     for turn in (history or [])[-6:]:
         u = str(turn.get("user") or "").strip()
         a = str(turn.get("assistant") or "").strip()

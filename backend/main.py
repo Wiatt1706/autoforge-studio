@@ -145,8 +145,10 @@ async def lan_pin_guard(request: Request, call_next):
                 norm_path in {
                     "/api/workflows/plan",
                     "/api/workflows/architect",
+                    "/api/workflows/architect/poll",
                     "/api/workflows/abstract",
                     "/api/workflows/transcribe",
+                    "/api/pools/ai-generate",
                 }
                 or norm_path.endswith("/optimize")
                 or (norm_path.startswith("/api/workflows/") and (

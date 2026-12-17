@@ -36,6 +36,7 @@ class DesktopAccess:
         self._code = ""
         self.binding = ""
         self._devices: dict[str, dict[str, Any]] = {}
+        self._pair_defaults = dict(direct=True, keyboard=True, shortcuts=True, clipboard=True)
         self.direct = False
         self._expires = 0.0
         self._nonces: dict[str, float] = {}
@@ -52,6 +53,8 @@ class DesktopAccess:
             try:
                 saved = json.loads(self._cipher.decrypt(path.read_text("ascii")))
                 if isinstance(saved.get("devices"), dict):
+                    if not saved["devices"]:
+                        self._pair_defaults = {key: saved.get(key) is True for key in self._pair_defaults}
                     for b, info in saved["devices"].items():
                         if isinstance(b, str) and b and isinstance(info, dict) and len(str(info.get("key") or "")) == 64:
                             kb = info.get("keyboard") is True
@@ -179,15 +182,31 @@ class DesktopAccess:
                 for pid, p in self._pending_pairs.items() if p["status"] == "pending"
             ]
 
+    @staticmethod
+    def _pair_binding(client: str) -> str:
+        return hashlib.sha256(client.strip().encode("utf-8")).hexdigest()[:32]
+
+    def cancel_pair(self, pending_id: str, client: str) -> None:
+        with self.lock:
+            p = self._pending_pairs.get(pending_id)
+            if p and p["status"] == "pending" and p["binding"] == self._pair_binding(client):
+                del self._pending_pairs[pending_id]
+
     def request_pair(self, client: str, label: str = "", pin: str = "", expected_pin: str = "") -> dict[str, Any]:
         clean_client = (client or "").strip() or secrets.token_hex(32)
         clean_label = (label or "手机设备").strip()[:40] or "手机设备"
-        binding = hashlib.sha256(clean_client.encode("utf-8")).hexdigest()[:32]
+        binding = self._pair_binding(clean_client)
         with self.lock:
             now = time.monotonic()
-            if pin and expected_pin and hmac.compare_digest(pin.strip(), expected_pin.strip()):
+            if pin:
+                if not expected_pin or not hmac.compare_digest(pin.strip().encode(), expected_pin.strip().encode()):
+                    raise ValueError("连接口令不正确，请核对电脑端口令")
                 key = secrets.token_hex(32)
                 self._commit_device_locked(binding, key, clean_label)
+                # A late approval of the original scan would rotate the new key again.
+                self._pending_pairs = {
+                    pid: p for pid, p in self._pending_pairs.items() if p["binding"] != binding
+                }
                 return {"status": "approved", "binding": binding, "key": key}
             self._expire_pairs_locked(now)
             for pid, p in self._pending_pairs.items():
@@ -246,13 +265,16 @@ class DesktopAccess:
                 return {"status": "rejected"}
             return {"status": "pending", "verify_code": p["verify_code"]}
 
+    def _new_device_rights(self) -> dict[str, bool]:
+        # Fixed QR and PIN pairing use the same local policy. Copy only rights,
+        # never a key or label from another paired phone.
+        current = self._devices.get(self.binding, self._pair_defaults)
+        return {k: current[k] for k in self._pair_defaults}
+
     def _commit_device_locked(self, binding: str, key: str, label: str) -> None:
         # A rescan rotates the key without re-enabling permissions the PC disabled.
         device = self._devices.setdefault(binding, {
-            "direct": True,
-            "keyboard": True,
-            "shortcuts": True,
-            "clipboard": True,
+            **self._new_device_rights(),
             "paired_at": int(time.time()),
         })
         device.update(key=key, label=label)
@@ -302,6 +324,7 @@ class DesktopAccess:
                     "active_sessions": len(self._sessions) + (1 if self._legacy_session is not None else 0),
                     "devices": self.list_devices(),
                     "pending_pairs": self.pending_pairs(),
+                    "pair_defaults": self._new_device_rights(),
                     "keyboard": self.keyboard, "shortcuts": self.shortcuts, "direct": self.direct,
                     "clipboard": self.clipboard}
 
@@ -335,12 +358,15 @@ class DesktopAccess:
 
     def permissions(self, binding: str, direct: bool, keyboard: bool, shortcuts: bool, clipboard: bool = False) -> None:
         with self.lock:
-            if not self._devices or (binding and binding not in self._devices) or self.busy:
+            if (binding and binding not in self._devices) or self.busy:
                 raise RuntimeError("请先断开远控并确认当前绑定的手机")
-            target = binding or self.binding
             sc = keyboard and shortcuts
-            if target in self._devices:
-                self._devices[target].update(direct=direct, keyboard=keyboard, shortcuts=sc, clipboard=clipboard)
+            if not self._devices:
+                # Save preferences without provisioning a key or creating a device.
+                self._save("", "", direct, keyboard, sc, clipboard)
+                self._pair_defaults.update(direct=direct, keyboard=keyboard, shortcuts=sc, clipboard=clipboard)
+                return
+            target = binding or self.binding
             for dev in self._devices.values():
                 dev.update(direct=direct, keyboard=keyboard, shortcuts=sc, clipboard=clipboard)
             self._save(target, self._devices[target]["key"], direct, keyboard, sc, clipboard)

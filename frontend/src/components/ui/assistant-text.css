@@ -1,0 +1,33 @@
+.rf-markdown {
+  min-width:0; width:100%; max-width:100%; overflow-wrap:anywhere; line-height:1.75;
+  font-size:14px; color:#26354d; user-select:text;
+}
+.rf-markdown > * + * {margin-top:.7em}
+.rf-markdown :is(h2,h3,h4) {font-weight:650; line-height:1.45; color:#142340}
+.rf-markdown :is(h2,h3,h4):not(:first-child) {margin-top:1.15em}
+.rf-markdown h2 {font-size:1.24em}
+.rf-markdown h3 {font-size:1.12em}
+.rf-markdown :is(ul,ol) {padding-left:1.55em}
+.rf-markdown ul {list-style:disc}
+.rf-markdown ol {list-style:decimal}
+.rf-markdown li::marker {color:#4865ac}
+.rf-markdown li + li {margin-top:.22em}
+.rf-markdown li input {margin-right:.5em}
+.rf-markdown a {color:#214fc1; text-decoration:underline; text-underline-offset:3px}
+.rf-markdown hr {border-color:#dae2ef}
+.rf-markdown blockquote {border-left:3px solid #93a9e3;padding-left:.9em;color:#546582}
+.rf-markdown code {font: .92em/1.65 ui-monospace,Consolas,monospace}
+.rf-markdown :not(pre)>code {background:#ebf0fc;color:#2f4988;border-radius:4px;padding:.1em .32em}
+.rf-markdown .rf-code,.rf-markdown .rf-table-scroll {border:1px solid #dbe3ee;border-radius:10px;overflow:hidden;background:white}
+.rf-markdown .rf-code>div {display:flex;align-items:center;justify-content:space-between;padding:3px 10px 3px 14px;background:#f2f5fa;color:#586b85;font-size:12px;gap:10px}
+.rf-markdown .rf-code button {display:inline-flex;align-items:center;gap:5px;flex:none;min-height:30px;padding:4px 7px;color:#405876;font-size:12px}
+.rf-markdown .rf-code svg {width:14px;height:14px}
+.rf-markdown pre {white-space:pre;overflow:auto;padding:12px 14px;max-height:48vh}
+.rf-markdown .rf-table-scroll {overflow:auto}
+.rf-markdown table {width:100%;font-size: .94em;text-align:left;border-collapse:collapse}
+.rf-markdown :is(th,td) {padding:7px 12px;min-width:6em;vertical-align:top;border-bottom:1px solid #e7ecf3}
+.rf-markdown th {background:#f2f5fa;font-weight:600}
+.rf-markdown tbody tr:last-child td {border:0}
+.rf-live-answer {min-width:0;flex:1}
+.rf-live-answer [role=status] {display:flex;align-items:center;gap:7px;font-size:12px;color:#566886}
+.rf-live-answer .rf-markdown+[role=status] {margin-top:9px}

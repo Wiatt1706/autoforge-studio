@@ -8,8 +8,9 @@ from fastapi import APIRouter, HTTPException
 
 from pydantic import BaseModel, Field
 
+from app.api.chat import chat_response
 from app.core.ai_architect import generate_tables_with_ai
-from app.core.ai_bridge import MissingModelConfig
+from app.core.ai_bridge import AIBridge, MissingModelConfig
 from app.core.runner import broadcaster
 from app.database import db
 from app.storage.pool_claims import ClaimConflict
@@ -354,14 +355,19 @@ def get_link_options(pool_id: str, query: str = "", limit: int = 40):
 
 
 class PoolAIGenerateReq(BaseModel):
+    stream: bool = False
     prompt: str = Field(min_length=1, max_length=1500)
 
 
 @router.post("/ai-generate")
-def ai_generate_tables(req: PoolAIGenerateReq):
+async def ai_generate_tables(req: PoolAIGenerateReq):
     """Create multidimensional tables, fields, cross-table links, and sample rows from natural language."""
+    return await chat_response(lambda stream: _ai_generate_tables(req, stream), req.stream)
+
+
+def _ai_generate_tables(req: PoolAIGenerateReq, stream):
     try:
-        res = generate_tables_with_ai(req.prompt.strip())
+        res = generate_tables_with_ai(req.prompt.strip(), ask_bridge=AIBridge(stream=stream) if stream else None)
         if res["artifacts"]["created_tables"] or res["artifacts"]["updated_tables"]:
             broadcaster.emit("pool_updated", {"pool_id": res.get("primary_id", "")})
         return res

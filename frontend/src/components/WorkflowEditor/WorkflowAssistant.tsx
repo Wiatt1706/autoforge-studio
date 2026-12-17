@@ -1,3 +1,5 @@
+import { AssistantText } from '../ui/AssistantText'
+import { LiveReply, useReplyProgress } from '../ui/LiveReply'
 import { t as tr } from '../../locale'
 import { useEffect, useRef, useState } from 'react'
 import { FoldGlyph } from '../ui/FoldGlyph'
@@ -78,6 +80,7 @@ export function WorkflowAssistant({
   onApply, onReplaceAll, onCreateNew, onOpenWorkflow, onRefreshWorkflows,
 }: Props) {
   const [pending, setPending] = useState<EditorChange>()
+  const stream = useReplyProgress()
   const [reply, setReply] = useState('')
   const [source, setSource] = useState<'local' | 'ai'>('local')
   const [prior, setPrior] = useState<{ prompt: string; answer: string }[]>([])
@@ -104,16 +107,20 @@ export function WorkflowAssistant({
 
   function changeOpen(value: boolean) {
     if (busy === 'saving') return
-    if (!value && busy === 'planning') {
-      controller.current?.abort()
-      setBusy(undefined)
-    }
+    if (!value && busy === 'planning') cancelPlanning()
     setOpen(value)
+  }
+
+  function cancelPlanning() {
+    controller.current?.abort()
+    stream.clear()
+    setBusy(undefined)
   }
 
   function reset() {
     setPending(undefined)
     setReply('')
+    stream.clear()
     setPrior([])
     controller.current?.abort()
     setArchitectRes(undefined)
@@ -155,7 +162,7 @@ export function WorkflowAssistant({
       const history = [
         ...prior,
         ...(request && reply ? [{ prompt: request, answer: reply }] : []),
-      ].slice(-4).map(p => ({ user: p.prompt.slice(0, 500), assistant: p.answer.slice(0, 500) }))
+      ].slice(-4).map(p => ({ user: p.prompt, assistant: p.answer }))
 
       const res = await api.architectWorkspace(
         prompt,
@@ -169,7 +176,7 @@ export function WorkflowAssistant({
           existingWorkflowName: workflowName || '',
           existingScriptCode: scriptCode || '',
           selectedStepHint: target || '',
-        }
+        }, undefined, stream.update
       )
       if (abort.signal.aborted) return
 
@@ -197,7 +204,7 @@ export function WorkflowAssistant({
     } catch (e) {
       if (!abort.signal.aborted) setError((e as Error).message)
     } finally {
-      if (!abort.signal.aborted) setBusy(undefined)
+      if (!abort.signal.aborted) { stream.clear(); setBusy(undefined) }
     }
   }
 
@@ -245,7 +252,7 @@ export function WorkflowAssistant({
           <strong className="text-sm truncate">
             {workflowName ? `${tr('AI 助手', 'AI')} · ${workflowName}` : tr('AI 助手', 'AI assistant')}
           </strong>
-          <button className="ml-auto text-slate-500 shrink-0" disabled={busy === 'saving'} onClick={reset}>
+          <button className="ml-auto text-slate-500 shrink-0" disabled={busy === 'saving'} onClick={busy === 'planning' ? cancelPlanning : reset}>
             {busy === 'planning' ? tr('取消', 'Cancel') : tr('清空', 'Clear')}
           </button>
           <button aria-label={tr('关闭', 'Close')} disabled={busy === 'saving'} onClick={() => changeOpen(false)}><X size={16} /></button>
@@ -273,15 +280,19 @@ export function WorkflowAssistant({
           </div>
         )}
 
-        <div ref={transcript} aria-live="polite" className="max-h-[36vh] overflow-auto space-y-2 break-words">
+        <div ref={transcript} data-transcript aria-live="polite" className="max-h-[36vh] overflow-auto space-y-2 break-words">
           {prior.map((item, i) => (
             <div key={i} className="text-slate-500 leading-5 space-y-1">
               <p className="text-right text-slate-600">{item.prompt}</p>
-              <p className="whitespace-pre-wrap">{item.answer}</p>
+              <AssistantText value={item.answer}/>
             </div>
           ))}
           {request && <p className="ml-6 bg-blue-50 text-blue-900 p-2 rounded-lg whitespace-pre-wrap">{request}</p>}
-          {reply && <p className="text-slate-700 leading-5 whitespace-pre-wrap">{reply}</p>}
+          {reply && <AssistantText value={reply}/>}
+          {busy === 'planning' && <>
+            <p className="ml-6 bg-blue-50 text-blue-900 p-2 rounded-lg whitespace-pre-wrap">{input}</p>
+            <LiveReply progress={stream.progress}/>
+          </>}
 
           {architectRes && (
             <div className="space-y-1.5">

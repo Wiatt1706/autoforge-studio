@@ -17,10 +17,17 @@ sys.path.insert(0, str(ROOT / "backend"))
 
 
 def check():
-    os.environ["AUTOFORGE_DATA_DIR"] = tempfile.mkdtemp(prefix="runfold-ops-")
+    with tempfile.TemporaryDirectory(prefix="runfold-ops-") as data, patch.dict(os.environ, AUTOFORGE_DATA_DIR=data):
+        from app.database import db
+        try:
+            check_workspace(db)
+        finally:
+            db.close_pooled_connections()
+
+
+def check_workspace(db):
     from app.api import approvals, blueprints, pools, schedules, versions, workflows
     from app.core.workflow_proposals import AIBridge, MissingModelConfig
-    from app.database import db
     from app.models import DataPoolCreate, WorkflowCreate, WorkflowStep, WorkflowUpdate
     app = FastAPI()
     for module in (approvals, blueprints, pools, schedules, workflows):
@@ -71,7 +78,7 @@ def check():
                 edit_conflicts.append(u.path)
             elif res.status_code >= 400:
                 errors.append((u.path, res.text))
-            return r.fulfill(status=res.status_code, body=res.content, content_type="application/json")
+            return r.fulfill(status=res.status_code, body=res.content, content_type=res.headers.get("content-type", "application/json"))
         if u.path.startswith("/api/"):
             if u.path == "/api/workflows" and req.method == "POST":
                 return r.fulfill(json=db.create_workflow(WorkflowCreate(**req.post_data_json)).model_dump(mode="json"))

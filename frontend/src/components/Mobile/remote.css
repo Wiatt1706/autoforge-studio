@@ -1,15 +1,14 @@
 .rf-remote {
   position:fixed;inset:0;z-index:150;display:flex;flex-direction:column;
-  background:linear-gradient(#eaf2ff,transparent 56%),var(--rf-canvas);
+  background:var(--rf-canvas);
   color:var(--rf-ink);overscroll-behavior:none;
   padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
-.rf-remote-head {display:flex;align-items:center;gap:10px;min-height:60px;padding:6px 14px;background:#ffffffb8}
+.rf-remote-head {display:flex;align-items:center;gap:10px;min-height:60px;padding:6px 10px 6px 18px;border-bottom:1px solid var(--rf-edge);background:white}
 .rf-remote-head button {min-height:44px;min-width:44px}
 .rf-remote-body {min-height:0;flex:1;display:flex;flex-direction:column}
 .rf-remote-body[data-view=false] {overflow:auto;padding:14px}
 .rf-remote-body[data-view=false] .rf-remote-stage {position:absolute;visibility:hidden;width:1px;height:1px}
-.rf-remote-auth {width:min(100%,400px);margin:auto;padding:22px;border-radius:24px}
 .rf-remote-auth button {min-height:44px}
 .rf-probe-failed {display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 12px;
   border-radius:14px;background:#fff6e4;color:#8f500e;padding:0 12px;font-size:12px}
@@ -25,41 +24,39 @@
   min-height:44px;font-weight:600;font-size:14px;border-radius:14px;
 }
 .rf-connect-btn:active {background:#2448c7}
-.rf-remote-head {background:transparent;padding-inline:18px 10px;gap:10px}
 .rf-remote-head>svg {color:var(--rf-accent)}
 .rf-remote-head h2 {font-size:15px;line-height:1.5}
 .rf-remote-head button {flex-shrink:0;border-radius:13px;display:flex;align-items:center;justify-content:center}
-.rf-remote-auth {display:grid;gap:22px;width:min(100%,418px);padding:0;margin:auto}
-.rf-remote-intro {text-align:center;padding-inline:10px}
-.rf-remote-intro .rf-device-art {margin:0 auto 12px;width:clamp(112px,21vh,180px)}
+.rf-remote-auth {display:grid;gap:20px;width:min(100%,410px);margin:auto;background:white;padding:22px;border:1px solid var(--rf-edge);border-radius:20px;box-shadow:var(--rf-shadow)}
+.rf-remote-intro {min-width:0;overflow-wrap:anywhere}
+.rf-auth-icon {display:grid;place-items:center;width:48px;height:48px;margin-bottom:14px;border-radius:14px;background:var(--rf-tint);color:var(--rf-accent)}
 .rf-remote-intro h3 {font-weight:650;font-size:23px;letter-spacing:-.02em}
-.rf-remote-intro p {font-size:13px;color:var(--rf-muted);line-height:1.65;margin:7px auto 0;max-width:300px}
-.rf-auth-body {padding:16px 19px 10px;min-width:0}
-.rf-auth-title {display:flex;align-items:center;justify-content:space-between;font-size:15px}
-.rf-auth-title button {display:inline-flex;align-items:center;gap:6px;color:var(--rf-accent);font-size:14px;font-weight:600}
+.rf-remote-intro p {font-size:13px;color:var(--rf-muted);line-height:1.65;margin:6px 0 0}
+.rf-auth-body {min-width:0}
+.rf-auth-options {display:flex;align-items:center;justify-content:space-around;gap:8px;margin-top:8px}
+.rf-auth-options button {display:inline-flex;align-items:center;gap:6px;color:var(--rf-accent);font-size:13px;font-weight:550}
+.rf-auth-options button+button {color:var(--rf-muted)}
 .rf-auth-body .rf-code-input {display:block;width:100%;height:48px;padding:0 14px;margin:14px 0;
   background:#f5f8fd;border-radius:13px;border:1px solid #e0e7f3;outline:none;font:16px/1.3 ui-monospace,Consolas,monospace}
 .rf-auth-body .rf-code-input:focus {border-color:var(--rf-accent);box-shadow:0 0 0 3px var(--rf-tint)}
 .rf-code-input::placeholder {color:#73839f;font:14px/1.4 system-ui}
-.rf-auth-body .rf-legacy {display:block;font-size:12px;margin:auto;color:var(--rf-accent)}
 .rf-auth-body button:disabled {opacity:.56}
 .rf-auth-body .rf-connect-btn {width:100%;min-height:47px}
 .rf-auth-body>p.rf-bound {display:flex;align-items:center;justify-content:center;gap:7px;color:#087a5d;background:#e8f8f1;margin:0 0 14px;padding:12px;border-radius:12px}
 @media (max-width:370px) {
   .rf-remote-head {padding-inline:9px 6px;gap:5px}
   .rf-remote-head>svg {display:none}
-  .rf-auth-body {padding-inline:14px}
+  .rf-remote-auth {padding:16px}
 }
 @media (max-height:600px) and (orientation:portrait) {
-  .rf-remote-intro .rf-device-art {display:none}
+  .rf-auth-icon {display:none}
   .rf-remote-auth {gap:12px}
 }
 @media (orientation:landscape) and (min-width:560px) {
   .rf-remote-auth {width:min(100%,760px);grid-template-columns: .8fr 1.2fr;gap:15px;align-items:center}
-  .rf-remote-intro .rf-device-art {width:128px}
   .rf-remote-intro h3 {font-size:20px}
-  .rf-remote-auth .rf-auth-body {padding:8px 16px}
-  .rf-code-input {margin-block:8px}
+  .rf-remote-auth .rf-auth-body {padding-left:20px;border-left:1px solid var(--rf-edge)}
+  .rf-auth-body .rf-code-input {margin-block:8px}
 }
 
 /* The desktop occupies the entire stage. Only its contents scale. */

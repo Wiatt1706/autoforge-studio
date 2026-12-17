@@ -4,12 +4,14 @@ from __future__ import annotations
 import time
 from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel
 
-from app.core.overlay_tools import toolbox_manager
+from app.core.overlay_tools import run_pick_point_subprocess, toolbox_manager
 from app.core.recorder import recorder
 from app.core.runner import runner
+from app.core.web_engine import check_cdp_status, pick_web_element_over_cdp
+from app.core.window_engine import list_windows
 from app.database import db
 
 router = APIRouter()
@@ -38,27 +40,14 @@ def recorder_status(compact: bool = False):
 
 @router.post("/recorder/start")
 def recorder_start(req: RecorderStartReq = RecorderStartReq()):
-    if len(list_windows()) == 0:
-        raise HTTPException(
-            status_code=409,
-            detail="当前后端运行在受限/非交互桌面会话中，无法捕获本机键鼠！请双击项目根目录的「启动_Runfold.bat」在真实桌面启动服务。",
-        )
-    if recorder.status(compact=True)["save_failed"]:
-        raise HTTPException(status_code=409, detail="请先重试保存或放弃上一段录制")
     try:
-        st = recorder.start(
-            record_delays=req.record_delays,
-            min_delay_ms=req.min_delay_ms,
-            delay_mode=req.delay_mode,
-            auto_window_activate=req.auto_window_activate,
-            use_relative_coords=req.use_relative_coords,
-            capture_thumbnails=req.capture_thumbnails,
-            ignore_studio=req.ignore_studio,
-            target_workflow_id=req.target_workflow_id,
-            insert_after_step_id=req.insert_after_step_id,
-        )
+        if not list_windows():
+            raise HTTPException(409, "未检测到可录制的桌面窗口。请在已登录的 Windows 桌面启动 Runfold。")
+        st = recorder.start(**req.model_dump(exclude={"show_pill"}))
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(503, "无法访问桌面或启动键鼠监听。请确认桌面已解锁并在当前用户会话中重试。") from exc
     if req.show_pill:
         toolbox_manager.open_recorder_pill()
     return st
@@ -82,6 +71,7 @@ class RecorderInsertReq(BaseModel):
     card_relative: bool = False
     live_vars_update: Optional[dict[str, str]] = None
     live_type_text: str = ""
+    live_secret_key: str = ""
     live_click_only: bool = False
     live_click_x: Optional[int] = None
     live_click_y: Optional[int] = None
@@ -163,10 +153,22 @@ _live_apr_cancel_ev = None
 
 
 @router.post("/recorder/insert-step")
-def recorder_insert_step(req: RecorderInsertReq):
+def recorder_insert_step(req: RecorderInsertReq, request: Request):
     """Mid-recording director injection with nested scope stack, card-relative offset, & seamless live click/type!"""
     if not recorder.is_recording:
         raise HTTPException(status_code=409, detail="录制已结束")
+    if req.live_secret_key:
+        # The native picker sends a reference only. Keep plaintext out of both
+        # the context response and the recorded step, even on a paired client.
+        from app.api.remote import local_only
+
+        local_only(request)
+        step = req.steps[0] if len(req.steps) == 1 else {}
+        params = step.get("params")
+        if (step.get("type") != "text_input" or not isinstance(params, dict)
+                or params.get("text") != "{{secret." + req.live_secret_key + "}}"
+                or req.live_type_text or req.live_click_only or req.live_click_web_selector):
+            raise HTTPException(422, "预览凭据与录制步骤不匹配")
     options = dict(
         enter_branch=req.enter_branch, branch_label=req.branch_label,
         card_anchor=req.card_anchor, card_relative=req.card_relative,
@@ -186,11 +188,16 @@ def recorder_insert_step(req: RecorderInsertReq):
             finally:
                 session.close()
         cx, cy = req.live_click_x, req.live_click_y
-        if req.live_type_text:
+        text = req.live_type_text
+        if req.live_secret_key:
+            text = db.get_secret_value(req.live_secret_key)
+            if not text:
+                raise HTTPException(409, "凭据不可用，请检查后重新选择")
+        if text:
             if (cx is None or cy is None) and not req.live_click_web_selector and st.get("last_click_xy"):
                 cx, cy = st["last_click_xy"]
             InputEngine(human_like=False).smart_input(
-                req.live_type_text, mode="auto", click_x=cx, click_y=cy,
+                text, mode="auto", click_x=cx, click_y=cy,
                 clear_before=req.live_clear_before, press_enter=req.live_press_enter,
             )
         elif req.live_click_only and not req.live_click_web_selector:
@@ -198,7 +205,7 @@ def recorder_insert_step(req: RecorderInsertReq):
 
     if req.live_click_only and not req.live_click_web_selector and (req.live_click_x is None or req.live_click_y is None):
         raise HTTPException(status_code=422, detail="缺少点击坐标")
-    if req.live_type_text or req.live_click_web_selector or req.live_click_only:
+    if req.live_type_text or req.live_secret_key or req.live_click_web_selector or req.live_click_only:
         return recorder.insert_with_preview(req.steps, preview, **options)
     return recorder.insert_steps(req.steps, **options)
 
@@ -586,18 +593,15 @@ def recorder_undo():
 
 
 @router.get("/recorder/context-data")
-def recorder_context_data():
+def recorder_context_data(response: Response):
     """Returns pools (with schema field names & linked paths) + variables/secrets for the Floating Recording Director Bar."""
+    response.headers["Cache-Control"] = "private, no-store"
     bindings = recorder.active_pool_bindings()
-    all_pools = db.list_pools()
+    all_pools = db.list_pools(with_samples=True)
     pools_by_id = {p["id"]: p for p in all_pools}
     pools_out = []
     for pl in all_pools:
-        detail = db.get_pool(pl["id"], include_items=True) or pl
-        items = detail.get("items") or []
-        avail_items = [it for it in items if it.get("status") == "available"]
-        sample_item = avail_items[0] if avail_items else (items[0] if items else None)
-        sample_val = sample_item["value"] if sample_item else None
+        sample_val = pl["sample_value"]
         schema_fields = pl.get("fields") or []
         if schema_fields:
             fields: list[str] = []
@@ -628,13 +632,13 @@ def recorder_context_data():
             }
         )
     vars_list = db.list_variables(reveal_secrets=False)
-    plain_vars, secret_vars = db.get_all_vars_and_secrets()
-    live_vars = recorder.status().get("live_vars", {})
+    plain_vars = {item["key"]: item["value"] for item in vars_list if not item["is_secret"]}
+    live_vars = recorder.status(compact=True)["live_vars"]
     return {
         "pools": pools_out,
         "variables": vars_list,
         "live_vars": live_vars,
-        "preview_values": {**plain_vars, **{f"secret.{k}": v for k, v in secret_vars.items()}, **live_vars},
+        "preview_values": {**plain_vars, **live_vars},
     }
 
 
@@ -670,12 +674,13 @@ def toolbox_close():
 @router.get("/widget-state")
 def widget_state():
     """Lightweight state feed polled by the Always-On-Top Native Floating Debug Toolbox."""
-    wfs = [{"id": w.id, "name": w.name, "mode": w.mode} for w in db.list_workflows()]
-    stats = db.get_stats()
+    status = recorder.status(compact=True)
     return {
-        "workflows": wfs,
-        "active_runs": runner.active_runs_info(),
-        "recorder": recorder.status(),
-        "pending_approvals": stats.get("pending_approvals", 0),
+        **db.toolbox_summary(),
+        "active_runs": [
+            {"run_id": run["run_id"], "current_step_name": run.get("current_step_name", "")}
+            for run in runner.active_runs_info()
+        ],
+        "recorder": {key: status[key] for key in ("recording", "paused", "save_failed", "step_count")},
     }
 

@@ -5,6 +5,7 @@ import re
 from typing import Any, Optional
 import httpx
 
+from app.core.chat_stream import ChatStream
 from app.core.vision_engine import capture_to_base64_jpeg
 from app.database import db
 
@@ -53,7 +54,9 @@ class MissingModelConfig(RuntimeError):
 class AIBridge:
     """OpenAI-compatible LLM & Vision bridge for Digital Employee reasoning and visual locating."""
 
-    def __init__(self, base_url: str = "", api_key: str = "", model: str = "", vision_model: str = "") -> None:
+    def __init__(self, base_url: str = "", api_key: str = "", model: str = "", vision_model: str = "",
+                 *, stream: ChatStream | None = None) -> None:
+        self.stream = stream
         cfg = db.get_global_config()
         self.base_url = (base_url or cfg.ai_base_url or "https://api.openai.com/v1").rstrip("/")
         self.api_key = api_key or cfg.ai_api_key or ""
@@ -93,11 +96,17 @@ class AIBridge:
 
     def _post_model(self, endpoint: str, payload: dict[str, Any], timeout_sec: float) -> dict[str, Any]:
         try:
-            with httpx.Client(timeout=timeout_sec) as client:
-                resp = client.post(endpoint, headers=self._headers(), json=payload)
-                if resp.status_code >= 400:
-                    raise RuntimeError(f"AI 接口请求失败 ({resp.status_code}): {resp.text[:300]}")
-                data = resp.json()
+            if self.stream:
+                try:
+                    data = self.stream.request(endpoint, self._headers(), payload, timeout_sec, self._is_anthropic())
+                except (TypeError, ValueError, KeyError) as exc:
+                    raise RuntimeError("模型响应格式异常") from exc
+            else:
+                with httpx.Client(timeout=timeout_sec) as client:
+                    resp = client.post(endpoint, headers=self._headers(), json=payload)
+                    if resp.status_code >= 400:
+                        raise RuntimeError(f"AI 接口请求失败 ({resp.status_code}): {resp.text[:300]}")
+                    data = resp.json()
         except Exception:
             # A failed request may still have reached the provider.
             self.reported_tokens = None
@@ -404,7 +413,10 @@ class AIBridge:
         last_content = ""
         terminated_by_limit = False
 
+        declared = {tool["function"]["name"] for tool in tools} if self.stream else set()
         for round_idx in range(1, cap + 1):
+            if self.stream and round_idx > 1:
+                self.stream.emit("reset")
             if stop_checker:
                 stop_checker()
             resp = self.chat_with_tools(
@@ -439,6 +451,10 @@ class AIBridge:
             round_results: list[dict[str, Any]] = []
             stop_now = False
             for tc in calls:
+                if self.stream:
+                    if tc["name"] in declared:
+                        self.stream.emit("tool", name=tc["name"])
+                    self.stream.check()
                 if stop_checker:
                     stop_checker()
                 try:

@@ -1,4 +1,4 @@
-import { getStoredPin, req, resolveApiBase } from './client'
+import { getStoredPin, isRelayEndpoint, req, resolveApiBase } from './client'
 import { desktopStream } from './desktopStream'
 import { clientRoute } from '../runtime'
 import type { ActiveRunInfo, ApprovalItem } from '../types'
@@ -23,6 +23,7 @@ export interface ShareStatus {
   device_count?: number; active_sessions?: number
   devices?: PairedDeviceInfo[]
   pending_pairs?: PendingPairInfo[]
+  pair_defaults?: Pick<ShareStatus, 'direct' | 'keyboard' | 'shortcuts' | 'clipboard'>
 }
 export const localShare = (
   action?: 'invite'|'permissions'|'disconnect'|'revoke'|'approve_pair'|'reject_pair'|'revoke_device',
@@ -101,10 +102,9 @@ function deviceStore(id:string, key?: CryptoKey | null): Promise<CryptoKey | und
 
 type Target = {baseUrl:string;pin:string}
 function post<T>(path:string, body:object, signal:AbortSignal, target?:Target) {
-  const headers = target ? {'X-AutoForge-Pin':target.pin} : undefined
-  return req<T>((target?.baseUrl||'')+'/api/remote/'+path,{
-    method:'POST',signal,headers,body:JSON.stringify(body),cache:'no-store',redirect:'error',
-  })
+  return req<T>('/api/remote/'+path,{
+    method:'POST',signal,body:JSON.stringify(body),cache:'no-store',redirect:'error',
+  },target)
 }
 
 export function transientRemoteError(error:any){
@@ -137,19 +137,23 @@ async function readRemote<T>(signal:AbortSignal, read:(attempt:AbortSignal)=>Pro
 }
 
 const BINDING_STORAGE_KEY = 'runfold_remote_binding'
-const localBinding = () => {
-  try { return localStorage.getItem(BINDING_STORAGE_KEY) || '' } catch { return '' }
-}
-const saveLocalBinding = (binding: string) => {
+const bindingStorageKey = (baseUrl = resolveApiBase()) =>
+  BINDING_STORAGE_KEY + ':' + new URL(baseUrl || '/', location.href).href.replace(/\/+$/, '')
+const localBinding = (baseUrl?: string) => {
   try {
-    if (binding) localStorage.setItem(BINDING_STORAGE_KEY, binding)
-    else localStorage.removeItem(BINDING_STORAGE_KEY)
+    return localStorage.getItem(bindingStorageKey(baseUrl)) || localStorage.getItem(BINDING_STORAGE_KEY) || ''
+  } catch { return '' }
+}
+const saveLocalBinding = (binding: string, baseUrl?: string) => {
+  try {
+    if (binding) localStorage.setItem(bindingStorageKey(baseUrl), binding)
+    else localStorage.removeItem(bindingStorageKey(baseUrl))
   } catch { /* ignore */ }
 }
 
-interface Challenge { nonce:string; binding:string; derive_binding?:boolean;stream?:boolean;ice?:boolean;resume?:boolean }
+interface Challenge { nonce:string; binding:string; derive_binding?:boolean;stream?:boolean;stream_start?:boolean;ice?:boolean;resume?:boolean }
 const challenge = (signal:AbortSignal, target?:Target) => {
-  const b = localBinding()
+  const b = localBinding(target?.baseUrl)
   return readRemote(signal,s=>post<Challenge>('challenge',b?{binding:b}:{},s,target))
 }
 
@@ -161,17 +165,20 @@ export async function deviceState(signal:AbortSignal) {
   }))
   return {...data,known:!!data.binding && !!await deviceStore(data.binding)}
 }
-export const forgetDevice = (binding:string) => {
-  if (localBinding() === binding) saveLocalBinding('')
+export const forgetDevice = (binding:string, baseUrl?:string) => {
+  if (localBinding(baseUrl) === binding) saveLocalBinding('',baseUrl)
+  try {
+    if(localStorage.getItem(BINDING_STORAGE_KEY)===binding)localStorage.removeItem(BINDING_STORAGE_KEY)
+  } catch { /* storage unavailable */ }
   return deviceStore(binding,null)
 }
 
-export async function saveApprovedDevice(binding: string, rawKey: string) {
+export async function saveApprovedDevice(binding: string, rawKey: string, baseUrl: string) {
   if (!globalThis.crypto?.subtle || !globalThis.indexedDB)
     throw new Error('请用 Runfold 手机应用或 HTTPS 浏览器连接')
   const key = await importSecret(rawKey)
   await deviceStore(binding, key)
-  saveLocalBinding(binding)
+  saveLocalBinding(binding,baseUrl)
 }
 
 // The PC derives its binding from this value. Scope it to the full endpoint
@@ -208,6 +215,14 @@ export async function requestPair(baseUrl: string, label: string, pin: string, s
   }, target)
 }
 
+// Older PCs expire the request automatically. Never retry a withdrawal on a different host.
+export async function withdrawPair(baseUrl: string, pendingId: string) {
+  return req('/api/remote/pair-status/' + encodeURIComponent(pendingId) + '/cancel', {
+    method: 'POST', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(5000),
+    body: JSON.stringify({ client: pairingClient(baseUrl) }),
+  }, {baseUrl, pin: ''})
+}
+
 export async function pollPair(baseUrl: string, pendingId: string, signal: AbortSignal) {
   return req<{
     status: 'approved' | 'pending' | 'rejected' | 'expired'
@@ -228,7 +243,7 @@ export async function pairDevice(code:string, signal:AbortSignal, target?:Target
     throw new Error('请用 Runfold 手机应用或 HTTPS 浏览器扫码连接')
   const {nonce,binding,derive_binding}=await challenge(signal,target)
   if(binding && await deviceStore(binding)) {
-    saveLocalBinding(binding)
+    saveLocalBinding(binding,target?.baseUrl)
     return
   }
   if(binding && !code) throw new Error('电脑已绑定其他设备，请扫描电脑上的连接二维码')
@@ -248,26 +263,26 @@ export async function pairDevice(code:string, signal:AbortSignal, target?:Target
     if(derive_binding && !signal.aborted && (!e.status||e.status>=500)){
       const state=await challenge(signal,target).catch(()=>null)
       if(state?.binding===id){
-        saveLocalBinding(id)
+        saveLocalBinding(id,target?.baseUrl)
         return
       }
     }
-    if(derive_binding && e.status>=400 && e.status<500)await forgetDevice(id)
+    if(derive_binding && e.status>=400 && e.status<500)await forgetDevice(id,target?.baseUrl)
     throw e
   }
   if((derive_binding && id!==result.binding) || result.proof!==await sign(key,nonce,'paired',result.binding))
     throw new Error('电脑身份校验失败，请重新扫码')
   if(!derive_binding)await deviceStore(result.binding,key)
-  saveLocalBinding(result.binding)
+  saveLocalBinding(result.binding,target?.baseUrl)
 }
 
 async function credentials(code:string, signal:AbortSignal) {
   if(code)await pairDevice(code,signal)
-  const {nonce,binding,stream,ice,resume}=await challenge(signal)
+  const {nonce,binding,stream,stream_start,ice,resume}=await challenge(signal)
   if(!binding)throw new Error('请扫描电脑「连接手机」中的二维码')
   const key = await deviceStore(binding)
   if(!key) throw new Error('未找到这台电脑的设备密钥，请在电脑端核对绑定的手机')
-  return {key,nonce,stream,ice,resume}
+  return {key,nonce,stream,stream_start,ice,resume}
 }
 
 export async function requestPause(runId:string,code:string,signal:AbortSignal) {
@@ -375,7 +390,7 @@ function gather(pc: RTCPeerConnection, signal: AbortSignal, relayOnly:boolean, l
 
 export async function connectDesktop(code: string, run: ActiveRunInfo | undefined, signal: AbortSignal,
   attach: (link: DesktopLink) => void, relayOnly = false, resume='', preferStream=false, approval?: ApprovalItem) {
-  const {key,nonce,stream,ice:configured,resume:supported} = await credentials(code,signal)
+  const {key,nonce,stream,stream_start:separateStart,ice:configured,resume:supported} = await credentials(code,signal)
   if(resume&&!supported)throw new Error('电脑端不支持恢复原连接，请手动重新连接')
   const resumeId=supported?(resume||nonce):''
   const continuity=resume?['resume',resume]:[]
@@ -520,7 +535,10 @@ export async function connectDesktop(code: string, run: ActiveRunInfo | undefine
   }
   signal.throwIfAborted()
   const endpoint=new URL(resolveApiBase()||'/',location.href)
-  const local=/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\])/.test(endpoint.hostname)
+  const relayed=isRelayEndpoint(endpoint.pathname)
+  const local=!relayed && /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\])/.test(endpoint.hostname)
+  // Older Go hubs intercept HTTP requests to the socket path.
+  const separatePath=relayed&&separateStart
   let pc:RTCPeerConnection|undefined
   let control:RTCDataChannel|undefined
   let motion:RTCDataChannel|undefined
@@ -550,15 +568,27 @@ export async function connectDesktop(code: string, run: ActiveRunInfo | undefine
     const connection=await desktopStream(nonce,proof,signal)
     signal.throwIfAborted()
     attach({...connection,close,resumeId,transfer,async start(render,fail){
+      let path=separatePath?'stream/start':'stream'
       try{
-        const response=await post<{proof:string}>('stream',{
+        const body={
           nonce,run_id,ticket,upgrade,resume,proof:upgrade?await proof('fallback'):await proof('stream',run_id,ticket,...continuity),
-        },signal)
+        }
+        const claim=()=>post<{proof:string}>(path,body,signal)
+        const response=await claim().catch(e=>{
+          // Some proxies allow only the legacy route. Try it with the same
+          // single-use proof only after an explicit route rejection.
+          if(!separatePath||signal.aborted||![404,405].includes(e.status))throw e
+          path='stream'
+          return claim()
+        })
         if(response.proof!==await proof('stream-ready'))throw new Error('无法确认电脑身份')
         pc?.close()
         if(!signal.aborted)await connection.start(render,fail)
       }catch(e:any){
-        if(!signal.aborted)fail(e.message||'无法连接兼容通道',transientRemoteError(e)||upgrade&&e.status===409)
+        const message=relayed&&path==='stream'&&e instanceof TypeError
+          ? '中继无法建立桌面连接，请检查网络并更新电脑端或云中继。'
+          : e.message||'无法连接兼容通道'
+        if(!signal.aborted)fail(message,transientRemoteError(e)||upgrade&&e.status===409)
       }
     }})
   }

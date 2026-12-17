@@ -7,6 +7,7 @@ import time
 from typing import Any, Callable, Optional
 
 from app.core.ai_bridge import usage_tokens
+from app.core.operation_training import coach_prompt
 from app.core.run_context import StopRequestedError, TakeoverRecordError
 from app.core.vision_engine import capture_to_base64_jpeg
 from app.core.web_engine import WebAccessRestricted
@@ -104,6 +105,8 @@ def run_bounded_agent(
             log(replay["summary"], "success" if replay["success"] else "warn")
             return {**replay, "timings": timings}
 
+    system_prompt = AGENT_SYSTEM_PROMPT + coach_prompt(effective_raw_goal, 'web' if is_web else 'desktop')
+
     # An observation or provider failure after input is ambiguous. A retry of the
     # whole workflow step could otherwise issue the same operation twice.
     try:
@@ -167,7 +170,7 @@ def run_bounded_agent(
                 hud_fn(f"🤖 AI 第 {step_idx}/{cap} 步 · 思考观察中")
             resp = ctx.ai.chat_with_tools(
                 [
-                    {"role": "system", "content": AGENT_SYSTEM_PROMPT},
+                    {"role": "system", "content": system_prompt},
                     {"role": "user", "content": prompt_parts},
                 ],
                 tools=actions.tools,

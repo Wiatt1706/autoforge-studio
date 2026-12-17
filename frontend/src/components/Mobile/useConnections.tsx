@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react'
 import { ChevronDown, ClipboardPaste, Download, QrCode, Server, Trash2, Wifi, X } from 'lucide-react'
 import { switchLanguage, t as tr } from '../../locale'
 import { takeInvitation, type SavedPCHost } from '../../api/client'
-import { pairDevice, pollPair, requestPair, saveApprovedDevice } from '../../api/remote'
+import { pairDevice, pollPair, requestPair, saveApprovedDevice, withdrawPair } from '../../api/remote'
 import { probeMobileHost } from '../../api/mobileProbe'
 import { registerCompanionSW } from '../../utils/mobileNotify'
 import { APP_VERSION } from '../../constants/release'
@@ -14,7 +14,7 @@ import {
 } from '../../utils/appUpdater'
 import { parsePairingString, readDesktopQr } from '../../utils/pairing'
 import { QrScannerModal } from './QrScannerModal'
-import { DeviceArt } from './DeviceArt'
+import { RunfoldIcon } from '../ui/BrandIcons'
 import type { Toast } from './useDeviceActions'
 
 const invitation=takeInvitation()
@@ -40,7 +40,7 @@ export function useConnections({hosts, activeHostId, save, select, remove, showT
   const [relayDomain, setRelayDomain] = useState('')
   const [relayDevId, setRelayDevId] = useState('')
   const [testingHost, setTestingHost] = useState(false)
-  const [pendingApproval, setPendingApproval] = useState<{ baseUrl: string; name: string; pendingId: string; verifyCode: string } | null>(null)
+  const [pendingApproval, setPendingApproval] = useState<{ baseUrl: string; name: string; verifyCode: string } | null>(null)
   const [verifyPinInput, setVerifyPinInput] = useState('')
   const probing=React.useRef<AbortController>()
   useEffect(()=>()=>probing.current?.abort(),[])
@@ -53,10 +53,10 @@ export function useConnections({hosts, activeHostId, save, select, remove, showT
     return '移动设备'
   }
   function closeHostDrawer(){
-    probing.current?.abort()
+    cancelPairing()
     setShowHostDrawer(false)
   }
-  const [hostTestMsg, setHostTestMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [pairError, setPairError] = useState('')
   const [mobileUpdate, setMobileUpdate] = useState<MobileUpdateInfo | null>(null)
   const [showUpdateModal, setShowUpdateModal] = useState(false)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
@@ -101,42 +101,49 @@ export function useConnections({hosts, activeHostId, save, select, remove, showT
     return () => clearTimeout(updT)
   }, [runMobileUpdateCheck])
 
-  const connectWithRawString = async (rawStr: string, verifyFirst = true, overrideName = '', overridePin = '') => {
+  const connectWithRawString = async (rawStr: string, options: {
+    name?: string; pin?: string; mode?: 'connect' | 'save' | 'authorize'
+  } = {}) => {
+    const { name: overrideName = '', pin = '', mode = 'connect' } = options
     if(readDesktopQr(rawStr)){
-      setHostTestMsg({ok:false,text:'这是旧版桌面授权码，请扫描电脑「连接手机」中的连接二维码。'})
+      setPairError('这是旧版桌面授权码，请扫描电脑「连接手机」中的连接二维码。')
       return
     }
     const parsed = parsePairingString(rawStr, overrideName)
     if (!parsed) {
-      setHostTestMsg({ ok: false, text: '未能识别配对内容，请扫描电脑端二维码或粘贴完整配对链接。' })
+      setPairError('未能识别配对内容，请扫描电脑端二维码或粘贴完整配对链接。')
       return
     }
-    let finalPin = overridePin.trim() || parsed.pin
-    setHostTestMsg(null)
+    let finalPin = pin.trim() || parsed.pin
+    const bind = !finalPin || mode === 'authorize' || !!parsed.grant
+    setPairError('')
 
-    if (verifyFirst) {
+    if (mode !== 'save') {
       probing.current?.abort()
       const ctrl=new AbortController()
       probing.current=ctrl
       setTestingHost(true)
       try {
-        // Fixed QR Code flow (no PIN and no RFD1 grant in URL): request approval from PC or verify via PIN
-        if (!parsed.grant && !finalPin) {
+        // Only an explicit pairing action exchanges a PIN for a device key.
+        // Manually adding a URL with a PIN still grants API access alone.
+        if (bind && !parsed.grant) {
           const timeout = window.setTimeout(() => ctrl.abort('timeout'), 180_000)
           try {
-            const request = await requestPair(parsed.baseUrl, detectPhoneLabel(), '', ctrl.signal)
+            const request = await requestPair(parsed.baseUrl, detectPhoneLabel(), finalPin, ctrl.signal)
             if (ctrl.signal.aborted) return
             let result: Awaited<ReturnType<typeof pollPair>> = request
             if (request.status === 'pending') {
+              if (mode === 'authorize') throw new Error('连接口令不正确，请核对电脑端口令')
               const {pending_id, verify_code} = request
               if (!pending_id || !verify_code) throw new Error('电脑未返回有效的配对请求，请重试')
+              ctrl.signal.addEventListener('abort', () => {
+                void withdrawPair(parsed.baseUrl, pending_id).catch(() => {})
+              }, { once: true })
               setPendingApproval({
                 baseUrl: parsed.baseUrl,
                 name: overrideName.trim() || parsed.name,
-                pendingId: pending_id,
                 verifyCode: verify_code,
               })
-              setHostTestMsg({ ok: true, text: `请在电脑上点击「同意连接」（核对码 ${verify_code}），或在下方输入电脑 6 位口令。` })
               while (result.status === 'pending') {
                 await new Promise(r => setTimeout(r, 900))
                 if (ctrl.signal.aborted) return
@@ -148,35 +155,30 @@ export function useConnections({hosts, activeHostId, save, select, remove, showT
             if (result.status === 'expired') throw new Error('连接请求已超时，请重新扫码')
             if (result.status !== 'approved' || !result.binding || !result.key || !result.pin)
               throw new Error('电脑返回的授权信息不完整，请重新扫码')
-            await saveApprovedDevice(result.binding, result.key)
+            await saveApprovedDevice(result.binding, result.key, parsed.baseUrl)
             if (ctrl.signal.aborted) return
             finalPin = result.pin
           } finally {
             clearTimeout(timeout)
           }
         } else {
-          const h=await probeMobileHost(parsed.baseUrl,finalPin,ctrl.signal)
+          await probeMobileHost(parsed.baseUrl,finalPin,ctrl.signal)
           if(ctrl.signal.aborted)return
           if(parsed.grant){
-            setHostTestMsg({ok:true,text:'已连接，正在保存设备授权…'})
             const timeout=window.setTimeout(()=>ctrl.abort('timeout'),16000)
             try{
               await pairDevice(parsed.grant,ctrl.signal,{baseUrl:parsed.baseUrl,pin:finalPin})
             }finally{clearTimeout(timeout)}
             if(ctrl.signal.aborted)return
           }
-          setHostTestMsg({ ok: true, text: `连接成功！已识别 ${h.engine} v${h.version || ''}` })
         }
       } catch(e) {
         if(ctrl.signal.aborted)return
-        setHostTestMsg({
-          ok: false,
-          text: e instanceof Error && e.name==='Error'?e.message:'暂未连上电脑，请检查网络。使用临时公网地址时，请重新扫描电脑上的最新二维码。',
-        })
+        setPairError(e instanceof Error && e.name==='Error'?e.message:'暂未连上电脑，请检查网络。使用临时公网地址时，请重新扫描电脑上的最新二维码。')
         return
       } finally {
         if(probing.current===ctrl){
-          if(ctrl.signal.reason==='timeout')setHostTestMsg({ok:false,text:'连接请求已超时，请重新扫码'})
+          if(ctrl.signal.reason==='timeout')setPairError('连接请求已超时，请重新扫码')
           setPendingApproval(null)
           setVerifyPinInput('')
           probing.current=undefined
@@ -201,220 +203,132 @@ export function useConnections({hosts, activeHostId, save, select, remove, showT
     setHostPin('')
     setRelayDevId('')
     setShowHostDrawer(false)
-    showToast(`已绑定并连接至「${item.name}」`, true)
+    showToast(mode === 'save' ? `已保存「${item.name}」的地址` :
+      bind ? `已绑定并连接至「${item.name}」` : `已连接至「${item.name}」`, true)
   }
 
   const handleOneTapPasteConnect = async (fromScanner=false) => {
-    setHostTestMsg(null)
+    setPairError('')
     let raw = fromScanner?'':hostUrl.trim()
     if (!raw && navigator.clipboard?.readText) {
       try {
         raw = (await navigator.clipboard.readText()).trim()
         if (raw) setHostUrl(raw)
       } catch {
-        setHostTestMsg({ ok: false, text: '请在上方输入框长按粘贴电脑端复制的配对链接，再点击连接。' })
+        setPairError('请在上方输入框长按粘贴电脑端复制的配对链接，再点击连接。')
         return
       }
     }
     if (!raw) {
-      setHostTestMsg({ ok: false, text: '剪贴板为空，请先在电脑端点击「复制连接链接」。' })
+      setPairError('剪贴板为空，请先在电脑端点击「复制连接链接」。')
       return
     }
-    await connectWithRawString(raw, true, fromScanner?'':hostName, fromScanner?'':hostPin)
+    await connectWithRawString(raw, fromScanner ? {} : { name: hostName, pin: hostPin })
   }
 
-  const addPCHost = async (verifyFirst = true) => {
+  const addPCHost = async () => {
     if (pairMode === 'relay_code') {
       const dom = relayDomain.trim().replace(/\/+$/, '')
       const dev = relayDevId.trim().replace(/^\/+|\/+$/g, '')
       if (!dom || !dev) return
       const protoDom = dom.startsWith('http://') || dom.startsWith('https://') ? dom : `https://${dom}`
-      await connectWithRawString(`${protoDom}/d/${dev}`, verifyFirst, hostName || dev, hostPin)
+      await connectWithRawString(`${protoDom}/d/${dev}`, { name: hostName || dev, pin: hostPin })
       return
     }
-    await connectWithRawString(hostUrl, verifyFirst, hostName, hostPin)
+    await connectWithRawString(hostUrl, { name: hostName, pin: hostPin })
   }
 
 
-  const welcome = !hosts.length ? (
-      <div className="pair-screen h-[100dvh] overflow-y-auto w-screen bg-[#f4f6fb] text-[#18181b] flex flex-col p-5">
-        <div className="pair-card w-full max-w-md m-auto p-7 space-y-6">
-          <div className="pair-hero">
-            <DeviceArt/>
-            <h1>{tr('Runfold · 连接电脑', 'Connect a PC')}</h1>
-            <p>{tr('在电脑工作台打开「连接手机」', 'Open the phone menu in Runfold.')}</p>
-          </div>
-
-          {/* Primary 1-Step Action: Scan PC QR Code */}
-          <button
-            type="button"
-            disabled={testingHost}
-            onClick={() => {
-              setHostTestMsg(null)
-              setShowQrScanner(true)
-            }}
-            className="w-full af-btn-primary"
-          >
-            <QrCode className="w-5 h-5" /> {tr('扫码连接电脑', 'Scan QR code')}
-          </button>
-
-          <div className="flex items-center gap-3 text-xs text-slate-500">
-            <span className="h-px flex-1 bg-[#f1f3f5]" />
-            <span>{tr('或粘贴一串配对链接', 'or use a pairing link')}</span>
-            <span className="h-px flex-1 bg-[#f1f3f5]" />
-          </div>
-
-          {/* Single-Line Smart Input + 1-Tap Paste & Connect */}
-          <div className="space-y-2.5">
-            <input
-              className="af-input font-mono text-xs py-2.5"
-              placeholder={tr('粘贴电脑端配对链接', 'Paste your pairing link')}
-              value={hostUrl}
-              onChange={(e) => {
-                setHostUrl(e.target.value)
-                setPairMode('url')
-              }}
-            />
-            <button
-              type="button"
-              disabled={testingHost}
-              onClick={()=>void handleOneTapPasteConnect()}
-              className="af-btn-secondary w-full"
-            >
-              {testingHost ? (
-                <>
-                  <Wifi className="w-4 h-4 animate-pulse text-sky-400" /> {tr('正在连接电脑...', 'Connecting…')}
-                </>
-              ) : hostUrl.trim() ? (
-                <>
-                  <Wifi className="w-4 h-4 text-sky-400" /> {tr('立即验证并连接', 'Connect')}
-                </>
-              ) : (
-                <>
-                  <ClipboardPaste className="w-4 h-4 text-sky-400" /> {tr('粘贴并连接', 'Paste and connect')}
-                </>
-              )}
-            </button>
-          </div>
-
-          {hostTestMsg && (
-            <div
-              className={`rounded-xl px-3.5 py-2.5 text-xs border leading-relaxed space-y-1.5 ${
-                hostTestMsg.ok
-                  ? 'bg-emerald-500/10 border-emerald-400/30 text-emerald-200'
-                  : 'bg-rose-500/10 border-rose-400/30 text-rose-200'
-              }`}
-            >
-              <div>{hostTestMsg.text}</div>
-              {pendingApproval && (
-                <div className="pt-2 border-t border-white/15 space-y-2">
-                  <div className="text-base font-mono font-bold tracking-widest text-emerald-700">
-                    核对码：{pendingApproval.verifyCode}
-                  </div>
-                  <div className="flex gap-2">
-                    <input
-                      className="af-input font-mono text-xs flex-1"
-                      type="password"
-                      placeholder="或输入电脑 6 位口令免确认"
-                      value={verifyPinInput}
-                      onChange={e => setVerifyPinInput(e.target.value)}
-                    />
-                    <button
-                      type="button"
-                      disabled={!verifyPinInput.trim()}
-                      onClick={() => {
-                        const target = pendingApproval
-                        probing.current?.abort()
-                        setPendingApproval(null)
-                        void connectWithRawString(target.baseUrl, true, target.name, verifyPinInput.trim())
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-[#365ce5] text-white text-xs font-medium shrink-0"
-                    >
-                      口令直连
-                    </button>
-                  </div>
-                </div>
-              )}
-              {!hostTestMsg.ok && hostUrl.trim() && !parsePairingString(hostUrl)?.grant && (
-                <button
-                  type="button"
-                  onClick={() => connectWithRawString(hostUrl, false, hostName, hostPin)}
-                  className="text-[11px] underline text-[#52525b] hover:text-[#18181b]"
-                >
-                  跳过检测，强制保存该地址 →
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* Collapsible Advanced Manual Setup (hidden by default!) */}
-          <div className="pt-1">
-            <button
-              type="button"
-              onClick={() => setShowAdvancedPair((v) => !v)}
-              className="w-full flex items-center justify-center gap-1 text-[11px] text-[#71717a] hover:text-[#18181b] transition py-1"
-            >
-              <span>{tr('更多连接选项', 'More connection options')}</span>
-              <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showAdvancedPair ? 'rotate-180' : ''}`} />
-            </button>
-            {showAdvancedPair && (
-              <div className="mt-2.5 p-3 rounded-xl bg-white/[0.03] border border-white/[0.08] space-y-2">
-                <input
-                  className="af-input text-xs"
-                  placeholder="电脑备注名（可选，如：公司电脑）"
-                  value={hostName}
-                  onChange={(e) => setHostName(e.target.value)}
-                />
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    className="af-input font-mono text-xs"
-                    placeholder="中继域名"
-                    value={relayDomain}
-                    onChange={(e) => {
-                      setRelayDomain(e.target.value)
-                      setPairMode('relay_code')
-                    }}
-                  />
-                  <input
-                    className="af-input font-mono text-xs"
-                    placeholder="设备码 pc_xxxx"
-                    value={relayDevId}
-                    onChange={(e) => {
-                      setRelayDevId(e.target.value)
-                      setPairMode('relay_code')
-                    }}
-                  />
-                </div>
-                <input
-                  className="af-input font-mono text-xs"
-                  placeholder="6 位口令 PIN（可选）"
-                  value={hostPin}
-                  onChange={(e) => setHostPin(e.target.value)}
-                />
-                <button
-                  type="button"
-                  disabled={testingHost || (!relayDomain.trim() && !hostUrl.trim())}
-                  onClick={() => addPCHost(true)}
-                  className="af-btn-secondary w-full py-2 text-xs justify-center"
-                >
-                  连接自定义主机
-                </button>
-              </div>
-            )}
-          </div>
-
-          <div className="pt-3 border-t border-white/[0.07] flex items-center justify-between text-[11px] text-slate-500">
-            <button onClick={switchLanguage}>v{APP_VERSION} · {tr('English','中文')}</button>
-            <button
-              onClick={() => runMobileUpdateCheck(true)}
-              disabled={checkingUpdate}
-              className="text-sky-400 hover:underline shrink-0"
-            >
-              {checkingUpdate ? tr('检查中...','Checking…') : tr('检查更新', 'Check for updates')}
-            </button>
-          </div>
-        </div>
+  const firstPair = !hosts.length
+  const cancelPairing = () => {
+    probing.current?.abort()
+    probing.current = undefined
+    setTestingHost(false)
+    setPendingApproval(null)
+    setVerifyPinInput('')
+    setPairError('')
+  }
+  const pairForm = <div className="pair-form">
+    {pendingApproval ? (
+      <div className="pair-confirm">
+        <strong>{tr('在电脑端核对并同意连接', 'Check the code and approve on your PC')}</strong>
+        <output aria-label={tr('核对码','Verification code')}>{pendingApproval.verifyCode}</output>
+        <p>{tr('也可在电脑「连接手机」中查看口令，直接验证。', 'Or use the PIN under Connect mobile on your PC.')}</p>
+        <form className="pair-row" onSubmit={e => {
+          e.preventDefault()
+          if (!verifyPinInput.trim()) return
+          const {baseUrl, name} = pendingApproval
+          cancelPairing()
+          void connectWithRawString(baseUrl, { name, pin: verifyPinInput, mode: 'authorize' })
+        }}>
+          <input type="password" autoComplete="off" maxLength={16}
+            value={verifyPinInput} placeholder={tr('默认 6 位口令','PC PIN (6 digits by default)')}
+            onChange={e => setVerifyPinInput(e.target.value)}/>
+          <button className="af-btn-primary" disabled={!verifyPinInput.trim()}>{tr('口令直连','Use PIN')}</button>
+        </form>
+        <button className="mc-link" onClick={cancelPairing}>{tr('取消连接','Cancel')}</button>
       </div>
+    ) : <>
+      <button disabled={testingHost} className="af-btn-primary" onClick={() => {
+        setPairError('')
+        setShowQrScanner(true)
+      }}>
+        <QrCode size={20}/>{firstPair ? tr('扫码连接电脑','Scan QR code') : tr('扫一扫电脑二维码','Scan pairing code')}
+      </button>
+      <div className="pair-divider">{tr('或使用配对链接', 'or use a pairing link')}</div>
+      <form onSubmit={e => {e.preventDefault(); void handleOneTapPasteConnect()}}>
+        <input type="text" inputMode="url" autoCorrect="off" autoCapitalize="off" autoComplete="off" spellCheck={false}
+          disabled={testingHost} value={hostUrl}
+          placeholder={firstPair ? tr('粘贴电脑端配对链接', 'Paste your pairing link') : tr('粘贴配对链接', 'Paste pairing link')}
+          onChange={e => { setHostUrl(e.target.value); setPairMode('url'); setPairError('') }}/>
+        <button disabled={testingHost} className="af-btn-secondary">
+          {testingHost || hostUrl.trim() ? <Wifi size={16}/> : <ClipboardPaste size={16}/>}
+          {testingHost ? tr('正在连接电脑...', 'Connecting…') : hostUrl.trim()
+            ? firstPair ? tr('立即验证并连接','Connect') : tr('验证并添加电脑','Verify and add')
+            : firstPair ? tr('粘贴并连接','Paste and connect') : tr('粘贴并添加','Paste and add')}
+        </button>
+      </form>
+      {pairError && <div className="pair-error" role="alert">
+        {pairError}
+        {hostUrl.trim() && !parsePairingString(hostUrl)?.grant &&
+          <button onClick={() => void connectWithRawString(hostUrl, { name: hostName, pin: hostPin, mode: 'save' })}>
+            {tr('只保存地址，稍后连接', 'Save address for later')}
+          </button>}
+      </div>}
+      {testingHost ? <button className="mc-link" onClick={cancelPairing}>{tr('取消连接','Cancel')}</button> :
+        <button className="pair-more" aria-expanded={showAdvancedPair} onClick={() => setShowAdvancedPair(v => !v)}>
+          {tr('更多连接选项','More connection options')}<ChevronDown size={16}/>
+        </button>}
+      {showAdvancedPair && !testingHost && <form onSubmit={e => {e.preventDefault(); void addPCHost()}}>
+        <input value={hostName} onChange={e => setHostName(e.target.value)} placeholder={tr('电脑备注名（可选）','Computer name (optional)')}/>
+        <input inputMode="url" value={relayDomain} onChange={e => {setRelayDomain(e.target.value); setPairMode('relay_code')}} placeholder={tr('中继域名','Relay domain')}/>
+        <input value={relayDevId} onChange={e => {setRelayDevId(e.target.value); setPairMode('relay_code')}} placeholder={tr('设备码 pc_xxxx','Device ID pc_xxxx')}/>
+        <input type="password" autoComplete="off" value={hostPin} onChange={e => setHostPin(e.target.value)} placeholder={tr('6 位口令 PIN（可选）','PIN (optional)')}/>
+        <button className="af-btn-secondary" disabled={pairMode === 'url' ? !hostUrl.trim() : !relayDomain.trim() || !relayDevId.trim()}>
+          {tr('连接自定义主机','Add custom host')}
+        </button>
+      </form>}
+    </>}
+  </div>
+
+  const pairFooter = <footer className="pair-footer">
+    <button onClick={switchLanguage}>v{APP_VERSION} · {tr('English','中文')}</button>
+    <button disabled={checkingUpdate} onClick={() => runMobileUpdateCheck(true)}>
+      <Download size={14}/> {checkingUpdate ? tr('检查中...','Checking…') : mobileUpdate?.hasUpdate
+        ? tr('更新到 ', 'Update to ') + mobileUpdate.latestVersion : tr('检查更新', 'Check for updates')}
+    </button>
+  </footer>
+
+  const welcome = firstPair ? (
+    <div className="pair-screen">
+      <div className="pair-card">
+        <header><RunfoldIcon className="size-8"/>Runfold</header>
+        <h1>{pendingApproval ? tr('确认连接', 'Confirm pairing') : tr('连接电脑', 'Connect a PC')}</h1>
+        {!pendingApproval && <p>{tr('打开电脑端「连接手机」，扫描二维码。', 'Open Connect mobile in Runfold on your PC and scan its QR code.')}</p>}
+        {pairForm}
+        {pairFooter}
+      </div>
+    </div>
   ) : null
 
   const overlays = <>
@@ -430,51 +344,7 @@ export function useConnections({hosts, activeHostId, save, select, remove, showT
               </button>
             </div>
 
-            <div className="af-subcard p-3.5 space-y-2.5">
-              <div className="text-xs font-medium text-[#2542be]">{tr('添加电脑', 'Add a computer')}</div>
-              <button
-                type="button"
-                disabled={testingHost}
-                onClick={() => {
-                  setHostTestMsg(null)
-                  setShowQrScanner(true)
-                }}
-                className="af-btn-primary w-full py-2.5 text-xs justify-center font-semibold"
-              >
-                <QrCode className="w-4 h-4" /> {tr('扫一扫电脑二维码','Scan pairing code')}
-              </button>
-              <input
-                className="af-input font-mono text-xs"
-                placeholder={tr('粘贴配对链接', 'Paste pairing link')}
-                disabled={testingHost}
-                value={hostUrl}
-                onChange={(e) => {
-                  setHostUrl(e.target.value)
-                  setPairMode('url')
-                }}
-              />
-              {hostTestMsg && (
-                <div
-                  className={`rounded-lg px-3 py-2 text-[11px] border ${
-                    hostTestMsg.ok
-                      ? 'bg-[#f0fdf4] border-[#bbf7d0] text-[#15803d]'
-                      : 'bg-[#fef2f2] border-[#fecaca] text-[#b91c1c]'
-                  }`}
-                >
-                  {hostTestMsg.text}
-                </div>
-              )}
-              <button
-                type="button"
-                onClick={()=>void handleOneTapPasteConnect()}
-                disabled={testingHost}
-                className="af-btn-secondary w-full py-2 text-xs justify-center"
-              >
-                <ClipboardPaste className="w-3.5 h-3.5 text-sky-400" />
-                {testingHost ? tr('正在探测连通性...','Connecting…') : hostUrl.trim() ? tr('验证并添加电脑', 'Verify and add') : tr('粘贴并添加', 'Paste and add')}
-              </button>
-            </div>
-
+            {pairForm}
             <div className="mc-list">
               {hosts.map(h => <div className="flex items-center" key={h.id}>
                 <button className="mc-row" onClick={() => {closeHostDrawer(); select(h.id)}}>
@@ -492,20 +362,7 @@ export function useConnections({hosts, activeHostId, save, select, remove, showT
                   }}><Trash2 size={17}/></button>}
               </div>)}
             </div>
-            <button onClick={switchLanguage} className="mc-link">{tr('切换到 English','切换到中文')}</button>
-            <div className="pt-2 border-t border-[#e4e4e7] flex items-center justify-between text-xs">
-              <span className="font-mono text-[#71717a]">
-                {tr('移动工作台版本','Runfold')} v{APP_VERSION}
-                {mobileUpdate?.hasUpdate ? ` → 新版 v${mobileUpdate.latestVersion}` : ''}
-              </span>
-              <button
-                disabled={checkingUpdate}
-                onClick={() => runMobileUpdateCheck(true)}
-                className="af-btn-secondary py-1 px-2.5 text-[11px]"
-              >
-                <Download className="w-3 h-3 text-[#365ce5]" /> {checkingUpdate ? tr('检查中...','Checking…') : '检查 App 更新'}
-              </button>
-            </div>
+            {pairFooter}
           </div>
         </div>
       )}
@@ -525,7 +382,7 @@ export function useConnections({hosts, activeHostId, save, select, remove, showT
             }
             if(!code)setHostUrl(decoded)
             setShowHostDrawer(!!hosts.length)
-            void connectWithRawString(decoded, true)
+            void connectWithRawString(decoded)
           }}
         />
       )}
@@ -594,8 +451,12 @@ export function useConnections({hosts, activeHostId, save, select, remove, showT
   </>
   return {
     welcome, overlays,
-    scan: () => { setHostTestMsg(null); setShowQrScanner(true) },
-    manage: () => { setHostTestMsg(null); setShowHostDrawer(true) },
-    pair: (raw: string) => { setHostUrl(raw); setShowHostDrawer(true); void connectWithRawString(raw) },
+    scan: () => { setPairError(''); setShowQrScanner(true) },
+    manage: () => { setPairError(''); setShowHostDrawer(true) },
+    pair: (raw: string, name?: string) => {
+      setHostUrl(raw)
+      setShowHostDrawer(true)
+      void connectWithRawString(raw, { name })
+    },
   }
 }

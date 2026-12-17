@@ -240,6 +240,19 @@ class RunRepositoryMixin:
                 conn.execute("DELETE FROM run_logs WHERE run_id NOT IN (SELECT id FROM runs)")
             return deleted
 
+    @staticmethod
+    def _pending_approvals(conn: sqlite3.Connection) -> int:
+        return conn.execute("SELECT COUNT(*) FROM approvals WHERE status = 'pending'").fetchone()[0]
+
+    def toolbox_summary(self) -> dict[str, Any]:
+        """The floating widget polls frequently and only needs names and one count."""
+        with self._tx() as conn:
+            workflows = conn.execute("SELECT id, name, mode FROM workflows ORDER BY updated_at DESC")
+            return {
+                "workflows": [dict(row) for row in workflows],
+                "pending_approvals": self._pending_approvals(conn),
+            }
+
     def get_stats(self) -> dict[str, Any]:
         today = datetime.now().strftime("%Y-%m-%d")
         with self._tx() as conn:  # type: ignore[attr-defined]
@@ -261,7 +274,7 @@ class RunRepositoryMixin:
             today_runs = int(run_agg["today_runs"] or 0)
             today_success = int(run_agg["today_success"] or 0)
             templates_count = conn.execute("SELECT COUNT(*) FROM templates").fetchone()[0]
-            pending_approvals = conn.execute("SELECT COUNT(*) FROM approvals WHERE status = 'pending'").fetchone()[0]
+            pending_approvals = self._pending_approvals(conn)
             pools_count = conn.execute("SELECT COUNT(*) FROM data_pools").fetchone()[0]
             return {
                 "total_workflows": total_workflows,

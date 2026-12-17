@@ -2010,10 +2010,12 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		deviceID, subPath := rest[:idx], rest[idx:]
-		switch subPath {
-		case "/ws/events":
+		// The signed session POST and its CORS preflight share the stream
+		// path with the encrypted WebSocket. Only an upgrade opens a socket.
+		switch {
+		case subPath == "/ws/events":
 			h.handleMobileEventsWS(w, r, deviceID)
-		case "/api/remote/stream":
+		case subPath == "/api/remote/stream" && r.Method == http.MethodGet && websocket.IsWebSocketUpgrade(r):
 			h.handleMobileStreamWS(w, r, deviceID)
 		default:
 			h.handleProxyHTTP(w, r, deviceID, subPath)

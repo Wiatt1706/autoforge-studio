@@ -2,7 +2,7 @@
 .companion {
   color:var(--rf-ink);font-family:var(--rf-font);
 }
-.rf-request,.rf-auth-body {
+.rf-request {
   border-radius:18px;border:1px solid var(--rf-edge);background:white;
   box-shadow:var(--rf-shadow);
 }
@@ -12,15 +12,35 @@
 .rf-link-warning button {min-height:40px;min-width:44px;font-weight:600}
 .rf-link-warning button:disabled {opacity:.55}
 .rf-device-art {width:150px;filter:drop-shadow(0 8px 10px #385ec118);flex:none}
-.pair-screen {background:linear-gradient(160deg,#e5f1ff,transparent 65%),var(--rf-canvas)}
-.pair-screen .pair-card {border-radius:22px;box-shadow:0 12px 48px #102f730e}
-.pair-screen .pair-hero {text-align:center}
-.pair-hero .rf-device-art {width:clamp(120px,20vh,172px);margin:0 auto 10px}
-.pair-hero h1 {font-size:21px;letter-spacing:-.03em;font-weight:700}
-.pair-hero p {color:var(--rf-muted);font-size:13px;margin-top:5px}
-.pair-card > .af-btn-primary {min-height:50px;border-radius:13px;font-size:14px;font-weight:600}
-.pair-card .af-btn-secondary {min-height:44px}
-.pair-card input {min-height:46px}
+.pair-screen {
+  display:flex;flex-direction:column;align-items:center;height:100dvh;overflow:auto;
+  background:#f6f8fc;color:var(--rf-ink);font-family:var(--rf-font);
+  padding:max(env(safe-area-inset-top),18px) 16px max(env(safe-area-inset-bottom),18px);
+}
+.pair-card {width:min(100%,410px);margin:auto;padding:clamp(18px,5vw,28px);background:#fff;border:1px solid var(--rf-edge);border-radius:22px;box-shadow:0 12px 42px #172f610a}
+.pair-card header,.pair-footer,.pair-footer button,.pair-more,.pair-row,.pair-divider {display:flex;align-items:center;gap:8px}
+.pair-card header {font-weight:650;font-size:18px;letter-spacing:-.04em}
+.pair-card h1 {font-size:24px;font-weight:650;letter-spacing:-.02em;margin:24px 0 6px}
+.pair-card p,.pair-confirm p {font-size:14px;color:var(--rf-muted);line-height:1.65}
+.pair-card .pair-form {margin-top:20px}
+.pair-form,.pair-form form,.pair-confirm {display:grid;gap:10px;min-width:0}
+.pair-form input {min-width:0;width:100%;min-height:46px;border:1px solid var(--rf-edge);border-radius:11px;padding:0 12px;font-size:16px;background:white;color:var(--rf-ink)}
+.pair-form input:focus {outline:2px solid var(--rf-accent);outline-offset:1px}
+.pair-form input::placeholder {font-size:14px}
+.pair-form :is(.af-btn-primary,.af-btn-secondary) {min-height:46px;border-radius:11px;font-size:14px;font-weight:600}
+.pair-form>.af-btn-primary {min-height:50px;font-size:15px}
+.pair-divider {font-size:12px;color:var(--rf-muted);gap:14px;margin:4px 0}
+.pair-divider::before,.pair-divider::after {content:'';height:1px;flex:1;background:var(--rf-edge)}
+.pair-more,.pair-form .mc-link {min-height:40px;justify-content:center;font-size:13px;color:#50637c}
+.pair-more[aria-expanded=true] svg {transform:rotate(180deg)}
+.pair-confirm {text-align:center}
+.pair-confirm output {font:600 36px/1.6 ui-monospace,monospace;letter-spacing:.22em;padding-left:.22em;background:var(--rf-tint);border-radius:14px;color:var(--rf-accent)}
+.pair-form .pair-row {display:flex}
+.pair-row button {flex:none}
+.pair-error {padding:10px 12px;border-radius:10px;font-size:13px;line-height:1.6;color:#9e341b;background:#fff5ee;overflow-wrap:anywhere}
+.pair-error button {display:block;margin-top:5px;color:var(--rf-accent);min-height:36px}
+.pair-footer {border-top:1px solid var(--rf-edge);margin-top:12px;padding-top:10px;justify-content:space-between;color:var(--rf-muted);font-size:12px}
+.pair-footer button {min-height:36px}
 
 .rf-request h3 {font-size:15px;font-weight:600}
 .rf-request p,.rf-auth-body>p:not([role]) {font-size:12px;color:var(--rf-muted);line-height:1.6;margin-top:3px}

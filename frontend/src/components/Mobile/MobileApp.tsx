@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, QrCode, RefreshCw, Settings2 } from 'lucide-react'
 import {
-  getBrowserPin, listSavedHosts, saveHostsList, setActiveHost, setBrowserPin, type SavedPCHost,
+  getBrowserPin, isRelayEndpoint, listSavedHosts, saveHostsList, setActiveHost, setBrowserPin, type SavedPCHost,
 } from '../../api/connection'
 import { t } from '../../locale'
 import { clientRoute } from '../../runtime'
@@ -173,7 +173,11 @@ export function MobileApp() {
 
   return <div className="companion mc-shell" data-device={!!host}>
     {remote && host && !locked && <RemotePanel host={host.name} run={remote.run} approval={remote.approval} logs={device.logs} initialCode={remote.code}
-      onPair={raw => {setRemote(null); connections.pair(raw)}}
+      onPair={raw => {
+        setRemote(null)
+        if (raw) connections.pair(raw)
+        else connections.pair(host.baseUrl, host.name)
+      }}
       exit={() => setRemote(null)}
       onResolved={ok => {
         void refresh(host.id)
@@ -204,8 +208,13 @@ export function MobileApp() {
     </header>
     {feedback}
     {host && device.status === 'offline' && !remote && <div className="rf-link-warning" role="status">
-      <span>{!navigator.onLine ? t('网络已断开','No network') : device.lastSync ? t('正在恢复连接','Reconnecting') : t('暂未连上电脑，正在重试','PC unavailable. Retrying…')}
+      <span>{!navigator.onLine ? t('网络已断开','No network') : device.unreachable
+        ? isRelayEndpoint(host.baseUrl)
+          ? t('无法通过云中继访问电脑，请检查电脑端中继状态或重新扫码。','PC unreachable. Check its cloud relay or scan a new code.')
+          : t('无法访问电脑，请检查服务和连接地址。','Check the PC service and its address.')
+        : device.lastSync ? t('正在恢复连接','Reconnecting') : t('暂未连上电脑，正在重试','PC unavailable. Retrying…')}
         {device.lastSync > 0 && ' · ' + t('上次同步 ','Last sync ') + new Date(device.lastSync).toLocaleTimeString()}</span>
+      {device.unreachable && navigator.onLine && <button onClick={connections.scan}>{t('扫码','Scan')}</button>}
       <button onClick={retry} disabled={syncing || !navigator.onLine}>{t('重试','Retry')}</button>
     </div>}
     {navigation && <AutomationNav active={navigation.tab} select={switchTab}/>}

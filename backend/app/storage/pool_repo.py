@@ -107,10 +107,14 @@ class PoolRepositoryMixin:
             "last_error": it["last_error"] if "last_error" in keys else "",
         }
 
-    def list_pools(self) -> list[dict[str, Any]]:
+    def list_pools(self, *, with_samples: bool = False) -> list[dict[str, Any]]:
         """Fetch all multidimensional tables + aggregated item counts + schemas in O(1) queries."""
         with self._tx() as conn:  # type: ignore[attr-defined]
-            rows = conn.execute("SELECT * FROM data_pools ORDER BY updated_at DESC").fetchall()
+            # The recorder needs one example per table. Use the same indexed order as
+            # get_pool (available first), without loading every row and resolving links.
+            sample = """, (SELECT value_json FROM data_pool_items
+                           WHERE pool_id = p.id ORDER BY status, seq LIMIT 1) AS sample_json""" if with_samples else ""
+            rows = conn.execute(f"SELECT p.*{sample} FROM data_pools p ORDER BY p.updated_at DESC").fetchall()
             if not rows:
                 return []
             counts_by_pool = {
@@ -130,6 +134,8 @@ class PoolRepositoryMixin:
             for row in rows:
                 pid = row["id"]
                 d = dict(row)
+                if with_samples:
+                    d["sample_value"] = json.loads(d.pop("sample_json") or "null")
                 d.setdefault("primary_field_id", "")
                 d.setdefault("default_view_id", "")
                 d.update(counts_by_pool.get(pid, {

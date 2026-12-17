@@ -42,7 +42,8 @@ class LocalHttp:
 
     def post_json(self, path: str, payload: Optional[dict] = None, timeout: float = 8.0) -> Any:
         c = self._get_client(long_timeout=timeout > 10.0)
-        r = c.post(path, json=payload if payload is not None else {}, timeout=timeout)
+        headers = {"X-Runfold-Local": "studio"} if payload and payload.get("live_secret_key") else {}
+        r = c.post(path, json=payload if payload is not None else {}, headers=headers, timeout=timeout)
         r.raise_for_status()
         return r.json()
 

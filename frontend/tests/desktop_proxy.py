@@ -61,6 +61,7 @@ def check():
         finally:
             server.should_exit = True
             thread.join(5)
+            remote.db.close_pooled_connections()
 
 if __name__ == "__main__":
     check()
