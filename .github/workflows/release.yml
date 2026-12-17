@@ -93,11 +93,20 @@ jobs:
         shell: pwsh
         run: |
           cargo fmt --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo clippy --workspace --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p runfold-win32
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path dist) { Remove-Item -Recurse -Force dist }
           python -m pip install maturin
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           maturin build --release --out dist
-          python -m pip install --force-reinstall dist/*.whl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $whl = Get-ChildItem -Path dist -Filter "*.whl" | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $whl) { throw "Missing built runfold_native wheel in native-core/dist" }
+          python -m pip install --force-reinstall $whl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run Backend Regression Unit Tests
         working-directory: backend
