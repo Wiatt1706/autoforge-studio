@@ -249,6 +249,80 @@ function Stop-ServiceProcess($Process) {
     }
 }
 
+function Test-ProjectOwned($Info) {
+    # Anything running out of this checkout (venv python, tray app, Vite) is ours to stop.
+    if (!$Info) { return $false }
+    foreach ($text in @($Info.ExecutablePath, $Info.CommandLine)) {
+        if ($text -and $text.Contains($Root)) { return $true }
+    }
+    return $false
+}
+
+function Get-ProcessDescendants([int]$Id) {
+    foreach ($child in @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$Id" -ErrorAction SilentlyContinue)) {
+        $child.ProcessId
+        Get-ProcessDescendants $child.ProcessId
+    }
+}
+
+function Get-ProtectedProcessIds {
+    # Never stop this PowerShell window or the shells above it.
+    $ids = @($PID)
+    $current = $PID
+    for ($i = 0; $i -lt 10; $i++) {
+        $info = Get-CimInstance Win32_Process -Filter "ProcessId=$current" -ErrorAction SilentlyContinue
+        if (!$info -or !$info.ParentProcessId -or $info.ParentProcessId -le 4) { break }
+        $current = [int]$info.ParentProcessId
+        $ids += $current
+    }
+    return $ids
+}
+
+function Stop-PortBlocker([int]$Port) {
+    # Kill whatever holds the port so a restart never depends on manual cleanup.
+    $owners = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
+        Select-Object -ExpandProperty OwningProcess -Unique | Where-Object { $_ -gt 4 })
+    if ($owners.Count -eq 0) { return (Test-Listening $Port) }
+    $protected = @(Get-ProtectedProcessIds)
+    $targets = New-Object System.Collections.Generic.List[int]
+    $owners_seen = @()
+    foreach ($ownerId in $owners) {
+        $info = Get-CimInstance Win32_Process -Filter "ProcessId=$ownerId" -ErrorAction SilentlyContinue
+        if (!$info -or $protected -contains $ownerId) { continue }
+        if ($info.Name -in @("System", "Idle", "csrss.exe", "wininit.exe", "services.exe", "lsass.exe", "smss.exe", "winlogon.exe", "svchost.exe")) {
+            throw "端口 $Port 被系统进程 $($info.Name) (PID $ownerId) 占用，无法自动结束。请使用 -Port 指定其他端口。"
+        }
+        $label = if (Test-ProjectOwned $info) { "$($info.Name) (PID $ownerId)" } else { "$($info.Name) (PID $ownerId, 非本项目)" }
+        $owners_seen += $label
+        foreach ($childId in @(Get-ProcessDescendants $ownerId)) {
+            if (!$targets.Contains($childId)) { $targets.Add($childId) }
+        }
+        if (!$targets.Contains($ownerId)) { $targets.Add($ownerId) }
+        # A project launcher above the listener (dev watcher, tray host) would respawn it.
+        $parentId = $info.ParentProcessId
+        for ($i = 0; $i -lt 10 -and $parentId -gt 4 -and $protected -notcontains $parentId; $i++) {
+            $parent = Get-CimInstance Win32_Process -Filter "ProcessId=$parentId" -ErrorAction SilentlyContinue
+            if (!$parent -or !(Test-ProjectOwned $parent)) { break }
+            if (!$targets.Contains($parentId)) { $targets.Add($parentId) }
+            $parentId = $parent.ParentProcessId
+        }
+    }
+    if ($targets.Count -eq 0) { return (Test-Listening $Port) }
+    Write-Host "[Runfold] 端口 $Port 被 $($owners_seen -join '、') 占用，正在自动结束以重新启动..." -ForegroundColor Yellow
+    foreach ($targetId in $targets) {
+        $proc = Get-Process -Id $targetId -ErrorAction SilentlyContinue
+        if (!$proc -or $proc.HasExited) { continue }
+        try { $proc.Kill() } catch {
+            if (!$proc.HasExited) {
+                throw "无法结束占用端口 $Port 的进程 $targetId（$($proc.ProcessName)），权限不足。请右键「启动_Runfold.bat」选择「以管理员身份运行」。"
+            }
+        }
+        $proc.WaitForExit(5000) | Out-Null
+    }
+    for ($i = 0; $i -lt 50 -and (Test-Listening $Port); $i++) { Start-Sleep -Milliseconds 200 }
+    return (Test-Listening $Port)
+}
+
 function Wait-Ready($Service) {
     $deadline = [DateTime]::UtcNow.AddSeconds(60)
     while (!$Service.Process.HasExited -and [DateTime]::UtcNow -lt $deadline) {
@@ -304,8 +378,8 @@ function Invoke-Development {
         if (!$svc.Process -and (Test-Listening $svc.Port)) {
             $svc.Process = Get-UnrecordedService $svc
         }
-        if (!$svc.Process -and (Test-Listening $svc.Port)) {
-            throw "端口 $($svc.Port) 被其他服务占用。请先关闭旧服务或指定 -Port 和 -FrontendPort，未结束任何进程。"
+        if (!$svc.Process -and (Test-Listening $svc.Port) -and (Stop-PortBlocker $svc.Port)) {
+            throw "端口 $($svc.Port) 被占用，结束占用进程后仍未释放。请检查占用进程或指定 -Port 和 -FrontendPort。"
         }
     }
     $node = $null
@@ -375,7 +449,9 @@ $env:AUTOFORGE_VITE_PORT = $null
 $env:AUTOFORGE_PORT = "$Port"
 $Url = "http://127.0.0.1:$Port"
 
-if ($Tray -and (Test-Listening $Port)) { throw "端口 $Port 已被占用，请先停止现有服务" }
+if ($Tray -and (Test-Listening $Port) -and (Stop-PortBlocker $Port)) {
+    throw "端口 $Port 被占用，结束占用进程后仍未释放，请手动检查或使用 -Port 指定其他端口。"
+}
 if ($Tray) {
     $entry = Join-Path $BackendDir "desktop_entry.py"
     $exe = if (Test-Path $VenvPythonW) { $VenvPythonW } else { $VenvPython }
@@ -390,7 +466,9 @@ if (Test-Listening $Port) {
         $health = Invoke-RestMethod -Uri "$Url/api/health" -TimeoutSec 3 -UseBasicParsing
         $reuseStudio = $health.engine -in @("Runfold", "Runfold Studio")
     } catch {}
-    if (-not $reuseStudio) { throw "端口 $Port 已被占用，请使用 -Port 指定其他端口。" }
+    if (-not $reuseStudio -and (Stop-PortBlocker $Port)) {
+        throw "端口 $Port 被占用，结束占用进程后仍未释放，请使用 -Port 指定其他端口。"
+    }
     Write-Host "[Runfold] 已有工作台运行，复用现有服务。后端代码更新后请重新启动服务。" -ForegroundColor Yellow
 }
 

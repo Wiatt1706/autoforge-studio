@@ -88,7 +88,7 @@
 | 应用与窗口 | file_search、app_launch、window_activate | 文件检索、启动新进程与切换已有窗口分开 |
 | 截图 | screenshot | 输出图像文件，独立于识别与点击 |
 | 浏览器 | web_connect、web_switch_tab、web_scroll、web_select、web_eval_js | 会话、标签、滚动、选项与脚本各有独立参数 |
-| 协助与数据 | human_approval、pool_pop、pool_push | 人工暂停、取出和写入数据分别处理 |
+| 协助与数据 | human_approval、pool_pop、pool_push | 人工暂停、取出和写入数据分别处理 |remote_takeover_done
 | 流程控制 | set_var、loop_control、http_request、log_message | 赋值、退出循环、网络请求与日志具有不同执行语义 |
 | 脚本与模型 | python_script、ai_ask、ai_vision | 执行代码、文本推理与视觉输入的权限和成本不同 |
 

@@ -150,21 +150,24 @@ export function Pools({ pools, onRefresh, onNotify }: Props) {
             const colCount = p.fields?.length || 0
             return <button key={p.id} aria-current={active.id === p.id} className="ops-row pool-row"
               disabled={busy} onClick={() => { choose(p.id); show(true) }}>
+              <span className="pool-row-icon"><Database /></span>
               <span className="row-text">
-                <span className="flex gap-2 items-center">
-                  <Database /><strong className="truncate" title={p.name}>{p.name}</strong>
-                  <small className="ml-auto">{p.available_count} / {p.total_count}</small>
+                <span className="pool-row-title">
+                  <strong className="truncate" title={p.name}>{p.name}</strong>
+                  <span className="pool-row-count" title={`${t('可用', 'Available')} ${p.available_count} / ${t('总计', 'Total')} ${p.total_count}`}>
+                    {p.available_count}<small> / {p.total_count}</small>
+                  </span>
                 </span>
                 <span className="meter"><i style={{ width: (100 * p.available_count) / (p.total_count || 1) + '%' }} /></span>
-                <small className="flex-wrap">
-                  {modes[p.mode]}
-                  {colCount > 0 && <span className="text-slate-400"> · {colCount}{t('列', ' cols')}</span>}
-                  {!!p.review_count && <span className="badge warn ml-auto">{poolStates.review} {p.review_count}</span>}
+                <span className="pool-row-meta">
+                  <span className="pool-chip">{modes[p.mode]}</span>
+                  {colCount > 0 && <span className="pool-chip">{colCount}{t(' 列', ' cols')}</span>}
+                  {!!p.review_count && <span className="badge warn">{poolStates.review} {p.review_count}</span>}
                   {!!p.claimed_count && <span className="badge info">{poolStates.claimed} {p.claimed_count}</span>}
-                  {!p.available_count && !hasLockedPoolRows(p) && <span className="text-amber-700 ml-auto">
+                  {!p.available_count && !hasLockedPoolRows(p) && <span className="badge warn">
                     {p.total_count ? t('已用完', 'Depleted') : t('暂无数据', 'Empty')}
                   </span>}
-                </small>
+                </span>
               </span>
             </button>
           })}
@@ -412,15 +415,20 @@ function PoolDetail({ pool, allPools, revision, busy, act, edit, notify, back }:
 
   return <div className="ops-detail">
     <Back label={t('返回数据池', 'Back to pools')} onClick={back} />
-    <div className="ops-section stack">
+    <div className="ops-section pool-detail-head">
       <div className="bar">
         <div className="grow min-w-0">
-          <div className="flex gap-2 items-center"><h3 className="truncate" title={pool.name}>{pool.name}</h3>
+          <div className="pool-head-meta">
+            <h3 className="truncate" title={pool.name}>{pool.name}</h3>
             <span className="badge" title={descriptions[pool.mode]}>{modes[pool.mode]}</span>
           </div>
           {pool.description && <p className="line-clamp-2 mt-1" title={pool.description}>{pool.description}</p>}
         </div>
         <div className="tools">
+          {(currentPool.fields?.length || 0) > 0 && (
+            <button className="primary" disabled={busy} onClick={() => inspect(EMPTY_NEW_RECORD(currentPool))}><Plus />{t('新增行', 'Add row')}</button>
+          )}
+          <button disabled={busy} onClick={() => toggle(true)}><Upload />{importLabel}</button>
           <button disabled={busy} onClick={() => setFieldModal(null)}><Columns3 />{t('添加列', 'Add field')}</button>
           <button disabled={busy} onClick={edit}><Pencil />{t('编辑', 'Edit')}</button>
           <Popover.Root open={menu} onOpenChange={setMenu}>
@@ -436,55 +444,44 @@ function PoolDetail({ pool, allPools, revision, busy, act, edit, notify, back }:
               </Popover.Content>
             </Popover.Portal>
           </Popover.Root>
-          <button className="primary" disabled={busy} onClick={() => toggle(true)}><Upload />{importLabel}</button>
         </div>
       </div>
+    </div>
 
-      {/* Views Switcher Bar (only subtle pills; expands as user creates views) */}
-      <div className="bar">
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <button type="button" aria-pressed={!viewId} className="!min-h-7 !px-2.5" onClick={() => changePage(1, query, status, '')}>
-            <Table2 />{t('全部数据', 'All rows')}
-          </button>
-          {views.map(v => (
-            <div key={v.id} className="inline-flex items-center">
-              <button type="button" aria-pressed={viewId === v.id} className="!min-h-7 !px-2.5" onClick={() => changePage(1, query, status, v.id)}>
-                {v.view_type === 'kanban' ? <Kanban /> : <ListFilter />}
-                {v.name}
-              </button>
-              {viewId === v.id && (
-                <button type="button" className="ghost icon-btn !w-6 !h-7 !min-h-0" title={t('编辑视图', 'Edit view')} onClick={() => setViewModal(v)}>
-                  <Pencil className="w-3 h-3" />
-                </button>
-              )}
-            </div>
-          ))}
-          <button type="button" className="ghost !min-h-7 !px-2 text-blue-600" onClick={() => setViewModal(null)}>
-            <Plus />{t('视图', 'View')}
-          </button>
-        </div>
-        {(currentPool.fields?.length || 0) > 0 && (
-          <button type="button" disabled={busy} className="!min-h-7 !px-2.5" onClick={() => inspect(EMPTY_NEW_RECORD(currentPool))}>
-            <Plus />{t('新增行', 'Add row')}
-          </button>
-        )}
+    <div className="pool-toolbar">
+      <div className="pool-views">
+        <button type="button" aria-pressed={!viewId} onClick={() => changePage(1, query, status, '')}>
+          <Table2 />{t('全部数据', 'All rows')}
+        </button>
+        {views.map(v => (
+          <span className="pool-view" key={v.id}>
+            <button type="button" aria-pressed={viewId === v.id} onClick={() => changePage(1, query, status, v.id)}>
+              {v.view_type === 'kanban' ? <Kanban /> : <ListFilter />}
+              <span className="truncate">{v.name}</span>
+            </button>
+            {viewId === v.id && (
+              <button type="button" className="ghost icon-btn pool-view-edit" aria-label={t('编辑视图', 'Edit view')}
+                title={t('编辑视图', 'Edit view')} onClick={() => setViewModal(v)}><Pencil /></button>
+            )}
+          </span>
+        ))}
+        <button type="button" className="ghost pool-view-new" onClick={() => setViewModal(null)}>
+          <Plus />{t('视图', 'View')}
+        </button>
       </div>
-
-      <div className="bar">
-        <div className="segments flex-wrap">
-          {[
-            ['', t('全部', 'All'), currentPool.total_count],
-            ['available', poolStates.available, currentPool.available_count],
-            ['review', poolStates.review, currentPool.review_count ?? 0],
-            ['claimed', poolStates.claimed, currentPool.claimed_count ?? 0],
-            ['consumed', poolStates.consumed, currentPool.consumed_count],
-          ].filter(([key, , n]) => n || key === status || (key !== 'claimed' && key !== 'review')).map(([key, label, n]) =>
-            <button key={key} aria-pressed={key === status} onClick={() => changePage(1, query, String(key), viewId)}>
-              {label} <span>{n}</span>
-            </button>)}
-        </div>
-        <SearchBox value={query} change={value => changePage(1, value)} label={t('搜索内容或运行 ID', 'Search records or run ID')} />
+      <div className="segments pool-status">
+        {[
+          ['', t('全部', 'All'), currentPool.total_count],
+          ['available', poolStates.available, currentPool.available_count],
+          ['review', poolStates.review, currentPool.review_count ?? 0],
+          ['claimed', poolStates.claimed, currentPool.claimed_count ?? 0],
+          ['consumed', poolStates.consumed, currentPool.consumed_count],
+        ].filter(([key, , n]) => n || key === status || (key !== 'claimed' && key !== 'review')).map(([key, label, n]) =>
+          <button key={key} aria-pressed={key === status} onClick={() => changePage(1, query, String(key), viewId)}>
+            {label} <span>{n}</span>
+          </button>)}
       </div>
+      <SearchBox value={query} change={value => changePage(1, value)} label={t('搜索内容或运行 ID', 'Search records or run ID')} />
     </div>
     {!!checked.length && <div className="bar ops-selection">
       <strong>{t('已选择 ', 'Selected ')}{checked.length}</strong>

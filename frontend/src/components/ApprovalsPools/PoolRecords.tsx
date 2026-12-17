@@ -1,7 +1,8 @@
-import { useState } from 'react'
-import { Copy, Database, Eye, KeyRound, Link2, Pencil, Plus, Sigma, Trash2 } from 'lucide-react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import * as Popover from '@radix-ui/react-popover'
+import { Check, Columns3, Copy, Database, Eye, KeyRound, Link2, Pencil, Plus, RotateCcw, Sigma, Trash2 } from 'lucide-react'
 import { t } from '../../locale'
-import type { DataField, DataPool, DataPoolItem, DataView, PoolReviewDecision, SelectOption } from '../../types'
+import type { DataField, DataFieldType, DataPool, DataPoolItem, DataView, PoolReviewDecision, SelectOption } from '../../types'
 import { isPoolRowLocked, poolStates, reviewActions } from '../../utils/poolRows'
 import { OpsDialog } from '../Operations'
 import { FIELD_TYPE_META, LinkCellPicker, SecretPicker, optionToneClass } from './TableModals'
@@ -15,6 +16,51 @@ function sharedFields(items: DataPoolItem[]) {
   if (!keys.length || keys.length > 6 || keys.some(key => !key.trim())) return []
   return items.every(item => keysOf(item.value).length === keys.length
     && keys.every(key => Object.prototype.hasOwnProperty.call(item.value, key))) ? keys : []
+}
+
+type ColumnLayout = { widths: Record<string, number>; hidden: string[] }
+
+type ColumnDef = { id: string; key: string; name: string; field?: DataField }
+
+const COLUMN_LAYOUT_PREFIX = 'runfold.pool.columns.'
+
+const DEFAULT_COLUMN_WIDTH: Record<DataFieldType, number> = {
+  text: 200,
+  number: 108,
+  boolean: 96,
+  select: 128,
+  multi_select: 156,
+  secret_ref: 148,
+  link: 170,
+  lookup: 150,
+  rollup: 108,
+  json: 210,
+}
+
+function readColumnLayout(poolId: string): ColumnLayout {
+  try {
+    const raw = localStorage.getItem(COLUMN_LAYOUT_PREFIX + poolId)
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<ColumnLayout>
+      return { widths: parsed.widths || {}, hidden: parsed.hidden || [] }
+    }
+  } catch { /* storage may be unavailable */ }
+  return { widths: {}, hidden: [] }
+}
+
+function useElementWidth<T extends HTMLElement>() {
+  const ref = useRef<T | null>(null)
+  const [width, setWidth] = useState(0)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const update = () => setWidth(el.clientWidth)
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+  return [ref, width] as const
 }
 
 type TableProps = {
@@ -117,73 +163,157 @@ export function PoolRecords({
   pool, view, rows, busy, selected, select, inspect, copy, remove,
   onAddField, onEditField, onPatchRow, onQuickAddRow,
 }: TableProps) {
+  const [wrapRef, width] = useElementWidth<HTMLDivElement>()
+  const [layout, setLayout] = useState<ColumnLayout>(() => readColumnLayout(pool.id))
+  const [colsOpen, setColsOpen] = useState(false)
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(COLUMN_LAYOUT_PREFIX + pool.id, JSON.stringify(layout))
+    } catch { /* storage may be unavailable */ }
+  }, [pool.id, layout])
+
   const schemaFields = (pool.fields || []).filter(f => !(view?.hidden_fields || []).includes(f.id))
-  const fallbackKeys = schemaFields.length ? [] : sharedFields(rows)
-  const colDefs: Array<{ key: string; name: string; field?: DataField }> = schemaFields.length
-    ? schemaFields.map(f => ({ key: f.field_key, name: f.name, field: f }))
-    : fallbackKeys.map(k => ({ key: k, name: k }))
+  const hasSchema = schemaFields.length > 0
+  const visibleFields = schemaFields.filter(f => !layout.hidden.includes(f.id))
+  const fallbackKeys = hasSchema ? [] : sharedFields(rows)
+  const colDefs: ColumnDef[] = hasSchema
+    ? visibleFields.map(f => ({ id: f.id, key: f.field_key, name: f.name, field: f }))
+    : fallbackKeys.map(k => ({ id: k, key: k, name: k }))
+
+  const widthKey = (col: ColumnDef) => col.field ? col.field.id : 'key:' + col.key
+  const widthOf = (col: ColumnDef) => layout.widths[widthKey(col)]
+    ?? (col.field ? DEFAULT_COLUMN_WIDTH[col.field.field_type] : 180)
+
+  const compact = width > 0 && width < 560
+  const tight = width > 0 && width < 440
+  const renderedCols = compact ? colDefs.slice(0, 2) : colDefs
+  const columns = {
+    gridTemplateColumns: compact
+      ? 'minmax(0,1fr)'
+      : colDefs.map(col => `minmax(0,${widthOf(col)}px)`).join(' ') + ' minmax(0,1fr)',
+  }
 
   const used = rows.some(i => i.status === 'consumed' || isPoolRowLocked(i))
+  const showUsed = used && !compact
+  const showSeq = !tight
+  const showActions = !tight
   const all = rows.length > 0 && rows.every(i => selected.includes(i.id))
   const label = t('复制', 'Copy')
-  const columns = { gridTemplateColumns: `repeat(${Math.max(1, colDefs.length)}, minmax(0,1fr))` }
+
+  function toggleField(fieldId: string) {
+    setLayout(current => {
+      const hidden = current.hidden.includes(fieldId)
+        ? current.hidden.filter(key => key !== fieldId)
+        : [...current.hidden, fieldId]
+      if (!schemaFields.some(f => !hidden.includes(f.id))) return current
+      return { ...current, hidden }
+    })
+  }
+
+  function beginResize(event: React.PointerEvent, key: string, start: number) {
+    event.preventDefault()
+    event.stopPropagation()
+    const origin = event.clientX
+    document.body.classList.add('pool-col-resizing')
+    const move = (e: PointerEvent) => {
+      const next = Math.max(80, Math.min(680, start + e.clientX - origin))
+      setLayout(current => ({ ...current, widths: { ...current.widths, [key]: next } }))
+    }
+    const stop = () => {
+      document.body.classList.remove('pool-col-resizing')
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', stop)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', stop)
+  }
 
   return (
-    <div className="min-w-0">
+    <div className="pool-table-wrap" ref={wrapRef}>
       <table className="pool-table">
+        <colgroup>
+          <col style={{ width: 38 }} />
+          {showSeq && <col style={{ width: 52 }} />}
+          <col />
+          <col style={{ width: compact ? 76 : 96 }} />
+          {showUsed && <col style={{ width: 150 }} />}
+          {showActions && <col style={{ width: 82 }} />}
+          {hasSchema && <col style={{ width: 42 }} />}
+        </colgroup>
         <thead><tr>
-          <th><input type="checkbox" ref={el => { if (el) el.indeterminate = !!selected.length && !all }}
+          <th className="pool-check"><input type="checkbox" ref={el => { if (el) el.indeterminate = !!selected.length && !all }}
             aria-label={t('选择本页', 'Select page')} checked={all} onChange={() => select(all ? [] : rows.map(i => i.id))} /></th>
-          <th>#</th>
-          <th>
-            {!!colDefs.length ? (
-              <div className="flex items-center gap-2">
-                <div className="record-fields" style={columns}>
-                  {colDefs.map(col => {
-                    const Icon = col.field ? FIELD_TYPE_META[col.field.field_type]?.icon : null
-                    return col.field ? (
-                      <button
-                        key={col.key}
-                        type="button"
-                        onClick={() => onEditField(col.field!)}
-                        className="ghost !p-0 !min-h-0 !justify-start gap-1 text-left font-medium text-slate-600 hover:text-blue-700 truncate"
-                        title={`${col.name} (${FIELD_TYPE_META[col.field.field_type]?.label || col.field.field_type})`}
-                      >
-                        {Icon && <Icon className="w-3 h-3 shrink-0 opacity-70" />}
-                        <span className="truncate">{col.name}</span>
-                      </button>
-                    ) : (
-                      <span className="truncate" key={col.key} title={col.name}>{col.name}</span>
-                    )
-                  })}
-                </div>
-                <button
-                  type="button"
-                  onClick={onAddField}
-                  className="ghost icon-btn !w-6 !h-6 !min-h-0 shrink-0"
-                  title={t('添加字段', 'Add field')}
-                  aria-label={t('添加字段', 'Add field')}
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ) : (
+          {showSeq && <th className="pool-seq">#</th>}
+          <th className="pool-data-head">
+            {!colDefs.length ? (
               <div className="flex items-center justify-between gap-2">
                 <span className="raw-cell">{t('数据内容', 'Content')}</span>
-                <button
-                  type="button"
-                  onClick={onAddField}
+                <button type="button" onClick={onAddField}
                   className="ghost !px-1.5 !py-0.5 !min-h-0 text-[11px] text-blue-600"
-                  title={t('添加多维字段', 'Add field')}
-                >
+                  title={t('添加多维字段', 'Add field')}>
                   <Plus className="w-3 h-3" />{t('添加列', 'Add field')}
                 </button>
               </div>
+            ) : compact ? (
+              <span className="pool-head-compact" title={colDefs[0]?.name}>{colDefs[0]?.name}</span>
+            ) : (
+              <div className="record-fields pool-head-grid" style={columns}>
+                {colDefs.map(col => {
+                  const Icon = col.field ? FIELD_TYPE_META[col.field.field_type]?.icon : null
+                  return (
+                    <div className="pool-col" key={col.id}>
+                      {col.field ? (
+                        <button type="button" className="pool-col-head"
+                          title={`${col.name} (${FIELD_TYPE_META[col.field.field_type]?.label || col.field.field_type})`}
+                          onClick={() => onEditField(col.field!)}>
+                          {Icon && <Icon />}
+                          <span>{col.name}</span>
+                        </button>
+                      ) : (
+                        <span className="pool-col-head" title={col.name}><span>{col.name}</span></span>
+                      )}
+                      {col.field && <span className="pool-col-resize" role="separator" aria-orientation="vertical"
+                        aria-label={t('调整列宽', 'Resize column')}
+                        onPointerDown={event => beginResize(event, widthKey(col), widthOf(col))} />}
+                    </div>
+                  )
+                })}
+              </div>
             )}
           </th>
-          <th>{t('状态', 'Status')}</th>
-          {used && <th className="used-cell">{t('取用时间 / 运行 ID', 'Used / Run ID')}</th>}
-          <th>{t('操作', 'Actions')}</th>
+          <th className="pool-status-cell">{t('状态', 'Status')}</th>
+          {showUsed && <th className="pool-used-cell">{t('取用时间 / 运行 ID', 'Used / Run ID')}</th>}
+          {showActions && <th className="pool-actions">{t('操作', 'Actions')}</th>}
+          {hasSchema && <th className="pool-tail">
+            <Popover.Root open={colsOpen} onOpenChange={setColsOpen}>
+              <Popover.Trigger className="ghost icon-btn !w-7 !h-7 !min-h-0" title={t('列设置', 'Columns')} aria-label={t('列设置', 'Columns')}>
+                <Columns3 />
+              </Popover.Trigger>
+              <Popover.Portal>
+                <Popover.Content className="ops-ui pool-menu pool-col-menu" sideOffset={6} align="end">
+                  <small className="px-2 py-1">{t('显示列', 'Visible columns')}</small>
+                  {schemaFields.map(f => {
+                    const visible = !layout.hidden.includes(f.id)
+                    return (
+                      <button key={f.id} type="button" className="ghost" aria-pressed={visible} onClick={() => toggleField(f.id)}>
+                        <span className="pool-col-check">{visible && <Check />}</span>
+                        <span>{f.name}</span>
+                        <small>{FIELD_TYPE_META[f.field_type]?.label}</small>
+                      </button>
+                    )
+                  })}
+                  <span className="pool-menu-sep" />
+                  <button type="button" className="ghost" onClick={() => { setColsOpen(false); onAddField() }}>
+                    <Plus />{t('添加字段', 'Add field')}
+                  </button>
+                  <button type="button" className="ghost" onClick={() => setLayout(current => ({ ...current, widths: {} }))}>
+                    <RotateCcw />{t('重置列宽', 'Reset widths')}
+                  </button>
+                </Popover.Content>
+              </Popover.Portal>
+            </Popover.Root>
+          </th>}
         </tr></thead>
         <tbody>{rows.map(item => {
           const isObj = item.value && typeof item.value === 'object' && !Array.isArray(item.value)
@@ -191,21 +321,21 @@ export function PoolRecords({
           const runId = item.claim_run_id || item.consumed_by_run_id
           return (
             <tr key={item.id} data-checked={selected.includes(item.id)}>
-              <td><input type="checkbox" aria-label={t('选择记录 ', 'Select record ') + item.seq} checked={selected.includes(item.id)}
+              <td className="pool-check"><input type="checkbox" aria-label={t('选择记录 ', 'Select record ') + item.seq} checked={selected.includes(item.id)}
                 onChange={e => select(e.target.checked ? [...selected, item.id] : selected.filter(k => k !== item.id))} /></td>
-              <td>{item.seq}</td>
-              <td><button className="cell-value" title={item.status === 'available' ? t('查看或编辑记录', 'View or edit record') : t('查看记录', 'View record')}
+              {showSeq && <td className="pool-seq">{item.seq}</td>}
+              <td className="pool-data-cell"><button className="cell-value" title={item.status === 'available' ? t('查看或编辑记录', 'View or edit record') : t('查看记录', 'View record')}
                 onClick={() => inspect(item)}>
-                {!!colDefs.length && isObj && <span className="record-fields" style={columns}>
-                  {colDefs.map(col => (
-                    <span className="truncate" key={col.key} data-field={col.name}>
+                {!!colDefs.length && isObj && <span className="record-fields" style={columns} data-compact={compact}>
+                  {renderedCols.map(col => (
+                    <span key={col.id} data-field={col.name}>
                       {renderCellContent(item, col.field, col.key)}
                     </span>
                   ))}
                 </span>}
                 <pre className="raw-cell">{item.raw_text}</pre>
               </button></td>
-              <td>
+              <td className="pool-status-cell">
                 <button
                   type="button"
                   disabled={busy}
@@ -218,10 +348,10 @@ export function PoolRecords({
                   </span>
                 </button>
               </td>
-              {used && <td className="used-cell"><small>{item.consumed_at || '—'}</small>
-                <small className="truncate block" title={runId || ''}>{runId}</small>
+              {showUsed && <td className="pool-used-cell"><small>{item.consumed_at || '—'}</small>
+                <small title={runId || ''}>{runId}</small>
               </td>}
-              <td>
+              {showActions && <td className="pool-actions">
                 <button className="ghost icon-btn" title={label} aria-label={label + ' ' + item.seq} onClick={() => copy([item])}><Copy /></button>
                 {item.status === 'review' ? (
                   <button disabled={busy} className="ghost icon-btn" aria-label={t('核对记录 ', 'Review record ') + item.seq}
@@ -230,7 +360,8 @@ export function PoolRecords({
                   <button disabled={busy || locked} className="ghost icon-btn danger" aria-label={t('删除记录 ', 'Delete record ') + item.seq}
                     title={t('删除记录', 'Delete record')} onClick={() => remove([item])}><Trash2 /></button>
                 )}
-              </td>
+              </td>}
+              {hasSchema && <td />}
             </tr>
           )
         })}</tbody>
