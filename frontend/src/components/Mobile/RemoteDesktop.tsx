@@ -753,6 +753,10 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
             routeLost()
           }
         }
+        pc.oniceconnectionstatechange=()=>{
+          if(!active())return
+          if(pc.iceConnectionState==='failed')routeLost()
+        }
         control.onclose=motion.onclose=routeLost
         control.onmessage=event=>{
           if(!active()||pc.connectionState==='disconnected')return
@@ -783,7 +787,8 @@ export function RemoteDesktop({host,run,approval,logs,exit,paused,onResolved,ini
         })
       },relayOnly,resuming?resumeId.current:'',preferStream.current,approval)
       if(link.current?.kind==='rtc'&&link.current.fallback&&!signal.aborted){
-        const timer=setTimeout(fallback,7500)
+        const rtcWaitMs=(!link.current.local && !device?.turn)?2200:3500
+        const timer=setTimeout(fallback,rtcWaitMs)
         signal.addEventListener('abort',()=>clearTimeout(timer),{once:true})
       }
     } catch(e:any) {

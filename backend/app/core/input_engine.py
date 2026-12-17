@@ -2,7 +2,9 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 import math
+import os
 import random
+import threading
 import time
 from typing import Callable, Optional
 
@@ -1222,6 +1224,9 @@ class HumanInterventionGuard:
         self._move_threshold_px = move_threshold_px
         self._m_listener: Optional[object] = None
         self._k_listener: Optional[object] = None
+        self._native_guard: Optional[object] = None
+        self._native_poll_stop = threading.Event()
+        self._native_poll_thread: Optional[threading.Thread] = None
         self._active = False
         self._grace_until = 0.0
         self._move_anchor: Optional[tuple[int, int, float]] = None
@@ -1229,6 +1234,11 @@ class HumanInterventionGuard:
     def arm_grace(self, seconds: float = 0.70) -> None:
         self._grace_until = time.monotonic() + seconds
         self._move_anchor = None
+        if self._native_guard is not None:
+            try:
+                self._native_guard.arm_grace(float(seconds))
+            except Exception:
+                pass
 
     @staticmethod
     def _is_point_on_overlay(x: int, y: int) -> bool:
@@ -1247,11 +1257,65 @@ class HumanInterventionGuard:
         except Exception:
             return False
 
+    def _start_native_guard(self) -> bool:
+        if os.environ.get("RUNFOLD_DISABLE_NATIVE") == "1":
+            return False
+        if "mock" in type(user32).__module__.lower():
+            return False
+        try:
+            import runfold_native
+
+            guard_cls = getattr(runfold_native, "NativeInterventionGuard", None)
+            if guard_cls is None:
+                return False
+            guard = guard_cls(int(self._move_threshold_px))
+            guard.start()
+            guard.arm_grace(0.85)
+            self._native_guard = guard
+            self._native_poll_stop.clear()
+
+            def _pump_native_events() -> None:
+                last_pids: tuple[int, ...] = ()
+                while self._active and not self._native_poll_stop.wait(0.025):
+                    g = self._native_guard
+                    if g is None:
+                        break
+                    try:
+                        g.set_paused(bool(self._is_paused_fn()))
+                        from app.core.overlay_tools import get_active_overlay_pids
+
+                        cur_pids = tuple(sorted(get_active_overlay_pids()))
+                        if cur_pids != last_pids:
+                            g.set_overlay_pids(list(cur_pids))
+                            last_pids = cur_pids
+                        while True:
+                            ev = g.poll_event()
+                            if not ev:
+                                break
+                            kind, detail = ev
+                            self._on_intervene(kind, detail)
+                    except Exception:
+                        break
+
+            t = threading.Thread(
+                target=_pump_native_events,
+                name="RunfoldNativeInterventionPump",
+                daemon=True,
+            )
+            t.start()
+            self._native_poll_thread = t
+            return True
+        except Exception:
+            self._native_guard = None
+            return False
+
     def start(self) -> None:
         if self._active:
             return
         self._active = True
         self.arm_grace(0.85)
+        if self._start_native_guard():
+            return
         try:
             from pynput import keyboard as _kb, mouse as _ms
 
@@ -1319,6 +1383,18 @@ class HumanInterventionGuard:
 
     def stop(self) -> None:
         self._active = False
+        self._native_poll_stop.set()
+        poll_t = self._native_poll_thread
+        self._native_poll_thread = None
+        if poll_t is not None and poll_t.is_alive():
+            poll_t.join(timeout=0.3)
+        native_g = self._native_guard
+        self._native_guard = None
+        if native_g is not None:
+            try:
+                native_g.stop()
+            except Exception:
+                pass
         for attr in ("_m_listener", "_k_listener"):
             lst = getattr(self, attr, None)
             if lst is not None:

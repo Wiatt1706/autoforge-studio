@@ -9,6 +9,7 @@ from app.core.ai_abstractor import abstract_workflow_with_ai
 from app.core.ai_architect import run_architect
 from app.core.ai_bridge import AIBridge, MissingModelConfig
 from app.core.editor_commands import EditorContext, plan_edits, try_local_edits
+from app.core.intent_router import execute_control_command, match_control_command
 from app.core.workflow_planner import plan_workflow, try_local_home
 from app.core.code_sync import python_to_steps, steps_to_python
 from app.core.diagnostics import diagnose_workflow
@@ -200,6 +201,16 @@ def _architect_workspace(req: ArchitectRequest, stream):
         raise HTTPException(422, "请描述需要执行或搭建的内容")
     try:
         empty_artifacts = {"created_tables": [], "updated_tables": [], "created_workflows": [], "created_schedules": [], "planned_schedules": []}
+        ctrl_cmd = match_control_command(prompt)
+        if ctrl_cmd is not None:
+            ctrl_res = execute_control_command(ctrl_cmd)
+            return {
+                "reply": ctrl_res["reply"],
+                "source": "local",
+                "workflow": None,
+                "artifacts": empty_artifacts,
+                "tool_trace": [],
+            }
         if _is_saved_preview(prompt):
             workflow_id = req.existing_workflow_id.strip()
             saved = db.get_workflow(workflow_id) if workflow_id else None

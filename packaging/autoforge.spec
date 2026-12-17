@@ -123,14 +123,15 @@ try:
 except Exception:
     pass
 
-# Collect uiautomation DLLs/data if any
-try:
-    d, b, h = collect_all("uiautomation")
-    datas += d
-    binaries += b
-    hiddenimports += h
-except Exception:
-    pass
+# Collect uiautomation DLLs/data and optional Rust native extension if installed
+for pkg_name in ("uiautomation", "runfold_native"):
+    try:
+        d, b, h = collect_all(pkg_name)
+        datas += d
+        binaries += b
+        hiddenimports += h
+    except Exception:
+        pass
 
 a = Analysis(
     [str(BACKEND / "desktop_entry.py")],

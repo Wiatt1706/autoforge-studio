@@ -584,6 +584,24 @@ class UIAEngine:
             f"未找到就绪的 UIA 控件 (window='{window_title}', name='{control_name}', id='{automation_id}', type='{control_type}')"
         )
 
+    @staticmethod
+    def _try_silent_click(ctrl: Any) -> bool:
+        """Invoke, toggle, or select a UIA control without activating foreground focus or moving the cursor."""
+        for getter, action in (
+            ("GetInvokePattern", lambda pat: pat.Invoke()),
+            ("GetTogglePattern", lambda pat: pat.Toggle()),
+            ("GetSelectionItemPattern", lambda pat: pat.Select()),
+        ):
+            try:
+                fn = getattr(ctrl, getter, None)
+                pat = fn() if fn else None
+                if pat:
+                    action(pat)
+                    return True
+            except Exception:
+                pass
+        return False
+
     def click_control(
         self,
         window_title: str = "",
@@ -595,13 +613,14 @@ class UIAEngine:
         index: int = 0,
         timeout_sec: float = 5.0,
         use_invoke: bool = False,
+        silent: bool = False,
         button: str = "left",
         clicks: int = 1,
         input_engine: Optional[InputEngine] = None,
     ) -> dict[str, Any]:
         import uiautomation as auto
 
-        if window_title or process_name:
+        if not silent and (window_title or process_name):
             activate_window(title_pattern=window_title, process_pattern=process_name, timeout_sec=timeout_sec)
 
         with auto.UIAutomationInitializerInThread():
@@ -610,14 +629,12 @@ class UIAEngine:
                 actionable=True,
             )
             info = self._serialize_control(ctrl)
-            if use_invoke and button == "left" and clicks == 1:
-                try:
-                    inv = ctrl.GetInvokePattern()
-                    if inv:
-                        inv.Invoke()
-                        return info
-                except Exception:
-                    pass
+            if (silent or use_invoke) and button == "left" and clicks == 1:
+                if self._try_silent_click(ctrl):
+                    info["silent"] = True
+                    return info
+            if silent:
+                raise RuntimeError("目标控件不支持后台静默点击（缺少 Invoke/Toggle/SelectionItem Pattern）")
             eng = input_engine or InputEngine()
             eng.click(info["cx"], info["cy"], button=button, clicks=clicks)
             return info
@@ -636,11 +653,12 @@ class UIAEngine:
         method: str = "auto",  # auto | value_pattern | unicode | clipboard
         clear_before: bool = True,
         press_enter: bool = False,
+        silent: bool = False,
         input_engine: Optional[InputEngine] = None,
     ) -> dict[str, Any]:
         import uiautomation as auto
 
-        if window_title or process_name:
+        if not silent and (window_title or process_name):
             activate_window(title_pattern=window_title, process_pattern=process_name, timeout_sec=timeout_sec)
 
         with auto.UIAutomationInitializerInThread():
@@ -651,19 +669,29 @@ class UIAEngine:
             info = self._serialize_control(ctrl)
             eng = input_engine or InputEngine()
 
-            if method in ("auto", "value_pattern"):
+            if method in ("auto", "value_pattern") or silent:
                 try:
                     vp = ctrl.GetValuePattern()
                     if vp and not getattr(vp, "IsReadOnly", False):
-                        ctrl.SetFocus()
+                        if not silent:
+                            ctrl.SetFocus()
                         vp.SetValue(text)
                         if press_enter:
+                            if silent:
+                                raise RuntimeError("后台静默写入不支持同时发送回车按键")
                             time.sleep(0.05)
                             eng.key_press("enter")
+                        if silent:
+                            info["silent"] = True
                         return info
-                except Exception:
+                except Exception as exc:
+                    if silent:
+                        raise RuntimeError(f"目标控件不支持后台静默写入：{exc}") from exc
                     if method == "value_pattern":
                         raise
+
+            if silent:
+                raise RuntimeError("目标控件不支持后台静默写入（缺少可写 ValuePattern）")
 
             # Fallback to realistic focus + IME-proof input
             try:

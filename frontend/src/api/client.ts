@@ -22,6 +22,34 @@ export interface ArchitectResult {
     steps: WorkflowStep[]
     script_code: string
   } | null
+  route?: {
+    lane: 'immediate_action' | 'build_asset' | 'evolve_asset' | 'converse_query'
+    perception_mode: 'none' | 'structure_first' | 'vision'
+    risk_tier: 'read_only' | 'ui_safe' | 'state_mutating'
+    suggest_persist: boolean
+    source: string
+    reason: string
+  }
+  execution?: {
+    success: boolean
+    summary: string
+    steps_used: number
+    tokens_used: number
+    cache_hit: boolean
+    needs_review: boolean
+    structure_only_steps: number
+    vision_frames_used: number
+    timings: Record<string, number>
+    action_trace: Array<{ step: number; tool: string; args: Record<string, unknown>; ok: boolean }>
+    data: Record<string, unknown>
+  } | null
+  persist_suggestion?: {
+    name: string
+    description: string
+    apply_mode?: 'create_new'
+    steps: WorkflowStep[]
+    script_code: string
+  } | null
   artifacts: {
     created_tables: Array<{ id: string; name: string; mode: string; row_count: number; fields: string[] }>
     updated_tables: Array<{ id: string; name: string; added: number }>
@@ -691,6 +719,10 @@ export const api = {
   upsertVariable: (item: VariableItem) =>
     req<VariableItem>('/api/vault/variables', { method: 'POST', body: JSON.stringify(item) }),
   deleteVariable: (key: string) => req<{ ok: boolean }>(`/api/vault/variables/${encodeURIComponent(key)}`, { method: 'DELETE' }),
+  listMemories: () => req<import('../types').AssistantMemory[]>('/api/vault/memories'),
+  upsertMemory: (item: { key: string; content: string; kind?: string }) =>
+    req<import('../types').AssistantMemory>('/api/vault/memories', { method: 'POST', body: JSON.stringify(item) }),
+  deleteMemory: (id: string) => req<{ ok: boolean }>(`/api/vault/memories/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   listTemplates: () => req<TemplateAsset[]>('/api/vault/templates'),
   uploadTemplate: async (file: File, name: string) => {
     const fd = new FormData()
@@ -745,20 +777,30 @@ export const api = {
   allowLanFirewall: () => req<{ ok: boolean; detail: string }>('/api/tools/firewall/allow-lan', { method: 'POST' }),
 }
 
-export function createEventSocket(onEvent: (evt: { type: string; data: any; heartbeat?: boolean }) => void, mobile=false, target?: Connection): WebSocket {
+export function buildWsUrl(path: string, extraParams?: Record<string, string>, target?: Connection): string {
   const pin = target ? target.pin : getStoredPin()
   const query = new URLSearchParams()
-  if(pin) query.set('pin',pin)
-  if(mobile) query.set('client','mobile')
-  const qs = query.toString() ? '?'+query : ''
-  const base = target ? target.baseUrl : resolveApiBase()
-  let wsUrl = ''
-  if (base.startsWith('http://') || base.startsWith('https://')) {
-    wsUrl = base.replace(/^http/, 'ws') + `/ws/events${qs}`
-  } else {
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    wsUrl = `${proto}//${window.location.host}${base}/ws/events${qs}`
+  if (pin) query.set('pin', pin)
+  if (extraParams) {
+    for (const [k, v] of Object.entries(extraParams)) {
+      if (v) query.set(k, v)
+    }
   }
+  const qs = query.toString() ? '?' + query : ''
+  const base = target ? target.baseUrl : resolveApiBase()
+  if (base.startsWith('http://') || base.startsWith('https://')) {
+    return base.replace(/^http/, 'ws') + `${path}${qs}`
+  }
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  return `${proto}//${window.location.host}${base}${path}${qs}`
+}
+
+export function voiceSocketUrl(target?: Connection, mode?: string): string {
+  return buildWsUrl('/ws/voice', mode ? { mode } : undefined, target)
+}
+
+export function createEventSocket(onEvent: (evt: { type: string; data: any; heartbeat?: boolean }) => void, mobile=false, target?: Connection): WebSocket {
+  const wsUrl = buildWsUrl('/ws/events', mobile ? { client: 'mobile' } : undefined, target)
   const ws = new WebSocket(wsUrl)
   ws.onmessage = (ev) => {
     try {

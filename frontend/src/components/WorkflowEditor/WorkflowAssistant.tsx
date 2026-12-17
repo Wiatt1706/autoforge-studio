@@ -9,7 +9,9 @@ import { api, type ArchitectResult, type WorkflowPlan } from '../../api/client'
 import { editorContext, prepareEdit, resolveStepNames, type EditorChange } from './editorCommands'
 import type { WorkflowStep } from '../../types'
 import { Button } from '../ui/button'
+import { LiveVoiceBanner, LiveVoiceButton } from '../ui/LiveVoiceControls'
 import { VoiceMicButton } from '../ui/VoiceMicButton'
+import { useLiveVoice } from '../../hooks/useLiveVoice'
 import { PopoverAnchor } from '@radix-ui/react-popover'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
 
@@ -95,6 +97,34 @@ export function WorkflowAssistant({
   const [architectRes, setArchitectRes] = useState<ArchitectResult>()
   const [busy, setBusy] = useState<'planning' | 'saving'>()
   const controller = useRef<AbortController>()
+  const liveVoice = useLiveVoice({
+    context: {
+      existing_workflow_id: workflowId || '',
+      existing_workflow_name: workflowName || '',
+      existing_script_code: scriptCode || '',
+      selected_step_hint: target || '',
+      allow_mutations: true,
+    },
+    onControl: evt => {
+      setError('')
+      setRequest(`[${tr('语音控制', 'Voice control')}]`)
+      setSource('local')
+      setReply(evt.reply || tr('已执行打断控制。', 'Voice control applied.'))
+    },
+    onResult: (res, userText) => {
+      setError('')
+      setPending(undefined)
+      if (reply) setPrior(items => [...items.slice(-3), { prompt: request, answer: reply }])
+      setRequest(userText || `[${tr('持续语音', 'Live voice')}]`)
+      setSource(res.source === 'local' ? 'local' : 'ai')
+      setReply(res.reply)
+      setArchitectRes(res)
+      if (res.artifacts?.created_workflows?.length && onRefreshWorkflows) {
+        void onRefreshWorkflows()
+      }
+    },
+    onError: msg => setError(msg),
+  })
   useEffect(() => () => controller.current?.abort(), [])
 
   useEffect(() => {
@@ -107,7 +137,10 @@ export function WorkflowAssistant({
 
   function changeOpen(value: boolean) {
     if (busy === 'saving') return
-    if (!value && busy === 'planning') cancelPlanning()
+    if (!value) {
+      if (busy === 'planning') cancelPlanning()
+      liveVoice.stop()
+    }
     setOpen(value)
   }
 
@@ -296,6 +329,12 @@ export function WorkflowAssistant({
 
           {architectRes && (
             <div className="space-y-1.5">
+              {architectRes.execution && (
+                <div className="rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] text-slate-700">
+                  {architectRes.execution.success ? '即时执行完成' : '即时执行未完成'} · {architectRes.execution.steps_used} 步
+                  （结构 {architectRes.execution.structure_only_steps} / 截图 {architectRes.execution.vision_frames_used}）
+                </div>
+              )}
               {architectRes.artifacts.created_tables.length > 0 && (
                 <div className="flex flex-wrap gap-1">
                   {architectRes.artifacts.created_tables.map(tb => (
@@ -380,6 +419,7 @@ export function WorkflowAssistant({
 
         {!pending && (
           <form className="space-y-2" onSubmit={e => { e.preventDefault(); if (!busy && input.trim()) void generate() }}>
+            <LiveVoiceBanner live={liveVoice} compact />
             <textarea
               ref={inputRef}
               aria-label={tr('向 AI 助手描述需求', 'Describe your task')}
@@ -401,6 +441,7 @@ export function WorkflowAssistant({
             <div className="flex items-center justify-between gap-2">
               <span className="text-slate-500">{mobile ? tr('保存前可预览', 'Preview before saving') : tr('应用前可预览 · Ctrl+Z 撤销', 'Preview changes · Ctrl+Z to undo')}</span>
               <div className="flex items-center gap-1.5">
+                <LiveVoiceButton live={liveVoice} compact disabled={!!busy} />
                 <VoiceMicButton
                   compact
                   disabled={!!busy}

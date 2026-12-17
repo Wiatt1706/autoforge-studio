@@ -12,6 +12,11 @@ globalThis.window = {}
 globalThis.location = new URL('http://localhost/')
 const server = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false } })
 const { resolveClientRoute, clientRoute } = await server.ssrLoadModule('/src/runtime.ts')
+const {
+  stripMarkdownForSpeech,
+  decodePcm16Base64ToFloat32,
+  parseSampleRateFromMime,
+} = await server.ssrLoadModule('/src/utils/speech.ts')
 const connection = await server.ssrLoadModule('/src/api/connection.ts')
 const remote = await server.ssrLoadModule('/src/api/remote.ts')
 await server.close()
@@ -26,6 +31,32 @@ test('exact routes, native shell and legacy query select the correct client', ()
   assert.equal(resolveClientRoute('/d/pc_42/mobile', '', false).relay, '/d/pc_42')
   assert.equal(resolveClientRoute('/', '?client=mobile', false).mobile, true)
   assert.equal(resolveClientRoute('/', '', true).mobile, true)
+  assert.equal(resolveClientRoute('/', '?spotlight=1', false).spotlight, true)
+  assert.equal(resolveClientRoute('/mobile', '?spotlight=1', false).spotlight, false)
+  assert.equal(resolveClientRoute('/', '?hud=1', false).hud, true)
+  assert.equal(resolveClientRoute('/', '?spotlight=1&hud=1', false).hud, false)
+  assert.equal(resolveClientRoute('/mobile', '?hud=1', false).hud, false)
+})
+
+test('stripMarkdownForSpeech cleans markdown syntax for live voice TTS', () => {
+  const input = '## 完成\n已执行 **点击** 与 `run_flow`，详情见[日志](https://example.com)\n```py\nprint(1)\n```'
+  const out = stripMarkdownForSpeech(input)
+  assert.equal(out, '完成 已执行 点击 与 run_flow，详情见日志')
+  assert.ok(stripMarkdownForSpeech('a'.repeat(500), 20).endsWith('…'))
+})
+
+test('decodePcm16Base64ToFloat32 and parseSampleRateFromMime decode audio_delta payloads safely', () => {
+  assert.equal(parseSampleRateFromMime('audio/pcm;rate=24000'), 24000)
+  assert.equal(parseSampleRateFromMime('audio/pcm', 16000), 16000)
+  // Int16 little-endian: [0, 32767, -32768] -> bytes [0,0, 0xff,0x7f, 0x00,0x80]
+  const raw = new Uint8Array([0x00, 0x00, 0xff, 0x7f, 0x00, 0x80])
+  const b64 = Buffer.from(raw).toString('base64')
+  const pcm = decodePcm16Base64ToFloat32(b64)
+  assert.equal(pcm.length, 3)
+  assert.equal(pcm[0], 0)
+  assert.ok(Math.abs(pcm[1] - 1) < 1e-4)
+  assert.ok(Math.abs(pcm[2] + 1) < 1e-4)
+  assert.equal(decodePcm16Base64ToFloat32('not-valid-b64!!!').length, 0)
 })
 
 test('mobile host and PIN never change the desktop API or media target', () => {

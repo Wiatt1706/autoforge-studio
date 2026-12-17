@@ -270,6 +270,16 @@ class StorageBackend:
                     value_text TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS assistant_memories (
+                    id TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL DEFAULT 'preference',
+                    key TEXT UNIQUE NOT NULL,
+                    content TEXT NOT NULL,
+                    hits INTEGER DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS approvals (
                     id TEXT PRIMARY KEY,
                     run_id TEXT NOT NULL,

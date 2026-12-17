@@ -17,6 +17,32 @@ interface SpeechRecognitionLike {
 
 type VoiceState = 'idle' | 'listening' | 'transcribing'
 
+const VOICE_AUTO_SEND_KEY = 'runfold.voiceAutoSend'
+
+export function useVoiceAutoSend(): [boolean, () => void] {
+  const [enabled, setEnabled] = useState<boolean>(() => {
+    try {
+      return typeof window !== 'undefined' && window.localStorage?.getItem(VOICE_AUTO_SEND_KEY) === '1'
+    } catch {
+      return false
+    }
+  })
+
+  const toggle = () => {
+    setEnabled((prev) => {
+      const next = !prev
+      try {
+        window.localStorage?.setItem(VOICE_AUTO_SEND_KEY, next ? '1' : '0')
+      } catch {
+        // ignore storage restrictions
+      }
+      return next
+    })
+  }
+
+  return [enabled, toggle]
+}
+
 export interface VoiceMicButtonProps {
   onTranscript: (text: string) => void
   onError?: (msg: string) => void

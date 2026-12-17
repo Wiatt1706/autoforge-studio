@@ -5,11 +5,19 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from app.core.run_context import StopRequestedError
+from app.core.sensory_motor import get_sensory_motor
 from app.core.vision_engine import click_patch_unchanged
 from app.database import db
 
 
-def build_agent_tools(*, is_web: bool, allow_human: bool, allow_pool: bool = True) -> list[dict[str, Any]]:
+def build_agent_tools(
+    *,
+    is_web: bool,
+    allow_human: bool,
+    allow_pool: bool = True,
+    include_uia: bool = False,
+    allow_vision_escalation: bool = False,
+) -> list[dict[str, Any]]:
     tools: list[dict[str, Any]] = []
     if is_web:
         tools.extend([
@@ -162,6 +170,53 @@ def build_agent_tools(*, is_web: bool, allow_human: bool, allow_pool: bool = Tru
                 },
             },
         ])
+        if include_uia:
+            tools.extend([
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "desktop_uia_click",
+                        "description": "优先按结构化 UIA 控件编号 element_id 点击桌面控件（支持后台静默触发，比盲猜像素坐标更精准）",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "element_id": {"type": "integer", "description": "UIA 控件编号"},
+                                "reason": {"type": "string", "description": "点击原因"},
+                            },
+                            "required": ["element_id"],
+                        },
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "desktop_uia_type",
+                        "description": "向指定编号 element_id 的桌面 UIA 输入框写入文本",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "element_id": {"type": "integer", "description": "UIA 输入框编号"},
+                                "text": {"type": "string", "description": "写入的文本"},
+                                "press_enter": {"type": "boolean", "description": "输入后是否回车，默认 false"},
+                            },
+                            "required": ["element_id", "text"],
+                        },
+                    },
+                },
+            ])
+
+    if allow_vision_escalation:
+        tools.append({
+            "type": "function",
+            "function": {
+                "name": "request_screenshot",
+                "description": "仅当当前结构化控件/DOM 列表无法确定目标位置时，申请补拍一张当前画面截图",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"reason": {"type": "string"}},
+                },
+            },
+        })
 
     tools.append({
         "type": "function",
@@ -270,13 +325,31 @@ _JSON_TYPES = {"string": str, "integer": int, "boolean": bool, "object": dict}
 
 
 class AgentActions:
-    def __init__(self, ctx: Any, *, is_web: bool, allow_human: bool, allow_pool: bool,
-                 reserve_web_action: Callable[[], None] | None, log: Callable[[str, str], None]):
+    def __init__(
+        self,
+        ctx: Any,
+        *,
+        is_web: bool,
+        allow_human: bool,
+        allow_pool: bool,
+        reserve_web_action: Callable[[], None] | None,
+        log: Callable[[str, str], None],
+        include_uia: bool = False,
+        silent_desktop: bool = False,
+        allow_vision_escalation: bool = False,
+    ):
         self.ctx = ctx
         self.is_web = is_web
+        self.silent_desktop = silent_desktop
         self.reserve = reserve_web_action
         self.log = log
-        self.tools = build_agent_tools(is_web=is_web, allow_human=allow_human, allow_pool=allow_pool)
+        self.tools = build_agent_tools(
+            is_web=is_web,
+            allow_human=allow_human,
+            allow_pool=allow_pool,
+            include_uia=include_uia,
+            allow_vision_escalation=allow_vision_escalation,
+        )
         self.schemas = {t["function"]["name"]: t["function"]["parameters"] for t in self.tools}
         self._last_input: tuple | None = None
         self._written: list[dict] = []
@@ -310,7 +383,11 @@ class AgentActions:
         if name == "pool_push" and args in self._written:
             raise RejectedAction("当前节点已经写入过相同行，请核对结果")
         effect = None
-        if name in ("web_click", "web_input", "web_press_key", "desktop_click", "desktop_type", "desktop_hotkey"):
+        if name in (
+            "web_click", "web_input", "web_press_key",
+            "desktop_click", "desktop_type", "desktop_hotkey",
+            "desktop_uia_click", "desktop_uia_type",
+        ):
             effect = (frame["signature"], name, {k: v for k, v in args.items() if k != "reason"})
             if effect == self._last_input:
                 raise RejectedAction("界面未变化，不重复提交相同操作，请核对结果")
@@ -337,9 +414,17 @@ class AgentActions:
                     and 0 <= args["y"] < int(frame["orig_height"] * frame["scale"])
                     and 1 <= args.get("clicks", 1) <= 3):
                 raise RejectedAction("点击超出当前截图或点击次数无效")
+        elif name in ("desktop_uia_click", "desktop_uia_type"):
+            eid = args["element_id"]
+            el = next((e for e in (frame.get("elements") or []) if e.get("id") == eid), None)
+            if not el:
+                raise RejectedAction("桌面控件编号不存在，请重新观察")
 
         if effect:
             self._last_input = effect
+
+        if name == "request_screenshot":
+            return {"ok": True, "_escalate_vision": True, "reason": str(args.get("reason") or "")}
 
         if name == "finish":
             return {
@@ -464,6 +549,34 @@ class AgentActions:
                 keys = str(args.get("keys") or "")
                 ctx.keyboard.hotkey(keys)
                 return {"ok": True, "keys": keys}
+            if name == "desktop_uia_click":
+                eid = int(args.get("element_id"))
+                el = next(e for e in (frame.get("elements") or []) if e.get("id") == eid)
+                win_title = str((frame.get("window") or {}).get("title") or "")
+                info = get_sensory_motor().click_control(
+                    silent=self.silent_desktop,
+                    window_title=win_title,
+                    control_name=el.get("name") or "",
+                    automation_id=el.get("automation_id") or "",
+                    control_type=el.get("control_type") or "",
+                    use_invoke=True,
+                )
+                return {"ok": True, "element_id": eid, "silent": bool(info.get("silent")), "name": el.get("name") or ""}
+            if name == "desktop_uia_type":
+                eid = int(args.get("element_id"))
+                txt = str(args.get("text") or "")
+                el = next(e for e in (frame.get("elements") or []) if e.get("id") == eid)
+                win_title = str((frame.get("window") or {}).get("title") or "")
+                info = get_sensory_motor().set_control_text(
+                    txt,
+                    silent=self.silent_desktop,
+                    window_title=win_title,
+                    control_name=el.get("name") or "",
+                    automation_id=el.get("automation_id") or "",
+                    control_type=el.get("control_type") or "",
+                    press_enter=bool(args.get("press_enter", False)),
+                )
+                return {"ok": True, "element_id": eid, "silent": bool(info.get("silent")), "length": len(txt)}
 
         return {"ok": False, "error": f"不支持的动作: {name}"}
 

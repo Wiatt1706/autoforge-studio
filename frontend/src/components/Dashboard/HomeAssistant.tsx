@@ -6,7 +6,9 @@ import { FoldGlyph } from '../ui/FoldGlyph'
 import { api, type ArchitectResult } from '../../api/client'
 import type { Workflow, WorkflowStep } from '../../types'
 import { t } from '../../locale'
-import { VoiceMicButton } from '../ui/VoiceMicButton'
+import { VoiceMicButton, useVoiceAutoSend } from '../ui/VoiceMicButton'
+import { LiveVoiceBanner, LiveVoiceButton } from '../ui/LiveVoiceControls'
+import { useLiveVoice } from '../../hooks/useLiveVoice'
 
 type Props = {
   children: ReactNode
@@ -48,10 +50,35 @@ export function HomeAssistant({ children, workflows, refresh, open, run, configu
   const [pending, setPending] = useState('')
   const [error, setError] = useState('')
   const [needsModel, setNeedsModel] = useState(false)
+  const [voiceAutoSend, toggleVoiceAutoSend] = useVoiceAutoSend()
   const composer = useRef<HTMLTextAreaElement>(null)
   const log = useRef<HTMLDivElement>(null)
   const request = useRef<AbortController>()
-  const started = !!(turns.length || pending || error || architectRes)
+  const liveVoice = useLiveVoice({
+    onControl: evt => {
+      setError('')
+      setNeedsModel(false)
+      append(`[${t('语音控制', 'Voice control')}]`, evt.reply || t('已执行打断控制。', 'Voice control applied.'))
+    },
+    onResult: (res, userText) => {
+      setError('')
+      setNeedsModel(false)
+      setArchitectRes(res)
+      append(userText || `[${t('持续语音', 'Live voice')}]`, res.reply)
+      if (
+        res.artifacts?.created_tables?.length ||
+        res.artifacts?.created_workflows?.length ||
+        res.artifacts?.created_schedules?.length
+      ) {
+        void refresh()
+      }
+    },
+    onError: msg => {
+      setError(msg)
+      setNeedsModel(msg.includes('模型'))
+    },
+  })
+  const started = !!(turns.length || pending || error || architectRes || liveVoice.active)
   useEffect(() => () => request.current?.abort(), [])
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight
@@ -118,8 +145,8 @@ export function HomeAssistant({ children, workflows, refresh, open, run, configu
     }
   }
 
-  async function saveArchitectResult() {
-    const wf = architectRes?.workflow
+  async function saveArchitectResult(target = architectRes?.workflow) {
+    const wf = target
     if (!wf || busy || !wf.name.trim()) return
     setBusy(true)
     setError('')
@@ -173,9 +200,28 @@ export function HomeAssistant({ children, workflows, refresh, open, run, configu
       {turns.map(({user,assistant},i) => <div key={i}>
         <p className="bubble">{user}</p><div className="reply"><img src="./icon.svg" alt="Runfold"/><AssistantText value={assistant}/></div>
       </div>)}
-      {architectRes && (architectRes.workflow || architectRes.artifacts.created_tables.length > 0 || architectRes.artifacts.created_workflows.length > 0 || architectRes.artifacts.planned_schedules.length > 0) && (
+      {architectRes && (architectRes.workflow || architectRes.execution || architectRes.persist_suggestion || architectRes.artifacts.created_tables.length > 0 || architectRes.artifacts.created_workflows.length > 0 || architectRes.artifacts.planned_schedules.length > 0) && (
         <div className="plan glass">
-          <small>{architectRes.source === 'local' ? t('本地快速方案', 'Local plan') : t('AI 助手方案', 'AI plan')}</small>
+          <small>{architectRes.execution ? t('即时执行回执', 'Live execution') : architectRes.source === 'local' ? t('本地快速方案', 'Local plan') : t('AI 助手方案', 'AI plan')}</small>
+          {architectRes.execution && (
+            <div className="rounded-lg border border-slate-200 bg-white/80 p-2.5 text-xs space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className={`px-2 py-0.5 rounded-full font-medium ${architectRes.execution.success ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'}`}>
+                  {architectRes.execution.success ? t('执行完成', 'Completed') : architectRes.execution.needs_review ? t('结果待核对', 'Needs review') : t('未完成', 'Incomplete')}
+                </span>
+                <span className="text-slate-600">{architectRes.execution.steps_used} {t('步', 'steps')}</span>
+                <span className="text-slate-500">
+                  {t(`结构直达 ${architectRes.execution.structure_only_steps} 步 / 视觉截图 ${architectRes.execution.vision_frames_used} 帧`,
+                    `${architectRes.execution.structure_only_steps} structure-only / ${architectRes.execution.vision_frames_used} vision`)}
+                </span>
+              </div>
+              {architectRes.execution.action_trace.length > 0 && (
+                <div className="text-[11px] text-slate-600">
+                  {architectRes.execution.action_trace.slice(-4).map(a => `${a.step}.${a.tool}${a.ok ? '' : '✕'}`).join(' → ')}
+                </div>
+              )}
+            </div>
+          )}
           {architectRes.artifacts.created_tables.length > 0 && (
             <div className="flex flex-wrap gap-1.5 text-xs">
               {architectRes.artifacts.created_tables.map(tb => (
@@ -213,10 +259,21 @@ export function HomeAssistant({ children, workflows, refresh, open, run, configu
                 onChange={e => setArchitectRes({ ...architectRes, workflow: { ...architectRes.workflow!, name: e.target.value } })}
               />
               <Preview steps={architectRes.workflow.steps} />
-              <button className="primary" disabled={busy || !architectRes.workflow.name.trim()} onClick={saveArchitectResult}>
+              <button className="primary" disabled={busy || !architectRes.workflow.name.trim()} onClick={() => void saveArchitectResult()}>
                 {t('保存并进入编辑器','Save and open editor')}<ArrowUpRight/>
               </button>
             </>
+          )}
+          {!architectRes.workflow && architectRes.persist_suggestion && (
+            <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-2.5 text-xs space-y-2">
+              <div className="text-blue-900 font-medium">
+                {t(`可将刚才的操作沉淀为「${architectRes.persist_suggestion.name}」以便以后复用或定时`,
+                  `Save "${architectRes.persist_suggestion.name}" as a reusable workflow?`)}
+              </div>
+              <button className="primary" disabled={busy} onClick={() => void saveArchitectResult(architectRes.persist_suggestion)}>
+                {t('沉淀为可复用流程','Save as reusable workflow')}<ArrowUpRight/>
+              </button>
+            </div>
           )}
         </div>
       )}
@@ -235,6 +292,7 @@ export function HomeAssistant({ children, workflows, refresh, open, run, configu
         {needsModel && <button onClick={configure} className="underline shrink-0">{t('配置 AI 模型','Configure AI')}</button>}
       </div>
     )}
+    <LiveVoiceBanner live={liveVoice} />
     <div className="composer glass">
       <textarea ref={composer} aria-label={t('描述流程','Describe a task')} rows={1} value={input} disabled={busy} maxLength={1600}
         placeholder={t('描述任务、数据表或定时计划，或查找已有流程…','Describe a task, table or schedule, or find a workflow…')}
@@ -244,10 +302,31 @@ export function HomeAssistant({ children, workflows, refresh, open, run, configu
       <div>
         <button onClick={configure}><Settings2/>{t('模型设置','Model settings')}</button>
         <div className="flex items-center gap-1.5">
+          <LiveVoiceButton live={liveVoice} disabled={busy} />
+          <button
+            type="button"
+            onClick={toggleVoiceAutoSend}
+            aria-pressed={voiceAutoSend}
+            title={t('开启后语音识别完成将自动发送执行', 'Automatically send right after voice capture')}
+            className={`h-7 px-2 rounded-lg text-[11px] border transition ${
+              voiceAutoSend
+                ? 'bg-blue-50 text-blue-700 border-blue-200 font-medium'
+                : 'text-slate-500 border-transparent hover:bg-slate-100'
+            }`}
+          >
+            {t('语音直发', 'Auto-send')}
+          </button>
           <VoiceMicButton
             compact
             disabled={busy}
-            onTranscript={text => setInput(prev => (prev.trim() ? `${prev} ${text}` : text))}
+            onTranscript={text => {
+              const merged = input.trim() ? `${input.trim()} ${text}` : text
+              if (voiceAutoSend) {
+                void send(merged)
+              } else {
+                setInput(merged)
+              }
+            }}
             onError={msg => setError(msg)}
           />
           {pending ? <button className="send" aria-label={t('取消','Cancel')} onClick={() => request.current?.abort()}><Square fill="currentColor"/></button> :

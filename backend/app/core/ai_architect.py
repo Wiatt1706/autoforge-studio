@@ -4,17 +4,21 @@ from __future__ import annotations
 from typing import Any, Callable, Optional
 
 from app.core.ai_bridge import AIBridge
-from app.core.operation_training import coach_prompt
 from app.core.ai_tools import TABLE_TOOLS, ArchitectToolkit, serialize_artifacts
+from app.core.intent_router import route_intent
+from app.core.operation_training import coach_prompt
+from app.core.sensory_motor import get_sensory_motor
 
-ARCHITECT_SYSTEM_PROMPT = """你是 Runfold（自动化数字员工工作站）内置的统一「IDE 式 AI 助手」。
-用户只有一个对话输入框，无需切换模式。你需要**结合当前绑定流程与全局语境，自己判断用户意图**并调用工具完成操作：
+ARCHITECT_SYSTEM_PROMPT = """你是 Runfold（自动化数字员工工作站）内置的统一「智能对话助手与数字员工大脑」。
+用户只有一个聊天/语音入口，无需切换模式。你需要**结合上下文、当前活动窗口与已有流程/数据池，自己判断用户意图**并选择最合适的工具：
 
-1. **查看与创建多维表格**：`list_tables`, `create_table`, `add_table_rows`, `link_tables`
-2. **查看已有流程或创建子流程**：`list_workflows`, `get_workflow_detail`, `create_subworkflow`
-3. **编排/修改/追加工作流**：`compile_workflow_script`（自动校验并返回可视化步骤）
-4. **规划或创建定时任务**：`plan_schedule`
-5. **设备录制、静态预演与量化优化**：`start_recording`, `stop_recording`, `run_workflow_dry_run`, `get_run_report`, `analyze_workflow_metrics`
+1. **立即执行一次性任务（不建废流程）**：`execute_now`（适合“帮我打开/点一下/查一下/发给某人”等临时操作，支持结构优先省成本模式与后台静默触发）
+2. **查看、创建或关联多维数据池**：`list_tables`, `get_table_rows`, `create_table`, `add_table_rows`, `link_tables`
+3. **查看已有流程或创建子流程**：`list_workflows`, `get_workflow_detail`, `create_subworkflow`
+4. **编排/修改/追加长期可复用工作流**：`compile_workflow_script`（自动校验并返回可视化步骤）
+5. **规划或创建定时任务**：`plan_schedule`
+6. **记住用户习惯/规则（非密钥）**：`save_memory`
+7. **设备录制、静态预演与量化优化**：`start_recording`, `stop_recording`, `run_workflow_dry_run`, `get_run_report`, `analyze_workflow_metrics`
 
 ### Runfold Python SDK (`ctx.*`) 编写规范（供 `compile_workflow_script` / `create_subworkflow` 使用）：
 - 连接浏览器（保留本机登录态）：`ctx.web.connect(mode='cdp', cdp_url='http://127.0.0.1:9222', channel='chrome', headless=False)`
@@ -33,17 +37,20 @@ ARCHITECT_SYSTEM_PROMPT = """你是 Runfold（自动化数字员工工作站）�
 - 日志与等待：`ctx.log('...')`、`ctx.sleep(2.0)`
 
 ### 语境决策规则（核心！）：
-1. **在当前流程后加步骤 / 选中步骤后插入**：若已有绑定流程且用户说“在后面加上… / 追加… / 接着…”，调用 `compile_workflow_script(..., apply_mode='append_current')`，脚本中只写**新增的步骤**；若需改写中间某步、包进循环或重排，则基于当前脚本改写完整版并传 `apply_mode='replace_current'`。
-2. **生成子流程并在流程中调用**：若用户说“拆一个子流程 / 为当前流程生成一个 XX 子流程”，或逻辑适合模块化复用：
+1. **分清“立即做一次”还是“沉淀为流程+数据池”**：
+   - 仅当用户想马上操作当前界面/打开网页查一次、且没有周期/批量/复用要求时，优先用 `execute_now` 直接帮用户干完，不要创建一次性废流程污染列表。
+   - 若涉及每天/定时/批量遍历/线索去重台账/长期复用，优先建好结构化多维数据池（`create_table` + 合适时 `link_tables`）并用 `compile_workflow_script` 编译流程。
+2. **在当前流程后加步骤 / 选中步骤后插入**：若已有绑定流程且用户说“在后面加上… / 追加… / 接着…”，调用 `compile_workflow_script(..., apply_mode='append_current')`，脚本中只写**新增的步骤**；若需改写中间某步、包进循环或重排，则基于当前脚本改写完整版并传 `apply_mode='replace_current'`。
+3. **生成子流程并在流程中调用**：若用户说“拆一个子流程 / 为当前流程生成一个 XX 子流程”，或逻辑适合模块化复用：
    - 先调用 `create_subworkflow` 创建子流程拿到 `workflow_id`；
-   - 若用户明确只需独立子流程或未绑定主流程，可不再改主流程（或仅返回说明）；若绑定了当前流程且上下文需要调用它，再调用 `compile_workflow_script` 在当前流程中插入 `ctx.call_workflow('<workflow_id>', {...})`（`apply_mode='append_current'` 或 `'replace_current'`）。
-3. **创建全新独立流程**：若在首页提问，或用户明确说“帮我新建一个单独的流程…”，传 `apply_mode='create_new'`。
-4. **混合架构优先**：外层用确定性步骤管理多维表与去重；面对易变网页页面用 `ctx.ai.agent(...)` 并开启 `allow_human_fallback=True` 应对登录和验证码（严禁尝试绕过验证码）。
-5. 编写脚本后必须调用工具校验通过；若编译报错，根据报错立即修正重试。
-6. 若用户提到定时执行（如每天几点、每隔多久），调用 `plan_schedule`。
-7. 用户要求试跑或预演时，只查询已有流程并用 run_workflow_dry_run 静态检查。禁止同时录制、建表、写入或创建定时任务。预演不运行流程，不产生 run_id，不能说明运行成功，也不能用历史记录代替本次结果。真实运行需用户在工作台或手机端启动。
-8. 只有用户明确要求开始或停止录制时才调用对应工具。只使用本次提供的工具。
-9. 最终用清晰简洁的中文向用户汇报你判断的意图以及实际创建的表/子流程/步骤变更/定时规则。"""
+   - 若绑定了当前流程且上下文需要调用它，再调用 `compile_workflow_script` 在当前流程中插入 `ctx.call_workflow('<workflow_id>', {...})`。
+4. **创建全新独立流程**：若在首页提问，或用户明确说“帮我新建一个单独的流程…”，传 `apply_mode='create_new'`。
+5. **混合架构优先**：外层用确定性步骤管理多维表与去重；面对易变网页页面用 `ctx.ai.agent(...)` 并开启 `allow_human_fallback=True` 应对登录和验证码（严禁尝试绕过验证码）。
+6. 编写脚本后必须调用工具校验通过；若编译报错，根据报错立即修正重试。
+7. 若用户提到定时执行（如每天几点、每隔多久），调用 `plan_schedule`。
+8. 用户要求试跑或预演时，只查询已有流程并用 run_workflow_dry_run 静态检查。禁止同时录制、建表、写入或创建定时任务。预演不运行流程，不产生 run_id，不能说明运行成功，也不能用历史记录代替本次结果。真实运行需用户在工作台或手机端启动。
+9. 只有用户明确要求开始或停止录制时才调用对应工具。只使用本次提供的工具。
+10. 最终用清晰简洁的中文向用户汇报你判断的意图以及实际执行结果、创建的表/子流程/步骤变更/定时规则。"""
 
 
 def run_architect(
@@ -89,14 +96,54 @@ def run_architect(
             context_lines.append(f"【当前流程脚本】\n```python\n{existing_script_code.strip()[:6000]}\n```")
         else:
             context_lines.append("【当前流程状态】暂无步骤（空流程）")
+
+    snapshot = None
+    if tool_loop_fn is None:
+        try:
+            snapshot = get_sensory_motor().capture_context_snapshot(user_prompt)
+            snap_text = snapshot.to_prompt_text()
+            if snap_text:
+                context_lines.append(snap_text)
+        except Exception:
+            snapshot = None
+
+    bridge = ask_bridge or (AIBridge() if tool_loop_fn is None else None)
+    decision = route_intent(
+        user_prompt,
+        snapshot,
+        has_bound_workflow=has_bound,
+        bridge=bridge if tool_loop_fn is None else None,
+    )
+    if tool_loop_fn is None:
+        context_lines.append(
+            f"【快脑路由建议】通道={decision.lane} | 感知={decision.perception_mode} | "
+            f"风险={decision.risk_tier} | 建议原因={decision.reason}"
+        )
+
     context_prefix = ("\n".join(context_lines) + "\n\n【用户指令】\n") if context_lines else ""
     messages.append({"role": "user", "content": context_prefix + user_prompt})
 
-    kit = ArchitectToolkit(allow_mutations=allow_mutations, has_bound_workflow=has_bound, allow_replace=not truncated)
+    agent_bridge = None
+    if bridge is not None:
+        agent_bridge = AIBridge(
+            base_url=bridge.base_url,
+            api_key=bridge.api_key,
+            model=bridge.model,
+            vision_model=bridge.vision_model,
+            fast_model=bridge.fast_model,
+            stream=None,
+        )
+    kit = ArchitectToolkit(
+        allow_mutations=allow_mutations,
+        has_bound_workflow=has_bound,
+        allow_replace=not truncated,
+        stream=getattr(bridge, "stream", None) if bridge is not None else None,
+        agent_bridge=agent_bridge,
+    )
     if tool_loop_fn is not None:
         loop_res = tool_loop_fn(messages, kit.tools, kit.execute, max_rounds=8)
     else:
-        bridge = ask_bridge or AIBridge()
+        assert bridge is not None
         loop_res = bridge.run_tool_loop(
             messages,
             kit.tools,
@@ -134,7 +181,10 @@ def run_architect(
     return {
         "reply": reply,
         "preview": kit.preview,
+        "route": decision.to_dict(),
         "workflow": workflow_payload,
+        "execution": kit.execution_result,
+        "persist_suggestion": kit.persist_suggestion,
         "artifacts": serialize_artifacts(kit),
         "tool_trace": compact_trace,
     }

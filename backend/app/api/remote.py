@@ -150,8 +150,23 @@ def challenge(req: ChallengeReq | None = None):
         with access.lock:
             req_binding = req.binding if req else ""
             matched = req_binding if (req_binding and access.has_binding(req_binding)) else access.binding
-            return {"nonce": access.challenge(), "binding": matched, "derive_binding": True,
-                    "stream": True, "stream_start": True, "ice": bool(ice_servers()), "resume": True}
+            nonce = access.challenge()
+            servers = ice_servers()
+            out: dict[str, object] = {
+                "nonce": nonce,
+                "binding": matched,
+                "derive_binding": True,
+                "stream": True,
+                "stream_start": True,
+                "ice": bool(servers),
+                "resume": True,
+            }
+            dev_key = (access._devices.get(matched) or {}).get("key") or access.key if matched else ""
+            if servers and dev_key:
+                payload = json.dumps(servers)
+                out["servers"] = payload
+                out["servers_proof"] = signature(dev_key, nonce, "servers", payload)
+            return out
     except PermissionError as exc:
         raise HTTPException(403, str(exc))
     except RuntimeError as exc:

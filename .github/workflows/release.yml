@@ -71,7 +71,7 @@ jobs:
         working-directory: frontend
         run: |
           pnpm install
-          node --test --test-concurrency=1 tests/runtime.test.mjs tests/stepTree.test.mjs
+          node --test --test-concurrency=1 tests/runtime.test.mjs tests/stepTree.test.mjs tests/chatStream.test.mjs
           node node_modules/typescript/bin/tsc --noEmit --noUnusedLocals --noUnusedParameters
           pnpm run build
 
@@ -80,6 +80,24 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt "pyinstaller>=6.10.0" dxcam
+
+      - name: Setup Rust Toolchain for Native Core
+        if: hashFiles('native-core/Cargo.toml') != ''
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Build & Install runfold_native PyO3 Extension
+        if: hashFiles('native-core/Cargo.toml') != ''
+        working-directory: native-core
+        shell: pwsh
+        run: |
+          cargo fmt --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test -p runfold-win32
+          python -m pip install maturin
+          maturin build --release --out dist
+          python -m pip install --force-reinstall dist/*.whl
 
       - name: Run Backend Regression Unit Tests
         working-directory: backend

@@ -455,12 +455,26 @@ export interface VariableItem {
   updated_at?: string
 }
 
+export interface AssistantMemory {
+  id: string
+  kind: 'preference' | 'rule' | 'env' | string
+  key: string
+  content: string
+  hits: number
+  created_at?: string
+  updated_at?: string
+}
+
 export interface GlobalConfig {
   emergency_stop_hotkey: string
   ai_base_url: string
   ai_api_key: string
   ai_model: string
   ai_vision_model: string
+  ai_fast_model?: string
+  ai_realtime_provider?: 'pragmatic' | 'openai_realtime' | 'gemini_live'
+  ai_realtime_model?: string
+  ai_realtime_fps?: number
   default_cdp_url: string
   default_human_like: boolean
   default_mouse_speed: number

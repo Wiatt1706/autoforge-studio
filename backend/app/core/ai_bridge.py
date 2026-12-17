@@ -5,7 +5,7 @@ import re
 from typing import Any, Optional
 import httpx
 
-from app.core.chat_stream import ChatStream
+from app.core.chat_stream import ActionLineBuffer, ChatStream
 from app.core.vision_engine import capture_to_base64_jpeg
 from app.database import db
 
@@ -55,13 +55,15 @@ class AIBridge:
     """OpenAI-compatible LLM & Vision bridge for Digital Employee reasoning and visual locating."""
 
     def __init__(self, base_url: str = "", api_key: str = "", model: str = "", vision_model: str = "",
-                 *, stream: ChatStream | None = None) -> None:
+                 fast_model: str = "", *, stream: ChatStream | None = None) -> None:
         self.stream = stream
         cfg = db.get_global_config()
         self.base_url = (base_url or cfg.ai_base_url or "https://api.openai.com/v1").rstrip("/")
         self.api_key = api_key or cfg.ai_api_key or ""
         self.model = model or cfg.ai_model or "gpt-4o"
         self.vision_model = vision_model or cfg.ai_vision_model or self.model
+        raw_fast = fast_model or getattr(cfg, "ai_fast_model", "")
+        self.fast_model = raw_fast.strip() if isinstance(raw_fast, str) and raw_fast.strip() else self.model
         # One bridge per worker, shared with its subworkflows and SDK calls.
         self.reported_tokens: int | None = 0
 
@@ -115,6 +117,59 @@ class AIBridge:
         if self.reported_tokens is not None:
             total = self.reported_tokens + count if count is not None else None
             self.reported_tokens = total if total is not None and total < 2**63 else None
+        return data
+
+    def stream_action_lines(
+        self,
+        messages: list[dict[str, Any]],
+        on_action: Any,
+        *,
+        model: str = "",
+        use_vision: bool = False,
+        temperature: float = 0.1,
+        timeout_sec: float = 60.0,
+        max_tokens: Optional[int] = 800,
+    ) -> dict[str, Any]:
+        """Stream compact JSON-line actions from model content deltas and dispatch per newline."""
+        has_img = use_vision or self._has_image_content(messages)
+        self._ensure_configured(vision=has_img)
+        chosen_model = model or (self.vision_model if has_img else self.model)
+        if self._is_anthropic():
+            endpoint = f"{self.base_url}/messages"
+            sys_parts = [str(m.get("content") or "").strip() for m in messages if m.get("role") == "system" and str(m.get("content") or "").strip()]
+            anth_msgs = [m for m in messages if m.get("role") != "system"]
+            payload: dict[str, Any] = {
+                "model": chosen_model,
+                "messages": anth_msgs,
+                "max_tokens": int(max_tokens or 800),
+                "temperature": temperature,
+            }
+            if sys_parts:
+                payload["system"] = "\n\n".join(sys_parts)
+        else:
+            endpoint = f"{self.base_url}/chat/completions"
+            payload = {
+                "model": chosen_model,
+                "messages": messages,
+                "temperature": temperature,
+                "max_tokens": int(max_tokens or 800),
+            }
+
+        if self.stream:
+            data = self.stream.stream_lines(endpoint, self._headers(), payload, timeout_sec, self._is_anthropic(), on_action)
+        else:
+            data = self._post_model(endpoint, payload, timeout_sec)
+            raw_text = (
+                "".join(b.get("text", "") for b in data.get("content", []) if isinstance(b, dict))
+                if self._is_anthropic() else str(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
+            )
+            buf = ActionLineBuffer()
+            dispatched: list[dict[str, Any]] = []
+            for act in buf.feed(raw_text) + buf.flush():
+                dispatched.append(act)
+                if on_action(act) is False:
+                    break
+            data = {**data, "_streamed_actions": dispatched}
         return data
 
     def _post_chat(self, payload: dict[str, Any], timeout_sec: float) -> dict[str, Any]:

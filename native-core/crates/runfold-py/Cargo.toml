@@ -1,0 +1,20 @@
+[package]
+name = "runfold-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "PyO3 ABI3 extension module exposing Runfold's native Rust sensory/motor runtime to Python."
+
+[lib]
+name = "runfold_native"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+extension-module = ["pyo3/extension-module"]
+
+[dependencies]
+pyo3.workspace = true
+runfold-win32 = { path = "../runfold-win32" }
+serde_json.workspace = true

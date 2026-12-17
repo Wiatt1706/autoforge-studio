@@ -17,11 +17,11 @@ from app.core.remote import DesktopUnavailable, access, signature
 _TILE = 128  # aligned to JPEG MCU boundaries, including 4:2:0 encoders
 _PROFILES = {
     # longest edge, JPEG quality, maximum fps, soft bytes/sec
-    "clear": (2560, 90, 24, 650_000),
-    "balanced": (1440, 82, 16, 360_000),
-    "economy": (960, 72, 10, 140_000),
+    "clear": (1920, 80, 24, 1_200_000),
+    "balanced": (1360, 72, 20, 750_000),
+    "economy": (960, 62, 14, 280_000),
     # Free-tier soft floor: keeps remote takeover readable & responsive when high-speed relay quota is spent.
-    "floor": (720, 62, 8, 45_000),
+    "floor": (720, 56, 10, 65_000),
 }
 
 
@@ -96,6 +96,8 @@ class DesktopStream:
         self._sent_at = {}
         self._slow_until = 0.0
         self._compact = False
+        self._frame_seq: int | None = None
+        self._frame_limit = 0
         self.capturing = asyncio.Lock()
         self.socket = False
 
@@ -158,8 +160,20 @@ class DesktopStream:
                 raise
 
     def _capture(self, limit: int, quality: int, confirmed, partial: bool, atlas: bool):
-        frame = self.session.screen.read(self.session.size, limit)
-        pixels = frame.to_ndarray(format="bgr24")
+        from app.core.remote_media import Screen
+
+        scr = self.session.screen
+        if isinstance(scr, Screen):
+            want_seq = self._frame_seq if (confirmed is not None and self._frame_limit == limit) else None
+            changed, seq, pixels = scr.read_bgr_if_changed(self.session.size, limit, want_seq)
+            if not changed and confirmed is not None:
+                return confirmed, b"", None
+            assert pixels is not None
+            self._frame_seq = seq
+            self._frame_limit = limit
+        else:
+            frame = scr.read(self.session.size, limit)
+            pixels = frame.to_ndarray(format="bgr24")
         fingerprint = (quality, pixels.shape, _tiles(pixels))
         if fingerprint == confirmed:
             return fingerprint, b"", None
@@ -245,7 +259,7 @@ class DesktopStream:
             packet = iv + self.video.encrypt(iv, meta + b"\n" + jpg, None)
             self._sent_at[self.sent] = time.monotonic()
             self._sent_at.pop(self.sent-3, None)
-            max_pace = .5 if floor_active else .16
+            max_pace = .35 if floor_active else .055
             self._pacing = .6 if fingerprint is None else min(max_pace, len(packet) / budget)
             return packet
 
@@ -258,7 +272,7 @@ class DesktopStream:
             large = 0
             while self.active() and not self.poll:
                 # Never queue duplicate full screenshots behind a slow
-                # download. A stalled socket is recovered by the HTTP pull.
+                # download, while letting pipelined WS sessions overlap 2 delta/medium frames.
                 pending = self._image > self.ack and not self._pipeline
                 if pending or large > self.ack or self.sent - self.ack >= 2:
                     self._ack_changed.clear()
@@ -270,7 +284,8 @@ class DesktopStream:
                 packet = await self.frame(ordered=True)
                 if self.poll:
                     return
-                if len(packet) > 32 * 1024:
+                large_limit = 110 * 1024 if (self._pipeline and self.ack >= 1) else 32 * 1024
+                if len(packet) > large_limit:
                     large = self.sent
                 await asyncio.wait_for(ws.send_bytes(packet), timeout=3)
 

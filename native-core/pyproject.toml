@@ -1,0 +1,15 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "runfold_native"
+version = "0.1.0"
+description = "Runfold native Rust sensory and UIA motor extension"
+requires-python = ">=3.10"
+license = { text = "AGPL-3.0-only" }
+
+[tool.maturin]
+manifest-path = "crates/runfold-py/Cargo.toml"
+features = ["extension-module"]
+module-name = "runfold_native"

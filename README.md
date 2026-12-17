@@ -1,6 +1,14 @@
-# Runfold — 桌面与网页自动化 · 数字员工工作台
+# Runfold — 桌面与网页自动化 · Jarvis 混合实时数字员工工作台
 
-Runfold可以录制 Windows 桌面和网页操作，提取数据，编辑步骤并定时运行。流程遇到已配置的异常时，可从手机接管电脑，处理后交还并复查。也可以在电脑空闲时主动连接，用悬浮鼠标、双指缩放和手机键盘操作主屏幕。详见[手机配对、远程桌面与流程协助](./docs/REMOTE_DESKTOP.md)。
+Runfold 将**统一对话与连续语音入口**、**L0–L2 四车道智能路由**、**可追溯 Python 流程与多维数据池**、**内置 MCP Server** 以及**可选 Rust 原生感知/控制底座（`native-core`）**融为一体：支持录制与编写 Windows 桌面及 Playwright 网页操作、静态预演、异常手机接管与全屏远程控制，详见[手机配对、远程桌面与流程协助](./docs/REMOTE_DESKTOP.md)。
+
+## 核心技术与架构亮点
+
+- **统一聊天 + 实时语音入口（Chat / Live Voice / `Alt+Space` / HUD）**：桌面主台、手机 PWA、`Alt+Space` 极速悬浮语音胶囊（`/?spotlight=1`）以及轻量 Web Runtime HUD（`/?hud=1`，支持 `RUNFOLD_WEB_HUD=1` 无边框唤醒）共享同一套意图引擎；`/ws/voice` 同时支持本地 VAD（Pragmatic）与 **OpenAI Realtime / Gemini Live** 全双工流，自带浏览器 TTS / 原生音频下行播放与打断毫秒截停。
+- **L0–L2 四车道混合路由（务实零浪费 + 实时响应）**：`L0` 急停与上下文直出 `<5 ms`；`L1` 本地确定性动作与预演零 Token 执行；`L1.5` 可选快决策模型分流；`L2` 调用 `ArchitectToolkit` / ReAct / 多模态流自动构建可编辑流程、消费型/周期性数据池与定时任务，跨对话记忆规则（`assistant_memories`）严禁持久化密钥。
+- **Rust 原生底座 `native-core` + 纯 Python 无缝回退**：通过 `SensoryMotorProvider` 抽象自动挂载 [native-core](./native-core/README.md)（`runfold_native` PyO3 ABI3 扩展），包含 DXGI 屏幕脏帧差与 64-bit dHash、单次遍历 UIA 静默控件操作、无 GIL `WH_KEYBOARD_LL` / `WH_MOUSE_LL` 急停钩子及 PCM16 VAD 采集；未编译扩展或设置 `RUNFOLD_DISABLE_NATIVE=1` 时自动回退纯 Python 引擎。
+- **内置 MCP Server（JSON-RPC 2.0）**：支持 `python -m app.core.mcp_server`（可加 `--read-only`）通过 `stdio` 或受 PIN 保护的 `POST /api/mcp` 接入 Claude Code、Cursor、Antigravity 等外部智能体，统一复用工作流、数据池、预演、桌面观察与安全执行能力。
+- **全流程工程化可靠性**：支持流程版本发布回退、可靠逐行消费（`consume_once`）、异常冻结现场与断点热修重试、以及无外部后端依赖即可运行的隔离单测与 Playwright 浏览器回归。
 
 ## 用 AI 预演已保存的流程
 
@@ -55,11 +63,11 @@ Runfold可以录制 Windows 桌面和网页操作，提取数据，编辑步骤�
 
 桌面工作台和移动工作台共用 `frontend/index.html`。React 在 `src/main.tsx` 挂载一次，由 `src/App.tsx` 按路由加载桌面或手机模块。手机端的设备选择、访问口令和中继地址由 `src/api/connection.ts` 管理。桌面使用当前服务。
 
-| 运行方式 | 工作台 | 移动工作台 |
-| --- | --- | --- |
-| 双击启动脚本 | http://127.0.0.1:5173/ | 本机预览 `/mobile` |
-| Windows 安装版 | http://127.0.0.1:18765/ | 同端口的 `/mobile` |
-| `启动_Runfold.bat static` | http://127.0.0.1:18766/ | 同端口的 `/mobile` |
+| 运行方式 | 工作台 | 极速胶囊 / 监控 HUD | 移动工作台 |
+| --- | --- | --- | --- |
+| 双击启动脚本 | http://127.0.0.1:5173/ | `/?spotlight=1` · `/?hud=1` | 本机预览 `/mobile` |
+| Windows 安装版 | http://127.0.0.1:18765/ | `Alt+Space` 呼出胶囊 | 同端口的 `/mobile` |
+| `启动_Runfold.bat static` | http://127.0.0.1:18766/ | `/?spotlight=1` · `/?hud=1` | 同端口的 `/mobile` |
 
 保存 React 或 CSS 文件后，Vite 会热更新页面。修改后端 Python 文件时，Uvicorn 会重载工作进程，运行中的自动化任务和连接可能中断。调试长任务时可用 `restart -NoReload` 暂停后端重载，之后用 `restart` 恢复。
 
@@ -88,16 +96,26 @@ Runfold可以录制 Windows 桌面和网页操作，提取数据，编辑步骤�
 
 ## 目录结构（精简清晰）
 
-[源码导航与回归命令](AGENTS.md) 按功能列出前端、接口和执行引擎的入口。
+[源码导航与回归命令](AGENTS.md)、[贡献指南](CONTRIBUTING.md) 与 [Rust 原生扩展说明](native-core/README.md) 按模块列出了开发、编译与隔离验证方式。
 
 ```text
 runfold/
 ├── 启动_Runfold.bat    # 一键启动入口（自动适配 Python 3.10 ~ 3.14+）
-├── backend/              # FastAPI 引擎、Win32 录制/回放、OCR/视觉、Playwright
-├── frontend/             # React + shadcn/ui + Tailwind 桌面控制台与手机 PWA
+├── backend/              # FastAPI 引擎、Win32/UIA 录制回放、MCP Server、语音与多模态路由
+├── native-core/          # AGPL-3.0 Rust 原生核心（DXGI dHash、单次 UIA、低延迟钩子、VAD/音频）
+├── frontend/             # React + shadcn/ui + Tailwind 桌面控制台、Spotlight 胶囊、Web HUD 与手机 PWA
 ├── mobile-app/           # Capacitor 手机原生外壳，复用 frontend/dist
 ├── cloud-relay/          # 跨网中继服务
-├── packaging/            # PyInstaller & Inno Setup 商业级打包配置
-├── scripts/              # 启动脚本、CDP 浏览器脚本与发布脚本
-└── docs/                 # 发布与运维文档
+├── packaging/            # PyInstaller & Inno Setup 打包配置
+├── scripts/              # 启动脚本、CDP 浏览器脚本、自测与发布脚本
+└── docs/                 # 架构重组、可靠执行、远程桌面与发布文档
 ```
+
+## 开发者隔离验证与开源规范
+
+本地测试默认通过临时 `AUTOFORGE_DATA_DIR` 隔离 SQLite 数据与密钥（详见 [CONTRIBUTING.md](CONTRIBUTING.md)）：
+
+- **Rust 原生核**：在 `native-core/` 执行 `cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test -p runfold-win32`；可选 `maturin develop --release` 注入 `backend/.venv`。
+- **后端回归**：隔离目录运行 `backend/.venv/Scripts/python.exe -m unittest discover -s . -p "test_*.py"`、`verify_all.py` 与 `desktop_entry.py --self-test`。
+- **前端与真机浏览器**：在 `frontend/` 运行 `node --test --test-concurrency=1 tests/runtime.test.mjs tests/stepTree.test.mjs tests/chatStream.test.mjs`、`tsc --noEmit --noUnusedLocals --noUnusedParameters`、`vite build`，并在根目录用 `backend/.venv/Scripts/python.exe` 运行 `frontend/tests/studio_layout.py` 等 Chromium 回归。
+- **许可证**：基于 [GNU AGPL-3.0](LICENSE) 开源（含 Open-Core 商标与官方中继声明）。

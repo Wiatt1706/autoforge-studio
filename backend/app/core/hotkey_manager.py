@@ -1,6 +1,7 @@
 from __future__ import annotations
+import os
 import threading
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 from pynput import keyboard
 
 from app.core.runner import broadcaster, runner
@@ -40,25 +41,73 @@ class HotkeyManager:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._listener: Optional[keyboard.GlobalHotKeys] = None
+        self._native_guard: Any = None
+        self._native_poll_stop = threading.Event()
+        self._native_poll_thread: Optional[threading.Thread] = None
 
     def start(self) -> None:
         self.reload()
 
     def stop(self) -> None:
+        self._native_poll_stop.set()
         with self._lock:
+            poll_t = self._native_poll_thread
+            self._native_poll_thread = None
+            guard = self._native_guard
+            self._native_guard = None
             if self._listener:
                 try:
                     self._listener.stop()
                 except Exception:
                     pass
                 self._listener = None
+        if poll_t is not None and poll_t.is_alive():
+            poll_t.join(timeout=0.3)
+        del guard
+
+    def is_native_stop_requested(self) -> bool:
+        guard = self._native_guard
+        return bool(guard is not None and guard.is_stop_requested())
+
+    def _start_native_f12_guard(self) -> None:
+        if os.environ.get("RUNFOLD_DISABLE_NATIVE") == "1":
+            return
+        if "mock" in type(keyboard.GlobalHotKeys).__module__.lower():
+            return
+        try:
+            import runfold_native
+
+            guard_cls = getattr(runfold_native, "NativeStopGuard", None)
+            if guard_cls is None:
+                return
+            guard = guard_cls()
+            self._native_guard = guard
+            self._native_poll_stop.clear()
+
+            def _watch_native_stop() -> None:
+                while not self._native_poll_stop.wait(0.04):
+                    g = self._native_guard
+                    if g is not None and g.is_stop_requested():
+                        g.reset_stop()
+                        self._on_emergency_stop()
+
+            t = threading.Thread(
+                target=_watch_native_stop,
+                name="RunfoldNativeF12Watcher",
+                daemon=True,
+            )
+            t.start()
+            self._native_poll_thread = t
+        except Exception:
+            self._native_guard = None
 
     def reload(self) -> None:
         self.stop()
         mapping: dict[str, Callable[[], None]] = {}
 
         cfg = db.get_global_config()
-        stop_combo = _normalize_hotkey_to_pynput(cfg.emergency_stop_hotkey or "f12")
+        raw_stop = (cfg.emergency_stop_hotkey or "f12").strip()
+        stop_combo = _normalize_hotkey_to_pynput(raw_stop)
         if stop_combo:
             mapping[stop_combo] = self._on_emergency_stop
         # Always bind Ctrl+Shift+Pause as backup kill-switch
@@ -71,6 +120,8 @@ class HotkeyManager:
                     mapping[hk] = self._make_launcher(wf.id, wf.name)
 
         with self._lock:
+            if raw_stop.lower() in ("", "f12"):
+                self._start_native_f12_guard()
             try:
                 self._listener = keyboard.GlobalHotKeys(mapping)
                 self._listener.daemon = True

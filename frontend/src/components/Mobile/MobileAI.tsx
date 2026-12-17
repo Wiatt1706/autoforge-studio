@@ -5,7 +5,9 @@ import { Activity, ArrowUpRight, Clock3, Database, Loader2, Play, Search, Sparkl
 import { api, type ArchitectResult, type SavedPCHost } from '../../api/client'
 import { t } from '../../locale'
 import { FoldGlyph } from '../ui/FoldGlyph'
-import { VoiceMicButton } from '../ui/VoiceMicButton'
+import { LiveVoiceBanner, LiveVoiceButton } from '../ui/LiveVoiceControls'
+import { VoiceMicButton, useVoiceAutoSend } from '../ui/VoiceMicButton'
+import { useLiveVoice } from '../../hooks/useLiveVoice'
 import type { DeviceActions } from './useDeviceActions'
 import type { DeviceState } from './useMobileSync'
 
@@ -32,7 +34,34 @@ export function MobileAI({ host, device, actions, openWorkflow, onTakeOver }: Pr
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [runningId, setRunningId] = useState('')
+  const [voiceAutoSend, toggleVoiceAutoSend] = useVoiceAutoSend()
   const abortRef = useRef<AbortController | null>(null)
+  const liveVoice = useLiveVoice({
+    target: host,
+    onControl: (evt) => {
+      setError('')
+      setTurns((prev) => [
+        ...prev,
+        {
+          user: `[${t('语音控制', 'Voice control')}]`,
+          assistant: evt.reply || t('已执行打断控制。', 'Voice control applied.'),
+        },
+      ])
+    },
+    onResult: (res, userText) => {
+      setError('')
+      setTurns((prev) => [
+        ...prev,
+        {
+          user: userText || `[${t('持续语音', 'Live voice')}]`,
+          assistant: res.reply,
+          result: res,
+        },
+      ])
+      void actions.refresh()
+    },
+    onError: (msg) => setError(msg),
+  })
 
   useEffect(() => {
     setTurns([])
@@ -41,11 +70,13 @@ export function MobileAI({ host, device, actions, openWorkflow, onTakeOver }: Pr
     setInput('')
     setPending('')
     setError('')
+    liveVoice.stop()
     return () => {
       abortRef.current?.abort()
       abortRef.current = null
+      liveVoice.stop()
     }
-  }, [host.id])
+  }, [host.id, liveVoice.stop])
 
   const send = async (preset?: string) => {
     const text = (preset ?? input).trim()
@@ -147,7 +178,8 @@ export function MobileAI({ host, device, actions, openWorkflow, onTakeOver }: Pr
 
       {turns.map((turn, idx) => {
         const art = turn.result?.artifacts
-        const plan = turn.result?.workflow
+        const exec = turn.result?.execution
+        const plan = turn.result?.workflow || turn.result?.persist_suggestion
         const showPlanBtn = !!plan && !(art?.created_workflows?.length)
         return (
           <div key={idx} className="flex flex-col gap-2">
@@ -156,6 +188,17 @@ export function MobileAI({ host, device, actions, openWorkflow, onTakeOver }: Pr
             </div>
             <div className="mc-card p-3 flex flex-col gap-2 text-xs text-slate-700">
               <AssistantText value={turn.assistant}/>
+
+              {exec && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className={`px-2 py-0.5 rounded-full ${exec.success ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'}`}>
+                    {exec.success ? t('电脑已执行', 'Executed') : t('需复核', 'Needs review')} · {exec.steps_used}{t('步', ' steps')}
+                  </span>
+                  <span className="text-slate-500">
+                    {t(`结构${exec.structure_only_steps}/截图${exec.vision_frames_used}`, `${exec.structure_only_steps} struct / ${exec.vision_frames_used} img`)}
+                  </span>
+                </div>
+              )}
 
               {!!art?.created_tables?.length && (
                 <div className="flex flex-wrap gap-1.5">
@@ -250,6 +293,7 @@ export function MobileAI({ host, device, actions, openWorkflow, onTakeOver }: Pr
         </div>
       )}
 
+      <LiveVoiceBanner live={liveVoice} compact />
       <div className="mc-card p-3 flex flex-col gap-2 focus-within:border-blue-400 sticky bottom-0">
         <textarea
           rows={2}
@@ -272,11 +316,31 @@ export function MobileAI({ host, device, actions, openWorkflow, onTakeOver }: Pr
             {device.workflows && t(`已同步 ${device.workflows.length} 个流程`, `${device.workflows.length} flows synced`)}
           </span>
           <div className="flex items-center gap-1.5">
+            <LiveVoiceButton live={liveVoice} compact disabled={busy || !actions.enabled} />
+            <button
+              type="button"
+              onClick={toggleVoiceAutoSend}
+              aria-pressed={voiceAutoSend}
+              className={`h-7 px-2 rounded-lg text-[11px] border transition ${
+                voiceAutoSend
+                  ? 'bg-blue-50 text-blue-700 border-blue-200 font-medium'
+                  : 'text-slate-500 border-transparent hover:bg-slate-100'
+              }`}
+            >
+              {t('语音直发', 'Auto-send')}
+            </button>
             <VoiceMicButton
               compact
               target={host}
               disabled={busy || !actions.enabled}
-              onTranscript={(txt) => setInput((prev) => (prev.trim() ? `${prev} ${txt}` : txt))}
+              onTranscript={(txt) => {
+                const merged = input.trim() ? `${input.trim()} ${txt}` : txt
+                if (voiceAutoSend) {
+                  void send(merged)
+                } else {
+                  setInput(merged)
+                }
+              }}
               onError={(msg) => setError(msg)}
             />
             {busy ? (

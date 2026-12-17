@@ -107,29 +107,54 @@ class Screen:
     dxgi_failed = False
     origin = (0, 0)
 
-    def _grab_dxgi(self, size: tuple[int, int]) -> np.ndarray | None:
+    def _grab_dxgi_if_changed(
+        self,
+        size: tuple[int, int],
+        last_seq: int | None = None,
+    ) -> tuple[bool, int | None, np.ndarray | None]:
         if self.dxgi_failed or self.origin != (0, 0) or os.getenv("RUNFOLD_CAPTURE_BACKEND", "").lower() == "mss":
-            return None
+            return True, None, None
+        if os.environ.get("RUNFOLD_DISABLE_NATIVE") != "1":
+            try:
+                import runfold_native
+
+                if last_seq is not None:
+                    diff_fn = getattr(runfold_native, "capture_bgra_if_changed", None)
+                    if diff_fn is not None:
+                        changed, cur_seq, raw, rw, rh = diff_fn(last_seq)
+                        if not changed:
+                            return False, int(cur_seq), None
+                        if int(rw) == size[0] and int(rh) == size[1] and len(raw) == size[0] * size[1] * 4:
+                            return True, int(cur_seq), np.frombuffer(raw, dtype=np.uint8).reshape((size[1], size[0], 4))
+                diff_fn = getattr(runfold_native, "capture_bgra_if_changed", None)
+                if diff_fn is not None:
+                    _, cur_seq, raw, rw, rh = diff_fn(None)
+                    if int(rw) == size[0] and int(rh) == size[1] and len(raw) == size[0] * size[1] * 4:
+                        return True, int(cur_seq), np.frombuffer(raw, dtype=np.uint8).reshape((size[1], size[0], 4))
+                raw_bgra_fn = getattr(runfold_native, "capture_raw_bgra", None)
+                if raw_bgra_fn is not None:
+                    raw, rw, rh, _, _ = raw_bgra_fn(0, 0, size[0], size[1])
+                    if int(rw) == size[0] and int(rh) == size[1] and len(raw) == size[0] * size[1] * 4:
+                        return True, None, np.frombuffer(raw, dtype=np.uint8).reshape((size[1], size[0], 4))
+            except Exception:
+                pass
         try:
             if self.dxgi is None:
                 import dxcam  # type: ignore[import-not-found]
                 self.dxgi = dxcam.create(output_color="BGRA")
             frame = self.dxgi.grab() if self.dxgi else None
             if frame is not None and frame.shape[1] == size[0] and frame.shape[0] == size[1]:
-                return frame
+                return True, None, frame
         except Exception:
             self.dxgi_failed = True
             self.dxgi = None
-        return None
+        return True, None, None
 
-    def read(self, size: tuple[int, int], limit: int) -> VideoFrame:
-        try:
-            return self._read(size, limit)
-        except (DesktopUnavailable, mss.ScreenShotError, OSError) as exc:
-            self.close()
-            raise DesktopUnavailable("桌面已锁定或暂不可用") from exc
+    def _grab_dxgi(self, size: tuple[int, int]) -> np.ndarray | None:
+        _, _, frame = self._grab_dxgi_if_changed(size, None)
+        return frame
 
-    def _read(self, size: tuple[int, int], limit: int) -> VideoFrame:
+    def _prepare_capture_size(self, size: tuple[int, int]) -> tuple[int, int, int, int]:
         w, h = size
         ox, oy = self.origin
         if not interactive_desktop():
@@ -146,13 +171,57 @@ class Screen:
             cur_w, cur_h = desktop_size()
             if cur_w > 0 and cur_h > 0 and (cur_w, cur_h) != (w, h):
                 w, h = cur_w, cur_h
+        return ox, oy, w, h
+
+    def _capture_bgra_or_mss(self, ox: int, oy: int, w: int, h: int, last_seq: int | None = None) -> tuple[bool, int | None, np.ndarray | None]:
+        seq = None
         frame = None
         if self.handle is None:
-            frame = self._grab_dxgi((w, h))
+            changed, seq, frame = self._grab_dxgi_if_changed((w, h), last_seq)
+            if not changed:
+                return False, seq, None
         if frame is None:
             if not self.handle:
                 self.handle = mss.mss()
             frame = np.asarray(self.handle.grab({"left": ox, "top": oy, "width": w, "height": h}))
+        return True, seq, frame
+
+    def read(self, size: tuple[int, int], limit: int) -> VideoFrame:
+        try:
+            return self._read(size, limit)
+        except (DesktopUnavailable, mss.ScreenShotError, OSError) as exc:
+            self.close()
+            raise DesktopUnavailable("桌面已锁定或暂不可用") from exc
+
+    def read_bgr_if_changed(
+        self,
+        size: tuple[int, int],
+        limit: int,
+        last_seq: int | None = None,
+    ) -> tuple[bool, int | None, np.ndarray | None]:
+        # Honor unit/E2E mocks that patch Screen.read directly without touching the host display.
+        if "read" in getattr(self, "__dict__", {}) or getattr(getattr(self.read, "__func__", None), "__name__", "") != "read":
+            return True, None, self.read(size, limit).to_ndarray(format="bgr24")
+        try:
+            ox, oy, w, h = self._prepare_capture_size(size)
+            changed, seq, frame = self._capture_bgra_or_mss(ox, oy, w, h, last_seq)
+            if not changed or frame is None:
+                return False, seq, None
+            bgr = frame[:, :, :3]
+            scale = min(1, limit / max(w, h))
+            dims = (int(w * scale) & ~1, int(h * scale) & ~1)
+            if dims != (w, h):
+                interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
+                return True, seq, cv2.resize(bgr, dims, interpolation=interp)
+            return True, seq, np.ascontiguousarray(bgr)
+        except (DesktopUnavailable, mss.ScreenShotError, OSError) as exc:
+            self.close()
+            raise DesktopUnavailable("桌面已锁定或暂不可用") from exc
+
+    def _read(self, size: tuple[int, int], limit: int) -> VideoFrame:
+        ox, oy, w, h = self._prepare_capture_size(size)
+        _, _, frame = self._capture_bgra_or_mss(ox, oy, w, h, None)
+        assert frame is not None
         scale = min(1, limit / max(w, h))
         dims = (int(w * scale) & ~1, int(h * scale) & ~1)
         if dims != (w, h):

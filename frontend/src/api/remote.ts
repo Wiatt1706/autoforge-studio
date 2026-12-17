@@ -120,7 +120,7 @@ async function readRemote<T>(signal:AbortSignal, read:(attempt:AbortSignal)=>Pro
     const ctrl=new AbortController()
     const cancel=()=>ctrl.abort()
     signal.addEventListener('abort',cancel,{once:true})
-    const timer=setTimeout(cancel,i?6000:4000)
+    const timer=setTimeout(cancel,i?5000:3500)
     try{
       return await read(ctrl.signal)
     }catch(e:any){
@@ -132,7 +132,7 @@ async function readRemote<T>(signal:AbortSignal, read:(attempt:AbortSignal)=>Pro
       clearTimeout(timer)
       signal.removeEventListener('abort',cancel)
     }
-    await new Promise(resolve=>setTimeout(resolve,350))
+    await new Promise(resolve=>setTimeout(resolve,200))
   }
 }
 
@@ -151,7 +151,10 @@ const saveLocalBinding = (binding: string, baseUrl?: string) => {
   } catch { /* ignore */ }
 }
 
-interface Challenge { nonce:string; binding:string; derive_binding?:boolean;stream?:boolean;stream_start?:boolean;ice?:boolean;resume?:boolean }
+interface Challenge {
+  nonce:string; binding:string; derive_binding?:boolean; stream?:boolean; stream_start?:boolean; ice?:boolean; resume?:boolean
+  servers?:string; servers_proof?:string
+}
 const challenge = (signal:AbortSignal, target?:Target) => {
   const b = localBinding(target?.baseUrl)
   return readRemote(signal,s=>post<Challenge>('challenge',b?{binding:b}:{},s,target))
@@ -278,11 +281,11 @@ export async function pairDevice(code:string, signal:AbortSignal, target?:Target
 
 async function credentials(code:string, signal:AbortSignal) {
   if(code)await pairDevice(code,signal)
-  const {nonce,binding,stream,stream_start,ice,resume}=await challenge(signal)
+  const {nonce,binding,stream,stream_start,ice,resume,servers,servers_proof}=await challenge(signal)
   if(!binding)throw new Error('请扫描电脑「连接手机」中的二维码')
   const key = await deviceStore(binding)
   if(!key) throw new Error('未找到这台电脑的设备密钥，请在电脑端核对绑定的手机')
-  return {key,nonce,stream,stream_start,ice,resume}
+  return {key,nonce,stream,stream_start,ice,resume,servers,servers_proof}
 }
 
 export async function requestPause(runId:string,code:string,signal:AbortSignal) {
@@ -360,28 +363,28 @@ function gather(pc: RTCPeerConnection, signal: AbortSignal, relayOnly:boolean, l
       if (/\btyp (srflx|prflx)\b/.test(cand)) hasSrflx = true
       if (/\btyp relay\b/.test(cand)) hasRelay = true
       if (relayOnly) {
-        if (hasRelay) scheduleSettle(180)
+        if (hasRelay) scheduleSettle(120)
         return
       }
       if (local && hasHost) {
-        scheduleSettle(150)
+        scheduleSettle(80)
         return
       }
       if (hasSrflx && (!hasTurn || hasRelay)) {
-        scheduleSettle(150)
+        scheduleSettle(100)
       } else if (hasSrflx && hasTurn) {
         // Give TURN a brief grace window so relay fallback rides along in the signed SDP.
-        scheduleSettle(450)
+        scheduleSettle(240)
       } else if (hasRelay) {
-        scheduleSettle(350)
+        scheduleSettle(200)
       }
     }
     const change = () => { if (pc.iceGatheringState === 'complete') finish() }
     timer=setTimeout(()=>{
       const sdp=pc.localDescription?.sdp||''
       if(relayOnly ? / typ relay\b/.test(sdp) : (local ? / typ host\b/.test(sdp) : / typ (srflx|relay)\b/.test(sdp)))finish()
-      else timer=setTimeout(finish,1800)
-    },2200)
+      else timer=setTimeout(finish,700)
+    },1100)
     signal.addEventListener('abort', finish)
     pc.addEventListener('icegatheringstatechange', change)
     pc.addEventListener('icecandidate', onCandidate)
@@ -390,7 +393,7 @@ function gather(pc: RTCPeerConnection, signal: AbortSignal, relayOnly:boolean, l
 
 export async function connectDesktop(code: string, run: ActiveRunInfo | undefined, signal: AbortSignal,
   attach: (link: DesktopLink) => void, relayOnly = false, resume='', preferStream=false, approval?: ApprovalItem) {
-  const {key,nonce,stream,stream_start:separateStart,ice:configured,resume:supported} = await credentials(code,signal)
+  const {key,nonce,stream,stream_start:separateStart,ice:configured,resume:supported,servers:preSignedServers,servers_proof:preSignedProof} = await credentials(code,signal)
   if(resume&&!supported)throw new Error('电脑端不支持恢复原连接，请手动重新连接')
   const resumeId=supported?(resume||nonce):''
   const continuity=resume?['resume',resume]:[]
@@ -523,15 +526,19 @@ export async function connectDesktop(code: string, run: ActiveRunInfo | undefine
   const canStream=!!stream && !relayOnly
   let directStream=canStream&&(preferStream||!globalThis.RTCPeerConnection)
   if(!directStream&&configured!==false){
-    const body={nonce,proof:await proof('ice')}
-    const ice=await readRemote(signal,s=>post<{payload:string;proof:string}>('ice',body,s)).catch(e=>{
-      if(signal.aborted||!canStream||!transientRemoteError(e))throw e
-      return null
-    })
-    if(ice){
-      if(ice.proof!==await proof('servers',ice.payload))throw new Error('无法确认电脑身份')
-      servers=JSON.parse(ice.payload)
-    }else directStream=true
+    if(preSignedServers&&preSignedProof&&preSignedProof===await proof('servers',preSignedServers)){
+      servers=JSON.parse(preSignedServers)
+    }else{
+      const body={nonce,proof:await proof('ice')}
+      const ice=await readRemote(signal,s=>post<{payload:string;proof:string}>('ice',body,s)).catch(e=>{
+        if(signal.aborted||!canStream||!transientRemoteError(e))throw e
+        return null
+      })
+      if(ice){
+        if(ice.proof!==await proof('servers',ice.payload))throw new Error('无法确认电脑身份')
+        servers=JSON.parse(ice.payload)
+      }else directStream=true
+    }
   }
   signal.throwIfAborted()
   const endpoint=new URL(resolveApiBase()||'/',location.href)

@@ -25,6 +25,7 @@ import {
 import { api } from '../api/client'
 import { APP_VERSION, RELEASES_PAGE_URL } from '../constants/release'
 import type {
+  AssistantMemory,
   EnvCheckResult,
   GlobalConfig,
   MobileInfo,
@@ -174,6 +175,9 @@ export const SettingsModal: React.FC<Props> = ({
   const [query, setQuery] = useState('')
 
   const [vars, setVars] = useState<VariableItem[]>([])
+  const [memories, setMemories] = useState<AssistantMemory[]>([])
+  const [memKey, setMemKey] = useState('')
+  const [memContent, setMemContent] = useState('')
   const [newKey, setNewKey] = useState('')
   const [newVal, setNewVal] = useState('')
   const [newDesc, setNewDesc] = useState('')
@@ -222,6 +226,7 @@ export const SettingsModal: React.FC<Props> = ({
       setBaseline(config)
     }).catch(e => current && setLoadError(e.message)).finally(() => current && setLoading(false))
     api.listVariables().then(rows => current && setVars(rows)).catch(e => current && onNotify(e.message, 'error'))
+    api.listMemories().then(rows => current && setMemories(rows)).catch(() => {})
     api.envCheck().then(env => current && setEnvInfo(env)).catch(() => {})
     return () => { current = false }
   }, [open, reload])
@@ -663,8 +668,8 @@ export const SettingsModal: React.FC<Props> = ({
               {/* SECTION 4: AI Engine */}
               {section === 'ai' && cfg && (
                 <div className="space-y-4">
-                  <div className="flex items-center justify-between">
-                    <p className="text-xs text-[#52525b]">{tr('选择服务商以填入默认参数', 'Choose a provider to fill in defaults')}</p>
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <p className="text-xs text-[#52525b] min-w-0">{tr('选择服务商以填入默认参数', 'Choose a provider to fill in defaults')}</p>
                     <Button variant="outline" size="xs" onClick={testAI} disabled={testingAI || saving}>
                       {testingAI ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5 text-[#16a34a]" />}
                       {tr('保存并测试', 'Save and test')}
@@ -722,6 +727,127 @@ export const SettingsModal: React.FC<Props> = ({
                         />
                       </div>
                     </div>
+                    <div>
+                      <label className="af-label">{tr('快脑路由模型（可选，留空复用主模型）', 'Fast router model (optional)')}</label>
+                      <input
+                        className="af-input font-mono text-xs"
+                        value={cfg.ai_fast_model || ''}
+                        onChange={(e) => setCfg({ ...cfg, ai_fast_model: e.target.value })}
+                        placeholder={tr('如 gpt-4o-mini / gemini-flash-lite（零配置可留空）', 'e.g. gpt-4o-mini (leave empty to reuse main model)')}
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
+                      <div className="min-w-0">
+                        <label className="af-label">{tr('实时语音通路模式', 'Live Voice engine')}</label>
+                        <select
+                          className="af-input text-xs w-full min-w-0"
+                          value={cfg.ai_realtime_provider || 'pragmatic'}
+                          onChange={(e) =>
+                            setCfg({
+                              ...cfg,
+                              ai_realtime_provider: e.target.value as 'pragmatic' | 'openai_realtime' | 'gemini_live',
+                            })
+                          }
+                        >
+                          <option value="pragmatic">{tr('Pragmatic（本地 VAD + 省钱）', 'Pragmatic (Local VAD)')}</option>
+                          <option value="openai_realtime">{tr('OpenAI Realtime（全双工）', 'OpenAI Realtime WS')}</option>
+                          <option value="gemini_live">{tr('Gemini Live（多模态流）', 'Gemini Live WS')}</option>
+                        </select>
+                      </div>
+                      <div className="min-w-0">
+                        <label className="af-label">{tr('全双工 Live 模型（可选）', 'Realtime model (optional)')}</label>
+                        <input
+                          className="af-input font-mono text-xs w-full min-w-0"
+                          value={cfg.ai_realtime_model || ''}
+                          onChange={(e) => setCfg({ ...cfg, ai_realtime_model: e.target.value })}
+                          placeholder={tr('如 gpt-realtime / gemini-2.5-flash', 'e.g. gpt-realtime')}
+                        />
+                      </div>
+                      <div className="min-w-0">
+                        <label className="af-label">{tr('视觉伴随抽帧 FPS (0~10)', 'Screen stream FPS (0-10)')}</label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={10}
+                          className="af-input font-mono text-xs w-full min-w-0"
+                          value={cfg.ai_realtime_fps ?? 2}
+                          onChange={(e) =>
+                            setCfg({
+                              ...cfg,
+                              ai_realtime_fps: Math.max(0, Math.min(10, Number(e.target.value) || 0)),
+                            })
+                          }
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="pt-2 border-t border-[#e4e4e7] space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <p className="text-xs font-medium text-[#18181b]">{tr('助手记忆与业务规则', 'Assistant memories & rules')}</p>
+                        <p className="text-[11px] text-[#71717a]">{tr('跨对话召回用户偏好与表规则（禁止存密钥）', 'Recalled across chats (never store secrets here)')}</p>
+                      </div>
+                      <Badge variant="outline" className="text-[11px]">{memories.length}</Badge>
+                    </div>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        className="af-input font-mono text-xs w-full sm:w-32 sm:shrink-0 min-w-0"
+                        value={memKey}
+                        onChange={(e) => setMemKey(e.target.value)}
+                        placeholder={tr('键名如 leads_tbl', 'Key e.g. leads_tbl')}
+                      />
+                      <div className="flex gap-2 min-w-0 flex-1">
+                        <input
+                          className="af-input text-xs flex-1 min-w-0"
+                          value={memContent}
+                          onChange={(e) => setMemContent(e.target.value)}
+                          placeholder={tr('规则内容，如：发私信前先在线索表去重', 'Rule, e.g. Deduplicate before messaging')}
+                        />
+                        <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        disabled={!memKey.trim() || !memContent.trim()}
+                        onClick={async () => {
+                          try {
+                            await api.upsertMemory({ key: memKey.trim(), content: memContent.trim(), kind: 'preference' })
+                            setMemKey('')
+                            setMemContent('')
+                            setMemories(await api.listMemories())
+                            onNotify(tr('已保存记忆规则', 'Memory saved'), 'success')
+                          } catch (err: any) {
+                            onNotify(err.message, 'error')
+                          }
+                        }}
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </Button>
+                      </div>
+                    </div>
+                    {memories.length > 0 && (
+                      <div className="max-h-36 overflow-y-auto space-y-1.5">
+                        {memories.map((m) => (
+                          <div key={m.id} className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#fafafa] border border-[#e4e4e7] text-xs">
+                            <div className="min-w-0 flex-1">
+                              <span className="font-mono text-[11px] text-[#2563eb] mr-1.5">{m.key}</span>
+                              <span className="text-[#3f3f46] break-all">{m.content}</span>
+                            </div>
+                            <button
+                              type="button"
+                              aria-label={tr('删除记忆', 'Delete memory')}
+                              className="text-[#a1a1aa] hover:text-[#dc2626] shrink-0"
+                              onClick={async () => {
+                                await api.deleteMemory(m.id)
+                                setMemories(await api.listMemories())
+                              }}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
               )}

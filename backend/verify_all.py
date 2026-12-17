@@ -225,6 +225,27 @@ def main():
         assert "skills" in client.get("/api/tools/skills").json()
         print("   OK: Quantified telemetry, AI optimizer, audio probe & SkillCache endpoints verified!")
 
+        print("8. Testing Built-in MCP Server, Continuous Voice WebSocket & Sensory Diagnostics...")
+        health = client.get("/api/health").json()
+        assert "sensory_motor" in health and "backend" in health["sensory_motor"]
+        mcp_resp = client.post("/api/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).json()
+        tool_names = {t["name"] for t in mcp_resp["result"]["tools"]}
+        assert {
+            "runfold_list_workflows",
+            "runfold_execute_now",
+            "runfold_context_snapshot",
+            "runfold_list_memories",
+        }.issubset(tool_names), tool_names
+        with client.websocket_connect("/ws/voice") as ws:
+            ready_evt = ws.receive_json()
+            assert ready_evt["type"] == "ready"
+            ws.send_text("ping")
+            assert ws.receive_json() == {"type": "pong"}
+            ws.send_json({"type": "text", "text": "停下"})
+            ctrl_evt = ws.receive_json()
+            assert ctrl_evt["type"] == "control" and ctrl_evt["action"] == "stop"
+        print(f"   OK: MCP ({len(tool_names)} tools), /ws/voice & sensory={health['sensory_motor']['backend']} verified!")
+
         # Cleanup all test records
         for rid in (r_pool["run_id"], r_apr["run_id"], r_dbg["run_id"]):
             client.delete(f"/api/runs/{rid}")

@@ -6,6 +6,7 @@ import sqlite3
 from app.config import DB_PATH, SECRET_KEY_PATH
 from app.models import new_id
 from app.storage.connection import NETWORK_SECRETS, StorageBackend, VaultCipher as _BaseVaultCipher, utc_now_iso
+from app.storage.memory_repo import MemoryRepositoryMixin
 from app.storage.metrics_repo import MetricsRepositoryMixin
 from app.storage.pool_repo import PoolRepositoryMixin
 from app.storage.run_repo import RunRepositoryMixin
@@ -28,6 +29,7 @@ class Database(
     MetricsRepositoryMixin,
     PoolRepositoryMixin,
     VaultRepositoryMixin,
+    MemoryRepositoryMixin,
     StorageBackend,
 ):
     """Backward-compatible facade delegating to modular repositories in `app.storage`."""

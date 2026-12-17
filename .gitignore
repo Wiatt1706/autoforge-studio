@@ -6,6 +6,11 @@ backend/.venv/
 *.pyo
 *.pyd
 
+# Rust native core build outputs
+native-core/target/
+*.rlib
+*.pdb
+
 # Node / Frontend / Capacitor build outputs
 **/node_modules/
 frontend/dist/

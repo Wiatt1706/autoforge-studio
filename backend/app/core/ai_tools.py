@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import json
 from typing import Any
+from urllib.parse import urlsplit
 
 from app.core.code_sync import python_to_steps, steps_to_python
 from app.core.rehearsal import preview_workflow
+from app.core.runner import runner
 from app.core.scheduler import schedule_manager, validate_schedule
 from app.database import db
 from app.models import (
@@ -318,6 +320,46 @@ ARCHITECT_TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "execute_now",
+            "description": (
+                "立即在本机网页或桌面执行一次性操作任务（不保存废流程）。"
+                "当用户要求马上打开页面、查个信息、点击操作或临时完成某件事，且无需建定时/批量任务时优先使用。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "goal": {"type": "string", "description": "本次要立即完成的目标描述"},
+                    "scope": {"type": "string", "enum": ["auto", "web", "desktop"], "description": "执行范围，默认 auto"},
+                    "url": {"type": "string", "description": "可选：先打开的 HTTP/HTTPS 网址"},
+                    "window_title": {"type": "string", "description": "可选：目标桌面窗口标题关键字"},
+                    "max_steps": {"type": "integer", "description": "最大步数预算 (1-20)，默认 10"},
+                    "silent_desktop": {"type": "boolean", "description": "桌面操作是否优先后台静默触发，默认 true"},
+                    "vision_mode": {"type": "string", "enum": ["structure_first", "always"], "description": "结构优先省成本模式或始终截图，默认 structure_first"},
+                    "suggest_name": {"type": "string", "description": "若后续用户想保存为流程时的建议名称"},
+                },
+                "required": ["goal"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "save_memory",
+            "description": "保存用户长期习惯、业务规则或常用默认配置到记忆库（严禁保存密码、密钥或完整表行数据）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "key": {"type": "string", "description": "简短英文或拼音记忆键，如 default_leads_table"},
+                    "content": {"type": "string", "description": "记忆规则内容"},
+                    "kind": {"type": "string", "enum": ["preference", "rule", "env"], "description": "记忆类型，默认 preference"},
+                },
+                "required": ["key", "content"],
+            },
+        },
+    },
 ]
 
 
@@ -337,10 +379,13 @@ class ArchitectToolkit:
     def __init__(
         self, *, allow_mutations: bool = True, has_bound_workflow: bool = False,
         tools: list[dict[str, Any]] | None = None, allow_replace: bool = True,
+        stream: Any = None, agent_bridge: Any = None,
     ) -> None:
         self.allow_replace = allow_replace
         self.allow_mutations = allow_mutations
         self.has_bound_workflow = has_bound_workflow
+        self.stream = stream
+        self.agent_bridge = agent_bridge
         available = ARCHITECT_TOOLS if tools is None else tools
         self.tools = [t for t in available if allow_mutations or t["function"]["name"] in _READ_ONLY_NAMES]
         self._allowed_names = frozenset(t["function"]["name"] for t in self.tools)
@@ -350,7 +395,10 @@ class ArchitectToolkit:
         self.created_workflows: list[dict[str, Any]] = []
         self.created_schedules: list[dict[str, Any]] = []
         self.planned_schedules: list[dict[str, Any]] = []
+        self.saved_memories: list[dict[str, Any]] = []
         self.compiled_workflow: dict[str, Any] | None = None
+        self.execution_result: dict[str, Any] | None = None
+        self.persist_suggestion: dict[str, Any] | None = None
 
     def execute(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         # Providers can send undeclared tool calls. Enforce the same scope at dispatch.
@@ -783,6 +831,131 @@ class ArchitectToolkit:
         if not db.workflow_exists(wf_id):
             return {"ok": False, "error": f"工作流不存在: {wf_id}"}
         return {"ok": True, **db.get_workflow_metrics_summary(wf_id)}
+
+    def _synthesize_persist_suggestion(
+        self,
+        *,
+        goal: str,
+        scope: str,
+        url: str,
+        window_title: str,
+        suggest_name: str,
+        res: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        if not res.get("success"):
+            return None
+        steps_used = int(res.get("steps_used") or 0)
+        if steps_used < 3:
+            return None
+        lines: list[str] = []
+        eff_scope = "web" if url or scope == "web" else ("desktop" if scope == "desktop" else "auto")
+        if url:
+            lines.append("ctx.web.connect(mode='cdp', cdp_url='http://127.0.0.1:9222', channel='chrome', headless=False)")
+            lines.append(f"ctx.web.goto({url!r}, wait_until='domcontentloaded')")
+            lines.append(f"ctx.vars['res'] = ctx.ai.agent({goal!r}, scope='web', max_steps=12, allow_human_fallback=True)")
+        else:
+            wt_arg = f", window_title={window_title!r}" if window_title else ""
+            lines.append(f"ctx.vars['res'] = ctx.ai.agent({goal!r}, scope={eff_scope!r}{wt_arg}, max_steps=12, allow_human_fallback=True)")
+        code = "\n".join(lines)
+        try:
+            steps, _ = self._validate_and_compile_python(code)
+        except ValueError:
+            return None
+        name = (suggest_name or goal).strip()[:32] or "对话沉淀流程"
+        return {
+            "name": name,
+            "description": f"由即时操作沉淀（实跑 {steps_used} 步）：{goal[:120]}",
+            "apply_mode": "create_new",
+            "steps": [s.model_dump() for s in steps],
+            "script_code": code,
+        }
+
+    def _tool_execute_now(self, args: dict[str, Any]) -> dict[str, Any]:
+        if not self.allow_mutations:
+            return {"ok": False, "error": "当前只读模式不允许立即执行桌面或网页操作"}
+        goal = str(args.get("goal") or "").strip()
+        if not goal:
+            return {"ok": False, "error": "goal 不能为空"}
+        url = str(args.get("url") or "").strip()
+        if url:
+            try:
+                parsed = urlsplit(url)
+                if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None:
+                    raise ValueError
+            except ValueError:
+                return {"ok": False, "error": "仅支持不带登录信息的 HTTP/HTTPS 网址"}
+        scope = str(args.get("scope") or "auto").strip().lower()
+        if scope not in ("auto", "web", "desktop"):
+            scope = "auto"
+        window_title = str(args.get("window_title") or "").strip()
+        max_steps = max(1, min(20, int(args.get("max_steps") or 10)))
+        silent_desktop = bool(args.get("silent_desktop", True))
+        vision_mode = str(args.get("vision_mode") or "structure_first").strip().lower()
+        if vision_mode not in ("structure_first", "always"):
+            vision_mode = "structure_first"
+        suggest_name = str(args.get("suggest_name") or "").strip()
+
+        def _on_action(act: dict[str, Any]) -> None:
+            if self.stream is not None:
+                try:
+                    self.stream.emit("tool", name=f"execute_now:{act.get('tool', 'step')}")
+                except Exception:
+                    pass
+
+        try:
+            res = runner.run_ephemeral_agent(
+                goal=goal,
+                scope=scope,
+                url=url,
+                window_title=window_title,
+                max_steps=max_steps,
+                vision_mode=vision_mode,
+                silent_desktop=silent_desktop,
+                stream=self.stream,
+                on_action=_on_action,
+                ai_bridge=self.agent_bridge,
+            )
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+        self.execution_result = {
+            "success": bool(res.get("success")),
+            "summary": str(res.get("summary") or ""),
+            "steps_used": int(res.get("steps_used") or 0),
+            "tokens_used": int(res.get("tokens_used") or 0),
+            "cache_hit": bool(res.get("cache_hit", False)),
+            "needs_review": bool(res.get("needs_review", False)),
+            "structure_only_steps": int(res.get("structure_only_steps") or 0),
+            "vision_frames_used": int(res.get("vision_frames_used") or 0),
+            "timings": res.get("timings") or {},
+            "action_trace": res.get("action_trace") or [],
+            "data": res.get("data") or {},
+        }
+        if self.persist_suggestion is None:
+            self.persist_suggestion = self._synthesize_persist_suggestion(
+                goal=goal, scope=scope, url=url, window_title=window_title, suggest_name=suggest_name, res=res,
+            )
+        return {
+            "ok": bool(res.get("success")),
+            **self.execution_result,
+            "has_persist_suggestion": self.persist_suggestion is not None,
+        }
+
+    def _tool_save_memory(self, args: dict[str, Any]) -> dict[str, Any]:
+        if not self.allow_mutations:
+            return {"ok": False, "error": "当前只读模式不允许写入记忆"}
+        key = str(args.get("key") or "").strip()
+        content = str(args.get("content") or "").strip()
+        kind = str(args.get("kind") or "preference").strip()
+        if kind not in ("preference", "rule", "env"):
+            kind = "preference"
+        if not key or not content:
+            return {"ok": False, "error": "key 与 content 不能为空"}
+        if any(tok in content.lower() for tok in ("password", "api_key", "secret", "sk-")):
+            return {"ok": False, "error": "记忆库禁止保存密码或密钥，请使用系统保险箱"}
+        saved = db.upsert_assistant_memory(key, content, kind=kind)
+        self.saved_memories.append({"key": saved["key"], "content": saved["content"], "kind": saved["kind"]})
+        return {"ok": True, "memory": self.saved_memories[-1]}
 
 
 def serialize_artifacts(kit: ArchitectToolkit) -> dict[str, Any]:

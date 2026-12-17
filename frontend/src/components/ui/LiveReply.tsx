@@ -38,6 +38,29 @@ const activity: Record<string, string> = {
   compile_workflow_script: t('检查流程步骤', 'Checking workflow steps'), create_table: t('创建数据表', 'Creating a table'),
   run_workflow_dry_run: t('预演流程', 'Previewing workflow'), plan_schedule: t('整理定时计划', 'Planning a schedule'),
   get_run_report: t('检查运行记录', 'Reviewing run history'), analyze_workflow_metrics: t('分析运行指标', 'Analyzing metrics'),
+  execute_now: t('正在实时操作电脑…', 'Executing live action…'),
+  save_memory: t('记录规则偏好', 'Saving preference'),
+}
+
+const subActionLabel: Record<string, string> = {
+  web_click: t('点击网页元素', 'Clicking web element'),
+  web_input: t('输入文本', 'Typing text'),
+  web_goto: t('打开网页', 'Opening page'),
+  web_scroll: t('滚动页面', 'Scrolling page'),
+  desktop_uia_click: t('静默点击控件', 'Clicking control'),
+  desktop_uia_type: t('写入控件内容', 'Typing into control'),
+  desktop_click: t('点击桌面位置', 'Clicking screen'),
+  desktop_type: t('输入文本', 'Typing text'),
+  request_screenshot: t('升级视觉截图确认', 'Capturing screenshot'),
+  finish: t('核对执行结果', 'Finalizing result'),
+}
+
+function describeTool(tool: string): string {
+  if (tool.startsWith('execute_now:')) {
+    const sub = tool.slice('execute_now:'.length)
+    return `${t('实时执行', 'Live action')} · ${subActionLabel[sub] || sub}`
+  }
+  return activity[tool] || t('正在处理工具结果…', 'Processing tool results…')
 }
 
 export function LiveReply({ progress }: { progress: Progress }) {
@@ -60,7 +83,7 @@ export function LiveReply({ progress }: { progress: Progress }) {
   return <div ref={ref} className="rf-live-answer">
     {progress.text && <AssistantText value={progress.text}/>}
     <span role="status"><Loader2 size={14} className="animate-spin"/>
-      {progress.tool ? activity[progress.tool] || t('正在处理工具结果…', 'Processing tool results…')
+      {progress.tool ? describeTool(progress.tool)
         : progress.text ? t('正在回复…', 'Responding…') : t('正在分析任务…', 'Working on your request…')}
     </span>
   </div>

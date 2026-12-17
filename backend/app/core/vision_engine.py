@@ -2,6 +2,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import os
 import re
 import threading
 import time
@@ -182,6 +183,21 @@ def _save_image_unicode(path: Path, bgr_img: np.ndarray) -> None:
     buf.tofile(str(path))
 
 
+def _load_native_capturer() -> Any | None:
+    if os.environ.get("RUNFOLD_DISABLE_NATIVE") == "1" or "mock" in type(mss.mss).__module__.lower():
+        return None
+    try:
+        from app.core.sensory_motor import sensory_backend_info
+        if not sensory_backend_info().get("native"):
+            return None
+        import runfold_native
+        if hasattr(runfold_native, "capture_raw_bgr"):
+            return runfold_native
+    except Exception:
+        return None
+    return None
+
+
 def capture_screen(
     region: Optional[dict[str, int]] = None,
     window_title: str = "",
@@ -189,22 +205,46 @@ def capture_screen(
     monitor_index: int = 0,  # 0 = all monitors virtual screen, 1 = primary
 ) -> tuple[np.ndarray, int, int]:
     """Capture BGR numpy array along with its absolute desktop (offset_x, offset_y)."""
+    target_region: Optional[dict[str, int]] = None
+    if region and region.get("width", 0) > 0 and region.get("height", 0) > 0:
+        # Explicit screen region ALWAYS takes precedence over window_title
+        # (window_title may be attached as metadata from UIA/OCR element extraction)
+        target_region = {
+            "left": int(region["left"]),
+            "top": int(region["top"]),
+            "width": int(region["width"]),
+            "height": int(region["height"]),
+        }
+    elif window_title or process_name:
+        win = find_window(title_pattern=window_title, process_pattern=process_name)
+        if not win:
+            raise RuntimeError(f"截图失败，未找到窗口: {window_title or process_name}")
+        r = win["rect"]
+        target_region = {
+            "left": int(r["left"]),
+            "top": int(r["top"]),
+            "width": max(1, int(r["width"])),
+            "height": max(1, int(r["height"])),
+        }
+
+    if monitor_index == 0:
+        native = _load_native_capturer()
+        if native is not None:
+            try:
+                args = (
+                    (target_region["left"], target_region["top"], target_region["width"], target_region["height"])
+                    if target_region is not None
+                    else (None, None, None, None)
+                )
+                raw_bytes, w, h, ox, oy = native.capture_raw_bgr(*args)
+                arr = np.frombuffer(raw_bytes, dtype=np.uint8).reshape((int(h), int(w), 3)).copy()
+                return arr, int(ox), int(oy)
+            except Exception:
+                pass
+
     with mss.mss() as sct:
-        if region and region.get("width", 0) > 0 and region.get("height", 0) > 0:
-            # Explicit screen region ALWAYS takes precedence over window_title
-            # (window_title may be attached as metadata from UIA/OCR element extraction)
-            mon = {
-                "left": int(region["left"]),
-                "top": int(region["top"]),
-                "width": int(region["width"]),
-                "height": int(region["height"]),
-            }
-        elif window_title or process_name:
-            win = find_window(title_pattern=window_title, process_pattern=process_name)
-            if not win:
-                raise RuntimeError(f"截图失败，未找到窗口: {window_title or process_name}")
-            r = win["rect"]
-            mon = {"left": r["left"], "top": r["top"], "width": max(1, r["width"]), "height": max(1, r["height"])}
+        if target_region is not None:
+            mon = target_region
         else:
             idx = monitor_index if 0 <= monitor_index < len(sct.monitors) else 0
             mon = sct.monitors[idx]

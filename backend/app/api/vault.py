@@ -3,6 +3,7 @@ import io
 import time
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from PIL import Image
+from pydantic import BaseModel, Field
 
 from app.config import TEMPLATES_DIR
 from app.core.ai_bridge import AIBridge
@@ -30,6 +31,32 @@ def upsert_variable(item: VariableItem):
 def delete_variable(key: str):
     if not db.delete_variable(key):
         raise HTTPException(status_code=404, detail="变量不存在")
+    return {"ok": True}
+
+
+class MemoryItem(BaseModel):
+    key: str = Field(min_length=1, max_length=80)
+    content: str = Field(min_length=1, max_length=400)
+    kind: str = "preference"
+
+
+@router.get("/memories")
+def list_memories():
+    return db.list_assistant_memories(limit=50)
+
+
+@router.post("/memories")
+def upsert_memory(item: MemoryItem):
+    kind = item.kind if item.kind in ("preference", "rule", "env") else "preference"
+    if any(tok in item.content.lower() for tok in ("password", "api_key", "secret", "sk-")):
+        raise HTTPException(status_code=400, detail="记忆库禁止保存密码或密钥，请使用系统保险箱")
+    return db.upsert_assistant_memory(item.key, item.content, kind=kind)
+
+
+@router.delete("/memories/{memory_id}")
+def delete_memory(memory_id: str):
+    if not db.delete_assistant_memory(memory_id):
+        raise HTTPException(status_code=404, detail="记忆条目不存在")
     return {"ok": True}
 
 

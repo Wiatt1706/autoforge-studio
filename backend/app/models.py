@@ -207,6 +207,10 @@ class GlobalConfig(BaseModel):
     ai_api_key: str = ""
     ai_model: str = "gpt-4o"
     ai_vision_model: str = "gpt-4o"
+    ai_fast_model: str = ""  # Optional low-latency model for fast L2 intent routing & simple checks
+    ai_realtime_provider: Literal["pragmatic", "openai_realtime", "gemini_live"] = "pragmatic"
+    ai_realtime_model: str = ""  # Optional native WebSocket multimodal model (OpenAI Realtime / Gemini Live)
+    ai_realtime_fps: int = 2  # Throttled dirty-frame FPS when Realtime Live vision stream is active
     default_cdp_url: str = "http://127.0.0.1:9222"
     default_human_like: bool = True
     default_mouse_speed: float = 1.0

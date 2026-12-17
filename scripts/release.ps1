@@ -48,7 +48,7 @@ if (-not $SkipChecks) {
     Write-Host "[1/4] Running frontend unit tests, strict TypeScript check & Vite build..." -ForegroundColor Yellow
     Push-Location "frontend"
     try {
-        node --test --test-concurrency=1 tests/runtime.test.mjs tests/stepTree.test.mjs
+        node --test --test-concurrency=1 tests/runtime.test.mjs tests/stepTree.test.mjs tests/chatStream.test.mjs
         if ($LASTEXITCODE -ne 0) { throw "Frontend unit tests failed" }
         node node_modules/typescript/bin/tsc --noEmit --noUnusedLocals --noUnusedParameters
         if ($LASTEXITCODE -ne 0) { throw "TypeScript strict check failed" }
@@ -61,6 +61,23 @@ if (-not $SkipChecks) {
     $previousDataDir = $env:AUTOFORGE_DATA_DIR
     $tempDataDir = Join-Path $env:TEMP ("runfold-release-gate-" + [guid]::NewGuid())
     New-Item -ItemType Directory -Force -Path $tempDataDir | Out-Null
+    if ((Test-Path "native-core\Cargo.toml") -and (Test-Path "backend\.venv\Scripts\maturin.exe")) {
+        Write-Host "[1.5/4] Checking & rebuilding native-core Rust extension..." -ForegroundColor Yellow
+        Push-Location "native-core"
+        try {
+            $env:PYO3_PYTHON = (Resolve-Path "..\backend\.venv\Scripts\python.exe").Path
+            cargo fmt --check
+            if ($LASTEXITCODE -ne 0) { throw "Rust formatting check failed" }
+            cargo clippy --workspace --all-targets -- -D warnings
+            if ($LASTEXITCODE -ne 0) { throw "Rust clippy check failed" }
+            cargo test -p runfold-win32
+            if ($LASTEXITCODE -ne 0) { throw "Rust native-core tests failed" }
+            & "..\backend\.venv\Scripts\maturin.exe" develop --release
+            if ($LASTEXITCODE -ne 0) { throw "maturin develop --release failed" }
+        } finally {
+            Pop-Location
+        }
+    }
     Push-Location "backend"
     try {
         $env:AUTOFORGE_DATA_DIR = $tempDataDir

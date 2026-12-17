@@ -147,17 +147,17 @@ export async function desktopStream(nonce:string,sign:Sign,signal:AbortSignal) {
       // React before the 550 ms input pause. A single long download can
       // consume the whole frame budget, even with a good average fps.
       if(!idle&&gap){
-        if(gap>175){
+        if(gap>215){
           healthySince=0
-          if(gap>=360||++slow>=2){
-            profile=gap<360&&profile==='clear'?'balanced':'economy'
+          if(gap>=420||++slow>=2){
+            profile=gap<420&&profile==='clear'?'balanced':'economy'
             slow=0
           }
         }else{
           slow=0
-          if(gap>125||meta.profile!==profile)healthySince=0
+          if(gap>145||meta.profile!==profile)healthySince=0
           else if(!healthySince)healthySince=now
-          else if(now-healthySince>=6000){
+          else if(now-healthySince>=4000){
             profile=profile==='economy'?'balanced':'clear'
             healthySince=0
           }

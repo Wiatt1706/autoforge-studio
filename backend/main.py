@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import approvals, blueprints, pools, presets, runs, schedules, tools, updates, vault, webhooks, workflows
+from app.api import approvals, blueprints, mcp, pools, presets, runs, schedules, tools, updates, vault, voice, webhooks, workflows
 from app.api import remote
 from app.config import (
     APP_VERSION,
@@ -33,6 +33,7 @@ from app.core.relay_client import ensure_device_identity, relay_client
 from app.core.mobile_events import MobileOutbox
 from app.core.runner import broadcaster, runner
 from app.core.scheduler import schedule_manager
+from app.core.sensory_motor import sensory_backend_info, try_load_native_sensory_motor
 from app.core.tunnel_engine import tunnel_manager
 from app.database import db
 from app.models import WorkflowStep, WorkflowUpdate
@@ -76,6 +77,7 @@ async def lifespan(_app: FastAPI):
     broadcaster.set_loop(asyncio.get_running_loop())
     with runner.runtime_session(DB_PATH):
         try:
+            try_load_native_sensory_motor()
             broadcaster.add_hook(relay_client.forward_event)
             ensure_device_identity()
             recorder.set_callbacks(on_change=_on_recorder_change, on_finish=_on_recorder_finish)
@@ -157,6 +159,8 @@ async def lan_pin_guard(request: Request, call_next):
                 or (norm_path.startswith("/api/pools/") and norm_path.endswith("/resolve"))
                 or norm_path.startswith("/api/tools/recorder/")
                 or (norm_path.startswith("/api/tools/skills") and request.method != "GET")
+                or norm_path == "/api/mcp"
+                or norm_path.startswith("/api/vault/memories")
             ):
                 return JSONResponse(status_code=403, content={"detail": "请先在电脑端设置手机访问口令"})
             if pin:
@@ -188,6 +192,8 @@ app.include_router(approvals.router)
 app.include_router(blueprints.router)
 app.include_router(pools.router)
 app.include_router(presets.router)
+app.include_router(mcp.router)
+app.include_router(voice.router)
 
 app.mount("/media/templates", StaticFiles(directory=str(TEMPLATES_DIR)), name="templates")
 app.mount("/media/screenshots", StaticFiles(directory=str(SCREENSHOTS_DIR)), name="screenshots")
@@ -217,6 +223,7 @@ def health():
         "desktop_interactive": win_count > 0,
         "visible_windows": win_count,
         "is_admin": is_running_as_admin(),
+        "sensory_motor": sensory_backend_info(),
     }
 
 

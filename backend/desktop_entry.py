@@ -122,8 +122,12 @@ WM_CLOSE = 0x0010
 WM_COMMAND = 0x0111
 WM_USER = 0x0400
 WM_TRAYICON = WM_USER + 20
+WM_HOTKEY = 0x0312
 WM_LBUTTONDBLCLK = 0x0203
 WM_RBUTTONUP = 0x0205
+MOD_ALT = 0x0001
+MOD_NOREPEAT = 0x4000
+VK_SPACE = 0x20
 
 NIM_ADD = 0x00000000
 NIM_DELETE = 0x00000002
@@ -146,6 +150,8 @@ ID_OPEN_DATA = 1004
 ID_RELAUNCH_ADMIN = 1005
 ID_STOP_ALL = 1006
 ID_CHECK_UPDATE = 1008
+ID_OPEN_SPOTLIGHT = 1009
+ID_HOTKEY_SPOTLIGHT = 9001
 ID_EXIT = 1007
 
 WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_longlong, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
@@ -189,6 +195,32 @@ def _load_tray_icon() -> int:
             if h:
                 return h
     return user32.LoadIconW(None, ctypes.c_wchar_p(IDI_APPLICATION))
+
+
+def _open_spotlight_window(base_url: str) -> None:
+    """Open the lightweight Alt+Space Spotlight voice capsule in chromeless browser app mode."""
+    target = f"{base_url}/?spotlight=1"
+    import shutil
+    import subprocess
+
+    candidates = [
+        shutil.which("msedge"),
+        shutil.which("chrome"),
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    ]
+    for browser in candidates:
+        if browser and Path(browser).is_file():
+            try:
+                subprocess.Popen(
+                    [browser, f"--app={target}", "--window-size=660,500"],
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                return
+            except Exception:
+                pass
+    webbrowser.open(target)
 
 
 def _relaunch_as_admin() -> bool:
@@ -288,6 +320,7 @@ def main() -> None:
             elif lparam == WM_RBUTTONUP:
                 menu = user32.CreatePopupMenu()
                 user32.AppendMenuW(menu, MF_STRING, ID_OPEN_STUDIO, f"打开 Runfold 工作台 (v{APP_VERSION})")
+                user32.AppendMenuW(menu, MF_STRING, ID_OPEN_SPOTLIGHT, "打开极速语音胶囊 (Alt+Space)")
                 user32.AppendMenuW(menu, MF_STRING, ID_OPEN_TOOLBOX, "弹出桌面悬浮调试小工具")
                 user32.AppendMenuW(menu, MF_STRING, ID_OPEN_MOBILE, "预览移动工作台")
                 user32.AppendMenuW(menu, MF_STRING, ID_OPEN_DATA, "打开用户数据目录 (流程与日志)")
@@ -304,10 +337,16 @@ def main() -> None:
                 user32.TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_BOTTOMALIGN, pt.x, pt.y, 0, hwnd, None)
                 user32.DestroyMenu(menu)
             return 0
+        elif msg == WM_HOTKEY:
+            if wparam == ID_HOTKEY_SPOTLIGHT:
+                _open_spotlight_window(url)
+            return 0
         elif msg == WM_COMMAND:
             cmd = wparam & 0xFFFF
             if cmd == ID_OPEN_STUDIO:
                 webbrowser.open(url)
+            elif cmd == ID_OPEN_SPOTLIGHT:
+                _open_spotlight_window(url)
             elif cmd == ID_OPEN_TOOLBOX:
                 _call_bg("/api/tools/toolbox/open")
             elif cmd == ID_OPEN_MOBILE:
@@ -357,6 +396,7 @@ def main() -> None:
     nid.hIcon = _load_tray_icon()
     nid.szTip = f"Runfold{env_tag} v{APP_VERSION}{admin_badge} (:{SERVER_PORT})"
     shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid))
+    user32.RegisterHotKey(hwnd, ID_HOTKEY_SPOTLIGHT, MOD_ALT | MOD_NOREPEAT, VK_SPACE)
 
     msg = wintypes.MSG()
     try:
@@ -364,6 +404,7 @@ def main() -> None:
             user32.TranslateMessage(ctypes.byref(msg))
             user32.DispatchMessageW(ctypes.byref(msg))
     finally:
+        user32.UnregisterHotKey(hwnd, ID_HOTKEY_SPOTLIGHT)
         shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid))
         server.should_exit = True
 

@@ -20,6 +20,7 @@ import {
   ArrowRight,
   Command,
   Download,
+  Radio,
 } from 'lucide-react'
 import { api, createEventSocket } from './api/client'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './components/ui/tooltip'
@@ -49,6 +50,7 @@ const CreateWorkflowDialog = React.lazy(() => import('./components/Blueprints/Bl
 const ApprovalsPoolsView = React.lazy(() => import('./components/ApprovalsPools/ApprovalsPoolsView').then(m => ({ default: m.ApprovalsPoolsView })))
 const SchedulerView = React.lazy(() => import('./components/Scheduler/SchedulerView').then(m => ({ default: m.SchedulerView })))
 const RunsView = React.lazy(() => import('./components/Runs/RunsView').then(m => ({ default: m.RunsView })))
+const SpotlightCapsule = React.lazy(() => import('./components/SpotlightCapsule').then(m => ({ default: m.SpotlightCapsule })))
 
 function LoadingView() {
   return <div role="status" className="p-6 text-sm text-slate-500">正在载入…</div>
@@ -98,6 +100,7 @@ export default function DesktopStudioApp() {
   const [mobileInfo, setMobileInfo] = useState<MobileInfo | null>(null)
   // Command palette & Ctrl+, Settings Modal
   const [cmdOpen, setCmdOpen] = useState(false)
+  const [spotlightOpen, setSpotlightOpen] = useState(false)
   const [cmdQuery, setCmdQuery] = useState('')
   const [cmdIndex, setCmdIndex] = useState(0)
   const cmdInputRef = useRef<HTMLInputElement | null>(null)
@@ -203,23 +206,30 @@ export default function DesktopStudioApp() {
     const onKey = (e: KeyboardEvent) => {
       if (showMobileModal && e.key === 'Escape') setShowMobileModal(false)
       if (settingsOpen || navigation.drawer || showMobileModal || document.querySelector('.ops-dialog')) return
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      if (e.altKey && e.code === 'Space' && !e.ctrlKey && !e.metaKey) {
         e.preventDefault()
+        setCmdOpen(false)
+        setSpotlightOpen((prev) => !prev)
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setSpotlightOpen(false)
         setCmdOpen((prev) => !prev)
         setCmdQuery('')
         setCmdIndex(0)
       } else if ((e.ctrlKey || e.metaKey) && e.key === ',') {
         e.preventDefault()
+        setSpotlightOpen(false)
         setCmdOpen(false)
         setSettingsSection('general')
         setSettingsOpen((prev) => !prev)
-      } else if (e.key === 'Escape' && cmdOpen) {
+      } else if (e.key === 'Escape' && (cmdOpen || spotlightOpen)) {
         setCmdOpen(false)
+        setSpotlightOpen(false)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [cmdOpen, settingsOpen, navigation.drawer, showMobileModal])
+  }, [cmdOpen, spotlightOpen, settingsOpen, navigation.drawer, showMobileModal])
 
   useEffect(() => {
     if (cmdOpen) {
@@ -581,8 +591,22 @@ export default function DesktopStudioApp() {
               <span className="ml-auto hidden md:inline"><kbd className="af-kbd">Ctrl K</kbd></span>
             </button>
 
-            {/* Minimalist Icon-Only Global Utility Rail (Phone / Console / Emergency Stop) */}
+            {/* Minimalist Icon-Only Global Utility Rail (Spotlight / Phone / Console / Emergency Stop) */}
             <div className="flex items-center sm:gap-1.5 sm:ml-1">
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label={t('极速语音胶囊 (Alt+Space)', 'Voice Spotlight (Alt+Space)')}
+                    onClick={() => setSpotlightOpen((prev) => !prev)}
+                    className={`h-8 w-8 rounded-lg ${spotlightOpen ? 'text-emerald-600 bg-emerald-50' : 'text-[#52525b] hover:text-[#18181b] hover:bg-[#f4f4f5]'}`}
+                  >
+                    <Radio className="w-4 h-4" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>{t('极速语音命令胶囊 (Alt+Space)', 'Voice Spotlight (Alt+Space)')}</TooltipContent>
+              </Tooltip>
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button
@@ -943,6 +967,20 @@ export default function DesktopStudioApp() {
             </div>
           </div>
         </div>
+      )}
+
+      {spotlightOpen && (
+        <React.Suspense fallback={null}>
+          <SpotlightCapsule
+            workflows={workflows}
+            onRefresh={refreshAll}
+            onOpenWorkflow={(id) => {
+              setSelectedWorkflowId(id)
+              setActiveTab('editor')
+            }}
+            onClose={() => setSpotlightOpen(false)}
+          />
+        </React.Suspense>
       )}
 
       {showMobileModal && mobileInfo && <DesktopShare initial={mobileInfo}

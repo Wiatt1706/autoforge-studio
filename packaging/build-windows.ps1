@@ -97,6 +97,30 @@ try {
         Write-Host "[3/5] Skipping Nuitka native compilation (pass -CompileCore to compile core .pyd)..." -ForegroundColor DarkGray
     }
 
+    # 3b. Build & install runfold_native Rust PyO3 extension if Cargo & native-core are available
+    $NativeDir = Join-Path $Root "native-core"
+    $CargoCmd = (Get-Command cargo -ErrorAction SilentlyContinue)
+    if ((Test-Path (Join-Path $NativeDir "Cargo.toml")) -and $CargoCmd) {
+        Write-Host "[3b/5] Building Rust runfold_native PyO3 extension..." -ForegroundColor Yellow
+        $hasMaturin = & $PyExe -c "import importlib.util; print(int(bool(importlib.util.find_spec('maturin'))))"
+        if ($hasMaturin -ne "1") {
+            & $PyExe -m pip install maturin
+        }
+        Push-Location $NativeDir
+        try {
+            $ResolvedPy = Resolve-Path $PyExe -ErrorAction SilentlyContinue
+            if ($ResolvedPy) { $env:PYO3_PYTHON = $ResolvedPy.Path } else { $env:PYO3_PYTHON = $PyExe }
+            $WheelOut = Join-Path $env:TEMP ("runfold-wheel-" + [guid]::NewGuid())
+            & $PyExe -m maturin build --release --out $WheelOut
+            if ($LASTEXITCODE -ne 0) { throw "maturin build failed for native-core" }
+            $whl = Get-ChildItem -Path $WheelOut -Filter "*.whl" | Select-Object -First 1 -ExpandProperty FullName
+            & $PyExe -m pip install --force-reinstall $whl
+            Remove-Item -Recurse -Force $WheelOut -ErrorAction SilentlyContinue
+        } finally {
+            Pop-Location
+        }
+    }
+
     # 4. PyInstaller onedir build (includes dxcam DXGI capture)
     Write-Host "[4/5] Running PyInstaller (packaging/autoforge.spec)..." -ForegroundColor Yellow
     $hasPyI = & $PyExe -c "import importlib.util; print(int(bool(importlib.util.find_spec('PyInstaller'))))"

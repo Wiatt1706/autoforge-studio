@@ -343,6 +343,7 @@ class WorkflowRunner(StepExecutor):
         self._remote_end: Optional[Callable[[], None]] = None
         self._remote_run = ""
         self._testing = 0
+        self._ephemeral_stops: set[threading.Event] = set()
         self._recording = False
         self._owner = None
         self._session_ended = False
@@ -708,6 +709,8 @@ class WorkflowRunner(StepExecutor):
             count = len(self._active_runs) + len(self._desktop_queue) + len(self._background_queue)
             for h in self._active_runs.values():
                 h.stop()
+            for evt in list(self._ephemeral_stops):
+                evt.set()
             for q in (self._desktop_queue, self._background_queue):
                 while q:
                     j = q.pop(0)
@@ -979,6 +982,109 @@ class WorkflowRunner(StepExecutor):
                 web.close()
                 if ctx.pool.claim_count:
                     broadcaster.emit("pool_updated", {})
+
+    def run_ephemeral_agent(
+        self,
+        *,
+        goal: str,
+        scope: str = "auto",
+        url: str = "",
+        window_title: str = "",
+        max_steps: int = 10,
+        vision_mode: str = "structure_first",
+        silent_desktop: bool = True,
+        headless: bool = False,
+        stream: Any = None,
+        on_action: Optional[Callable[[dict[str, Any]], None]] = None,
+        ai_bridge: Optional[AIBridge] = None,
+    ) -> dict[str, Any]:
+        """Run a one-off conversational agent task under desktop/stop coordination without persisting a workflow."""
+        from app.core.ai_agent import run_bounded_agent
+
+        scope_norm = str(scope or "auto").strip().lower()
+        needs_desktop = not (scope_norm == "web" and headless)
+        stop_evt = threading.Event()
+        with self._lock:
+            if self._closing:
+                raise RuntimeError("服务正在关闭，无法启动即时任务")
+            if needs_desktop:
+                if self._remote_end:
+                    raise RuntimeError("电脑正在远程协助中，请先结束远程控制")
+                if self._desktop_busy_locked():
+                    raise RuntimeError("电脑正在执行桌面任务、试跑或录制，请稍后重试")
+                self._testing += 1
+            self._ephemeral_stops.add(stop_evt)
+
+        def _check_stop() -> None:
+            if self._closing or stop_evt.is_set():
+                raise StopRequestedError("即时任务已被停止")
+            if stream is not None:
+                try:
+                    stream.check()
+                except Exception as exc:
+                    raise StopRequestedError("请求已取消") from exc
+
+        cfg = db.get_global_config()
+        global_vars, secrets_map = db.get_all_vars_and_secrets()
+        logs: list[dict[str, str]] = []
+        inp = InputEngine(human_like=cfg.default_human_like, mouse_speed=cfg.default_mouse_speed, stop_checker=_check_stop)
+        vis = VisionEngine(input_engine=inp, stop_checker=_check_stop)
+        uia = UIAEngine(stop_checker=_check_stop)
+        web = WebSession(
+            default_mode="persistent" if headless else "cdp",
+            default_cdp_url=cfg.default_cdp_url or "http://127.0.0.1:9222",
+            default_headless=headless,
+            stop_checker=_check_stop,
+            human_like=cfg.default_human_like,
+            mouse_speed=cfg.default_mouse_speed,
+        )
+        ai = ai_bridge or AIBridge()
+        ctx = ExecutionContext(
+            f"ephemeral_{secrets.token_hex(4)}",
+            dict(global_vars),
+            secrets_map,
+            inp,
+            vis,
+            uia,
+            web,
+            ai,
+            lambda m, lvl="info": logs.append({"level": lvl, "message": m}),
+            _check_stop,
+        )
+        try:
+            clean_url = str(url or "").strip()
+            if clean_url:
+                if scope_norm == "auto":
+                    scope_norm = "web"
+                ctx.web.connect(mode="persistent" if headless else "cdp", cdp_url=cfg.default_cdp_url or "http://127.0.0.1:9222", headless=headless)
+                ctx.web.goto(clean_url)
+            elif scope_norm == "web" and getattr(ctx.web, "_page", None) is None:
+                ctx.web.connect(mode="persistent" if headless else "cdp", cdp_url=cfg.default_cdp_url or "http://127.0.0.1:9222", headless=headless)
+
+            res = run_bounded_agent(
+                ctx,
+                goal=goal,
+                scope=scope_norm,
+                max_steps=max_steps,
+                allow_human_fallback=not headless,
+                allow_pool_access=True,
+                use_skill_cache=True,
+                vision_mode=vision_mode,
+                silent_desktop=silent_desktop,
+                window_title=window_title,
+                log_fn=lambda m, lvl: logs.append({"level": lvl, "message": m}),
+                on_action=on_action,
+            )
+            return {**res, "logs": logs[-20:]}
+        finally:
+            try:
+                web.close()
+            finally:
+                with self._lock:
+                    self._ephemeral_stops.discard(stop_evt)
+                    if needs_desktop:
+                        self._testing -= 1
+                        self._dispatch_next_locked()
 
     def _run_worker(
         self,

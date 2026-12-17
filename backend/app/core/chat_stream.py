@@ -112,6 +112,53 @@ def _anthropic(events: Iterator[dict], text: Callable[[str], None]) -> dict:
     raise RuntimeError("模型回复中断或被截断")
 
 
+class ActionLineBuffer:
+    """Incrementally extract complete JSON-line actions from streamed model text deltas."""
+
+    def __init__(self) -> None:
+        self._buf = ""
+
+    def feed(self, chunk: str) -> list[dict[str, Any]]:
+        if not chunk:
+            return []
+        self._buf += chunk
+        actions: list[dict[str, Any]] = []
+        while "\n" in self._buf:
+            line, self._buf = self._buf.split("\n", 1)
+            parsed = self._parse_line(line)
+            if parsed is not None:
+                actions.append(parsed)
+        return actions
+
+    def flush(self) -> list[dict[str, Any]]:
+        if not self._buf.strip():
+            self._buf = ""
+            return []
+        line = self._buf
+        self._buf = ""
+        parsed = self._parse_line(line)
+        return [parsed] if parsed is not None else []
+
+    @staticmethod
+    def _parse_line(line: str) -> dict[str, Any] | None:
+        raw = line.strip()
+        if not raw or raw.startswith("```"):
+            return None
+        try:
+            obj = json.loads(raw)
+        except Exception:
+            return None
+        if not isinstance(obj, dict):
+            return None
+        name = obj.get("tool") or obj.get("name") or obj.get("op")
+        if not isinstance(name, str) or not name.strip():
+            return None
+        args = obj.get("args") if isinstance(obj.get("args"), dict) else obj.get("arguments")
+        if not isinstance(args, dict):
+            args = {k: v for k, v in obj.items() if k not in ("tool", "name", "op", "args", "arguments")}
+        return {"name": name.strip(), "arguments": args}
+
+
 class ChatStream:
     """One client per conversation turn. A disconnect prevents any subsequent tool dispatch."""
 
@@ -176,3 +223,59 @@ class ChatStream:
         res = self._client.post(endpoint, headers=headers, json=payload, timeout=timeout)
         res.raise_for_status()
         return self._complete(res, anthropic)
+
+    def stream_lines(
+        self,
+        endpoint: str,
+        headers: dict,
+        payload: dict,
+        timeout: float,
+        anthropic: bool,
+        on_action: Callable[[dict[str, Any]], bool],
+    ) -> dict:
+        """Stream model text deltas and invoke `on_action` on each complete JSON-line action."""
+        self.check()
+        if self._client is None:
+            self._client = httpx.Client()
+        buf = ActionLineBuffer()
+        dispatched: list[dict[str, Any]] = []
+        aborted = False
+
+        def handle_piece(piece: str) -> None:
+            nonlocal aborted
+            if aborted:
+                return
+            for act in buf.feed(piece):
+                dispatched.append(act)
+                if on_action(act) is False:
+                    aborted = True
+                    return
+
+        with self._client.stream("POST", endpoint, headers=headers,
+                                 json={**payload, "stream": True}, timeout=timeout) as res:
+            res.raise_for_status()
+            if "application/json" in res.headers.get("content-type", "").lower():
+                data = self._complete(res, anthropic)
+                raw_text = (
+                    "".join(b.get("text", "") for b in data.get("content", []) if isinstance(b, dict))
+                    if anthropic else str(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
+                )
+                for act in buf.feed(raw_text) + buf.flush():
+                    dispatched.append(act)
+                    if on_action(act) is False:
+                        break
+                return {**data, "_streamed_actions": dispatched}
+
+            parse = _anthropic if anthropic else _openai
+            try:
+                data = parse(_events(res, self.check), handle_piece)
+            except RuntimeError:
+                if not aborted:
+                    raise
+                data = {"choices": [{"message": {"content": ""}, "finish_reason": "stop"}], "usage": None}
+            if not aborted:
+                for act in buf.flush():
+                    dispatched.append(act)
+                    if on_action(act) is False:
+                        break
+            return {**data, "_streamed_actions": dispatched}
