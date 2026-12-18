@@ -12,7 +12,9 @@ const Client = clientRoute.mobile
       })))
     : clientRoute.hud
       ? lazy(() => import('./components/RuntimeHudView').then(({ RuntimeHudView }) => ({ default: RuntimeHudView })))
-      : lazy(() => import('./DesktopStudio'))
+      : clientRoute.runo
+        ? lazy(() => import('./components/Runo/RunoApp'))
+        : lazy(() => import('./DesktopStudio'))
 
 // Resolve pairing before the first API request, even under StrictMode.
 if (clientRoute.mobile) {
@@ -41,7 +43,7 @@ if (clientRoute.mobile) {
 
 export default function App() {
   return (
-    <Suspense fallback={<div role="status" className="grid place-content-center justify-items-center h-full gap-2 text-sm text-slate-500"><img src="./icon.svg" alt="Runfold" width="58" height="58"/>{t('正在载入…','Loading…')}</div>}>
+    <Suspense fallback={clientRoute.runo ? null : <div role="status" className="grid place-content-center justify-items-center h-full gap-2 text-sm text-slate-500"><img src="./icon.svg" alt="Runfold" width="58" height="58"/>{t('正在载入…','Loading…')}</div>}>
       <Client />
     </Suspense>
   )

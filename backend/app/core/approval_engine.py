@@ -11,7 +11,8 @@ from app.models import ApprovalResolveRequest
 
 
 class _WaitSlot:
-    def __init__(self) -> None:
+    def __init__(self, run_id: str) -> None:
+        self.run_id = run_id
         self.event = threading.Event()
         self.payload: Optional[dict[str, Any]] = None
 
@@ -26,6 +27,12 @@ class ApprovalManager:
 
     def set_broadcaster(self, bc: Any) -> None:
         self._broadcaster = bc
+
+    def pending_id(self, run_id: str) -> Optional[str]:
+        """Find a live prompt without granting takeover or reading historic answers."""
+        with self._lock:
+            return next((aid for aid, slot in self._slots.items()
+                         if slot.run_id == run_id and not slot.event.is_set()), None)
 
     def _emit(self, evt: str, data: dict[str, Any]) -> None:
         if self._broadcaster:
@@ -160,7 +167,7 @@ class ApprovalManager:
         )
         aid = record["id"]
 
-        slot = _WaitSlot()
+        slot = _WaitSlot(run_id)
         with self._lock:
             self._slots[aid] = slot
 

@@ -61,6 +61,8 @@ Runfold 将**统一对话与连续语音入口**、**L0–L2 四车道智能路�
 
 ## 工作台入口与开发模式
 
+Windows 上可用 `./scripts/runo.ps1 -Local` 启动 [Runo 单窗口助手](docs/RUNO.md)。首次编译需要 Rust 和 WebView2。本地体验使用独立数据目录和 18767 端口，去掉 `-Local` 可连接项目工作台。
+
 桌面工作台和移动工作台共用 `frontend/index.html`。React 在 `src/main.tsx` 挂载一次，由 `src/App.tsx` 按路由加载桌面或手机模块。手机端的设备选择、访问口令和中继地址由 `src/api/connection.ts` 管理。桌面使用当前服务。
 
 | 运行方式 | 工作台 | 极速胶囊 / 监控 HUD | 移动工作台 |

@@ -1,6 +1,7 @@
 from __future__ import annotations
 import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -39,6 +40,7 @@ from app.database import db
 from app.models import WorkflowStep, WorkflowUpdate
 
 ensure_dpi_aware()
+RUNO_LOCAL = os.environ.get("RUNFOLD_RUNO_LOCAL") == "1"
 
 
 def _on_recorder_change(status_payload: dict) -> None:
@@ -84,16 +86,16 @@ async def lifespan(_app: FastAPI):
             schedule_manager.start()
             hotkey_manager.start()
             keep_awake_guard.start()
-            # Auto-connect Cloud Relay & persisted 4G/5G Tunnel across PC reboots (non-blocking watchdog!)
-            try:
-                from app.core.commercial_defaults import official_relay_config
-                cfg = db.get_global_config()
-                official_url, _ = official_relay_config()
-                if (cfg.cloud_relay_url or "").strip() or official_url:
-                    relay_client.start()
-                tunnel_manager.restore_on_boot(port=SERVER_PORT)
-            except Exception:
-                pass
+            if not RUNO_LOCAL:
+                try:
+                    from app.core.commercial_defaults import official_relay_config
+                    cfg = db.get_global_config()
+                    official_url, _ = official_relay_config()
+                    if (cfg.cloud_relay_url or "").strip() or official_url:
+                        relay_client.start()
+                    tunnel_manager.restore_on_boot(port=SERVER_PORT)
+                except Exception:
+                    pass
             yield
         finally:
             runner.begin_shutdown()
@@ -215,6 +217,8 @@ def health():
     return {
         "status": "ok",
         "engine": "Runfold",
+        "runo_protocol": 1,
+        "runo_local": RUNO_LOCAL,
         "version": APP_VERSION,
         "env_mode": ENV_MODE,
         "port": SERVER_PORT,

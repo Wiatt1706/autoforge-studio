@@ -576,6 +576,11 @@ class WorkflowRunner(StepExecutor):
                 ],
             }
 
+    def run_progress(self, run_id: str) -> dict[str, Any]:
+        """One live handle, without taking a snapshot of all other workers."""
+        handle = self._get(run_id)
+        return handle.step_progress() if handle else {}
+
     def active_runs_info(self) -> list[dict[str, Any]]:
         with self._lock:
             return [

@@ -71,6 +71,12 @@ def run_architect(
         raise ValueError("请描述需要搭建或修改的内容")
 
     system = ARCHITECT_SYSTEM_PROMPT + coach_prompt(user_prompt, "architect")
+    if not allow_mutations:
+        system += (
+            "\n本次为只读对话。可以查询信息、静态预演或生成流程草稿。"
+            "不要尝试操控电脑、保存或运行任务，不得声称已执行。"
+            "需要执行时，引导用户在流程列表预览并确认。"
+        )
     messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
     for turn in (history or [])[-6:]:
         u = str(turn.get("user") or "").strip()

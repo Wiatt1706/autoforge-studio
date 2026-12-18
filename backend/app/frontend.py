@@ -31,7 +31,8 @@ def mount_frontend(app: FastAPI, directory: Path, *, frozen: bool) -> None:
         path = request.url.path.rstrip("/") or "/"
         query = f"?{request.url.query}" if request.url.query else ""
         local = {"localhost", "127.0.0.1", "::1"}
-        if (dev_port and request.client and request.client.host in local
+        # The native Runo WebView only accepts the backend's exact loopback URL.
+        if (dev_port and request.query_params.get("runo") != "1" and request.client and request.client.host in local
                 and request.url.hostname in local
                 and not request.headers.get("x-forwarded-for")
                 and not request.headers.get("cf-connecting-ip")):

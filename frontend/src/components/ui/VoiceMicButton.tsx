@@ -44,6 +44,8 @@ export function useVoiceAutoSend(): [boolean, () => void] {
 }
 
 export interface VoiceMicButtonProps {
+  onStateChange?: (state: VoiceState) => void
+  buttonRef?: React.Ref<HTMLButtonElement>
   onTranscript: (text: string) => void
   onError?: (msg: string) => void
   disabled?: boolean
@@ -65,6 +67,8 @@ function getSpeechCtor(): (new () => SpeechRecognitionLike) | null {
  *    with OS audio-device diagnostics when no browser microphone can be acquired.
  */
 export function VoiceMicButton({
+  onStateChange,
+  buttonRef,
   onTranscript,
   onError,
   disabled = false,
@@ -73,6 +77,7 @@ export function VoiceMicButton({
   target,
 }: VoiceMicButtonProps) {
   const [state, setState] = useState<VoiceState>('idle')
+  useEffect(() => { onStateChange?.(state) }, [state, onStateChange])
   const [hint, setHint] = useState<string | null>(null)
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null)
   const recorderRef = useRef<MediaRecorder | null>(null)
@@ -198,6 +203,7 @@ export function VoiceMicButton({
           const ext = resolvedMime.includes('mp4') ? 'm4a' : resolvedMime.includes('ogg') ? 'ogg' : 'webm'
           const res = await api.transcribeAudio(audioBlob, `voice.${ext}`, target)
           const text = (res.text || '').trim()
+          if (!mountedRef.current) return
           if (text) onTranscript(text)
           else reportError(t('未识别到清晰语音，请重试', 'No speech detected, please try again'))
         } catch (err) {
@@ -234,6 +240,7 @@ export function VoiceMicButton({
       let gotResult = false
 
       rec.onresult = (ev) => {
+        if (!mountedRef.current) return
         const results = ev.results
         if (!results) return
         const parts: string[] = []
@@ -332,6 +339,7 @@ export function VoiceMicButton({
 
   return (
     <button
+      ref={buttonRef}
       type="button"
       onClick={toggle}
       disabled={disabled || state === 'transcribing'}

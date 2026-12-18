@@ -12,6 +12,7 @@ globalThis.window = {}
 globalThis.location = new URL('http://localhost/')
 const server = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false } })
 const { resolveClientRoute, clientRoute } = await server.ssrLoadModule('/src/runtime.ts')
+const { dockFrame, interpolate, physicalRect } = await server.ssrLoadModule('/src/components/Runo/geometry.ts')
 const {
   stripMarkdownForSpeech,
   decodePcm16Base64ToFloat32,
@@ -36,6 +37,39 @@ test('exact routes, native shell and legacy query select the correct client', ()
   assert.equal(resolveClientRoute('/', '?hud=1', false).hud, true)
   assert.equal(resolveClientRoute('/', '?spotlight=1&hud=1', false).hud, false)
   assert.equal(resolveClientRoute('/mobile', '?hud=1', false).hud, false)
+  assert.equal(resolveClientRoute('/', '?runo=1', false).runo, true)
+  for (const query of ['', '?hud=1&runo=1', '?spotlight=1&runo=1', '?client=mobile&runo=1']) {
+    assert.equal(resolveClientRoute('/', query, false).runo, false)
+  }
+  assert.equal(resolveClientRoute('/mobile', '?runo=1', false).runo, false)
+  assert.equal(resolveClientRoute('/', '?runo=1', true).runo, false)
+})
+
+test('Runo keeps the anchor through interruptions, mirrored expansion and DPI conversion', () => {
+  for (const x of [90, 1700]) {
+    const get = stage => dockFrame(stage, { x, y: 800 }, 1800, 960)
+    const start = get('orb'), end = get('input'), chat = get('panel'), studio = get('editor')
+    const mid = interpolate(start, end, .4)
+    assert.deepEqual(interpolate(mid, start, 0), mid)
+    assert.deepEqual(interpolate(mid, start, 1), start)
+    assert.equal(end.x + end.width - start.x - start.width, x === 90 ? 424 : 0)
+    assert.equal(studio.x + (x === 90 ? 0 : studio.extra), chat.x)
+    for (const scale of [1, 1.25, 1.5, 2]) {
+      assert.deepEqual(physicalRect(start, scale), [x - 24, 776, x + 24, 824, 48].map(n => Math.round(n * scale)))
+    }
+  }
+})
+
+test('Runo clamps all stages to the work area and switches editor layout at 850px', () => {
+  for (const width of [360, 390, 849, 850, 930, 1280]) {
+    for (const stage of ['orb', 'input', 'panel', 'editor', 'inspector', 'task']) {
+      for (const x of [-600, width / 2, width + 800]) {
+        const f = dockFrame(stage, { x, y: x }, width, 590)
+        assert.ok(f.x >= 14 && f.y >= 14 && f.x + f.width <= width - 14 && f.y + f.height <= 576)
+        assert.equal(f.extra > 0, ['editor', 'inspector'].includes(stage) && width >= 850)
+      }
+    }
+  }
 })
 
 test('stripMarkdownForSpeech cleans markdown syntax for live voice TTS', () => {

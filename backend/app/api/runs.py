@@ -2,6 +2,7 @@ from __future__ import annotations
 from typing import Literal, Optional
 from fastapi import APIRouter, HTTPException, Response
 
+from app.core.approval_engine import approval_manager
 from app.core.runner import runner
 from app.core.scheduler import schedule_manager
 from app.database import db
@@ -107,6 +108,26 @@ def get_run_metrics(run_id: str):
     if not db.get_run(run_id):
         raise HTTPException(status_code=404, detail="运行记录不存在")
     return {"run_id": run_id, "steps": db.get_run_step_metrics(run_id)}
+
+
+@router.get("/{run_id}/status")
+def run_status(run_id: str, response: Response):
+    """Provide live progress without serializing variables, logs or other runs."""
+    response.headers["Cache-Control"] = "private, no-store"
+    status = db.get_run_status(run_id)
+    if not status:
+        raise HTTPException(404, "运行记录不存在")
+    if status["status"] == "running":
+        live = runner.run_progress(run_id)
+        if live:
+            for key in ("current_step_id", "current_step_name", "paused", "paused_reason", "step_index", "step_total"):
+                status[key] = live.get(key)
+            if live.get("paused_reason") == "approval":
+                status["paused"] = True
+                status["approval_id"] = approval_manager.pending_id(run_id)
+            if live.get("paused_reason") in ("error", "human_intervention"):
+                status["error_message"] = str(live.get("last_error") or "")[:500]
+    return status
 
 
 @router.delete("/{run_id}")

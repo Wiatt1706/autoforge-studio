@@ -5,7 +5,8 @@ export function resolveClientRoute(path: string, search: string, native: boolean
   const relay = mobile ? path.match(/^\/d\/[^/]+(?=\/|$)/)?.[0] ?? '' : ''
   const spotlight = !mobile && qs.get('spotlight') === '1'
   const hud = !mobile && !spotlight && qs.get('hud') === '1'
-  return { mobile, native, relay, spotlight, hud }
+  const runo = !mobile && !spotlight && !hud && qs.get('runo') === '1'
+  return { mobile, native, relay, spotlight, hud, runo }
 }
 
 export function isCapacitorNative(): boolean {

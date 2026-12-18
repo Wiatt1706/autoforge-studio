@@ -35,6 +35,7 @@ class FrontendTests(unittest.TestCase):
         for route in ["/?check_update=1", "/mobile?pin=123456", "/index.html"]:
             self.assertEqual(client.get(route).headers["location"], "http://127.0.0.1:5212" + route)
         self.assertEqual(client.get("/api/health").json()["status"], "ok")
+        self.assertEqual(client.get("/?runo=1").text, "studio")
         self.assertEqual(client.get("/mobile", headers={"x-forwarded-for": "relay"}).text, "studio")
         self.assertEqual(client.get("http://pc.local/mobile").text, "studio")
 

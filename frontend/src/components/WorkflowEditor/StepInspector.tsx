@@ -30,7 +30,7 @@ export interface InspectorProps {
   step: WorkflowStep | null
   stepState?: StepExecState
   workflow: Workflow
-  allWorkflows: Workflow[]
+  allWorkflows: Pick<Workflow, 'id' | 'name' | 'inputs' | 'outputs'>[]
   onClose?: () => void
   onLink: (steps: WorkflowStep[], focus: string) => void
   onChange: (updated: WorkflowStep) => void
@@ -38,9 +38,9 @@ export interface InspectorProps {
   onOpenCode?: (stepId: string) => void
   onOpenSubWorkflow?: (workflowId: string) => void
   onCreateSubWorkflow?: (stepId: string, suggestedName?: string) => void | Promise<void>
-  onRunFromHere: (stepId: string) => void
-  onRunToHere: (stepId: string) => void
-  onReplayThenRecordAfter: (stepId: string) => void
+  onRunFromHere?: (stepId: string) => void
+  onRunToHere?: (stepId: string) => void
+  onReplayThenRecordAfter?: (stepId: string) => void
   onInsertBefore?: (stepId: string, stepType: string, customParams?: Record<string, any>) => void
   onNotify: (msg: string, level?: 'info' | 'success' | 'warn' | 'error') => void
 }
@@ -137,6 +137,7 @@ export function StepInspector(props: InspectorProps) {
             </div>
           </div>
           <div className="flex items-center gap-1 shrink-0">
+            {onRunFromHere && onRunToHere && onReplayThenRecordAfter && <>
             <Button
               variant="outline"
               size="xs"
@@ -173,6 +174,7 @@ export function StepInspector(props: InspectorProps) {
                 )}
               </PopoverContent>
             </Popover>
+            </>}
             {onClose && (
               <Button variant="ghost" size="iconSm" onClick={onClose} title={tr('收起属性面板', 'Hide properties')}>
                 <X className="w-4 h-4" />

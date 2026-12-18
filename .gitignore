@@ -30,6 +30,9 @@ cloud-relay/deploy/.env
 *.jks
 *.pfx
 
+# Runo companion design handoff packages (keep sources, exclude prebuilt zips)
+docs/runo-companion/*.zip
+
 # PRIVATE USER DATA (NEVER commit local workflows, pools, or vault encryption keys!)
 data/
 *.db

@@ -259,6 +259,8 @@ export async function req<T>(url: string, init?: RequestInit, target?: Connectio
 }
 
 export interface RunOptions {
+  expected_edit_revision?: string
+  companion_hud?: boolean
   variables?: Record<string, any>
   step_ids?: string[]
   debug_mode?: boolean
@@ -308,6 +310,7 @@ export const api = {
     allowMutations = true,
     ctx?: {
       home?: boolean
+      modelRole?: 'default' | 'fast'
       editor?: { types: string[]; selected: number }
       existingWorkflowId?: string
       existingWorkflowName?: string
@@ -326,6 +329,7 @@ export const api = {
         history: history.slice(-6).map(({ user, assistant }) => ({ user: user.slice(0, 500), assistant: assistant.slice(0, 500) })),
         allow_mutations: allowMutations,
         home: !!ctx?.home,
+        model_role: ctx?.modelRole,
         editor: ctx?.editor ?? null,
         existing_workflow_id: ctx?.existingWorkflowId || '',
         existing_workflow_name: ctx?.existingWorkflowName || '',
@@ -335,6 +339,12 @@ export const api = {
       signal,
     }, target, onUpdate),
   listWorkflows: () => req<Workflow[]>('/api/workflows'),
+  workflowSummaries: (signal: AbortSignal) =>
+    req<Array<Pick<Workflow, 'id' | 'name' | 'description'> & { step_count: number }>>('/api/workflows/summaries', { signal }),
+  assistantModels: (signal: AbortSignal) =>
+    req<{ default: string; fast: string }>('/api/workflows/assistant-models', { signal }),
+  previewWorkflow: (id: string, signal: AbortSignal) =>
+    req<{ name: string; edit_revision: string; summary: string }>(`/api/workflows/${encodeURIComponent(id)}/preview`, { signal }),
   getWorkflow: (id: string, signal?: AbortSignal) => req<Workflow>(`/api/workflows/${id}`, { signal }),
   createWorkflow: (data: Partial<Workflow>, target?: Connection) =>
     req<Workflow>('/api/workflows', { method: 'POST', body: JSON.stringify(data) }, target),
@@ -419,6 +429,11 @@ export const api = {
   listRuns: (limit = 60, workflowId?: string) =>
     req<RunRecord[]>(`/api/runs?limit=${limit}${workflowId ? `&workflow_id=${workflowId}` : ''}`),
   getRun: (id: string) => req<RunRecord>(`/api/runs/${id}`),
+  runStatus: (id: string, signal: AbortSignal) =>
+    req<Pick<RunRecord, 'id' | 'status' | 'error_message'> & {
+      current_step_name?: string; paused?: boolean; paused_reason?: string; step_index?: number; step_total?: number
+      approval_id?: string; current_step_id?: string
+    }>(`/api/runs/${encodeURIComponent(id)}/status`, { signal }),
   deleteRun: (id: string) => req<{ ok: boolean }>(`/api/runs/${id}`, { method: 'DELETE' }),
   stopRun: (id: string, signal?: AbortSignal) => req<{ ok: boolean }>(`/api/runs/${id}/stop`, { method: 'POST', signal }),
   pauseRun: (id: string) => req<{ ok: boolean }>(`/api/runs/${id}/pause`, { method: 'POST' }),
@@ -435,6 +450,8 @@ export const api = {
   getStats: () => req<DashboardStats>('/api/runs/stats'),
 
   // Human-in-the-Loop Approvals
+  getApproval: (id: string, signal: AbortSignal) =>
+    req<ApprovalItem>(`/api/approvals/${encodeURIComponent(id)}`, { signal }),
   listApprovals: (status?: string) => req<ApprovalItem[]>(`/api/approvals${status ? `?status=${status}` : ''}`),
   resolveApproval: (
     id: string,

@@ -136,6 +136,8 @@ class Workflow(WorkflowCreate):
 
 
 class RunRequest(BaseModel):
+    expected_edit_revision: Optional[str] = Field(default=None, min_length=64, max_length=64)
+    companion_hud: bool = False
     variables: dict[str, Any] = Field(default_factory=dict)
     step_ids: Optional[list[str]] = None
     trigger_type: str = "manual"

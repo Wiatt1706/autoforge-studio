@@ -1,5 +1,6 @@
 from __future__ import annotations
 import re
+from typing import Literal
 
 from fastapi import APIRouter, File, HTTPException, Response, UploadFile
 from pydantic import BaseModel, Field, ValidationInfo, field_validator
@@ -44,12 +45,30 @@ def list_workflows():
     return db.list_workflows()
 
 
+@router.get("/summaries")
+def workflow_summaries():
+    """List top-level counts without loading scripts, credentials or thumbnails."""
+    return db.mobile_workflows()
+
+
+@router.get("/assistant-models")
+def assistant_models():
+    config = db.get_global_config()
+    return {"default": config.ai_model or "gpt-4o", "fast": (config.ai_fast_model or "").strip()}
+
+
 @router.get("/{workflow_id}", response_model=Workflow)
 def get_workflow(workflow_id: str):
     wf = db.get_workflow(workflow_id)
     if not wf:
         raise HTTPException(status_code=404, detail="工作流不存在")
     return wf
+
+
+@router.get("/{workflow_id}/preview")
+def saved_workflow_preview(workflow_id: str):
+    wf = get_workflow(workflow_id)
+    return {"name": wf.name, "edit_revision": wf.edit_revision, "summary": preview_workflow(wf)["summary"]}
 
 
 @router.get("/{workflow_id}/mobile-steps")
@@ -164,6 +183,7 @@ def _is_saved_preview(prompt: str) -> bool:
 
 
 class ArchitectRequest(BaseModel):
+    model_role: Literal["default", "fast"] = "default"
     stream: bool = False
     relay_stream: bool = False
     prompt: str = Field(min_length=1, max_length=2000)
@@ -203,7 +223,8 @@ def _architect_workspace(req: ArchitectRequest, stream):
         empty_artifacts = {"created_tables": [], "updated_tables": [], "created_workflows": [], "created_schedules": [], "planned_schedules": []}
         ctrl_cmd = match_control_command(prompt)
         if ctrl_cmd is not None:
-            ctrl_res = execute_control_command(ctrl_cmd)
+            ctrl_res = (execute_control_command(ctrl_cmd) if req.allow_mutations else
+                        {"reply": "未操作任何任务。请在运行卡片上控制当前任务，F12 可紧急停止全部任务。"})
             return {
                 "reply": ctrl_res["reply"],
                 "source": "local",
@@ -256,9 +277,14 @@ def _architect_workspace(req: ArchitectRequest, stream):
                         "tool_trace": [],
                     }
 
+        model = ""
+        if req.model_role == "fast":
+            model = (db.get_global_config().ai_fast_model or "").strip()
+            if not model:
+                raise ValueError("未配置快速模型，请切换到默认模型")
         return run_architect(
             prompt,
-            ask_bridge=AIBridge(stream=stream) if stream else None,
+            ask_bridge=AIBridge(model=model, stream=stream) if stream or model else None,
             history=[turn.model_dump() for turn in req.history],
             existing_workflow_id=req.existing_workflow_id,
             existing_workflow_name=req.existing_workflow_name,
@@ -380,6 +406,12 @@ def duplicate_workflow(workflow_id: str):
 @router.post("/{workflow_id}/run")
 def run_workflow(workflow_id: str, req: RunRequest = RunRequest()):
     wf = get_workflow(workflow_id)
+    if req.expected_edit_revision is not None and wf.edit_revision != req.expected_edit_revision:
+        raise HTTPException(409, "流程在预览后发生变化，请重新预览并确认")
+    if req.companion_hud and req.expected_edit_revision and not req.debug_mode:
+        # The native capsule owns progress and stop controls for this launch.
+        # Do not write the override back to the saved workflow or its versions.
+        wf = wf.model_copy(update={"settings": wf.settings.model_copy(update={"show_hud": False})})
     run_id = runner.start_workflow_async(
         wf,
         override_vars=req.variables,

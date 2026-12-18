@@ -353,7 +353,8 @@ function Invoke-Development {
         $arguments = "`"$marker`" --port $Port"
         if ($NoReload) {
             $marker = "--app-dir `"$BackendDir`""
-            $arguments = "-m uvicorn main:app $marker --host 0.0.0.0 --port $Port"
+            $bindAddress = if ($env:RUNFOLD_RUNO_LOCAL -eq '1') { '127.0.0.1' } else { '0.0.0.0' }
+            $arguments = "-m uvicorn main:app $marker --host $bindAddress --port $Port"
         }
         $services += @{
             Name="backend"; Port=$Port; Dir=$BackendDir; Exe=$VenvPython; Peer=$env:AUTOFORGE_VITE_PORT
