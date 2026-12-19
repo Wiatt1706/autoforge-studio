@@ -1,5 +1,6 @@
 from __future__ import annotations
 import re
+import sqlite3
 from typing import Literal
 
 from fastapi import APIRouter, File, HTTPException, Response, UploadFile
@@ -16,8 +17,9 @@ from app.core.code_sync import python_to_steps, steps_to_python
 from app.core.diagnostics import diagnose_workflow
 from app.core.hotkey_manager import hotkey_manager
 from app.core.rehearsal import preview_workflow
-from app.core.runner import runner
-from app.database import db
+from app.core.runner import broadcaster, runner
+from app.core.workspace_drafts import SaveDraft
+from app.database import DraftConflict, db
 from app.models import (
     RunRequest,
     SingleStepTestRequest,
@@ -183,6 +185,7 @@ def _is_saved_preview(prompt: str) -> bool:
 
 
 class ArchitectRequest(BaseModel):
+    draft_mode: bool = False
     model_role: Literal["default", "fast"] = "default"
     stream: bool = False
     relay_stream: bool = False
@@ -215,15 +218,35 @@ async def poll_architect(req: ChatPoll):
     return await poll_chat(req)
 
 
+@router.post("/save-draft")
+def save_draft(req: SaveDraft):
+    """Explicit create-only save. No run, scheduling, webhook invocation or hotkey registration."""
+    try:
+        result = db.save_workspace_draft(
+            req.table_draft.to_create() if req.table_draft else None,
+            req.workflow.to_create() if req.workflow else None,
+        )
+    except DraftConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except sqlite3.IntegrityError as exc:
+        raise HTTPException(409, "草稿与现有数据冲突，请核对后重试") from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if result["table"]:
+        broadcaster.emit("pool_updated", {"pool_id": result["table"]["id"], "name": result["table"]["name"]})
+    return result
+
+
 def _architect_workspace(req: ArchitectRequest, stream):
     prompt = req.prompt.strip()
     if not prompt:
         raise HTTPException(422, "请描述需要执行或搭建的内容")
     try:
         empty_artifacts = {"created_tables": [], "updated_tables": [], "created_workflows": [], "created_schedules": [], "planned_schedules": []}
+        allow_mutations = req.allow_mutations and not req.draft_mode
         ctrl_cmd = match_control_command(prompt)
         if ctrl_cmd is not None:
-            ctrl_res = (execute_control_command(ctrl_cmd) if req.allow_mutations else
+            ctrl_res = (execute_control_command(ctrl_cmd) if allow_mutations else
                         {"reply": "未操作任何任务。请在运行卡片上控制当前任务，F12 可紧急停止全部任务。"})
             return {
                 "reply": ctrl_res["reply"],
@@ -255,6 +278,11 @@ def _architect_workspace(req: ArchitectRequest, stream):
                     "artifacts": empty_artifacts,
                     "tool_trace": [],
                 }
+        if req.draft_mode:
+            from app.core.desktop_draft import desktop_draft
+            proposed = desktop_draft(prompt, req.model_role)
+            if proposed is not None:
+                return proposed
         if req.home:
             local_home = try_local_home(prompt)
             if local_home is not None:
@@ -290,7 +318,8 @@ def _architect_workspace(req: ArchitectRequest, stream):
             existing_workflow_name=req.existing_workflow_name,
             existing_script_code=req.existing_script_code,
             selected_step_hint=req.selected_step_hint,
-            allow_mutations=req.allow_mutations,
+            allow_mutations=allow_mutations,
+            draft_mode=req.draft_mode,
         )
     except MissingModelConfig as exc:
         raise HTTPException(409, "请先在系统设置中配置 AI 模型后再使用智能助手。") from exc

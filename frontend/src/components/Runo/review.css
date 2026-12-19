@@ -1,0 +1,35 @@
+.rn-review {
+  margin: 4px 0 10px;
+  padding: 15px;
+  font-size: 13px;
+  border-radius: 17px;
+  border: 1px solid #d9e7ff;
+  background: linear-gradient(120deg, #f6faff, #f1f6ff);
+}
+.rn-review > div + div:not(.rn-actions) {
+  margin-top: 13px;
+  padding-top: 13px;
+  border-top: 1px solid #dce8fc;
+}
+.rn-review strong { display: flex; gap: 7px; align-items: center; font-weight: 600; font-size: 14px }
+.rn-review strong svg, .rn-review summary { color: var(--blue) }
+.rn-review strong button { margin-left: auto; padding: 3px 6px }
+.rn-review strong button svg { width: 14px; height: 14px; color: var(--sub) }
+.rn-rename { display: flex; align-items: center }
+.rn-rename .rn-field { min-width: 0; margin-top: 0 }
+.rn-review:has(.rn-rename) > .rn-actions { display: none }
+.rn-review summary { cursor: pointer; padding-block: 6px }
+.rn-review ol { list-style: decimal; padding-left: 20px }
+.rn-review p { margin-top: 6px; user-select: text }
+.rn-review small { display: block; margin-top: 4px }
+.rn-columns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px }
+.rn-columns span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.rn-columns small { margin-top: 0; font-size: 11px }

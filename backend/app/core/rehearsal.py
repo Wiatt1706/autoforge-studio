@@ -121,6 +121,7 @@ def preview_workflow(workflow: WorkflowCreate, max_items: int = 1) -> dict[str, 
     effects: Counter[str] = Counter()
     loops = []
     step_count = skipped_count = loop_count = 0
+    desktop_agent = False
     truncated = False
     if not workflow.steps and workflow.script_code.strip():
         effects["script"] += 1
@@ -132,6 +133,8 @@ def preview_workflow(workflow: WorkflowCreate, max_items: int = 1) -> dict[str, 
             skipped_count += 1
             continue
         step_count += 1
+        if step.type == "ai_agent" and step.params.get("scope") != "web":
+            desktop_agent = True
         effects.update(_effects(step, workflow))
         if step.type in ("loop", "loop_list"):
             loop_count += 1
@@ -145,6 +148,8 @@ def preview_workflow(workflow: WorkflowCreate, max_items: int = 1) -> dict[str, 
         summary += "实际执行可能涉及" + "、".join(
             f"{label}（{effects[key]}）" for key, label in _EFFECT_LABELS.items() if effects[key]
         ) + "。"
+    if desktop_agent:
+        summary += "桌面代理可能向配置的模型发送屏幕截图，并执行点击、键盘输入和快捷键。请先隐藏敏感内容。"
     if loops:
         limits = [str(item["runtime_limit"]) if item["runtime_limit"] is not None else "未知" for item in loops]
         summary += f"预览上限为每个循环 {cap} 项，实际配置的循环上限依次为{'、'.join(limits)}。"

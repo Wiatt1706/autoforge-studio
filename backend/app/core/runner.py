@@ -139,20 +139,20 @@ class ActiveRunHandle:
         }
 
     def check_stop(self) -> None:
-        if self.takeover_record_requested:
-            raise TakeoverRecordError("已切换为接管续录模式")
         if self.stop_event.is_set():
             raise StopRequestedError("任务已被紧急停止")
+        if self.takeover_record_requested:
+            raise TakeoverRecordError("已切换为接管续录模式")
         if self.failsafe_corner:
             x, y = get_cursor_pos()
             if x <= 2 and y <= 2:
                 self.stop_event.set()
                 raise StopRequestedError("触发左上角安全防线 (0,0)，任务紧急停止")
         while not self.pause_event.is_set() or self.stop_event.is_set() or self.takeover_record_requested:
-            if self.takeover_record_requested:
-                raise TakeoverRecordError("已切换为接管续录模式")
             if self.stop_event.is_set():
                 raise StopRequestedError("任务在暂停期间被停止")
+            if self.takeover_record_requested:
+                raise TakeoverRecordError("已切换为接管续录模式")
             time.sleep(0.06)
 
     def pause_and_wait_debug(self, reason: str, step_id: str, step_name: str, error_msg: str = "", vars_snapshot: Optional[dict[str, Any]] = None) -> str:
@@ -187,10 +187,10 @@ class ActiveRunHandle:
         )
 
         while not self.pause_event.is_set() or self.stop_event.is_set() or self.takeover_record_requested:
-            if self.takeover_record_requested:
-                raise TakeoverRecordError("已切换为接管续录模式")
             if self.stop_event.is_set():
                 raise StopRequestedError("调试已停止")
+            if self.takeover_record_requested:
+                raise TakeoverRecordError("已切换为接管续录模式")
             time.sleep(0.06)
 
         self.paused_reason = ""
@@ -224,6 +224,8 @@ class ActiveRunHandle:
 
     def request_takeover_record(self) -> bool:
         """Stop execution cleanly right here and hand off directly into Recorder Pill inserting after current step!"""
+        if self.stop_event.is_set() or self.takeover_record_requested:
+            return False
         self.takeover_after_step_id = self.current_step_id or ""
         self.takeover_record_requested = True
         self.pause_event.set()
@@ -450,6 +452,9 @@ class WorkflowRunner(StepExecutor):
                 raise RuntimeError("电脑正在被控制、试跑或录制")
             if self._desktop_run_id and self._desktop_run_id != owner_run_id:
                 raise RuntimeError("电脑正在执行桌面任务，请等待任务结束后录制")
+            owner = self._active_runs.get(owner_run_id)
+            if owner and owner.stop_event.is_set():
+                raise StopRequestedError("任务已停止，取消衔接录制")
             self._recording = True
 
         released = False
@@ -578,8 +583,20 @@ class WorkflowRunner(StepExecutor):
 
     def run_progress(self, run_id: str) -> dict[str, Any]:
         """One live handle, without taking a snapshot of all other workers."""
-        handle = self._get(run_id)
-        return handle.step_progress() if handle else {}
+        with self._lock:
+            handle = self._active_runs.get(run_id)
+            if not handle:
+                return {}
+            progress = handle.step_progress()
+            # Only this run's ownership is public. Never infer pointer activity
+            # from the workflow name, chat content or another worker's queue.
+            progress["desktop_control"] = (
+                self._desktop_run_id == run_id and not self._remote_end and not self._recording
+                and not handle.takeover_record_requested and not handle.approval_takeover
+                and not handle.stop_event.is_set() and not progress["paused"]
+                and not progress["paused_reason"]
+            )
+            return progress
 
     def active_runs_info(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -1323,6 +1340,29 @@ class WorkflowRunner(StepExecutor):
         )
         root_ctx_holder.append(ctx)
 
+        handed_off = False
+
+        def begin_recording(after: str, delay: float) -> None:
+            nonlocal handed_off
+            # A stop during the HUD transition must cancel the handoff too.
+            if handle.stop_event.wait(delay):
+                raise StopRequestedError("任务已停止，取消衔接录制")
+            recorder.start(
+                owner_run_id=run_id,
+                record_delays=bool(record_options.get("record_delays", True)),
+                min_delay_ms=int(record_options.get("min_delay_ms", 400)),
+                delay_mode=str(record_options.get("delay_mode", "wait_step")),
+                auto_window_activate=bool(record_options.get("auto_window_activate", True)),
+                use_relative_coords=bool(record_options.get("use_relative_coords", False)),
+                capture_thumbnails=bool(record_options.get("capture_thumbnails", True)),
+                ignore_studio=True,
+                target_workflow_id=workflow.id,
+                insert_after_step_id=after,
+            )
+            handed_off = True
+            from app.core.overlay_tools import toolbox_manager
+            toolbox_manager.open_recorder_pill()
+
         status = "completed"
         err_msg: Optional[str] = None
         shot_file: Optional[str] = None
@@ -1383,21 +1423,7 @@ class WorkflowRunner(StepExecutor):
                 if handle.hud:
                     handle.hud.close()
                     handle.hud = None
-                time.sleep(0.35)
-                recorder.start(
-                    owner_run_id=run_id,
-                    record_delays=bool(record_options.get("record_delays", True)),
-                    min_delay_ms=int(record_options.get("min_delay_ms", 400)),
-                    delay_mode=str(record_options.get("delay_mode", "wait_step")),
-                    auto_window_activate=bool(record_options.get("auto_window_activate", True)),
-                    use_relative_coords=bool(record_options.get("use_relative_coords", False)),
-                    capture_thumbnails=bool(record_options.get("capture_thumbnails", True)),
-                    ignore_studio=True,
-                    target_workflow_id=workflow.id,
-                    insert_after_step_id=last_ran_step_id,
-                )
-                from app.core.overlay_tools import toolbox_manager
-                toolbox_manager.open_recorder_pill()
+                begin_recording(last_ran_step_id, 0.35)
             # Keep persistent Playwright browser open while user records subsequent steps!
             if then_record and web._active_mode == "persistent":
                 emit_log("保持浏览器窗口开启供衔接录制，结束录制 (ESC) 后将自动回收会话...", "info")
@@ -1422,21 +1448,11 @@ class WorkflowRunner(StepExecutor):
                     "completed_steps": completed_count,
                 },
             )
-            time.sleep(0.25)
-            recorder.start(
-                owner_run_id=run_id,
-                record_delays=bool(record_options.get("record_delays", True)),
-                min_delay_ms=int(record_options.get("min_delay_ms", 400)),
-                delay_mode=str(record_options.get("delay_mode", "wait_step")),
-                auto_window_activate=bool(record_options.get("auto_window_activate", True)),
-                use_relative_coords=bool(record_options.get("use_relative_coords", False)),
-                capture_thumbnails=bool(record_options.get("capture_thumbnails", True)),
-                ignore_studio=True,
-                target_workflow_id=workflow.id,
-                insert_after_step_id=after_id,
-            )
-            from app.core.overlay_tools import toolbox_manager
-            toolbox_manager.open_recorder_pill()
+            try:
+                begin_recording(after_id, 0.25)
+            except StopRequestedError as exc:
+                err_msg = str(exc)
+                emit_log(err_msg, "warn")
         except SkipRemainingError as e:
             status = "completed"
             emit_log(f"提前结束当前流程: {e}", "warn")
@@ -1469,7 +1485,7 @@ class WorkflowRunner(StepExecutor):
             web.close()
             if handle.hud:
                 handle.hud.close()
-            if handle.minimized_studio_hwnds and not then_record and not handle.takeover_record_requested:
+            if handle.minimized_studio_hwnds and not handed_off:
                 restore_studio_windows(handle.minimized_studio_hwnds)
                 handle.minimized_studio_hwnds = []
             dur_ms = int((time.perf_counter() - t0) * 1000)

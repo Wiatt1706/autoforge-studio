@@ -1,0 +1,7 @@
+.rn-entry fieldset { min-width: 0; font-size: 13px }
+.rn-entry > fieldset > legend { font-size: 14px; font-weight: 600 }
+.rn-entry > fieldset > :is(label, fieldset, p) { display: block; margin-top: 10px }
+.rn-entry .rn-field { background: white; user-select: text; resize: vertical }
+.rn-entry .rn-field:focus { outline: 2px solid var(--blue); outline-offset: 1px }
+.rn-entry-options label { display: inline-flex; align-items: center; gap: 5px; margin: 6px 12px 0 0 }
+.rn-entry-options input { accent-color: var(--blue) }

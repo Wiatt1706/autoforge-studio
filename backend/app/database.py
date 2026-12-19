@@ -4,7 +4,7 @@ from __future__ import annotations
 import sqlite3
 
 from app.config import DB_PATH, SECRET_KEY_PATH
-from app.models import new_id
+from app.models import DataPoolCreate, WorkflowCreate, new_id
 from app.storage.connection import NETWORK_SECRETS, StorageBackend, VaultCipher as _BaseVaultCipher, utc_now_iso
 from app.storage.memory_repo import MemoryRepositoryMixin
 from app.storage.metrics_repo import MetricsRepositoryMixin
@@ -19,6 +19,10 @@ from app.storage.workflow_versions import WorkflowVersionRepositoryMixin
 class VaultCipher(_BaseVaultCipher):
     def __init__(self) -> None:
         super().__init__(lambda: SECRET_KEY_PATH)
+
+
+class DraftConflict(ValueError):
+    """A reviewed object would shadow an existing name or identifier."""
 
 
 class Database(
@@ -44,6 +48,24 @@ class Database(
 
     def _connect(self) -> sqlite3.Connection:
         return self._raw_connect()
+
+    def save_workspace_draft(self, pool: DataPoolCreate | None, workflow: WorkflowCreate | None) -> dict:
+        """Commit reviewed objects together, with name checks on the same write snapshot."""
+        with self._tx() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            for table, label, item in (("data_pools", "数据表", pool), ("workflows", "流程", workflow)):
+                if item is None:
+                    continue
+                name = item.name.strip().casefold()
+                if any(name in (row["name"].strip().casefold(), row["id"].casefold())
+                       for row in conn.execute(f"SELECT id, name FROM {table}")):
+                    raise DraftConflict(f"{label}「{item.name}」已存在，请使用其他名称")
+            # Repository helpers use this connection directly. Calling the public
+            # create methods here would commit the first object independently.
+            return {
+                "table": {"id": self._insert_pool(conn, pool), "name": pool.name} if pool else None,
+                "workflow": {"id": self._insert_workflow(conn, workflow), "name": workflow.name} if workflow else None,
+            }
 
 
 _ORIGINAL_DATABASE_CONNECT = Database._connect

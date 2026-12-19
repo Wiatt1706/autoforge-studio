@@ -32,6 +32,19 @@ def main():
             shutil.copy(source/name,tools)
         launcher = "启动_Runfold.bat"
         shutil.copy(source.parent/launcher, base)
+        # Verify the real double-click dispatch without opening desktop windows.
+        (tools/"runo.ps1").write_text(
+            "param([int]$Port,[switch]$Studio,[switch]$NoBrowser)\n"
+            "'{0},{1},{2}' -f $Port,$Studio.IsPresent,$NoBrowser.IsPresent | "
+            "Add-Content -Encoding Ascii launch.log\n"
+        )
+        for args in ([], ["studio", "-Port", "19023"], ["desktop", "-NoBrowser"]):
+            subprocess.run(["cmd.exe", "/d", "/c", launcher, *args], cwd=base,
+                           stdin=subprocess.DEVNULL, check=True, timeout=15)
+        assert (base/"launch.log").read_text().splitlines() == [
+            "18766,False,False", "19023,True,False", "18766,False,True",
+        ]
+        shutil.copy(source/"runo.ps1", tools)
         for name in ("watchfiles","av","aioice","fixture"):
             wheel(base, name, "1.0")
         wheel(base, "fixture", "2.0")
@@ -102,7 +115,7 @@ def main():
         assert (frontend/"builds.log").read_text()=="xxx"
         assert not (frontend/"dist/stale.txt").exists()
 
-        # Default launch starts or restarts dev services and clears caches.
+        # Explicit "start" retains the dev server restart and cache cleanup.
         def free_port():
             with socket.socket() as s:
                 s.bind(("127.0.0.1", 0))
@@ -114,7 +127,7 @@ def main():
             "port = int(sys.argv[sys.argv.index('--port') + 1])\n"
             "class H(http.server.BaseHTTPRequestHandler):\n"
             "    def do_GET(self):\n"
-            "        body = json.dumps({'engine':'Runfold','port':port}).encode()\n"
+            "        body = json.dumps({'engine':'Runfold','port':port,'runo_protocol':1}).encode()\n"
             "        self.send_response(200)\n"
             "        self.send_header('Content-Type', 'application/json')\n"
             "        self.send_header('Content-Length', str(len(body)))\n"
@@ -123,6 +136,8 @@ def main():
             "    def log_message(self, *a): pass\n"
             "http.server.HTTPServer(('127.0.0.1', port), H).serve_forever()\n"
         )
+        # The assistant starts only the static backend via python -m uvicorn.
+        shutil.copy(tools/"_api_watch.py", backend/"uvicorn.py")
         (frontend/"node_modules/vite/bin/vite.js").write_text(
             "const fs = require('fs'), http = require('http');\n"
             "if (process.argv.includes('build')) {\n"
@@ -161,6 +176,17 @@ def main():
             return b, f
 
         try:
+            for mode in ("desktop", "studio"):
+                subprocess.run(["cmd.exe","/d","/c",launcher,mode,"-Port",str(bport),"-NoBrowser"],
+                               cwd=base,env=env,stdin=subprocess.DEVNULL,check=True,timeout=90)
+                state = json.loads((base/f".runfold/backend-{bport}.json").read_text(encoding="utf-8-sig"))
+                assert "uvicorn" in state["args"]
+                assert not (base/f".runfold/frontend-{fport}.json").exists()
+                if mode == "desktop":
+                    assistant_pid = state["id"]
+                else:
+                    assert state["id"] == assistant_pid
+
             plant_caches()
             subprocess.run(["cmd.exe","/d","/c",launcher,"start","-Port",str(bport),"-FrontendPort",str(fport),"-NoBrowser"],
                            cwd=base,env=env,stdin=subprocess.DEVNULL,check=True,timeout=90)
@@ -168,6 +194,13 @@ def main():
             first_pids = read_pids()
 
             plant_caches()
+            # Launching either desktop mode must reuse these services in place.
+            for mode in ("desktop", "studio"):
+                subprocess.run(["cmd.exe","/d","/c",launcher,mode,"-Port",str(bport),"-NoBrowser"],
+                               cwd=base,env=env,stdin=subprocess.DEVNULL,check=True,timeout=30)
+                assert (frontend/"dist/stale.txt").is_file()
+                assert read_pids() == first_pids
+
             subprocess.run(["cmd.exe","/d","/c",launcher,"start","-Port",str(bport),"-FrontendPort",str(fport),"-NoBrowser"],
                            cwd=base,env=env,stdin=subprocess.DEVNULL,check=True,timeout=90)
             assert_caches_cleared()
@@ -177,7 +210,7 @@ def main():
         finally:
             subprocess.run(["cmd.exe","/d","/c",launcher,"stop","-Port",str(bport),"-FrontendPort",str(fport)],
                            cwd=base,env=env,stdin=subprocess.DEVNULL,timeout=60)
-        print("Launcher repair, warm startup, dependency upgrade, cache clear, restart and mobile build refresh passed")
+        print("Desktop dispatch, service reuse, repair, warm startup, cache clear, restart and mobile build refresh passed")
 
 
 if __name__ == "__main__":

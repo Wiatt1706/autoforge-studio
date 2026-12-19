@@ -14,9 +14,24 @@ html.runo-native, html.runo-native body, html.runo-native #root { background: tr
   color: var(--ink);
 }
 .rn-stage[data-native=false] {
-  background: radial-gradient(ellipse at 34% 29%, #fff 2%, #ebf5ff 38%, transparent 85%),
+  background: url('./Waves.svg') center / 100% 100% no-repeat,
+    radial-gradient(ellipse at 34% 29%, #fff 2%, #ebf5ff 38%, transparent 85%),
     linear-gradient(148deg, #e4f2ff, #a6ceff 80%);
 }
+.rn-follower {
+  position: fixed;
+  inset: 0 auto auto 0;
+  pointer-events: none;
+  z-index: 20;
+}
+.rn-follower img {
+  width: 36px;
+  rotate: -90deg;
+  transform-origin: top left;
+  translate: 0 36px;
+  filter: drop-shadow(0 0 1px white) drop-shadow(0 0 2px white) drop-shadow(-3px 1px 3px #11287960);
+}
+.rn-stage:has(.rn-follower:not([hidden])), .rn-stage:has(.rn-follower:not([hidden])) * { cursor: none !important }
 .rn-dock {
   --p: 0;
   --open: 0;
@@ -34,7 +49,8 @@ html.runo-native, html.runo-native body, html.runo-native #root { background: tr
   opacity: var(--open);
   box-shadow: 0 23px 62px -18px #0b398a4a, 0 4px 13px #163e8510, inset 0 1px 0 white;
 }
-.rn-stage[data-native=true] .rn-surface { border: 1px solid #cbdaf3 }
+.rn-stage[data-native=true] .rn-surface { box-shadow: inset 0 0 0 1px #cbdaf3 }
+.rn-stage[data-native=true] .rn-capsule button.rn-orb { box-shadow: none }
 .rn-side { inset: 0 var(--extra) 0 0; pointer-events: none }
 .rn-dock[data-side=right] .rn-side { inset: 0 0 0 var(--extra) }
 .rn-content, .rn-capsule { pointer-events: auto }
@@ -42,6 +58,8 @@ html.runo-native, html.runo-native body, html.runo-native #root { background: tr
 .rn-dock[data-moving] .rn-panel { scrollbar-width: none }
 .rn-dock [data-grip] { cursor: grab; touch-action: none }
 .rn-dock [data-grip]:active { cursor: grabbing }
+.rn-dock [data-grip] textarea { cursor: text; touch-action: auto; user-select: text }
+.rn-dock [data-grip] button:enabled { cursor: pointer }
 .rn-dock :where(header,.rn-side,.rn-bar,.rn-canvas) button, .rn-notice {
   display: inline-flex;
   align-items: center;
@@ -63,7 +81,7 @@ html.runo-native, html.runo-native body, html.runo-native #root { background: tr
 .rn-dock button:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px }
 .rn-dock :where(header,.rn-side,.rn-bar,.rn-canvas) svg { width: 17px; height: 17px; flex: none }
 .rn-dock small, .rn-panel > p { font-size: 12px; color: var(--sub) }
-.rn-dock > header, .rn-content, .rn-studio { opacity: var(--p) }
+.rn-dock > header, .rn-content, .rn-studio { opacity: clamp(0, calc(2 * var(--p) - 1), 1) }
 .rn-dock:not([data-level=panel],[data-moving]) :is(header,.rn-content) { visibility: hidden }
 .rn-dock > header {
   inset: 0 0 auto;
@@ -83,8 +101,37 @@ html.runo-native, html.runo-native body, html.runo-native #root { background: tr
 .rn-dock header img { width: 27px; pointer-events: none }
 .rn-dock header > div { display: flex; margin-left: auto; gap: 4px }
 .rn-dock header button, .rn-dock .rn-controls > button { color: var(--sub); padding: 7px }
-.rn-dock header button:last-child:hover { background: #fee9e9; color: #bb3333 }
+.rn-dock header > div button:last-child:hover { background: #fee9e9; color: #bb3333 }
 .rn-content { inset: 54px 0 calc(var(--composer) + 22px); display: flex; flex-direction: column }
+.rn-tabs {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  flex: none;
+  margin: 1px 14px 5px;
+  padding: 4px;
+  border-radius: 14px;
+  background: #f0f5fd;
+}
+.rn-tabs::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 4px auto 4px 4px;
+  width: calc(25% - 2px);
+  border-radius: 10px;
+  box-shadow: 0 2px 5px #163e8514, 0 1px 2px #163e8508;
+  background: white;
+  transition: transform .34s cubic-bezier(.18,.86,.26,1), opacity .16s;
+}
+.rn-tabs:not(:has([aria-pressed=true]))::before { opacity: 0 }
+.rn-dock[data-view=flows] .rn-tabs::before { transform: translateX(100%) }
+.rn-dock[data-view=data] .rn-tabs::before { transform: translateX(200%) }
+.rn-dock[data-view=schedules] .rn-tabs::before { transform: translateX(300%) }
+.rn-dock .rn-tabs button { color: #4a628b; padding: 6px 0; gap: 5px; white-space: nowrap }
+.rn-dock .rn-tabs button[aria-pressed=true] { font-weight: 600; color: var(--blue); background: none }
+.rn-dock .rn-tabs button svg { width: 15px; height: 15px }
 .rn-panel {
   padding: 12px 20px;
   overflow: auto;
@@ -103,11 +150,11 @@ html.runo-native, html.runo-native body, html.runo-native #root { background: tr
 .rn-empty h2 { font-size: 23px; letter-spacing: -.4px; font-weight: 650 }
 .rn-empty p { color: var(--sub) }
 .rn-empty button, .rn-reply > button { background: #f2f7ff }
-.rn-welcome { position: relative; min-height: 190px; gap: 12px; isolation: isolate }
+.rn-welcome { position: relative; min-height: 142px; gap: 8px; isolation: isolate }
 .rn-welcome::before {
   content: '';
   position: absolute;
-  inset: -36px 0;
+  inset: -10px 0 0;
   z-index: -1;
   background: radial-gradient(ellipse 42% 36% at 46% 36%, #d9f9ff99, transparent),
     radial-gradient(ellipse 40% 35% at 60% 36%, #dce2ffab, transparent);
@@ -150,6 +197,17 @@ html.runo-native, html.runo-native body, html.runo-native #root { background: tr
   border-radius: 17px 17px 4px 17px;
 }
 .rn-reply { padding: 0 12px 12px 5px }
+.rn-reply::before {
+  content: 'Runo';
+  display: flex;
+  align-items: center;
+  background: url('./Runfold.svg') center left / 17px auto no-repeat;
+  padding-left: 23px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--blue);
+  margin-bottom: 4px;
+}
 .rn-reply:last-child, .rn-bubble:has(+ .rn-reply:last-child) { animation: rn-in .3s ease-out }
 .rn-row, .rn-run, .rn-bar, .rn-actions { display: flex; align-items: center; gap: 8px }
 .rn-panel .rn-row { min-height: 65px; gap: 12px; padding: 10px 0 }
@@ -183,7 +241,7 @@ html.runo-native, html.runo-native body, html.runo-native #root { background: tr
 .rn-session button:hover { background: var(--pale) }
 .rn-session svg { color: var(--blue); width: 16px; height: 16px }
 .rn-tools { display: flex; left: 14px; right: auto; transform-origin: left bottom; gap: 3px }
-.rn-dock .rn-tools button { flex: 1; flex-direction: column; padding-block: 11px; color: var(--ink) }
+.rn-dock .rn-tools button { flex: 1; flex-direction: column; padding: 11px 3px; color: var(--ink) }
 .rn-dock .rn-tools button svg { color: var(--blue); width: 21px; height: 21px; margin-bottom: 3px }
 .rn-tools button[aria-pressed=true] { background: var(--pale) }
 .rn-plus svg { transition: transform .25s }
@@ -255,6 +313,8 @@ html.runo-native, html.runo-native body, html.runo-native #root { background: tr
 }
 .rn-dock .rn-model svg { width: 14px; height: 14px }
 .rn-plus { left: 10px; bottom: 12px; opacity: var(--p) }
+.rn-speak { left: 45px; bottom: 12px; opacity: var(--p) }
+.rn-dock .rn-controls button.rn-speak[aria-pressed=true] { background: #e4edff; color: var(--blue) }
 .rn-dock .rn-capsule .rn-orb {
   width: calc(48px - 12px * var(--p));
   aspect-ratio: 1;
@@ -264,7 +324,7 @@ html.runo-native, html.runo-native body, html.runo-native #root { background: tr
   box-shadow: 0 4px 10px #194ffe30;
   padding: 0;
   isolation: isolate;
-  transition: filter .2s, opacity .2s;
+  transition: filter .2s, opacity .2s, scale .22s cubic-bezier(.18,.9,.3,1.35);
   touch-action: none;
 }
 .rn-orb img, .rn-orb::after { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: inherit; pointer-events: none }
@@ -273,14 +333,47 @@ html.runo-native, html.runo-native body, html.runo-native #root { background: tr
 .rn-orb:active { scale: .94 }
 .rn-orb .rn-logo { transition: transform .28s cubic-bezier(.18,.9,.32,1.55) }
 .rn-orb:hover:enabled .rn-logo { transform: rotate(-8deg) scale(1.04) }
-.rn-orb .rn-mark { object-fit: contain; border-radius: 0; animation: rn-mark 1s both }
-.rn-dock[data-level=boot] :is(.rn-logo,.rn-orb::after) { animation: rn-boot 1s both }
-@keyframes rn-mark { 0% { opacity: 0; scale: .65 } 40%,55% { opacity: 1; scale: 1.25 } 92%,100% { opacity: 0; scale: .75 } }
-@keyframes rn-boot { 0%,49% { opacity: 0; scale: .6 } 85% { opacity: 1; scale: 1.06 } 100% { opacity: 1; scale: 1 } }
-.rn-dock[data-level=boot] .rn-capsule .rn-orb { box-shadow: none }
-.rn-orb:has(span,svg) .rn-logo { opacity: 0 }
-.rn-capsule .rn-orb:has(span,svg) { background: linear-gradient(130deg,#58baff,#1945ff) }
+.rn-orb .rn-mark { object-fit: contain; border-radius: 0; animation: rn-mark 1.08s both }
+.rn-dock[data-level=boot] .rn-logo, .rn-dock[data-level=boot] .rn-orb::after { animation: rn-boot 1.08s both }
+.rn-dock[data-level=boot] .rn-capsule .rn-orb { box-shadow: none; background: none }
+.rn-dock .rn-capsule .rn-orb .rn-cursor {
+  width: 33px;
+  height: 33px;
+  fill: var(--blue);
+  stroke: white;
+  stroke-width: 1.2;
+  filter: drop-shadow(0 2px 2px #184ebe55);
+  animation: rn-cursor 1.08s both;
+}
+@keyframes rn-cursor {
+  0% { transform: translate(5px,7px) scale(.6); opacity: 0 }
+  14%,24% { transform: translate(-2px,-2px); opacity: 1 }
+  39%,100% { transform: rotate(28deg) scale(.7); opacity: 0 }
+}
+@keyframes rn-mark {
+  0%,22% { opacity: 0; transform: rotate(-90deg) scale(.55) }
+  37% { opacity: 1; transform: rotate(-73deg) scale(.73) }
+  59% { opacity: 1; transform: rotate(6deg) scale(.94) }
+  76%,100% { opacity: 0; transform: scale(.72) }
+}
+@keyframes rn-boot { 0%,55% { opacity: 0; scale: .52 } 82% { opacity: 1; scale: 1 } 92% { scale: .96 } 100% { scale: 1 } }
+.rn-dock:not([data-level=boot]) .rn-orb:has(span,svg) .rn-logo { opacity: 0 }
+.rn-dock:not([data-level=boot]) .rn-capsule .rn-orb:has(span,svg) { background: linear-gradient(130deg,#58baff,#1945ff) }
 .rn-capsule .rn-orb svg { color: white; fill: white }
+.rn-dock[data-level=orb][data-wake=true] .rn-orb::before {
+  content: '';
+  position: absolute;
+  inset: 2px;
+  z-index: 1;
+  border-radius: 50%;
+  border: 2px solid #d7f9ff4d;
+  border-top-color: #c8fbff;
+  border-bottom-color: #75ecff;
+  animation: rn-listen 3.4s linear infinite;
+}
+@keyframes rn-listen { to { transform: rotate(360deg) } }
+.rn-dock[data-control=true] .rn-task > span { background: url('./Runfold.svg') 50% 50% / 26px no-repeat }
+.rn-dock[data-control=true] .rn-task i { display: none }
 .rn-dock[data-active=true][data-level=orb] .rn-orb::before { content: ''; position: absolute; inset: 2px; border: 2px solid #fff; border-radius: 50%; z-index: 1 }
 .rn-wave { display: flex; align-items: center; gap: 3px }
 .rn-wave i { width: 3px; height: 20px; border-radius: 8px; background: white; animation: rn-wave .55s infinite alternate ease-in-out }
@@ -344,6 +437,8 @@ html.runo-native, html.runo-native body, html.runo-native #root { background: tr
   .rn-dock[data-editing=true] .rn-content { display: none }
 }
 @media (max-width: 510px) {
+  .rn-dock .rn-tabs button { font-size: 12px; gap: 3px }
+  .rn-tabs { margin-inline: 10px }
   .rn-dock header > div { gap: 0 }
   .rn-dock > header { padding: 0 10px 0 14px }
   .rn-panel { padding: 10px 14px }
@@ -353,9 +448,23 @@ html.runo-native, html.runo-native body, html.runo-native #root { background: tr
   .rn-mic { right: 52px }
   .rn-bar { gap: 2px; padding: 7px }
 }
+@media (max-width: 390px) {
+  .rn-dock header button { padding-inline: 5px }
+  .rn-dock .rn-tabs button svg { display: none }
+}
 @media (max-height: 640px) {
   .rn-stage { --composer: 93px }
 }
-@media (prefers-reduced-motion: reduce) {
-  .rn-stage *, .rn-stage *::before, .rn-stage *::after { animation: none !important; transition: none !important }
+.rn-motion { display: flex; align-items: center; justify-content: space-between; font-size: 13px; margin: 0 0 10px }
+.rn-motion select {
+  width: min(66%, 190px);
+  padding: 6px 8px;
+  background: #f6f9ff;
+  border: 1px solid #dbe6fb;
+  border-radius: 10px;
+  cursor: pointer;
+}
+.rn-stage[data-reduced=true] *, .rn-stage[data-reduced=true] *::before, .rn-stage[data-reduced=true] *::after {
+  animation: none !important;
+  transition: none !important;
 }

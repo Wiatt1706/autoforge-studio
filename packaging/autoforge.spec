@@ -2,9 +2,11 @@
 """
 PyInstaller production spec for Runfold (Windows onedir distribution).
 Run from repository root:
+  ./scripts/build-runo.ps1 -Force
   pyinstaller --clean --noconfirm packaging/autoforge.spec
 """
 from pathlib import Path
+import os
 import sys
 from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules
 
@@ -16,6 +18,7 @@ FRONTEND_DIST = ROOT / "frontend" / "dist"
 ICON_PATH = ROOT / "packaging" / "autoforge.ico"
 VERSION_FILE = ROOT / "packaging" / "version_info.txt"
 CLOUDFLARED_BIN = ROOT / "packaging" / "bin" / "cloudflared.exe"
+RUNO_DIR = Path(os.environ.get("RUNFOLD_RUNO_DIR") or ROOT / "build" / "runo-target" / "release")
 
 datas = []
 binaries = []
@@ -91,6 +94,16 @@ if ICON_PATH.is_file():
 # Include the verified connector even on PCs without a system installation.
 if CLOUDFLARED_BIN.is_file():
     binaries.append((str(CLOUDFLARED_BIN), "bin"))
+
+# Ship the independently linked Tauri client intact and keep its DLL next to
+# it. The MSVC toolchain can statically link WebView2Loader instead.
+runo = RUNO_DIR / "runfold-runo.exe"
+loader = RUNO_DIR / "WebView2Loader.dll"
+if not runo.is_file():
+    raise FileNotFoundError("Build Runo with ./scripts/build-runo.ps1 -Force before packaging")
+datas.append((str(runo), "bin/runo"))
+if loader.is_file():
+    datas.append((str(loader), "bin/runo"))
 
 # Explicitly bundle MSVC 2015-2022 Runtime DLLs so barebones Windows 10/11 PCs NEVER crash loading ONNX/OpenCV!
 import os as _os

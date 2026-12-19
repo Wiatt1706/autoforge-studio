@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.api import runs, workflows
+from app.core.runner import ActiveRunHandle, StopRequestedError, TakeoverRecordError, WorkflowRunner
 from app.database import Database
 from app.models import WorkflowCreate, WorkflowStep, WorkflowUpdate
 
@@ -93,6 +94,67 @@ class RunoTests(TestCase):
             self.assertEqual(status["current_step_name"], "wait")
             self.assertNotIn("test-secret", str(status))
             self.assertEqual(self.client.get("/api/runs/missing/status").status_code, 404)
+
+    def test_pointer_only_follows_the_selected_running_desktop_owner(self):
+        runner = WorkflowRunner()
+        rid = self.db.create_run(self.wf.id, self.wf.name, "manual", 1, self.wf.variables)
+        handle = ActiveRunHandle(rid, self.wf.id, self.wf.name)
+        runner._active_runs[rid] = handle
+        self.enterContext(patch.object(runs, "runner", runner))
+
+        def active():
+            return self.client.get(f"/api/runs/{rid}/status").json()["desktop_control"]
+
+        runner._desktop_run_id = "another-run"
+        self.assertFalse(active())
+        runner._desktop_run_id = rid
+        self.assertTrue(active())
+        handle.pause_event.clear()
+        self.assertFalse(active())
+        handle.pause_event.set()
+        handle.paused_reason = "approval"
+        self.assertFalse(active())
+        handle.paused_reason = ""
+        runner._remote_end = lambda: None
+        self.assertFalse(active())
+        runner._remote_end = None
+        self.assertTrue(active())
+        release = runner.claim_recording(rid)
+        self.assertFalse(active())
+        release()
+        self.assertTrue(active())
+        self.assertTrue(runner.takeover_record_run(rid))
+        self.assertFalse(active())
+        handle.stop_event.set()
+        self.assertFalse(active())
+        with self.assertRaises(StopRequestedError):
+            handle.check_stop()
+        with self.assertRaises(StopRequestedError):
+            runner.claim_recording(rid)
+        self.assertFalse(runner.takeover_record_run(rid))
+
+    def test_stop_between_takeover_and_recording_never_installs_hooks(self):
+        runner = WorkflowRunner()
+        rid = self.db.create_run(self.wf.id, self.wf.name, "manual", 1, self.wf.variables)
+        handle = ActiveRunHandle(rid, self.wf.id, self.wf.name)
+        runner._active_runs[rid] = handle
+        runner._run_lanes[rid] = "parallel_background"
+        self.wf.settings.show_hud = False
+        for engine in ("InputEngine", "VisionEngine", "UIAEngine", "WebSession", "AIBridge"):
+            self.enterContext(patch("app.core.runner." + engine))
+        recorder = self.enterContext(patch("app.core.runner.recorder"))
+        self.enterContext(patch.object(runner, "_run_steps_list", side_effect=TakeoverRecordError))
+
+        def stop_during_transition(event, _):
+            if event == "replay_ready_for_record":
+                handle.stop_event.set()
+
+        with patch("app.core.runner.broadcaster.emit", side_effect=stop_during_transition):
+            runner._run_worker(handle, self.wf, {}, None, None, None, False, {})
+        recorder.start.assert_not_called()
+        run = self.db.get_run(rid)
+        self.assertEqual(run["status"], "stopped")
+        self.assertIn("取消衔接录制", run["error_message"])
 
     def test_prompt_and_step_failure_have_separate_controls(self):
         rid = self.db.create_run(self.wf.id, self.wf.name, "manual", 1, self.wf.variables)

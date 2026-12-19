@@ -8,6 +8,7 @@ import {
   Workflow as WorkflowIcon,
   Terminal,
   Settings,
+  MessageSquare,
   OctagonX,
   ChevronDown,
   Pause,
@@ -179,7 +180,13 @@ export default function DesktopStudioApp() {
         if (m.device_id) setDeviceId(m.device_id)
       })
       .catch(() => {})
-    const wantsUpd = new URLSearchParams(window.location.search).get('check_update') === '1'
+    const params = new URLSearchParams(window.location.search)
+    if (params.get('settings') === 'ai') {
+      openSettings('ai')
+      params.delete('settings')
+      window.history.replaceState({}, '', window.location.pathname + (params.size ? '?' + params : '') + location.hash)
+    }
+    const wantsUpd = params.get('check_update') === '1'
     if (wantsUpd) {
       window.history.replaceState({}, '', window.location.pathname)
       checkDesktopUpdate(true, true)
@@ -416,6 +423,13 @@ export default function DesktopStudioApp() {
         id: 'lab', group: destinations.editor.label, title: destinations.lab.label,
         sub: destinations.lab.desc, icon: destinations.lab.icon, keywords: '拾取工具 inspector OCR UIA CDP',
         action: () => setInspecting(true),
+      },
+      {
+        id: 'act_runo', group: t('快捷工具','Tools'),
+        title: t('打开 Runo 悬浮助手','Open Runo assistant'),
+        sub: t('在新标签页中使用语音、对话和流程','Voice, chat and workflows in a new tab'),
+        icon: MessageSquare,
+        action: () => { window.open('/?runo=1', '_blank', 'noopener,noreferrer') },
       },
       {
         id: 'act_settings',

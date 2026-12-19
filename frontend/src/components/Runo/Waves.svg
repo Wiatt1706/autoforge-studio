@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 820" preserveAspectRatio="none" aria-hidden="true">
+    <defs>
+      <linearGradient id="wave" x1=".1" y1=".1" x2=".63" y2=".9">
+        <stop stop-color="#fff"/><stop offset=".38" stop-color="#e9f6ff"/><stop offset=".74" stop-color="#a1c9ff"/><stop offset="1" stop-color="#508dff"/>
+      </linearGradient>
+      <linearGradient id="wing" x1=".86" y1="0" x2=".12" y2=".95">
+        <stop stop-color="#fbfeff"/><stop offset=".38" stop-color="#cce7ff"/><stop offset=".67" stop-color="#79acff"/><stop offset="1" stop-color="#386ef3"/>
+      </linearGradient>
+      <linearGradient id="edge" x1="0" y1=".1" x2="1" y2=".8">
+        <stop stop-color="#ecfaff"/><stop offset=".38" stop-color="#92caff"/><stop offset=".7" stop-color="#4a8bff"/><stop offset="1" stop-color="#2054ec"/>
+      </linearGradient>
+      <linearGradient id="base" x1=".15" y1=".08" x2=".92" y2="1">
+        <stop stop-color="#a9dcff"/><stop offset=".57" stop-color="#397dff"/><stop offset="1" stop-color="#1839cf"/>
+      </linearGradient>
+      <path id="arc" d="M-200 660 Q60 190 482 416 T1540 275 V920H-200Z"/>
+    </defs>
+    <use href="#arc" fill="url(#wave)" opacity=".64"/>
+    <path d="M-90 620C365 -93 642 1114 1480 188V840H-90Z" fill="url(#wing)" stroke="#fff" stroke-opacity=".6"/>
+    <path d="M-110 302C256 213 611 1004 1510 360V850H-110Z" fill="url(#wave)" opacity=".84"/>
+    <path d="M-30 834C449 316 676 911 1470 256V840H-30Z" fill="url(#edge)" stroke="#fff" stroke-opacity=".52"/>
+    <path d="M-30 892C467 550 789 944 1480 393V840H-30Z" fill="url(#base)"/>
+    <path d="M-40 528C356 930 1088 450 1470 773V850H-40Z" fill="url(#wing)" opacity=".45"/>
+</svg>

@@ -108,38 +108,43 @@ class WorkflowRepositoryMixin:
             return self._row_to_workflow(row) if row else None
 
     def create_workflow(self, data: WorkflowCreate) -> Workflow:
+        with self._tx() as conn:  # type: ignore[attr-defined]
+            wf_id = self._insert_workflow(conn, data)
+        return self.get_workflow(wf_id)  # type: ignore
+
+    @staticmethod
+    def _insert_workflow(conn: sqlite3.Connection, data: WorkflowCreate) -> str:
         now = utc_now_iso()
         wf_id = new_id("wf")
         token = secrets.token_urlsafe(18)
-        with self._tx() as conn:  # type: ignore[attr-defined]
-            conn.execute(
-                """
-                INSERT INTO workflows (
-                    id, name, description, category, tags_json, mode, steps_json,
-                    script_code, variables_json, inputs_json, outputs_json, settings_json, webhook_token, hotkey,
-                    created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    wf_id,
-                    data.name,
-                    data.description,
-                    data.category,
-                    json.dumps(data.tags, ensure_ascii=False),
-                    data.mode,
-                    json.dumps([s.model_dump() for s in data.steps], ensure_ascii=False),
-                    data.script_code,
-                    json.dumps(data.variables, ensure_ascii=False),
-                    json.dumps([i.model_dump() for i in data.inputs], ensure_ascii=False),
-                    json.dumps([o.model_dump() for o in data.outputs], ensure_ascii=False),
-                    data.settings.model_dump_json(),
-                    token,
-                    data.hotkey,
-                    now,
-                    now,
-                ),
-            )
-        return self.get_workflow(wf_id)  # type: ignore
+        conn.execute(
+            """
+            INSERT INTO workflows (
+                id, name, description, category, tags_json, mode, steps_json,
+                script_code, variables_json, inputs_json, outputs_json, settings_json, webhook_token, hotkey,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                wf_id,
+                data.name,
+                data.description,
+                data.category,
+                json.dumps(data.tags, ensure_ascii=False),
+                data.mode,
+                json.dumps([s.model_dump() for s in data.steps], ensure_ascii=False),
+                data.script_code,
+                json.dumps(data.variables, ensure_ascii=False),
+                json.dumps([i.model_dump() for i in data.inputs], ensure_ascii=False),
+                json.dumps([o.model_dump() for o in data.outputs], ensure_ascii=False),
+                data.settings.model_dump_json(),
+                token,
+                data.hotkey,
+                now,
+                now,
+            ),
+        )
+        return wf_id
 
     def update_workflow(self, workflow_id: str, data: WorkflowUpdate) -> Optional[Workflow]:
         with self._tx() as conn:  # type: ignore[attr-defined]

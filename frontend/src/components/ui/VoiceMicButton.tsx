@@ -7,7 +7,11 @@ interface SpeechRecognitionLike {
   lang: string
   interimResults: boolean
   continuous: boolean
-  onresult: ((ev: { results?: ArrayLike<ArrayLike<{ transcript?: string }>> }) => void) | null
+  onstart?: (() => void) | null
+  onresult: ((ev: {
+    resultIndex?: number
+    results?: ArrayLike<ArrayLike<{ transcript?: string }> & { isFinal?: boolean }>
+  }) => void) | null
   onerror: ((ev: { error?: string }) => void) | null
   onend: (() => void) | null
   start: () => void
@@ -15,7 +19,7 @@ interface SpeechRecognitionLike {
   abort: () => void
 }
 
-type VoiceState = 'idle' | 'listening' | 'transcribing'
+export type VoiceState = 'idle' | 'starting' | 'listening' | 'transcribing'
 
 const VOICE_AUTO_SEND_KEY = 'runfold.voiceAutoSend'
 
@@ -54,7 +58,7 @@ export interface VoiceMicButtonProps {
   target?: Connection
 }
 
-function getSpeechCtor(): (new () => SpeechRecognitionLike) | null {
+export function getSpeechCtor(): (new () => SpeechRecognitionLike) | null {
   if (typeof window === 'undefined') return null
   const w = window as unknown as Record<string, unknown>
   return (w.SpeechRecognition || w.webkitSpeechRecognition || null) as (new () => SpeechRecognitionLike) | null
@@ -82,11 +86,13 @@ export function VoiceMicButton({
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null)
   const recorderRef = useRef<MediaRecorder | null>(null)
   const streamRef = useRef<MediaStream | null>(null)
+  const transcription = useRef<AbortController>()
   const chunksRef = useRef<Blob[]>([])
   const preferRecorderRef = useRef(false)
   const mountedRef = useRef(true)
 
   const cleanupStreams = () => {
+    transcription.current?.abort()
     try {
       recognitionRef.current?.abort()
     } catch {
@@ -162,8 +168,10 @@ export function VoiceMicButton({
   }
 
   const startMediaRecorder = async (fromFallback = false) => {
+    setState('starting')
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       const msg = await diagnoseMicFailure(new DOMException('Unavailable', 'SecurityError'))
+      if (mountedRef.current) setState('idle')
       reportError(msg)
       return
     }
@@ -198,10 +206,13 @@ export function VoiceMicButton({
           return
         }
         setState('transcribing')
+        const ctrl = new AbortController()
+        transcription.current = ctrl
         try {
           const audioBlob = new Blob(blobs, { type: resolvedMime })
           const ext = resolvedMime.includes('mp4') ? 'm4a' : resolvedMime.includes('ogg') ? 'ogg' : 'webm'
-          const res = await api.transcribeAudio(audioBlob, `voice.${ext}`, target)
+          const res = await api.transcribeAudio(audioBlob, `voice.${ext}`, target,
+            AbortSignal.any([ctrl.signal, AbortSignal.timeout(60000)]))
           const text = (res.text || '').trim()
           if (!mountedRef.current) return
           if (text) onTranscript(text)
@@ -209,6 +220,7 @@ export function VoiceMicButton({
         } catch (err) {
           reportError(err instanceof Error ? err.message : t('语音转写失败', 'Voice transcription failed'))
         } finally {
+          transcription.current = undefined
           if (mountedRef.current) setState('idle')
         }
       }
@@ -256,6 +268,7 @@ export function VoiceMicButton({
       }
 
       rec.onerror = (ev) => {
+        if (!mountedRef.current || recognitionRef.current !== rec) return
         const code = ev.error || ''
         recognitionRef.current = null
         try {
@@ -266,11 +279,11 @@ export function VoiceMicButton({
         if (code === 'network' || code === 'service-not-allowed' || code === 'audio-capture') {
           preferRecorderRef.current = true
           if (!gotResult) {
-            setState('idle')
+            setState('starting')
             setTimeout(() => {
               if (mountedRef.current) void startMediaRecorder(true)
             }, 60)
-          }
+          } else setState('idle')
           return
         }
         if (code === 'not-allowed') {
@@ -282,6 +295,7 @@ export function VoiceMicButton({
       }
 
       rec.onend = () => {
+        if (recognitionRef.current !== rec) return
         recognitionRef.current = null
         if (mountedRef.current) {
           setState((prev) => (prev === 'listening' ? 'idle' : prev))
@@ -299,7 +313,7 @@ export function VoiceMicButton({
   }
 
   const toggle = () => {
-    if (disabled || state === 'transcribing') return
+    if (disabled || state === 'transcribing' || state === 'starting') return
     if (state === 'listening') {
       if (recognitionRef.current) {
         try {
@@ -331,7 +345,7 @@ export function VoiceMicButton({
         : t('语音输入', 'Voice input'))
 
   const ariaLabel =
-    state === 'listening'
+    state === 'starting' ? t('正在打开麦克风', 'Opening microphone') : state === 'listening'
       ? t('停止录音', 'Stop recording')
       : state === 'transcribing'
         ? t('AI 语音转写中…', 'Transcribing audio...')
@@ -342,7 +356,7 @@ export function VoiceMicButton({
       ref={buttonRef}
       type="button"
       onClick={toggle}
-      disabled={disabled || state === 'transcribing'}
+      disabled={disabled || state === 'transcribing' || state === 'starting'}
       title={title}
       aria-label={ariaLabel}
       className={
@@ -358,7 +372,7 @@ export function VoiceMicButton({
         } disabled:opacity-40 disabled:pointer-events-none`
       }
     >
-      {state === 'transcribing' ? (
+      {state === 'transcribing' || state === 'starting' ? (
         <Loader2 className="w-3.5 h-3.5 animate-spin" />
       ) : state === 'listening' ? (
         <Square className="w-3.5 h-3.5 fill-current" />

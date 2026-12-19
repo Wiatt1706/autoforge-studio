@@ -34,6 +34,7 @@ export function useReplyProgress() {
 }
 
 const activity: Record<string, string> = {
+  propose_table: t('设计数据池', 'Designing a data pool'),
   list_tables: t('读取数据表', 'Reading tables'), list_workflows: t('查找流程', 'Finding workflows'),
   compile_workflow_script: t('检查流程步骤', 'Checking workflow steps'), create_table: t('创建数据表', 'Creating a table'),
   run_workflow_dry_run: t('预演流程', 'Previewing workflow'), plan_schedule: t('整理定时计划', 'Planning a schedule'),

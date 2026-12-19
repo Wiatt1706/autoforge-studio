@@ -42,8 +42,13 @@ if ($RelayUrl) {
 $CommercialDefaults = Join-Path $Root "backend\app\core\commercial_defaults.py"
 $OriginalDefaults = Get-Content $CommercialDefaults -Raw -Encoding UTF8
 $CompiledPyds = @()
+$PreviousRunoDir = $env:RUNFOLD_RUNO_DIR
 
 try {
+    Write-Host "Building the Runo desktop client..." -ForegroundColor Yellow
+    $RunoExe = & (Join-Path $Root "scripts/build-runo.ps1") -Force
+    $env:RUNFOLD_RUNO_DIR = Split-Path -Parent $RunoExe
+
     # Inject build-time official relay URL & secret (never left behind in git!)
     if ($RelayUrl -or $RelaySecret) {
         $safeUrl = $RelayUrl.Replace('\', '\\').Replace('"', '\"')
@@ -59,7 +64,9 @@ try {
     Push-Location (Join-Path $Root "frontend")
     try {
         pnpm install --frozen-lockfile
+        if ($LASTEXITCODE -ne 0) { throw "Frontend dependency install failed" }
         pnpm run build
+        if ($LASTEXITCODE -ne 0) { throw "Frontend build failed" }
     } finally {
         Pop-Location
     }
@@ -129,6 +136,8 @@ try {
     }
     & $PyExe -m PyInstaller --clean --noconfirm (Join-Path $Root "packaging\autoforge.spec")
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed" }
+    & $PyExe (Join-Path $Root "frontend/tests/runo.py") --native (Join-Path $Root "dist/AutoForgeStudio/_internal/bin/runo/runfold-runo.exe")
+    if ($LASTEXITCODE -ne 0) { throw "Bundled Runo smoke test failed" }
 
     Write-Host "[4b/5] Running frozen executable --self-test..." -ForegroundColor Yellow
     $FrozenExe = Join-Path $Root "dist\AutoForgeStudio\AutoForgeStudio.exe"
@@ -160,6 +169,7 @@ try {
         Write-Host "OK! Built portable archive: $ZipOut" -ForegroundColor Green
     }
 } finally {
+    $env:RUNFOLD_RUNO_DIR = $PreviousRunoDir
     # Always restore clean source file so secrets are never left in working tree
     Set-Content -Path $CommercialDefaults -Value $OriginalDefaults -Encoding UTF8 -NoNewline
     foreach ($pyd in $CompiledPyds) {

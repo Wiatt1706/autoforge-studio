@@ -5,10 +5,13 @@ import json
 from typing import Any
 from urllib.parse import urlsplit
 
+from pydantic import ValidationError
+
 from app.core.code_sync import python_to_steps, steps_to_python
 from app.core.rehearsal import preview_workflow
 from app.core.runner import runner
 from app.core.scheduler import schedule_manager, validate_schedule
+from app.core.workspace_drafts import TableDraft, WorkflowDraft, check_table_reference, validate_step_count
 from app.database import db
 from app.models import (
     DataFieldCreate,
@@ -367,6 +370,14 @@ _READ_ONLY_NAMES = {
     "list_tables", "get_table_rows", "list_workflows", "get_workflow_detail", "list_schedules",
     "compile_workflow_script", "run_workflow_dry_run", "get_run_report", "analyze_workflow_metrics",
 }
+_DRAFT_TABLE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "propose_table",
+        "description": "为本轮对话提议一张空数据表，不写入数据库。field_key 使用简洁的英文或拼音标识符。",
+        "parameters": TableDraft.model_json_schema(),
+    },
+}
 _TABLE_NAMES = {"list_tables", "get_table_rows", "create_table", "add_table_rows", "link_tables"}
 _ABSTRACT_NAMES = _TABLE_NAMES | {"create_subworkflow", "compile_workflow_script", "list_workflows", "get_workflow_detail"}
 TABLE_TOOLS = [t for t in ARCHITECT_TOOLS if t["function"]["name"] in _TABLE_NAMES]
@@ -379,15 +390,19 @@ class ArchitectToolkit:
     def __init__(
         self, *, allow_mutations: bool = True, has_bound_workflow: bool = False,
         tools: list[dict[str, Any]] | None = None, allow_replace: bool = True,
-        stream: Any = None, agent_bridge: Any = None,
+        stream: Any = None, agent_bridge: Any = None, draft_mode: bool = False,
     ) -> None:
         self.allow_replace = allow_replace
-        self.allow_mutations = allow_mutations
-        self.has_bound_workflow = has_bound_workflow
+        self.draft_mode = draft_mode
+        self.allow_mutations = allow_mutations and not draft_mode
+        self.has_bound_workflow = has_bound_workflow and not draft_mode
+        self.table_draft: TableDraft | None = None
         self.stream = stream
         self.agent_bridge = agent_bridge
         available = ARCHITECT_TOOLS if tools is None else tools
-        self.tools = [t for t in available if allow_mutations or t["function"]["name"] in _READ_ONLY_NAMES]
+        self.tools = [t for t in available if self.allow_mutations or t["function"]["name"] in _READ_ONLY_NAMES]
+        if draft_mode:
+            self.tools.append(_DRAFT_TABLE_TOOL)
         self._allowed_names = frozenset(t["function"]["name"] for t in self.tools)
         self.preview: dict[str, Any] | None = None
         self.created_tables: list[dict[str, Any]] = []
@@ -434,7 +449,7 @@ class ArchitectToolkit:
         if not target:
             return {"ok": False, "error": "table_name 不能为空"}
         limit = max(1, min(20, int(args.get("limit") or 5)))
-        pool = db.get_pool(target)
+        pool = db.get_pool(target, page=1) if self.draft_mode else db.get_pool(target)
         if not pool:
             return {"ok": False, "error": f"未找到多维表: {target}"}
         rows = [
@@ -442,6 +457,18 @@ class ArchitectToolkit:
             for it in (pool.get("items") or [])[:limit]
         ]
         return {"ok": True, "table": pool["name"], "rows": rows, "total": pool.get("total_count", 0)}
+
+    def _tool_propose_table(self, args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            draft = TableDraft.model_validate(args)
+            if self.compiled_workflow:
+                check_table_reference(draft, self.compiled_workflow["steps"])
+        except ValidationError as exc:
+            return {"ok": False, "error": "数据表草稿无效，请核对名称、字段和空表要求。" + exc.errors()[0]["msg"]}
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        self.table_draft = draft
+        return {"ok": True, "table_draft": draft.model_dump(), "saved": False}
 
     def _tool_create_table(self, args: dict[str, Any]) -> dict[str, Any]:
         if not self.allow_mutations:
@@ -536,6 +563,8 @@ class ArchitectToolkit:
             return {"ok": False, "error": str(exc)}
 
     def _tool_list_workflows(self, _: dict[str, Any]) -> dict[str, Any]:
+        if self.draft_mode:
+            return {"ok": True, "workflows": db.mobile_workflows()[:30]}
         wfs = db.list_workflows()
         return {
             "ok": True,
@@ -556,7 +585,10 @@ class ArchitectToolkit:
         if not ident:
             return {"ok": False, "error": "workflow_id_or_name 不能为空"}
         wf = db.get_workflow(ident)
-        if not wf:
+        if not wf and self.draft_mode:
+            target = next((w["id"] for w in db.mobile_workflows() if w["name"] == ident), None)
+            wf = db.get_workflow(target) if target else None
+        elif not wf:
             wf = next((w for w in db.list_workflows() if w.name == ident), None)
         if not wf:
             return {"ok": False, "error": f"未找到工作流: {ident}"}
@@ -595,18 +627,7 @@ class ArchitectToolkit:
         ok, steps, err, lineno = python_to_steps(code, [])
         if not ok:
             raise ValueError(f"脚本第 {lineno or '?'} 行语法错误: {err}")
-        if not steps:
-            raise ValueError("未能解析出任何可执行步骤，请确保使用 ctx.* SDK 编写")
-        if len(steps) > 60:
-            raise ValueError(f"顶层步骤过多 ({len(steps)} > 60)，请拆分或使用子流程/循环")
-
-        def _count_all(items: list[WorkflowStep]) -> int:
-            return sum(1 + _count_all(s.children) + _count_all(s.else_children) for s in items)
-
-        total_steps = _count_all(steps)
-        if total_steps > 120:
-            raise ValueError(f"总步骤数过大 ({total_steps} > 120)，请拆分为子流程")
-        return steps, total_steps
+        return steps, validate_step_count(steps)
 
     def _tool_create_subworkflow(self, args: dict[str, Any]) -> dict[str, Any]:
         if not self.allow_mutations:
@@ -670,6 +691,10 @@ class ArchitectToolkit:
             return {"ok": False, "error": "python_code 不能为空"}
         try:
             steps, total_steps = self._validate_and_compile_python(code)
+            if self.draft_mode:
+                WorkflowDraft(name=name, description=description, steps=steps).to_create()
+            if self.table_draft:
+                check_table_reference(self.table_draft, steps)
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
 

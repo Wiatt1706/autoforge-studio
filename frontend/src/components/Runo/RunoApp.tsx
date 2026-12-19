@@ -1,15 +1,21 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import {
-  ArrowLeft, CalendarClock, Check, ChevronDown, Database, GripVertical, History as Clock, Maximize,
-  MessageSquare, Minus, Plus, Settings, Square, Workflow, X,
+  ArrowLeft, AudioLines, CalendarClock, Check, ChevronDown, Database, ExternalLink, GripVertical, History as Clock,
+  MessageSquare, MicOff, Minus, MousePointer2, PanelTopOpen, Plus, Settings, Square, Volume2, VolumeX, Workflow, X,
 } from 'lucide-react'
 import { api } from '../../api/client'
 import { VoiceMicButton } from '../ui/VoiceMicButton'
 import { Conversation, History } from './Conversation'
 import { Resource } from './Resource'
-import { native, useDock } from './useDock'
+import { native, openStudio } from './desktop'
+import { useMotion } from './useMotion'
+import { useDock } from './useDock'
 import { useChats } from './useChats'
 import { useRun } from './useRun'
+import { usePointer } from './usePointer'
+import { useVoice } from './useVoice'
+import { LiveVoice, VoicePrompt } from './LiveVoice'
+import { WakeSettings } from './WakeSettings'
 import type { Selection } from './Editor'
 import './runo.css'
 
@@ -21,43 +27,53 @@ const Pools = lazy(() => import('./Library').then(m => ({ default: m.Pools })))
 const Schedules = lazy(() => import('./Library').then(m => ({ default: m.Schedules })))
 const app = new URL('./App.svg', import.meta.url).href
 const mark = new URL('./Runfold.svg', import.meta.url).href
-const tools = [
+const tabs = [
+  ['chat', MessageSquare, '对话'],
   ['flows', Workflow, '流程'], ['data', Database, '数据'], ['schedules', CalendarClock, '定时任务'],
 ] as const
-type View = typeof tools[number][0] | 'chat' | 'history' | 'settings' | 'run'
+type View = typeof tabs[number][0] | 'history' | 'settings' | 'run'
 type Level = 'boot' | 'orb' | 'input' | 'panel' | 'task'
-type Menu = 'session' | 'tools' | 'model' | null
+type Menu = 'session' | 'tools' | 'model' | 'voice' | null
 
 export default function RunoApp() {
   const [view, setView] = useState<View>('chat')
+  const motion = useMotion()
   const run = useRun(() => show('run'), view === 'run')
   const [level, setLevel] = useState<Level>(() => run.active ? 'task'
-    : matchMedia('(prefers-reduced-motion: reduce)').matches ? 'input' : 'boot')
+    : motion.reduced ? 'input' : 'boot')
   const [menu, setMenu] = useState<Menu>(null)
   const [contentHeight, measure] = useState(0)
   const [selection, setSelection] = useState<Selection>()
   const [inspecting, inspect] = useState(false)
   const [editState, changed] = useState<'clean' | 'dirty' | 'saving'>('clean')
   const [query, setQuery] = useState('')
+  const [assetId, setAssetId] = useState('')
   const [focused, setFocused] = useState(false)
-  const [dragging, setDragging] = useState(false)
-  const [voice, setVoice] = useState<'idle' | 'listening' | 'transcribing'>('idle')
   const [voiceError, setVoiceError] = useState('')
-  const [micKey, resetMic] = useState(0)
-  const mic = useRef<HTMLButtonElement>(null)
+  const orb = useRef<HTMLButtonElement>(null)
+  const follower = usePointer(run.desktopControl, orb, motion.reduced)
   const input = useRef<HTMLTextAreaElement>(null)
   const panel = level === 'panel'
   const task = level === 'task'
   const open = panel || task || level === 'input'
-  const recording = voice !== 'idle'
   const chats = useChats()
   const { draft, model } = chats.chat
   const empty = !chats.chat.turns.length && !chats.question && !chats.error
-  const chatHeight = empty ? 402 : Math.min(746, Math.max(402, contentHeight + 222))
+  const chatHeight = empty ? 402 : Math.min(746, Math.max(402, contentHeight + 264))
   const height = !panel || inspecting ? 746 : selection ? Math.min(682, Math.max(498, chatHeight))
     : view === 'chat' ? chatHeight + (run.banner ? 68 : 0)
-    : view === 'settings' ? 480 : view === 'run' ? (run.status?.approval_id ? 556 : 484) : 572
-  const dock = useDock(selection ? (inspecting ? 'inspector' : 'editor') : level === 'boot' ? 'orb' : level, height)
+    : view === 'settings' ? 720 : view === 'data' ? 686 : view === 'run' ? (run.status?.approval_id ? 556 : 484) : 572
+  const stage = selection ? (inspecting ? 'inspector' : 'editor') : level === 'boot' ? 'orb' : level
+  const { ref: dock, dragging } = useDock(stage, height, motion.reduced)
+  const voice = useVoice({
+    standby: level === 'orb' && !run.active && !chats.busy && !dragging,
+    inChat: panel && view === 'chat' && !run.active, chat: chats.chat,
+    submit: chats.submit,
+    open: () => { setLevel('input'); setVoiceError('') },
+    append: text => { chats.append(text); setVoiceError(''); input.current?.focus() },
+    report: reason => { setVoiceError(reason); setLevel('panel') },
+  })
+  const { wake, recording, live, cancel: cancelVoice } = voice
 
   useEffect(() => {
     document.title = 'Runfold · Runo'
@@ -66,9 +82,10 @@ export default function RunoApp() {
   }, [])
   useEffect(() => {
     if (level !== 'boot') return
+    if (motion.reduced) return setLevel('input')
     const timer = setTimeout(() => setLevel('input'), 1100)
     return () => clearTimeout(timer)
-  }, [level])
+  }, [level, motion.reduced])
   useEffect(() => {
     if (!menu) return
     const close = (e: PointerEvent) => {
@@ -91,15 +108,17 @@ export default function RunoApp() {
     return () => clearTimeout(timer)
   }, [level, draft, focused, dragging, recording, run.active, chats.busy])
   useEffect(() => {
-    if (!dragging) return
-    const end = () => setDragging(false)
-    window.addEventListener('pointerup', end)
-    window.addEventListener('pointercancel', end)
+    // WebView2 can keep the textarea as activeElement after a desktop app
+    // takes focus. Let an untouched capsule go back to standby in that case.
+    const blur = () => setFocused(false)
+    const focus = () => setFocused(document.activeElement === input.current)
+    window.addEventListener('blur', blur)
+    window.addEventListener('focus', focus)
     return () => {
-      window.removeEventListener('pointerup', end)
-      window.removeEventListener('pointercancel', end)
+      window.removeEventListener('blur', blur)
+      window.removeEventListener('focus', focus)
     }
-  }, [dragging])
+  }, [])
   useEffect(() => {
     if (editState === 'clean') return
     const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = true }
@@ -114,9 +133,9 @@ export default function RunoApp() {
     changed('clean')
     return true
   }
-  function cancelVoice() {
-    resetMic(n => n + 1)
-    setVoice('idle')
+  function studio(models = false) {
+    setMenu(null)
+    void openStudio(models).catch(() => setVoiceError('无法打开网页工作台，请检查浏览器设置。'))
   }
   function shrink(next: 'orb' | 'input') {
     if (!releaseEditor()) return
@@ -126,10 +145,11 @@ export default function RunoApp() {
     setVoiceError('')
     setLevel(next === 'input' && run.active ? 'task' : next)
   }
-  function show(next: View) {
+  function show(next: View, asset = '') {
     setMenu(null)
     if (selection && (next !== 'chat' || innerWidth < 850) && !releaseEditor()) return
     setQuery('')
+    setAssetId(asset)
     setLevel('panel')
     setView(next)
   }
@@ -137,6 +157,7 @@ export default function RunoApp() {
     setMenu(null)
     if (selection && !releaseEditor()) return
     setQuery(filter)
+    setAssetId('')
     setLevel('panel')
     setView('flows')
   }, [selection, editState])
@@ -150,7 +171,7 @@ export default function RunoApp() {
     input.current?.focus()
   }
   function send() {
-    if (recording || chats.busy || !draft.trim()) return
+    if (live.active || recording || chats.busy || !draft.trim()) return
     if (selection && innerWidth < 850 && !releaseEditor()) return
     setVoiceError('')
     setMenu(null)
@@ -170,7 +191,7 @@ export default function RunoApp() {
       if (e.isComposing || e.defaultPrevented || e.key !== 'Escape' || e.repeat) return
       if (run.active) return run.stop()
       if (menu) return setMenu(null)
-      if (recording) return cancelVoice()
+      if (recording || live.active) return cancelVoice()
       if (chats.busy) return chats.cancel()
       if (document.querySelector('[data-radix-popper-content-wrapper], [role="dialog"]')) return
       if (selection) return flows('')
@@ -182,9 +203,11 @@ export default function RunoApp() {
   })
 
   const sending = !!chats.question
-  const action = !open ? '展开输入框' : task ? run.active ? '停止任务' : '查看运行结果' : recording ? '结束收音'
+  const action = !open ? '展开输入框' : task ? run.active ? '停止任务' : '查看运行结果'
+    : live.active ? '结束语音对话'
+    : voice.state === 'transcribing' ? '取消转写' : voice.state === 'starting' ? '取消收音' : recording ? '结束收音'
     : sending ? '停止回复' : draft.trim() || panel ? '发送指令' : '收回悬浮球'
-  const choices = <Resource load={api.assistantModels}>{models => <>
+  const choices = <><Resource load={api.assistantModels}>{models => <>
     {(['default', 'fast'] as const).map(role => <button className="rn-row rn-choice" key={role}
       disabled={!models[role]} aria-pressed={model === role} onClick={() => {
         chats.model(role)
@@ -195,10 +218,13 @@ export default function RunoApp() {
         <small>{models[role] || '请先在工作台配置快速模型'}</small></div>{model === role && <Check/>}
     </button>)}
   </>}</Resource>
-  return <main className="rn-stage" data-native={!!native}>
+    <button className="rn-link" onClick={() => studio(true)}><ExternalLink/>在工作台配置模型</button>
+  </>
+  return <main className="rn-stage" data-native={!!native} data-reduced={motion.reduced}>
+    {!native && <div ref={follower} className="rn-follower" hidden aria-hidden="true"><img src={mark} alt=""/></div>}
     <div ref={dock} className="rn-dock" role="region" aria-label="Runo 助手"
-      data-level={level} data-view={view} data-editing={!!selection} data-voice={voice} data-active={run.active}
-      onPointerDown={e => { if ((e.target as Element).closest('[data-grip]')) setDragging(true) }}>
+      data-level={level} data-view={view} data-editing={!!selection} data-voice={voice.state} data-active={run.active}
+      data-wake={wake.listening} data-control={run.desktopControl} data-live={live.phase}>
       <div className="rn-surface"/>
       <header data-grip="" ref={node => { if (node) node.inert = !panel }}>
         {view !== 'chat' && <button aria-label="返回对话" onClick={() => show('chat')}><ArrowLeft/></button>}
@@ -207,14 +233,19 @@ export default function RunoApp() {
           <img src={mark} alt=""/><strong>Runo</strong><ChevronDown/>
         </button>
         <div>
+          <button title="新建对话" aria-label="新建对话" onClick={() => openChat()}><Plus/></button>
+          <button title="历史对话" aria-label="历史对话" onClick={() => show('history')}><Clock/></button>
+          <button title="设置" aria-label="设置" onClick={() => show('settings')}><Settings/></button>
           <button title="收回输入框" aria-label="收回输入框" onClick={() => shrink('input')}><Minus/></button>
           <button title="收回悬浮球" aria-label="收回悬浮球" onClick={() => shrink('orb')}><X/></button>
         </div>
       </header>
       {menu === 'session' && <div className="rn-picker rn-session">
-        <button onClick={() => openChat()}><Plus/>新建对话</button>
-        <button onClick={() => show('history')}><Clock/>历史对话</button>
-        <button onClick={() => show('settings')}><Settings/>设置</button>
+        <button onClick={() => studio()}><ExternalLink/>网页工作台</button>
+        <button onClick={() => show('settings')}><Settings/>助手设置</button>
+        {native && <button onClick={() => {
+          if (releaseEditor()) { chats.save(); void native?.invoke('quit') }
+        }}><X/>退出 Runo</button>}
       </div>}
       {selection && <section className="rn-studio" aria-label="流程工作台">
         <Suspense fallback="正在加载工作台…">
@@ -228,11 +259,16 @@ export default function RunoApp() {
       </section>}
       <div className="rn-side">
         <div className="rn-content" ref={node => { if (node) node.inert = !panel }}>
+          {panel && <nav className="rn-tabs" aria-label="助手功能">
+            {tabs.map(([key, Icon, label]) => <button key={key} aria-pressed={view === key}
+              onClick={() => show(key)}><Icon/>{label}</button>)}
+          </nav>}
           {panel && run.banner}
           {chats.storageFailed && <p role="alert">本地保存失败，关闭后可能丢失本次修改</p>}
           <section key={view} className="rn-panel" data-transcript="" aria-label="助手内容">
             {panel && <Suspense fallback="加载中…">
               {view === 'chat' && <Conversation key={chats.chat.id} chats={chats} flows={flows} measure={measure}
+                pool={id => show('data', id)} inspectWorkflow={id => show('flows', id)}
                 preview={chats.runName && !selection ? <Suspense fallback="正在查找流程…">
                   <RunPreview target={{ name: chats.runName }} active={run.active} start={start}
                     choose={() => flows(chats.runName || '')}/>
@@ -240,14 +276,23 @@ export default function RunoApp() {
               {view === 'history' && <History chats={chats} open={openChat}/>}
               {view === 'run' && <RunDetails key={run.run?.id} monitor={run} start={start} editing={!!selection}
                 repair={(id, repairStepId) => { setSelection({ id, repairStepId }); inspect(true) }}/>}
-              {view === 'flows' && <Flows query={query} active={run.active} start={start}
+              {view === 'flows' && <Flows key={assetId} query={query} initialPreview={assetId} active={run.active} start={start}
                 edit={(id, summaries) => { setSelection({ id, summaries }); setView('chat') }}/>}
-              {view === 'data' && <Pools/>}
+              {view === 'data' && <Pools key={assetId} initialPool={assetId}/>}
               {view === 'schedules' && <Schedules/>}
               {view === 'settings' && <>
                 <h3>当前会话模型</h3>
                 {choices}
-                <p>语音输入只转写到草稿，确认后再发送。对话和草稿保存在本机，历史对话中可逐条删除。</p>
+                <WakeSettings wake={wake}/>
+                <label className="rn-motion">窗口动效
+                  <select value={motion.mode} onChange={e => motion.choose(e.target.value)}>
+                    <option value="system">跟随系统 · {motion.systemReduced ? '减少' : '完整'}</option>
+                    <option value="full">完整动效</option>
+                    <option value="reduced">减少动效</option>
+                  </select>
+                </label>
+                <p>对话和草稿保存在本机，可在历史对话中逐条删除。</p>
+                <button onClick={() => studio()}><ExternalLink/>打开网页工作台</button>
                 {native && <button className="rn-danger" onClick={() => {
                   if (releaseEditor()) { chats.save(); void native?.invoke('quit') }
                 }}>退出 Runo</button>}
@@ -256,12 +301,14 @@ export default function RunoApp() {
           </section>
         </div>
         <div className="rn-capsule">
-          <div className="rn-controls" ref={node => { if (node) node.inert = !open || task }}>
+          <div className="rn-controls" data-grip="" ref={node => { if (node) node.inert = !open || task || live.active }}>
             <span data-grip="" title="拖动"><GripVertical/></span>
-            <button className="rn-expand" aria-label="展开当前对话" onClick={() => show('chat')}><Maximize/></button>
+            <button className="rn-expand" aria-label="展开当前对话" title="展开当前对话" onClick={() => show('chat')}><PanelTopOpen/></button>
             <textarea ref={input} rows={1} aria-label="指令" autoComplete="off" maxLength={2000}
-              placeholder={panel ? '输入消息，或用语音下达指令' : '想让 Runo 做什么？'}
-              value={sending ? '' : draft} readOnly={recording || sending}
+              placeholder={recording ? voice.state === 'listening' ? '正在听，说完点声波结束'
+                : voice.state === 'transcribing' ? '正在转写…' : '正在打开麦克风…'
+                : panel ? '输入消息，或用语音下达指令' : '想让 Runo 做什么？'}
+              value={sending ? '' : draft} readOnly={recording || sending || live.active}
               onChange={e => chats.draft(e.target.value)}
               onClick={() => { if (!panel) show('chat') }}
               onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
@@ -271,40 +318,63 @@ export default function RunoApp() {
                   if (!e.repeat) send()
                 }
               }}/>
-            <button className="rn-plus" aria-label="常用工具" title="流程、数据和定时任务"
+            <button className="rn-plus" aria-label="常用工具" title="常用工具"
               aria-expanded={menu === 'tools'} onClick={() => setMenu(menu === 'tools' ? null : 'tools')}><Plus/></button>
+            {panel && voice.supported && <button className="rn-speak" aria-label="朗读回复" aria-pressed={voice.read}
+              title={voice.read ? '关闭朗读' : '朗读新回复'} onClick={voice.toggleRead}>
+              {voice.read ? <Volume2/> : <VolumeX/>}
+            </button>}
+            {panel && view === 'chat' && !run.active && live.supported &&
+              <button className="rn-talk" aria-label="语音对话" title="语音对话" aria-expanded={menu === 'voice'}
+                disabled={recording || chats.busy} onClick={() => setMenu(menu === 'voice' ? null : 'voice')}>
+                <AudioLines/><span>语音对话</span>
+              </button>}
             <button className="rn-model" aria-label="切换模型" aria-expanded={menu === 'model'} onClick={() => {
               if (!panel) show('chat')
               setMenu(menu === 'model' ? null : 'model')
             }}>
               {model === 'default' ? '自动' : '快速'}<ChevronDown/>
             </button>
-            <VoiceMicButton key={micKey} buttonRef={mic} onStateChange={setVoice} className="rn-mic" compact
-              disabled={sending} onError={msg => { setVoiceError(msg); setLevel('panel') }}
-              onTranscript={text => { chats.append(text); setVoiceError(''); input.current?.focus() }}/>
+            <VoiceMicButton key={voice.key} {...voice.micProps} className="rn-mic" compact disabled={sending || live.active}/>
           </div>
+          {live.active && <LiveVoice live={live}/>}
           {task && run.compact}
           {voiceError && <button role="alert" className="rn-notice" onClick={() => setVoiceError('')}>{voiceError}</button>}
-          <button className="rn-orb" data-grip={!panel ? '' : undefined} aria-label={action} title={action}
-            disabled={panel && !recording && !sending && (!draft.trim() || chats.busy)}
+          <button ref={orb} className="rn-orb" data-grip={!panel ? '' : undefined} aria-label={action}
+            title={open || run.active || chats.busy ? action : wake.error || (wake.listening
+              ? '正在听，试试说「你好，' + wake.name + '」' : '单击展开，右键说话')}
+            onContextMenu={e => {
+              if (open || run.active || chats.busy) return
+              e.preventDefault()
+              voice.activate()
+            }}
+            disabled={panel && !recording && !live.active && !sending && (!draft.trim() || chats.busy)}
             onClick={e => {
               if (!open && run.active) setLevel('task')
               else if (!open) { setLevel('input'); requestAnimationFrame(() => input.current?.focus()) }
               else if (task) run.active ? run.stop() : show('run')
-              else if (recording) mic.current?.click()
+              else if (live.active) live.stop()
+              else if (recording) voice.finish()
               else if (sending) { if (e.detail < 2) chats.cancel() }
               else if (draft.trim()) send()
               else shrink('orb')
             }}>
             <img className="rn-logo" src={app} alt=""/>
-            {level === 'boot' && <img className="rn-mark" src={mark} alt=""/>}
-            {open && ((task && run.active) || sending) ? <Square/> : recording && <span className="rn-wave"><i/><i/><i/><i/><i/></span>}
+            {level === 'boot' && <><MousePointer2 className="rn-cursor"/><img className="rn-mark" src={mark} alt=""/></>}
+            {!open && wake.error && <MicOff/>}
+            {open && ((task && run.active) || sending || live.active) ? <Square/> : recording && <span className="rn-wave"><i/><i/><i/><i/><i/></span>}
           </button>
         </div>
         {menu === 'model' && <div className="rn-picker" aria-label="当前会话模型">{choices}</div>}
+        {menu === 'voice' && <VoicePrompt start={() => {
+          setMenu(null)
+          setVoiceError('')
+          if (!chats.busy) live.start()
+        }}/>}
         {menu === 'tools' && <nav className="rn-picker rn-tools" aria-label="常用工具">
-          {tools.map(([key, Icon, label]) => <button key={key} aria-pressed={view === key}
-            onClick={() => show(key)}><Icon/>{label}</button>)}
+          <button onClick={() => flows('')}><Workflow/>查看流程</button>
+          <button onClick={() => studio()}><ExternalLink/>网页工作台</button>
+          <button onClick={() => show('settings')}><Settings/>助手设置</button>
         </nav>}
       </div>
     </div>

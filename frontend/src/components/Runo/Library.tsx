@@ -3,10 +3,12 @@ import { ArrowLeft, CalendarClock, ChevronLeft, ChevronRight, Database, Play, Wo
 import { api } from '../../api/client'
 import type { DataPoolItem, Schedule } from '../../types'
 import { message, Resource } from './Resource'
+import { PoolEntry } from './PoolEntry'
 
 type Summary = Awaited<ReturnType<typeof api.workflowSummaries>>[number]
 type FlowsProps = {
   query: string
+  initialPreview?: string
   active: boolean
   edit: (id: string, summaries: Summary[]) => void
   start: (id: string, name: string, revision: string, pauseOnError: boolean) => Promise<void>
@@ -53,9 +55,9 @@ export function RunPreview({ target, active, start, choose }: Pick<FlowsProps, '
   }</Resource>
 }
 
-export function Flows({ query, edit, start, active }: FlowsProps) {
+export function Flows({ query, edit, start, active, initialPreview = '' }: FlowsProps) {
   const [filter, setFilter] = useState(query)
-  const [preview, setPreview] = useState('')
+  const [preview, setPreview] = useState(initialPreview)
   if (preview) return <>
     <button onClick={() => setPreview('')} disabled={active}><ArrowLeft/>返回流程</button>
     <RunPreview key={preview} target={{ id: preview }} active={active} start={start}/>
@@ -111,13 +113,14 @@ function RecordEditor({ item, pool, saved }: { item: DataPoolItem; pool: string;
   </div>
 }
 
-export function Pools() {
-  const [pool, setPool] = useState('')
+export function Pools({ initialPool = '' }: { initialPool?: string }) {
+  const [pool, setPool] = useState(initialPool)
   const [page, setPage] = useState(1)
   if (pool) return <>
     <button onClick={() => setPool('')}><ArrowLeft/>返回数据池</button>
     <Resource key={pool + '/' + page} load={signal => api.poolPage(pool, page, '', '', signal)}>{(data, reload) => <>
       <h3>{data.name}</h3><small>共 {data.matches} 条记录</small>
+      <PoolEntry pool={data} saved={() => page === 1 ? reload() : setPage(1)}/>
       {data.items?.map(item => <RecordEditor key={item.id} item={item} pool={pool} saved={reload}/>)}
       {data.pages > 1 && <div className="rn-actions">
         <button aria-label="上一页" disabled={page <= 1} onClick={() => setPage(page - 1)}><ChevronLeft/></button>

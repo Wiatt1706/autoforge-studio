@@ -33,7 +33,7 @@ jobs:
         working-directory: frontend
         run: |
           pnpm install --frozen-lockfile
-          node --test --test-concurrency=1 tests/runtime.test.mjs tests/stepTree.test.mjs tests/chatStream.test.mjs
+          node --test --test-concurrency=1 tests/runtime.test.mjs tests/stepTree.test.mjs tests/chatStream.test.mjs tests/wakeVoice.test.mjs
           node node_modules/typescript/bin/tsc --noEmit --noUnusedLocals --noUnusedParameters
           node node_modules/vite/bin/vite.js build
 
@@ -92,6 +92,17 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+
+      - name: Verify Windows companion
+        working-directory: runo-desktop
+        shell: pwsh
+        run: |
+          cargo fmt --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clippy --locked --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Format, Clippy, Test & Verify Native Core Wheel
         if: steps.check.outputs.present == 'true'

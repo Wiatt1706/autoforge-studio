@@ -1,6 +1,6 @@
 ﻿param(
     [Parameter(Position=0)]
-    [ValidateSet("start","dev","restart","stop","dev-stop","dev-restart","admin","tray","static","setup")]
+    [ValidateSet("desktop","studio","start","dev","restart","stop","dev-stop","dev-restart","admin","tray","static","setup")]
     [string]$Action = "start",
     [Alias("BackendPort")][ValidateRange(1,65535)][int]$Port = 18766,
     [ValidateRange(1,65535)][int]$FrontendPort = 5173,
@@ -12,7 +12,8 @@
     [switch]$Stop,
     [switch]$BackendOnly,
     [switch]$FrontendOnly,
-    [switch]$NoReload
+    [switch]$NoReload,
+    [switch]$ReuseBackend
 )
 
 $Admin = $Admin -or $Action -eq "admin"
@@ -23,7 +24,8 @@ $static = $Tray -or $Action -eq "static"
 if ($Stop -and $Restart) { throw "不能同时停止和重启" }
 if ($BackendOnly -and $FrontendOnly) { throw "请选择一个服务" }
 if ($static -and ($Restart -or $Stop -or $FrontendOnly -or $BackendOnly)) { throw "静态和托盘模式不支持开发服务参数" }
-if (!$static -and $Port -eq $FrontendPort) { throw "前后端端口不能相同" }
+if (!$BackendOnly -and !$static -and $Action -notin @("desktop","studio") -and $Port -eq $FrontendPort) { throw "前后端端口不能相同" }
+if ($ReuseBackend -and (!$BackendOnly -or $Stop -or $Restart)) { throw "仅在单独启动后端时支持复用" }
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $BackendDir = Join-Path $Root "backend"
@@ -35,12 +37,18 @@ if ($Admin) {
     $isAdm = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     if (-not $isAdm) {
         $options = @($Action, "-Port", $Port, "-FrontendPort", $FrontendPort)
-        foreach ($key in "NoBrowser","Tray","Restart","Stop","BackendOnly","FrontendOnly","NoReload") {
+        foreach ($key in "NoBrowser","Tray","Restart","Stop","BackendOnly","FrontendOnly","NoReload","ReuseBackend") {
             if (Get-Variable -Name $key -ValueOnly) { $options += "-$key" }
         }
         Start-Process powershell -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" $options"
         exit 0
     }
+}
+
+if ($Action -in @("desktop","studio")) {
+    if ($Tray -or $Restart -or $Stop -or $BackendOnly -or $FrontendOnly) { throw "请单独运行托盘或开发服务命令" }
+    & (Join-Path $PSScriptRoot "runo.ps1") -Port $Port -Studio:($Action -eq "studio") -NoBrowser:$NoBrowser
+    return
 }
 
 function Find-SystemPython {
@@ -374,7 +382,14 @@ function Invoke-Development {
         $svc.State = "$prefix.json"
         $svc.Log = "$prefix.err.log"
         $svc.Output = "$prefix.out.log"
+        # Recheck under dev.lock. A second desktop launch must never restart
+        # an active queue or terminate another program that acquired the port.
+        if ($ReuseBackend -and (Test-Listening $svc.Port)) { return }
         $svc.Process = Get-ManagedProcess $svc
+        if ($ReuseBackend) {
+            if ($svc.Process) { Wait-Ready $svc; return }
+            continue
+        }
         if ($Stop) { continue }
         if (!$svc.Process -and (Test-Listening $svc.Port)) {
             $svc.Process = Get-UnrecordedService $svc
@@ -411,7 +426,7 @@ function Invoke-Development {
         }
     }
     if ($Stop) { Write-Host "所选开发服务已停止（仅管理本项目启动的实例）"; return }
-    Clear-DevCache (!$FrontendOnly) (!$BackendOnly)
+    if (!$ReuseBackend) { Clear-DevCache (!$FrontendOnly) (!$BackendOnly) }
     if (!$BackendOnly -and !$FrontendOnly) {
         # LAN phones and public links use the backend's static files, even in development.
         & (Join-Path $PSScriptRoot 'ensure-frontend.ps1') -NodeExe $node -Development -Force
@@ -450,13 +465,11 @@ $env:AUTOFORGE_VITE_PORT = $null
 $env:AUTOFORGE_PORT = "$Port"
 $Url = "http://127.0.0.1:$Port"
 
-if ($Tray -and (Test-Listening $Port) -and (Stop-PortBlocker $Port)) {
-    throw "端口 $Port 被占用，结束占用进程后仍未释放，请手动检查或使用 -Port 指定其他端口。"
-}
 if ($Tray) {
     $entry = Join-Path $BackendDir "desktop_entry.py"
     $exe = if (Test-Path $VenvPythonW) { $VenvPythonW } else { $VenvPython }
-    Start-Process -FilePath $exe -ArgumentList "`"$entry`"" -WorkingDirectory $BackendDir
+    $options = if ($NoBrowser) { "--no-browser" } else { "--studio" }
+    Start-Process -FilePath $exe -ArgumentList "`"$entry`" $options" -WorkingDirectory $BackendDir -WindowStyle Hidden
     exit 0
 }
 

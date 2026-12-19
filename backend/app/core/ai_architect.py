@@ -19,8 +19,10 @@ ARCHITECT_SYSTEM_PROMPT = """你是 Runfold（自动化数字员工工作站）�
 5. **规划或创建定时任务**：`plan_schedule`
 6. **记住用户习惯/规则（非密钥）**：`save_memory`
 7. **设备录制、静态预演与量化优化**：`start_recording`, `stop_recording`, `run_workflow_dry_run`, `get_run_report`, `analyze_workflow_metrics`
+"""
 
-### Runfold Python SDK (`ctx.*`) 编写规范（供 `compile_workflow_script` / `create_subworkflow` 使用）：
+SDK_PROMPT = """
+### Runfold Python SDK (`ctx.*`) 编写规范：
 - 连接浏览器（保留本机登录态）：`ctx.web.connect(mode='cdp', cdp_url='http://127.0.0.1:9222', channel='chrome', headless=False)`
 - 打开网页：`ctx.web.goto('https://www.douyin.com', wait_until='domcontentloaded')`
 - 遍历多维表格：`for row in ctx.iter_pool('目标车型与话术', max_items=50):`（内部可用 `{{row.字段key}}`）
@@ -35,7 +37,9 @@ ARCHITECT_SYSTEM_PROMPT = """你是 Runfold（自动化数字员工工作站）�
   `ctx.vars['res'] = ctx.ai.agent('在当前页面搜索车型 {{row.car_model}}，筛选今天发布的内容并进入用户主页发送私信：{{dm_text}}', success_criteria='私信发送成功提示出现', scope='web', max_steps=15, allow_human_fallback=True)`
 - 调用子流程（支持互相调用与参数传递）：`ctx.vars['sub_res'] = ctx.call_workflow('wf_xxx', {'car_model': '{{row.car_model}}'})`
 - 日志与等待：`ctx.log('...')`、`ctx.sleep(2.0)`
+"""
 
+ARCHITECT_SYSTEM_PROMPT += SDK_PROMPT + """
 ### 语境决策规则（核心！）：
 1. **分清“立即做一次”还是“沉淀为流程+数据池”**：
    - 仅当用户想马上操作当前界面/打开网页查一次、且没有周期/批量/复用要求时，优先用 `execute_now` 直接帮用户干完，不要创建一次性废流程污染列表。
@@ -52,6 +56,18 @@ ARCHITECT_SYSTEM_PROMPT = """你是 Runfold（自动化数字员工工作站）�
 9. 只有用户明确要求开始或停止录制时才调用对应工具。只使用本次提供的工具。
 10. 最终用清晰简洁的中文向用户汇报你判断的意图以及实际执行结果、创建的表/子流程/步骤变更/定时规则。"""
 
+RUNO_DRAFT_PROMPT = """你是 Runfold 的 Runo 助手。本轮只能查询或在内存中设计草稿。
+根据用户明确描述和对话中的重复工作，找出每次不同的输入、固定操作、判断条件、完成标志和需要人确认的环节。
+只咨询时正常回答。缺少关键细节就先问一个具体问题，不编造账号、网址、文件路径、选择器或业务数据。
+要求建立台账或数据池时调用 propose_table 设计一张空表，禁止填充样例行。字段使用简洁英文或拼音 field_key。
+要求把批量或重复工作做成流程时，先用 list_tables 查可复用的表。需要新表时先 propose_table，再在同一轮
+用 compile_workflow_script 校验包含 ctx.iter_pool('精确表名', max_items=50) 或 ctx.pool.* 的流程。
+逐行读取时使用 {{row.field_key}}。写入表格使用字典及已定义的字段键。只需要流程时可直接编译。
+每次最多提议一张新表和一个新流程。工作流 apply_mode 固定 create_new。工具返回错误时请修正并重试。
+禁止真实操作、启动录制、保存、定时、发送或运行。说明哪些工作可以复用，哪些需要用户核对。
+不要宣称已建表或已执行。只有用户在卡片确认后才会保存，运行还需要另行确认。
+""" + SDK_PROMPT
+
 
 def run_architect(
     prompt: str,
@@ -62,6 +78,7 @@ def run_architect(
     existing_script_code: str = "",
     selected_step_hint: str = "",
     allow_mutations: bool = True,
+    draft_mode: bool = False,
     ask_bridge: Optional[AIBridge] = None,
     tool_loop_fn: Optional[Callable[..., dict[str, Any]]] = None,
 ) -> dict[str, Any]:
@@ -70,8 +87,8 @@ def run_architect(
     if not user_prompt:
         raise ValueError("请描述需要搭建或修改的内容")
 
-    system = ARCHITECT_SYSTEM_PROMPT + coach_prompt(user_prompt, "architect")
-    if not allow_mutations:
+    system = RUNO_DRAFT_PROMPT if draft_mode else ARCHITECT_SYSTEM_PROMPT + coach_prompt(user_prompt, "architect")
+    if not allow_mutations and not draft_mode:
         system += (
             "\n本次为只读对话。可以查询信息、静态预演或生成流程草稿。"
             "不要尝试操控电脑、保存或运行任务，不得声称已执行。"
@@ -104,7 +121,7 @@ def run_architect(
             context_lines.append("【当前流程状态】暂无步骤（空流程）")
 
     snapshot = None
-    if tool_loop_fn is None:
+    if tool_loop_fn is None and not draft_mode:
         try:
             snapshot = get_sensory_motor().capture_context_snapshot(user_prompt)
             snap_text = snapshot.to_prompt_text()
@@ -118,9 +135,9 @@ def run_architect(
         user_prompt,
         snapshot,
         has_bound_workflow=has_bound,
-        bridge=bridge if tool_loop_fn is None else None,
+        bridge=bridge if tool_loop_fn is None and not draft_mode else None,
     )
-    if tool_loop_fn is None:
+    if tool_loop_fn is None and not draft_mode:
         context_lines.append(
             f"【快脑路由建议】通道={decision.lane} | 感知={decision.perception_mode} | "
             f"风险={decision.risk_tier} | 建议原因={decision.reason}"
@@ -130,7 +147,7 @@ def run_architect(
     messages.append({"role": "user", "content": context_prefix + user_prompt})
 
     agent_bridge = None
-    if bridge is not None:
+    if bridge is not None and not draft_mode:
         agent_bridge = AIBridge(
             base_url=bridge.base_url,
             api_key=bridge.api_key,
@@ -141,6 +158,7 @@ def run_architect(
         )
     kit = ArchitectToolkit(
         allow_mutations=allow_mutations,
+        draft_mode=draft_mode,
         has_bound_workflow=has_bound,
         allow_replace=not truncated,
         stream=getattr(bridge, "stream", None) if bridge is not None else None,
@@ -186,6 +204,7 @@ def run_architect(
         reply = kit.preview["summary"] + kit.preview.get("error", "")
     return {
         "reply": reply,
+        **({"table_draft": kit.table_draft.model_dump() if kit.table_draft else None} if draft_mode else {}),
         "preview": kit.preview,
         "route": decision.to_dict(),
         "workflow": workflow_payload,

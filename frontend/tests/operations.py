@@ -102,7 +102,11 @@ def check_workspace(db):
         page.set_default_timeout(4500)
         page.route("**/*", route)
         page.route_web_socket("**/*", lambda ws: None)
-        page.goto("http://studio.invalid/")
+        page.goto("http://studio.invalid/?settings=ai")
+        expect(page.get_by_role("dialog")).to_contain_text("Choose a provider to fill in defaults")
+        expect(page).to_have_url("http://studio.invalid/")
+        page.keyboard.press("Escape")
+        expect(page.get_by_role("dialog")).to_have_count(0)
 
         def click(label):
             page.get_by_role("button", name=label, exact=True).first.click()

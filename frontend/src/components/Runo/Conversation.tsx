@@ -1,9 +1,8 @@
 import { memo, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { MessageSquare, Workflow } from 'lucide-react'
-import { api } from '../../api/client'
 import { AssistantText } from '../ui/AssistantText'
 import { LiveReply } from '../ui/LiveReply'
-import { message } from './Resource'
+import { DraftReview } from './DraftReview'
 import type { Turn, useChats } from './useChats'
 
 type Chats = ReturnType<typeof useChats>
@@ -18,7 +17,7 @@ export function History({ chats, open }: { chats: Chats; open: (id: string) => v
         <small>{c.turns.length} 轮{c.draft && ' · 有草稿'}{chats.pendingId === c.id && ' · 正在回复'}</small>
       </div>
       <button onClick={() => open(c.id)}>{c.id === chats.chat.id ? '当前' : '打开'}</button>
-      <button className="rn-danger" disabled={chats.pendingId === c.id}
+      <button className="rn-danger" disabled={chats.pendingId === c.id || chats.saving === c.id}
         onClick={() => confirm === c.id ? chats.remove(c.id) : setConfirm(c.id)}>
         {confirm === c.id ? '确认删除' : '删除'}
       </button>
@@ -38,13 +37,12 @@ const Exchange = memo(function Exchange({ turn, flows, preview }: {
   </>
 })
 
-export function Conversation({ chats, flows, measure, preview }: {
+export function Conversation({ chats, flows, measure, preview, pool, inspectWorkflow }: {
   chats: Chats; flows: (query: string) => void; measure: (height: number) => void; preview?: ReactNode
+  pool: (id: string) => void; inspectWorkflow: (id: string) => void
 }) {
   const { turns } = chats.chat
   const [limit, setLimit] = useState(30)
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
   const host = useRef<HTMLDivElement>(null)
   // The transcript has intrinsic height. Ignore intermediate widths during a
   // morph so one line wrapping never restarts an in-progress animation.
@@ -67,6 +65,7 @@ export function Conversation({ chats, flows, measure, preview }: {
     // A restored thread may mount while the input is still growing into a
     // panel. Re-anchor once when the dock has settled at its final size.
     const dock = panel.closest('.rn-dock')!
+    if (!dock.hasAttribute('data-moving')) measure(Math.ceil(host.current!.getBoundingClientRect().height))
     const observer = new MutationObserver(() => {
       if (!dock.hasAttribute('data-moving')) {
         panel.scrollTop = panel.scrollHeight
@@ -76,8 +75,7 @@ export function Conversation({ chats, flows, measure, preview }: {
     })
     observer.observe(dock, { attributes: true, attributeFilter: ['data-moving'] })
     return () => observer.disconnect()
-  }, [turns, chats.question, measure])
-  const proposal = chats.proposal
+  }, [turns, chats.question, chats.review, measure])
   return <div className="rn-transcript" ref={host}>
     {turns.length > limit && <button onClick={() => setLimit(n => n + 30)}>显示更早消息</button>}
     {!turns.length && !chats.question && !chats.error && <div className="rn-empty rn-welcome">
@@ -88,24 +86,7 @@ export function Conversation({ chats, flows, measure, preview }: {
     {turns.slice(-limit).map((turn, i) =>
       <Exchange key={Math.max(0, turns.length - limit) + i} turn={turn} flows={flows}
         preview={turn === turns[turns.length - 1] ? preview : undefined}/>)}
-    {proposal && <div className="rn-preview">
-      <strong>{proposal.name} · {proposal.steps.length} 个主步骤</strong>
-      <p>{proposal.description}</p>
-      {error && <p role="alert">{error}</p>}
-      <div className="rn-actions">
-        <button onClick={chats.dismiss} disabled={saving}>忽略</button>
-        <button disabled={saving} onClick={async () => {
-          setSaving(true)
-          try {
-            const created = await api.createWorkflow({ name: proposal.name, description: proposal.description,
-              steps: proposal.steps, script_code: proposal.script_code, mode: 'steps' })
-            chats.dismiss()
-            flows(created.name)
-          } catch (e) { setError(message(e)) }
-          finally { setSaving(false) }
-        }}>另存为新流程</button>
-      </div>
-    </div>}
+    {chats.review && <DraftReview chats={chats} pool={pool} inspectWorkflow={inspectWorkflow}/>}
     {chats.question && <><div className="rn-bubble">{chats.question}</div><LiveReply progress={chats.progress}/></>}
     {chats.error && <p role="alert">{chats.error}</p>}
   </div>

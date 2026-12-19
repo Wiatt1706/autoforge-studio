@@ -16,11 +16,134 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
 
 
+def exercise_motion(browser, url, shots):
+    """Measure rendered frames, keeping hardware-dependent timings diagnostic."""
+    from playwright.sync_api import expect
+    page = browser.new_page(locale="zh-CN", viewport={"width": 1280, "height": 860})
+    page.set_default_timeout(5000)
+    try:
+        page.goto(url + "/?runo=1")
+        dock = page.locator(".rn-dock")
+        page.wait_for_selector('.rn-dock[data-level=input]:not([data-moving])')
+        if shots:
+            page.screenshot(path=shots / "desktop-input.png")
+        field = page.get_by_label("指令", exact=True)
+        field.fill("拖动测试")
+        start = dock.bounding_box()
+        # Drag the empty padding of the input bar without taking text selection.
+        page.mouse.move(start["x"] + 160, start["y"] + 10)
+        page.mouse.down()
+        page.mouse.move(start["x"] - 80, start["y"] + 90, steps=10)
+        page.mouse.up()
+        expect(field).to_have_value("拖动测试")
+        page.wait_for_function("x => Math.abs(document.querySelector('.rn-dock').getBoundingClientRect().x - x) < 1",
+                               arg=start["x"] - 240)
+        before = dock.bounding_box()
+        page.reload()
+        page.wait_for_selector('.rn-dock[data-level=input]:not([data-moving])')
+        for key in ("x", "y"):
+            assert abs(dock.bounding_box()[key] - before[key]) < 1
+        expect(field).to_have_value("拖动测试")
+        field.fill("")
+        page.evaluate("""() => {
+          window.gaps = []
+          let last
+          const dock = document.querySelector('.rn-dock')
+          function sample(now) {
+            if (dock.hasAttribute('data-moving')) {
+              if (last) gaps.push(now - last)
+              last = now
+            } else last = 0
+            window.frameSample = requestAnimationFrame(sample)
+          }
+          sample()
+        }""")
+        for i in range(3):
+            page.get_by_role("button", name="展开当前对话").click()
+            page.wait_for_selector('.rn-dock[data-level=panel]:not([data-moving])')
+            if shots and i == 0:
+                page.wait_for_timeout(650)
+                page.screenshot(path=shots / "desktop-chat.png")
+            page.get_by_role("button", name="收回输入框").click()
+            page.wait_for_selector('.rn-dock[data-level=input]:not([data-moving])')
+        gaps = sorted(page.evaluate("() => { cancelAnimationFrame(frameSample); return gaps }"))
+        assert gaps, "no animated frames"
+        print(f"Chrome dock motion: {len(gaps)} intervals, p50 {gaps[len(gaps)//2]:.1f} ms, "
+              f"p95 {gaps[int(len(gaps)*.95)]:.1f} ms, max {max(gaps):.1f} ms")
+    finally:
+        page.close()
+
+
+def exercise_pointer(browser, url, native):
+    """Replay ownership changes without granting a test workflow desktop access."""
+    from playwright.sync_api import expect
+    page = browser.new_page(locale="zh-CN", reduced_motion="reduce", device_scale_factor=1.5)
+    page.set_default_timeout(4500)
+    if native:
+        page.add_init_script("""window.pointer = []
+          window.__TAURI__ = {core: {invoke: async (cmd, args) => {
+            if (cmd === 'pointer') pointer.push(args)
+          }}}""")
+    storage = 'localStorage' if native else 'sessionStorage'
+    page.add_init_script(f"""{storage}.setItem('runfold.runo.active', JSON.stringify({{
+          id: 'run_test', name: '模拟桌面状态', workflowId: 'test'
+        }}))""")
+    status = {"id": "run_test", "status": "running", "desktop_control": False}
+    page.route("**/api/runs/run_test/status", lambda route: route.fulfill(json=status))
+    try:
+        page.goto(url + "/?runo=1")
+        dock = page.locator(".rn-dock")
+        expect(dock).to_have_attribute("data-level", "task")
+        expect(dock).to_have_attribute("data-control", "false")
+        page.mouse.move(120, 80)
+        status.update(desktop_control=True)
+        expect(dock).to_have_attribute("data-control", "true")
+        if native:
+            page.wait_for_function("pointer.length > 0")
+            expected = page.locator(".rn-orb").evaluate("""el => {
+              const box = el.getBoundingClientRect()
+              return [box.x + box.width / 2, box.y + box.height / 2].map(n => Math.round(n * devicePixelRatio))
+            }""")
+            assert page.evaluate("pointer[0]") == {"active": True, "origin": expected, "reduced": True}
+        else:
+            expect(page.locator(".rn-follower")).to_be_visible()
+        status.update(paused=True)
+        if native:
+            # A successful pause is followed by a fresh ownership read. Hold
+            # that read to expose any accidental reuse of the previous frame.
+            waiting = []
+            pattern = "**/api/runs/run_test/status"
+            hold = lambda route: waiting.append(route)
+            page.route(pattern, hold)
+            page.route("**/api/runs/run_test/pause", lambda route: route.fulfill(json={"ok": True}))
+            with page.expect_request(pattern):
+                page.get_by_role("button", name="暂停任务").click()
+            page.wait_for_function("pointer.at(-1)?.active === false")
+            page.wait_for_timeout(120)
+            assert page.evaluate("pointer.map(p => p.active)") == [True, False]
+            page.unroute(pattern, hold)
+            waiting[-1].fulfill(json=status)
+        expect(dock).to_have_attribute("data-control", "false")
+        if native:
+            page.wait_for_function("pointer.at(-1)?.active === false")
+        else:
+            expect(page.locator(".rn-follower")).to_be_hidden()
+        status.update(paused=False)
+        expect(dock).to_have_attribute("data-control", "true")
+        status.update(status="completed")
+        expect(dock).to_have_attribute("data-control", "false")
+    finally:
+        page.close()
+
+
 def exercise(url, shots):
     from playwright.sync_api import sync_playwright, expect
+    from runo_wake import exercise_wake
+    from runo_dialog import exercise_dialog
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="chrome", headless=True)
+        exercise_dialog(browser, url, shots)
         page = browser.new_page(viewport={"width": 1280, "height": 860}, locale="zh-CN")
         page.set_default_timeout(4500)
         errors, requests, prompts = [], [], []
@@ -28,7 +151,9 @@ def exercise(url, shots):
         page.on("request", lambda req: requests.append(req.url))
         page.on("request", lambda req: prompts.append(req.post_data_json)
                 if req.url.endswith("/architect") else None)
-        page.add_init_script("""window.clips = [];
+        page.add_init_script("""window.clips = []; window.commands = []; window.busy = false;
+          window.spoken = []
+          window.speechSynthesis.speak = speech => spoken.push(speech.text)
           window.SpeechRecognition = class {
             start() {}
             stop() {
@@ -37,10 +162,13 @@ def exercise(url, shots):
             }
             abort() {}
           };
-          window.__TAURI__ = { core: { invoke: async (cmd, {rect}) => {
-            if (cmd !== 'clip') throw Error(cmd)
-            window.clips.push(rect)
+          window.__TAURI__ = { core: { invoke: async (cmd, args) => {
+            if (cmd !== 'clip') { window.commands.push([cmd, args]); return }
+            if (window.busy) throw Error('Concurrent clipping requests')
+            window.busy = true
+            window.clips.push(args.rect)
             await new Promise(resolve => setTimeout(resolve, 32))
+            window.busy = false
           } } }""")
         page.goto(url + "/?runo=1")
         dock = page.locator(".rn-dock")
@@ -50,10 +178,6 @@ def exercise(url, shots):
 
         def click(label):
             container = page
-            if label in ("流程", "数据", "定时任务"):
-                click("常用工具")
-            if label in ("新建对话", "历史对话", "设置"):
-                click("对话菜单")
             if label == "编辑" and dock.get_attribute("data-view") == "flows":
                 container = panel.locator(".rn-row").filter(has_text="等待测试")
             if label == "查看":
@@ -78,20 +202,35 @@ def exercise(url, shots):
         settle("input")
         assert not [r for r in requests if "/api/" in r or "StepInspector-" in r or "Editor-" in r], requests
         assert dock.bounding_box()["width"] == 484
+        shot("input")
         field.click()
         settle()
         inside()
         assert dock.bounding_box()["width"] == 452 and dock.bounding_box()["height"] == 402
-        assert not page.locator("nav").count()
+        expect(page.locator(".rn-tabs button")).to_have_text(["对话", "流程", "数据", "定时任务"])
         page.wait_for_timeout(700)
         shot("empty")
+        click("朗读回复")
         click("语音输入")
         expect(page.locator(".rn-wave")).to_be_visible()
         orb.click()
         expect(field).to_have_value("语音草稿")
         click("切换模型")
         expect(page.locator(".rn-picker")).to_contain_text("默认模型")
-        page.keyboard.press("Escape")
+        click("在工作台配置模型")
+        click("设置")
+        settle()
+        shot("settings")
+        motion = page.get_by_role("combobox", name="窗口动效")
+        expect(motion).to_have_value("system")
+        motion.select_option("reduced")
+        expect(page.locator(".rn-stage")).to_have_attribute("data-reduced", "true")
+        motion.select_option("full")
+        expect(page.locator(".rn-stage")).to_have_attribute("data-reduced", "false")
+        motion.select_option("system")
+        click("打开网页工作台")
+        assert page.evaluate("commands") == [["open_studio", {"models": True}], ["open_studio", {"models": False}]]
+        click("返回对话")
         expect(field).to_have_value("语音草稿")
         field.fill("你好")
         field.dispatch_event("keydown", {"key": "Enter", "isComposing": True})
@@ -101,9 +240,13 @@ def exercise(url, shots):
           for(let i=0; i<2; i++) el.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles:true}))
         }""")
         expect(panel).to_contain_text("直接生成")
+        page.wait_for_function("spoken.length === 1")
+        assert "直接生成" in page.evaluate("spoken[0]")
+        click("朗读回复")
         field.fill("如何录制流程")
         field.press("Enter")
         expect(panel).to_contain_text("开始录制")
+        assert len(page.evaluate("spoken")) == 1
         assert len(prompts) == 2 and prompts[1]["history"][0]["user"] == "你好"
         assert all(p["allow_mutations"] is False for p in prompts)
         field.fill("保留我的草稿")
@@ -287,6 +430,14 @@ def exercise(url, shots):
         assert page.evaluate("clips.at(-1)") == [1176, 536, 1224, 584, 48]
         page.wait_for_timeout(200)
         assert count == page.evaluate("clips.length"), "idle IPC"
+        assert not page.evaluate("commands.some(([cmd]) => cmd === 'pointer')"), "no pointer for waits or approvals"
+        orb.click(button="right")
+        settle("input")
+        expect(dock).to_have_attribute("data-voice", "listening")
+        page.keyboard.press("Escape")
+        expect(dock).to_have_attribute("data-voice", "idle")
+        page.keyboard.press("Escape")
+        settle("orb")
         # Interrupt the first expansion mid-frame, preserving the same control.
         orb.click()
         page.wait_for_function("document.querySelector('.rn-dock').clientWidth > 80")
@@ -335,6 +486,10 @@ def exercise(url, shots):
         page.clock.fast_forward(12100)
         settle("orb")
         assert not errors, errors
+        exercise_motion(browser, url, shots)
+        exercise_wake(page)
+        for native in (True, False):
+            exercise_pointer(browser, url, native)
         browser.close()
         print("Runo browser regression passed")
 

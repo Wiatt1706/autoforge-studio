@@ -120,7 +120,8 @@ def run_status(run_id: str, response: Response):
     if status["status"] == "running":
         live = runner.run_progress(run_id)
         if live:
-            for key in ("current_step_id", "current_step_name", "paused", "paused_reason", "step_index", "step_total"):
+            for key in ("current_step_id", "current_step_name", "paused", "paused_reason", "step_index", "step_total",
+                        "desktop_control"):
                 status[key] = live.get(key)
             if live.get("paused_reason") == "approval":
                 status["paused"] = True

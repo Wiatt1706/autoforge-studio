@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
-import { api, type ArchitectResult } from '../../api/client'
+import { api, type WorkspaceDraft } from '../../api/client'
 import { useReplyProgress } from '../ui/LiveReply'
+import type { VoiceSubmit } from './voiceSession'
+import { renameDraft } from './drafts'
 
 const key = 'runfold.runo.chats.v1'
 type Model = 'default' | 'fast'
 export interface Turn { user: string; assistant: string; runName?: string }
 export interface Chat { id: string; draft: string; model: Model; turns: Turn[] }
 interface History { current: string; chats: Chat[] }
+type Review = { draft: WorkspaceDraft; error?: string } | { saved: Awaited<ReturnType<typeof api.saveWorkspaceDraft>> }
 const empty = (): Chat => ({
   id: crypto.getRandomValues(new Uint32Array(4)).join('-'), draft: '', model: 'default', turns: [],
 })
@@ -30,7 +33,9 @@ export function useChats() {
   const [pending, setPending] = useState<{ id: string; user: string }>()
   // An old turn restored from storage must never reopen a confirmation.
   const [offer, setOffer] = useState<Turn>()
-  const [proposals, setProposals] = useState<Record<string, NonNullable<ArchitectResult['workflow']>>>({})
+  const [reviews, setReviews] = useState<Record<string, Review>>({})
+  const [saving, setSaving] = useState('')
+  const committing = useRef(false)
   const [error, setError] = useState<{ id: string; message: string }>()
   const request = useRef<AbortController>()
   const stream = useReplyProgress()
@@ -68,58 +73,95 @@ export function useChats() {
     }
   }
   function remove(id: string) {
-    if (pending?.id === id) return
+    if (pending?.id === id || saving === id) return
     const chats = history.chats.filter(c => c.id !== id)
     if (!chats.length) chats.push(empty())
     set({ chats, current: history.current === id ? chats[0].id : history.current })
     dismiss(id)
   }
   function dismiss(id: string) {
-    setProposals(previous => {
+    setReviews(previous => {
       const next = { ...previous }
       delete next[id]
       return next
     })
   }
-  async function send() {
-    const user = chat.draft.trim()
-    if (!user || request.current) return
+  const review = reviews[chat.id]
+  function rename(key: keyof WorkspaceDraft, name: string) {
+    if (committing.current || request.current || !name.trim()) return
+    setReviews(previous => {
+      const current = previous[chat.id]
+      if (!current || !('draft' in current)) return previous
+      return { ...previous, [chat.id]: { draft: renameDraft(current.draft, key, name.trim()) } }
+    })
+  }
+  async function commit() {
+    if (!review || !('draft' in review) || committing.current || request.current) return
+    committing.current = true
+    setSaving(chat.id)
+    try {
+      const saved = await api.saveWorkspaceDraft(review.draft)
+      setReviews(previous => ({ ...previous, [chat.id]: { saved } }))
+    } catch (e) {
+      const error = e instanceof Error && (e as Error & {status?: number}).status
+        ? e.message : '没有收到保存结果。请先检查流程和数据池列表，避免重复保存。'
+      setReviews(previous => ({ ...previous, [chat.id]: { ...review, error } }))
+    } finally {
+      committing.current = false
+      setSaving('')
+    }
+  }
+  async function send(utterance?: string, session?: AbortSignal) {
+    const user = (utterance ?? chat.draft).trim()
+    if (!user || request.current || committing.current || session?.aborted) return
     const ctrl = new AbortController()
+    const signal = session ? AbortSignal.any([session, ctrl.signal]) : ctrl.signal
     request.current = ctrl
     setPending({ id: chat.id, user })
     setOffer(undefined)
     setError(undefined)
     try {
-      const result = await api.architectWorkspace(user, chat.turns, ctrl.signal, false,
-        { home: true, modelRole: chat.model }, undefined, stream.update)
-      if (ctrl.signal.aborted) return
-      const runName = result.run_name
+      const result = await api.architectWorkspace(user, chat.turns, signal, false,
+        { home: true, modelRole: chat.model, draftMode: true }, undefined, stream.update)
+      if (signal.aborted) return
+      // Chinese speech recognition often adds final punctuation to names.
+      const runName = session ? result.run_name?.replace(/[。！]+$/, '').trim() : result.run_name
       const assistant = result.reply || (runName ? `请核对「${runName}」的流程和操作范围后再运行。` : '请从流程列表选择。')
       const turn = { user, assistant, runName }
-      update(c => ({ ...c, draft: '', turns: [...c.turns, turn] }))
-      if (runName && !result.workflow) setOffer(turn)
-      const workflow = result.workflow
-      if (workflow) setProposals(previous => ({ ...previous, [chat.id]: workflow }))
+      update(c => ({ ...c, draft: session || c.draft !== chat.draft ? c.draft : '', turns: [...c.turns, turn] }))
+      const { workflow, table_draft } = result
+      if (workflow || table_draft) {
+        const draft = {
+          table_draft: table_draft ?? null,
+          workflow: workflow ? { name: workflow.name, description: workflow.description, steps: workflow.steps } : null,
+        }
+        setReviews(previous => ({ ...previous, [chat.id]: { draft } }))
+      } else if (runName !== undefined) {
+        dismiss(chat.id)
+        setOffer(turn)
+      }
+      return { reply: assistant, review: runName !== undefined || !!workflow || !!table_draft }
     } catch (e) {
-      if (!ctrl.signal.aborted) setError({ id: chat.id, message: e instanceof Error ? e.message : '指令发送失败' })
+      if (!signal.aborted) setError({ id: chat.id, message: e instanceof Error ? e.message : '指令发送失败' })
     } finally {
       request.current = undefined
       stream.clear()
       setPending(undefined)
     }
   }
+  const submit: VoiceSubmit = (text, signal) => send(text, signal)
 
   return {
-    chat, chats: history.chats, open, remove, send, storageFailed, save,
+    chat, chats: history.chats, open, remove, send, submit, storageFailed, save,
     runName: offer && chat.turns[chat.turns.length - 1] === offer ? offer.runName : undefined,
     clearOffer: () => setOffer(undefined),
     draft: (draft: string) => update(c => ({ ...c, draft })),
     append: (text: string) => update(c => ({ ...c, draft: (c.draft + text).slice(0, 2000) })),
     model: (model: Model) => update(c => ({ ...c, model })),
-    busy: !!pending, pendingId: pending?.id, question: pending?.id === chat.id ? pending.user : undefined,
+    busy: !!pending || !!saving, pendingId: pending?.id, question: pending?.id === chat.id ? pending.user : undefined,
     progress: stream.progress, cancel: () => request.current?.abort(),
     error: error?.id === chat.id ? error.message : undefined,
-    proposal: proposals[chat.id],
+    review, commit, rename, saving,
     dismiss: () => dismiss(chat.id),
   }
 }

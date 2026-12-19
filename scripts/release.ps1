@@ -48,7 +48,7 @@ if (-not $SkipChecks) {
     Write-Host "[1/4] Running frontend unit tests, strict TypeScript check & Vite build..." -ForegroundColor Yellow
     Push-Location "frontend"
     try {
-        node --test --test-concurrency=1 tests/runtime.test.mjs tests/stepTree.test.mjs tests/chatStream.test.mjs
+        node --test --test-concurrency=1 tests/runtime.test.mjs tests/stepTree.test.mjs tests/chatStream.test.mjs tests/wakeVoice.test.mjs
         if ($LASTEXITCODE -ne 0) { throw "Frontend unit tests failed" }
         node node_modules/typescript/bin/tsc --noEmit --noUnusedLocals --noUnusedParameters
         if ($LASTEXITCODE -ne 0) { throw "TypeScript strict check failed" }

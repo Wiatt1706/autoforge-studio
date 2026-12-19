@@ -1,6 +1,6 @@
 export type Stage = 'orb' | 'input' | 'panel' | 'editor' | 'inspector' | 'task'
 export interface Point { x: number; y: number }
-export interface Anchor extends Point { panel?: Point }
+export interface Anchor extends Point { side?: 'left' | 'right' }
 export interface Frame extends Point {
   width: number
   height: number
@@ -11,11 +11,20 @@ export interface Frame extends Point {
 
 export const clamp = (n: number, min: number, max: number) => Math.min(Math.max(n, min), max)
 
+export function dragAnchor(frame: Frame, dx: number, dy: number, width: number, height: number, keepRight: boolean): Anchor {
+  const x = clamp(frame.x + dx, 14, width - frame.width - 14)
+  const y = clamp(frame.y + dy, 14, height - frame.height - 14)
+  // Flipping sides mid-drag would swap the editor and composer under the hand.
+  const right = frame.extra ? keepRight : x + frame.width / 2 >= width / 2
+  return { x: x + (right ? frame.width - 30 : 30), y: y + frame.height - 30,
+    side: right ? 'right' : 'left' }
+}
+
 export function dockFrame(stage: Stage, anchor: Anchor, width: number, height: number, preferredHeight = 746): Frame {
   const space = width - 28
   const bar = Math.min(stage === 'task' ? 328 : 484, space)
   const chat = Math.min(452, space)
-  const right = anchor.x >= width / 2
+  const right = anchor.side ? anchor.side === 'right' : anchor.x >= width / 2
   const x = clamp(anchor.x, 44, width - 44)
   const y = clamp(anchor.y, 44, height - 44)
   const left = clamp(x - (right ? bar - 30 : 30), 14, width - bar - 14)
@@ -27,10 +36,9 @@ export function dockFrame(stage: Stage, anchor: Anchor, width: number, height: n
   const maxWidth = stage === 'inspector' ? 1180 : stage === 'editor' ? 952 : chat
   const w = width >= 850 ? Math.min(maxWidth, space) : chat
   const h = Math.min(746, preferredHeight, height - 28)
-  const panel = anchor.panel ?? { x: left + (right ? bar - chat : 0), y: y + 30 - h }
   return {
-    x: clamp(panel.x - (right ? w - chat : 0), 14, width - w - 14),
-    y: clamp(panel.y, 14, height - h - 14),
+    x: clamp(x - (right ? w - 30 : 30), 14, width - w - 14),
+    y: clamp(y + 30 - h, 14, height - h - 14),
     width: w, height: h, open: 1, progress: 1, extra: w - chat,
   }
 }

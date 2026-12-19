@@ -12,7 +12,8 @@ globalThis.window = {}
 globalThis.location = new URL('http://localhost/')
 const server = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false } })
 const { resolveClientRoute, clientRoute } = await server.ssrLoadModule('/src/runtime.ts')
-const { dockFrame, interpolate, physicalRect } = await server.ssrLoadModule('/src/components/Runo/geometry.ts')
+const { dockFrame, dragAnchor, interpolate, physicalRect } = await server.ssrLoadModule('/src/components/Runo/geometry.ts')
+const { renameDraft } = await server.ssrLoadModule('/src/components/Runo/drafts.ts')
 const {
   stripMarkdownForSpeech,
   decodePcm16Base64ToFloat32,
@@ -21,6 +22,22 @@ const {
 const connection = await server.ssrLoadModule('/src/api/connection.ts')
 const remote = await server.ssrLoadModule('/src/api/remote.ts')
 await server.close()
+
+test('renaming a proposed table updates only its structured references, including nested branches', () => {
+  const step = (type, params) => ({ type, params, children: [], else_children: [] })
+  const loop = step('loop', { loop_mode: 'data_pool', pool_name: '订单' })
+  loop.children = [step('pool_find', { pool_name: '订单' }), step('pool_push', { pool_name: '明细' })]
+  loop.else_children = [step('log_message', { message: '订单', pool_name: '订单' })]
+  const original = { table_draft: { name: '订单' }, workflow: { name: '整理', steps: [loop] } }
+  const result = renameDraft(original, 'table_draft', '每日订单')
+  const [updated] = result.workflow.steps
+  assert.equal(updated.params.pool_name, '每日订单')
+  assert.equal(updated.children[0].params.pool_name, '每日订单')
+  assert.equal(updated.children[1].params.pool_name, '明细')
+  assert.deepEqual(updated.else_children, loop.else_children)
+  assert.equal(loop.params.pool_name, '订单')
+  assert.equal(renameDraft(result, 'workflow', '归档').workflow.name, '归档')
+})
 
 test('exact routes, native shell and legacy query select the correct client', () => {
   for (const path of ['/', '/mobile-tools', '/help/mobile', '/d/abc/mobile-old']) {
@@ -56,6 +73,25 @@ test('Runo keeps the anchor through interruptions, mirrored expansion and DPI co
     assert.equal(studio.x + (x === 90 ? 0 : studio.extra), chat.x)
     for (const scale of [1, 1.25, 1.5, 2]) {
       assert.deepEqual(physicalRect(start, scale), [x - 24, 776, x + 24, 824, 48].map(n => Math.round(n * scale)))
+    }
+  }
+})
+
+test('Runo preserves the dragged bottom edge when content grows and the editor returns to chat', () => {
+  for (const right of [true, false]) {
+    const frame = stage => dockFrame(stage, { x: right ? 1450 : 150, y: 800 }, 1600, 960, 402)
+    for (const stage of ['input', 'panel', 'editor', 'inspector']) {
+      const start = frame(stage)
+      const dx = right ? -100 : 100
+      const anchor = dragAnchor(start, dx, 60, 1600, 960, right)
+      const after = dockFrame(stage, anchor, 1600, 960, 402)
+      assert.equal(after.x, start.x + dx)
+      assert.equal(after.y, start.y + 60)
+      for (const next of ['panel', 'orb', 'input', 'task']) {
+        const f = dockFrame(next, anchor, 1600, 960, 650)
+        assert.equal(f.y + f.height, after.y + after.height)
+        assert.equal(f.x + (right ? f.width : 0), after.x + (right ? after.width : 0))
+      }
     }
   }
 })

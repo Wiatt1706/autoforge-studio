@@ -274,36 +274,41 @@ class PoolRepositoryMixin:
             return d
 
     def create_pool(self, data: DataPoolCreate) -> dict[str, Any]:
+        with self._tx() as conn:  # type: ignore[attr-defined]
+            pid = self._insert_pool(conn, data)
+        return self.get_pool(pid)  # type: ignore
+
+    @staticmethod
+    def _insert_pool(conn: sqlite3.Connection, data: DataPoolCreate) -> str:
         now = utc_now_iso()
         pid = new_id("pool")
-        with self._tx() as conn:  # type: ignore[attr-defined]
-            conn.execute(
-                "INSERT INTO data_pools (id, name, description, mode, cycle_cursor, created_at, updated_at) VALUES (?, ?, ?, ?, 0, ?, ?)",
-                (pid, data.name.strip(), data.description, data.mode, now, now),
-            )
-            for fdef in (data.fields or []):
-                dt_create_field(conn, pid, fdef, now)
+        conn.execute(
+            "INSERT INTO data_pools (id, name, description, mode, cycle_cursor, created_at, updated_at) VALUES (?, ?, ?, ?, 0, ?, ?)",
+            (pid, data.name.strip(), data.description, data.mode, now, now),
+        )
+        for fdef in (data.fields or []):
+            dt_create_field(conn, pid, fdef, now)
 
-            dict_items: list[dict[str, Any]] = []
-            inserted: list[tuple[str, Any]] = []
-            for idx, item in enumerate(data.initial_items or [], 1):
-                raw = item if isinstance(item, str) else json.dumps(item, ensure_ascii=False)
-                iid = new_id("itm")
-                conn.execute(
-                    """
-                    INSERT INTO data_pool_items (id, pool_id, seq, value_json, raw_text, status, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, 'available', ?, ?)
-                    """,
-                    (iid, pid, idx, json.dumps(item, ensure_ascii=False), raw, now, now),
-                )
-                if isinstance(item, dict):
-                    dict_items.append(item)
-                    inserted.append((iid, item))
-            if dict_items and not data.fields:
-                infer_fields_from_dicts(conn, pid, dict_items, now)
-            for iid, item in inserted:
-                sync_item_links(conn, pid, iid, item, now)
-        return self.get_pool(pid)  # type: ignore
+        dict_items: list[dict[str, Any]] = []
+        inserted: list[tuple[str, Any]] = []
+        for idx, item in enumerate(data.initial_items or [], 1):
+            raw = item if isinstance(item, str) else json.dumps(item, ensure_ascii=False)
+            iid = new_id("itm")
+            conn.execute(
+                """
+                INSERT INTO data_pool_items (id, pool_id, seq, value_json, raw_text, status, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, 'available', ?, ?)
+                """,
+                (iid, pid, idx, json.dumps(item, ensure_ascii=False), raw, now, now),
+            )
+            if isinstance(item, dict):
+                dict_items.append(item)
+                inserted.append((iid, item))
+        if dict_items and not data.fields:
+            infer_fields_from_dicts(conn, pid, dict_items, now)
+        for iid, item in inserted:
+            sync_item_links(conn, pid, iid, item, now)
+        return pid
 
     def update_pool(self, pool_id: str, data: DataPoolUpdate, *, summary: bool = False) -> Optional[dict[str, Any]]:
         with self._tx() as conn:  # type: ignore[attr-defined]

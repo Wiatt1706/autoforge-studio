@@ -10,8 +10,25 @@ export interface WorkflowPlan {
   source: 'local' | 'ai'
 }
 
+export interface TableDraft {
+  name: string
+  description: string
+  mode: DataPool['mode']
+  fields: Array<{
+    name: string
+    field_key: string
+    field_type: 'text' | 'number' | 'boolean' | 'select' | 'multi_select' | 'json'
+  }>
+}
+
+export interface WorkspaceDraft {
+  table_draft: TableDraft | null
+  workflow: Pick<Workflow, 'name' | 'description' | 'steps'> | null
+}
+
 export interface ArchitectResult {
   reply: string
+  table_draft?: TableDraft | null
   source?: 'local' | 'ai'
   commands?: EditorCommand[]
   run_name?: string
@@ -310,6 +327,7 @@ export const api = {
     allowMutations = true,
     ctx?: {
       home?: boolean
+      draftMode?: boolean
       modelRole?: 'default' | 'fast'
       editor?: { types: string[]; selected: number }
       existingWorkflowId?: string
@@ -329,6 +347,7 @@ export const api = {
         history: history.slice(-6).map(({ user, assistant }) => ({ user: user.slice(0, 500), assistant: assistant.slice(0, 500) })),
         allow_mutations: allowMutations,
         home: !!ctx?.home,
+        draft_mode: ctx?.draftMode,
         model_role: ctx?.modelRole,
         editor: ctx?.editor ?? null,
         existing_workflow_id: ctx?.existingWorkflowId || '',
@@ -338,6 +357,9 @@ export const api = {
       }),
       signal,
     }, target, onUpdate),
+  saveWorkspaceDraft: (draft: WorkspaceDraft) =>
+    req<{ table: Pick<DataPool, 'id' | 'name'> | null; workflow: Pick<Workflow, 'id' | 'name'> | null }>(
+      '/api/workflows/save-draft', { method: 'POST', body: JSON.stringify(draft), signal: AbortSignal.timeout(15000) }),
   listWorkflows: () => req<Workflow[]>('/api/workflows'),
   workflowSummaries: (signal: AbortSignal) =>
     req<Array<Pick<Workflow, 'id' | 'name' | 'description'> & { step_count: number }>>('/api/workflows/summaries', { signal }),
@@ -432,7 +454,7 @@ export const api = {
   runStatus: (id: string, signal: AbortSignal) =>
     req<Pick<RunRecord, 'id' | 'status' | 'error_message'> & {
       current_step_name?: string; paused?: boolean; paused_reason?: string; step_index?: number; step_total?: number
-      approval_id?: string; current_step_id?: string
+      approval_id?: string; current_step_id?: string; desktop_control?: boolean
     }>(`/api/runs/${encodeURIComponent(id)}/status`, { signal }),
   deleteRun: (id: string) => req<{ ok: boolean }>(`/api/runs/${id}`, { method: 'DELETE' }),
   stopRun: (id: string, signal?: AbortSignal) => req<{ ok: boolean }>(`/api/runs/${id}/stop`, { method: 'POST', signal }),
@@ -473,7 +495,7 @@ export const api = {
   // Consumable & Cycle Data Pools / Multidimensional Tables
   previewImport: (text: string, csv_file: boolean) =>
     req<unknown[]>('/api/pools/preview', {method: 'POST', body: JSON.stringify({text,csv_file})}),
-  listPools: () => req<DataPool[]>('/api/pools'),
+  listPools: (signal?: AbortSignal) => req<DataPool[]>('/api/pools', { signal }),
   aiGenerateTables: (prompt: string, signal?: AbortSignal, onUpdate?: OnChatUpdate) =>
     req<{ reply: string; primary_id: string; artifacts: ArchitectResult['artifacts'] }>('/api/pools/ai-generate', {
       method: 'POST',
@@ -764,10 +786,10 @@ export const api = {
     hint?: string
     allow_mutations?: boolean
   }) => req<WorkflowAbstractResult>('/api/workflows/abstract', { method: 'POST', body: JSON.stringify(payload) }),
-  transcribeAudio: async (blob: Blob, filename = 'voice.webm', target?: Connection) => {
+  transcribeAudio: async (blob: Blob, filename = 'voice.webm', target?: Connection, signal?: AbortSignal) => {
     const fd = new FormData()
     fd.append('file', blob, filename)
-    return req<{ text: string }>('/api/workflows/transcribe', { method: 'POST', body: fd }, target)
+    return req<{ text: string }>('/api/workflows/transcribe', { method: 'POST', body: fd, signal }, target)
   },
   checkUpdate: (force = false) => req<UpdateCheckResult>(`/api/updates/check?force=${force ? 'true' : 'false'}`),
   updateProgress: () => req<UpdateDownloadProgress>('/api/updates/progress'),

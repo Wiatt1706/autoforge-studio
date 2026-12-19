@@ -71,7 +71,7 @@ jobs:
         working-directory: frontend
         run: |
           pnpm install
-          node --test --test-concurrency=1 tests/runtime.test.mjs tests/stepTree.test.mjs tests/chatStream.test.mjs
+          node --test --test-concurrency=1 tests/runtime.test.mjs tests/stepTree.test.mjs tests/chatStream.test.mjs tests/wakeVoice.test.mjs
           node node_modules/typescript/bin/tsc --noEmit --noUnusedLocals --noUnusedParameters
           pnpm run build
 
@@ -81,8 +81,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt "pyinstaller>=6.10.0" dxcam
 
-      - name: Setup Rust Toolchain for Native Core
-        if: hashFiles('native-core/Cargo.toml') != ''
+      - name: Setup Rust Toolchain for Native Core and Runo
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -135,6 +134,12 @@ jobs:
           if ((Get-Item $out).Length -lt 5000000) { throw "Downloaded cloudflared.exe looks invalid!" }
           Write-Host "Bundled cloudflared.exe ($((Get-Item $out).Length) bytes)"
 
+      - name: Build Runo desktop client
+        shell: pwsh
+        run: |
+          $runo = & ./scripts/build-runo.ps1 -Force
+          "RUNFOLD_RUNO_DIR=$(Split-Path -Parent $runo)" >> $env:GITHUB_ENV
+
       - name: Inject Official Cloud Relay Defaults (Optional Secrets)
         shell: pwsh
         env:
@@ -157,6 +162,9 @@ jobs:
 
       - name: Bundle Windows Desktop App (PyInstaller)
         run: pyinstaller --clean --noconfirm packaging/autoforge.spec
+
+      - name: Verify bundled Runo with a hidden WebView
+        run: python frontend/tests/runo.py --native dist/AutoForgeStudio/_internal/bin/runo/runfold-runo.exe
 
       - name: Smoke-Test Frozen AutoForgeStudio.exe (SPA + FastAPI + RapidOCR + Bundled Runtimes)
         shell: pwsh
@@ -190,6 +198,8 @@ jobs:
             if ($signtool) {
               & $signtool sign /f $certPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "dist\AutoForgeStudio\AutoForgeStudio.exe"
               if ($LASTEXITCODE -ne 0) { throw "signtool failed on AutoForgeStudio.exe" }
+              & $signtool sign /f $certPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "dist\AutoForgeStudio\_internal\bin\runo\runfold-runo.exe"
+              if ($LASTEXITCODE -ne 0) { throw "signtool failed on runfold-runo.exe" }
             }
           }
 
@@ -209,6 +219,7 @@ jobs:
           $p = Start-Process -FilePath $exe -ArgumentList "/CURRENTUSER", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOAUTOSTART", "/DIR=$testDir" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Real installer smoke test failed with ExitCode=$($p.ExitCode)" }
           if (-not (Test-Path (Join-Path $testDir "AutoForgeStudio.exe"))) { throw "Installed AutoForgeStudio.exe missing!" }
+          if (-not (Test-Path (Join-Path $testDir "_internal\bin\runo\runfold-runo.exe"))) { throw "Installed Runo missing!" }
           $smDir = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Runfold"
           if (-not (Test-Path (Join-Path $smDir "Runfold.lnk"))) { throw "Start Menu shortcut missing!" }
           Write-Host "Real Windows Installer & Start Menu Shortcuts smoke test PASSED 100%!"
